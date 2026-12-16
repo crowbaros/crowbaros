@@ -540,6 +540,22 @@ impl Service {
             && self.recorded().pending_task_move(thread_id) == Ok(false)
     }
 
+    pub(super) fn active_wait_ids(&self, thread: &str) -> Option<Vec<String>> {
+        Some(
+            self.store
+                .waits(Some(thread))
+                .ok()?
+                .into_iter()
+                .filter(|wait| wait.held.is_none())
+                .map(|wait| wait.id)
+                .collect(),
+        )
+    }
+
+    pub(super) fn allows_machine_turns(&self, thread: &str) -> bool {
+        !self.machine_turns_stopped(thread) && self.store.waits_allowed(thread).unwrap_or(false)
+    }
+
     pub(super) fn machine_turns_stopped(&self, thread_id: &str) -> bool {
         self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id)
     }

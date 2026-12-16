@@ -3428,3 +3428,54 @@ fn a_personal_word_is_visible_for_confirmation_but_absent_from_the_record() {
     let record = store.get_thread(thread).unwrap().unwrap();
     assert!(!format!("{record:?}").contains("Northwind"));
 }
+
+#[test]
+fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
+    let store = store_in_temp("queue-authority");
+    let path = store.path().to_path_buf();
+    begin_thread(&store, "book", "Chapter");
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE queued DROP COLUMN requires_caller;
+         UPDATE meta SET value='32' WHERE key='schema_version';
+         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
+         VALUES ('person','book',1,'Earlier','queued',10,1), ('ordinary','book',1,'Ordinary','steering',11,0);",
+        )
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path, 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,requires_caller) VALUES
+         ('sent','book',1,'Check','queued',12,1), ('steer','book',1,'Steer','steering',13,1),
+         ('maybe','book',1,'Uncertain','confirming',14,1);",
+        )
+        .unwrap();
+    drop(store);
+    for now in [15, 16] {
+        let store = Store::open(&path, now).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            super::schema::SCHEMA_VERSION.to_string()
+        );
+        for (id, expected) in [
+            ("person", "queued"),
+            ("ordinary", "queued"),
+            ("sent", "dropped"),
+            ("steer", "dropped"),
+            ("maybe", "uncertain"),
+        ] {
+            let state: String = store
+                .conn
+                .query_row("SELECT state FROM queued WHERE id=?1", [id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(state, expected, "{id}");
+        }
+    }
+}

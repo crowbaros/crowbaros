@@ -1,0 +1,645 @@
+use super::super::catalog::CatalogChoice;
+use super::super::decode::SendRequest;
+use super::super::thread_access::{PermissionCheck, ThreadPermit, live_mode, stale, unavailable, within};
+use super::super::turns::RequestTarget;
+use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
+use super::{
+    Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
+};
+use crate::mcp::{Delivery, SEND_APPROVAL_TITLE, STOP_APPROVAL_TITLE, ThreadAction, unsafe_launch_character};
+use crate::project::FolderFingerprint;
+use crate::store::{NewRequest, ThreadMeta};
+use crowbar_protocol::lever::{AccessMode, TurnState, thread_link};
+use serde_json::json;
+use std::fmt::Write;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+fn invalid(reason: &str) -> RequestOutcome {
+    error_outcome(ErrorCode::InvalidRequest, reason)
+}
+
+#[derive(PartialEq, Eq)]
+struct Target {
+    meta: ThreadMeta,
+    launch_folder: Option<FolderFingerprint>,
+    title: String,
+    queue: Vec<String>,
+    stopped: bool,
+    children: Vec<String>,
+    waits: Vec<String>,
+    subagents: Vec<String>,
+    steers: Vec<u64>,
+    live_model: Option<String>,
+    live_effort: Option<String>,
+    access: Option<(String, String)>,
+}
+
+impl Target {
+    fn read(service: &Service, id: &str) -> Option<Self> {
+        let record = service.recorded();
+        let meta = record.meta(id).ok()??;
+        let instance = meta.harness_instance.as_deref()?;
+        if meta.working_turn != record.working_turn_number(id)
+            || meta.has_pending_move()
+            || meta.needs_history
+            || record.end_unsaved(id)
+            || !live_mode(service, id, &meta)
+            || service.discovery.has_pending_send(id)
+        {
+            return None;
+        }
+        let launch_folder = if meta.working_turn.is_none() && service.session_catalog_folder(id).is_none() {
+            record
+                .pending_launch_folder(id, &meta.cwd, instance, &meta.mode)
+                .ok()?
+                .map(|launch| launch.fingerprint)
+        } else {
+            None
+        };
+        let live = service
+            .thread_harness(id)
+            .and_then(|harness| harness.session_for_thread(id).map(|sid| (harness, sid)));
+        let live_model = live.and_then(|(harness, sid)| harness.session_current_model(sid));
+        let live_effort = live
+            .and_then(|(harness, sid)| harness.session_effort(sid))
+            .map(|effort| effort.current.as_str());
+        if meta.working_turn.is_some()
+            && (meta.model.as_deref().is_some_and(|m| Some(m) != live_model)
+                || meta.effort.as_deref().is_some_and(|e| Some(e) != live_effort))
+        {
+            return None;
+        }
+        let title = record.title(id).ok()??.0;
+        let queue = record.queued(id).ok()?.into_iter().map(|(_, q)| q.id).collect();
+        let children = record.attached_children(id, None).ok()?;
+        let mut subagents: Vec<_> = service
+            .turns
+            .working_subagents()
+            .filter(|sub| sub.thread_id == id)
+            .map(|sub| sub.subagent_id.clone())
+            .collect();
+        subagents.sort_unstable();
+        let steers = service
+            .turns
+            .pending_steers()
+            .filter(|steer| steer.thread_id == id)
+            .map(|steer| steer.steer)
+            .collect();
+        Some(Self {
+            waits: service.active_wait_ids(id)?,
+            live_model: live_model.map(str::to_owned),
+            live_effort: live_effort.map(str::to_owned),
+            access: record.access_config(id).ok()?,
+            subagents,
+            steers,
+            launch_folder,
+            meta,
+            title,
+            queue,
+            stopped: service.machine_turns_stopped(id),
+            children,
+        })
+    }
+}
+
+enum Stage {
+    Checking(PermissionCheck),
+    Catalog,
+    Confirming,
+    Restarting,
+    Starting(u64),
+}
+
+pub(super) struct Action {
+    permit: ThreadPermit,
+    target: Target,
+    request: Option<SendRequest>,
+    delivery: Delivery,
+    choice: Option<CatalogChoice>,
+    stage: Stage,
+    approved: bool,
+    deadline: Instant,
+}
+
+impl Action {
+    pub(super) fn confirming(&self) -> bool {
+        matches!(self.stage, Stage::Confirming)
+    }
+
+    fn new(service: &mut Service, owner: &str, call: &McpCall<'_>) -> Result<Self, RequestOutcome> {
+        let caller = service.claim_main_call(owner, call, None).ok_or_else(stale)?;
+        let mode = caller.action_mode(service, owner).ok_or_else(|| {
+            error_outcome(
+                ErrorCode::Unauthorized,
+                "Only a live main thread outside Plan or read-only mode can manage another thread.",
+            )
+        })?;
+        let args = ThreadAction::parse(call.tool, call.arguments).map_err(invalid)?;
+        if args
+            .message
+            .as_deref()
+            .is_some_and(|message| !super::super::requests::can_record_scope(message))
+        {
+            return Err(invalid("Send a plain message without attached shares."));
+        }
+        let thread = args.thread_id.as_str();
+        if owner == thread {
+            return Err(unavailable());
+        }
+        let scope = service.project_scope(owner, thread).ok_or_else(unavailable)?;
+        let target = Target::read(service, thread).ok_or_else(unavailable)?;
+        let prior = &target.meta;
+        let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
+        let id = args.instance.as_deref().unwrap_or(current);
+        let instance = service
+            .instance_config(id)
+            .cloned()
+            .ok_or_else(|| invalid("Choose an enabled instance from list_harnesses."))?;
+        let target_mode = args.mode.as_deref().unwrap_or(&prior.mode);
+        let switched = args.instance.is_some() || args.model.is_some() || args.effort.is_some() || args.mode.is_some();
+        let model_changed = current != id || args.model.as_ref().is_some_and(|m| Some(m) != prior.model.as_ref());
+        let model = if !switched
+            && args.message.is_some()
+            && (prior.working_turn.is_none() || args.delivery == Delivery::Restart)
+        {
+            service.model_for_message(id, &prior.cwd, None, prior.model.clone())
+        } else if current == id {
+            args.model.clone().or_else(|| prior.model.clone())
+        } else {
+            args.model.clone()
+        };
+        let effort = args
+            .effort
+            .clone()
+            .or_else(|| (!model_changed).then(|| prior.effort.clone()).flatten());
+        let request = if let Some(message) = &args.message {
+            let mut request = SendRequest::to_thread(thread, message)?;
+            request.instance.clone_from(&args.instance);
+            request.model.clone_from(&args.model);
+            request.mode = (args.mode.is_some() || current != id).then(|| target_mode.to_owned());
+            request.effort = args.effort;
+            Some(request)
+        } else {
+            None
+        };
+        let choice = switched
+            .then(|| CatalogChoice::new(id, &prior.cwd, model.as_deref(), effort.as_deref(), Some(target_mode)));
+        let permit = ThreadPermit {
+            owner: owner.into(),
+            caller,
+            mode,
+            target: thread.into(),
+            link: thread_link(thread, &target.title).ok_or_else(unavailable)?,
+            scope,
+            instance,
+            send: request.is_some(),
+            alias: service.pending_share_alias(thread),
+            verified: None,
+            target_mode: target_mode.into(),
+            model,
+            effort,
+            live_model: target.live_model.clone().filter(|_| current == id),
+            live_effort: target.live_effort.clone().filter(|_| current == id),
+            session: prior.harness_session_id.clone().filter(|_| current == id),
+            message: args.message,
+        };
+        if !permit.current(service) {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            permit,
+            target,
+            request,
+            delivery: args.delivery,
+            choice,
+            stage: Stage::Checking(PermissionCheck::default()),
+            approved: false,
+            deadline: Instant::now() + Duration::from_secs(180),
+        })
+    }
+
+    fn check_send(&self, service: &Service) -> Result<(), RequestOutcome> {
+        let Some(request) = &self.request else {
+            return Ok(());
+        };
+        let target = &self.target;
+        let prior = &target.meta;
+        let instance = &self.permit.instance;
+        let target_mode = &self.permit.target_mode;
+        let id = instance.id.as_str();
+        let thread = self.permit.target.as_str();
+        let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
+        if !within(target_mode, &prior.mode)
+            || instance.kind.configured_access() != AccessMode::parse(target_mode).is_some()
+            || instance.kind.configured_access()
+                && (id != current
+                    || !service.recorded().source_access(thread, &prior.cwd).unwrap_or(false)
+                        && self.permit.idle_launch_access(service).is_none())
+        {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "A send can only keep or tighten the destination’s existing access. Choose new access in the drawer.",
+            ));
+        }
+        if self.choice.is_none()
+            && (prior.working_turn.is_none() || self.delivery == Delivery::Restart)
+            && service.model_for_message(id, &prior.cwd, None, prior.model.clone()) != self.permit.model
+        {
+            return Err(stale());
+        }
+        if prior.working_turn.is_some() && self.choice.is_some() && self.delivery != Delivery::Restart {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "This thread is working. Wait or use restart to change the harness, Model, Effort or mode.",
+            ));
+        }
+        if self.delivery == Delivery::Steer && service.steerable_turn(thread).is_none() {
+            return Err(invalid("Steer needs an active turn that can take a message."));
+        }
+        if self.delivery == Delivery::Restart
+            && (!target.steers.is_empty() || service.recorded().review_count(thread, None) != Ok(0))
+        {
+            return Err(invalid(
+                "Wait for attached tasks and pending steering to finish before restarting.",
+            ));
+        }
+        if self.delivery == Delivery::Restart && !target.queue.is_empty() {
+            return Err(invalid(
+                "A message is already queued. Let it run or remove it before restarting.",
+            ));
+        }
+        if prior.working_turn.is_none() && (!service.free_for_machine_turn(thread) || !target.queue.is_empty()) {
+            return Err(stale());
+        }
+        if prior.working_turn.is_some() && self.delivery != Delivery::Restart && service.turns.delivery_count() >= 64 {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Too many messages are awaiting delivery. Try again when the queue drains.",
+            ));
+        }
+        service
+            .check_review_selection(
+                thread,
+                request.instance.as_deref(),
+                request.mode.as_deref(),
+                None,
+                false,
+            )
+            .map_err(|_| stale())?;
+        if prior.working_turn.is_some()
+            && !service.turns.working_turn(thread).is_some_and(|turn| {
+                matches!(&turn.dispatch, super::super::turns::TurnDispatch::PromptInFlight{session_id}
+                    if Some(session_id) == prior.harness_session_id.as_ref())
+                    && turn.stop_asked.is_none()
+                    && !turn.unsaved
+            })
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    fn confirm(&self, service: &mut Service, peer: u64, log: &mut Log) -> Result<Broadcast, RequestOutcome> {
+        let permit = &self.permit;
+        let id = &permit.target;
+        let project = &permit.scope;
+        let target = &self.target;
+        let count = |n: usize, name: &str| format!("{n} {name}{}", if n == 1 { "" } else { "s" });
+        let harness = &permit.instance;
+        let model = permit.expected_model().unwrap_or("Harness default");
+        let effort = permit.expected_effort().unwrap_or("Harness default");
+        let mode = &permit.target_mode;
+        let title = if permit.send {
+            SEND_APPROVAL_TITLE
+        } else {
+            STOP_APPROVAL_TITLE
+        };
+        if [
+            &target.title,
+            &project.name,
+            &project.id,
+            &project.destination,
+            &harness.name,
+            &harness.id,
+            model,
+            effort,
+            mode,
+        ]
+        .into_iter()
+        .any(|s| s.contains(unsafe_launch_character))
+        {
+            return Err(stale());
+        }
+        let mut detail = format!(
+            "Thread  {} ({id})\nProject  {} ({})\nFolder  {}\nHarness  {} ({})\nModel  {model}\nEffort  {effort}\nMode  {mode}",
+            target.title, project.name, project.id, project.destination, harness.name, harness.id
+        );
+        if let Some(request) = &self.request {
+            let description = match (target.meta.working_turn, self.delivery) {
+                (None, _) => "Start a new turn",
+                (_, Delivery::Steer) => "Steer the running turn",
+                (_, Delivery::Queue) => "Queue behind the running turn",
+                (_, Delivery::Restart) => "Stop the running turn and its subagents, then start a new turn",
+                (_, Delivery::Auto) => "Steer if possible, otherwise queue",
+            };
+            let _ = write!(detail, "\nDelivery  {description}\n\nMessage\n{}", request.text);
+        } else {
+            let _ = write!(
+                detail,
+                "\n\nStop the turn, {} and {}. Drop {} and hold {} until the person's next message.",
+                count(target.subagents.len(), "subagent"),
+                count(target.children.len(), "attached task"),
+                count(target.queue.len() + target.steers.len(), "queued message"),
+                count(target.waits.len(), "wait")
+            );
+        }
+        if detail.len() > 16 * 1024 || !super::super::requests::can_record_scope(&detail) {
+            return Err(invalid(
+                "The complete destination and message must fit on a 16 KiB Request.",
+            ));
+        }
+        let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];
+        service
+            .record()
+            .request_waits(
+                &NewRequest {
+                    thread_id: &permit.owner,
+                    turn_number: permit.caller.turn,
+                    act: None,
+                    subagent: None,
+                    kind: "other",
+                    title,
+                    detail: Some(&detail),
+                    path: None,
+                    answers: &answers,
+                    questions: &[],
+                },
+                RequestTarget::Bridge(peer),
+                log,
+            )
+            .ok_or_else(|| invalid("Could not record the Request."))
+    }
+}
+
+impl Action {
+    fn advance(
+        &mut self,
+        service: &mut Service,
+        peer: u64,
+        effects: &mut Effects,
+        log: &mut Log,
+    ) -> Poll<Result<Option<ReplyFrame>, RequestOutcome>> {
+        let thread = &self.permit.target;
+        if Instant::now() >= self.deadline {
+            return Poll::Ready(Err(stale()));
+        }
+        if let Stage::Starting(turn) = self.stage {
+            return service.action_prompt_sent(thread, turn).map(|sent| {
+                if !sent || !self.permit.can_report(service) {
+                    return Err(stale());
+                }
+                let reply = WireReply::Sent {
+                    thread: thread.clone(),
+                    turn,
+                }
+                .into();
+                Ok(Some(receipt(&reply, &self.permit.link)))
+            });
+        }
+        if matches!(self.stage, Stage::Restarting) {
+            if service.recorded().working_turn_number(thread) == self.target.meta.working_turn {
+                return Poll::Pending;
+            }
+            if service.recorded().has_working_subagent(thread) {
+                return Poll::Pending;
+            }
+            if !service.free_for_machine_turn(thread)
+                || !matches!(service.recorded().latest_turn(thread), Ok(Some((turn, TurnState::Stopped, _))) if Some(turn) == self.target.meta.working_turn)
+            {
+                return Poll::Ready(Err(stale()));
+            }
+            self.target.meta.working_turn = None;
+            self.target.subagents.clear();
+            self.stage = Stage::Checking(PermissionCheck::default());
+        }
+        if self.confirming() {
+            if service.recorded().working_turn_number(&self.permit.owner) != Some(self.permit.caller.turn)
+                || service.recorded().working_turn_number(thread) != self.target.meta.working_turn
+            {
+                return Poll::Ready(Err(stale()));
+            }
+            return Poll::Pending;
+        }
+        if let Stage::Checking(check) = &mut self.stage {
+            if check.poll(service, &mut self.permit)?.is_pending() {
+                return Poll::Pending;
+            }
+        } else if !self.permit.current(service) {
+            return Poll::Ready(Err(stale()));
+        }
+        let thread = &self.permit.target;
+        if Target::read(service, thread).as_ref() != Some(&self.target) {
+            return Poll::Ready(Err(stale()));
+        }
+        let verified = self.permit.verified.as_ref().ok_or_else(unavailable)?;
+        let folder = FolderFingerprint::checked(&verified.destination);
+        if self.target.launch_folder.is_some_and(|expected| expected != folder) {
+            return Poll::Ready(Err(unavailable()));
+        }
+        if let Some(request) = &mut self.request {
+            service.select_catalog_folder(&self.permit.instance.id, &self.target.meta.cwd, folder);
+            request.catalog_folder = Some(folder);
+        }
+        self.check_send(service)?;
+        if let Some(choice) = &mut self.choice {
+            if choice
+                .validate(service, peer, Some(&verified.destination), log)?
+                .is_pending()
+            {
+                self.stage = Stage::Catalog;
+                return Poll::Pending;
+            }
+            if matches!(self.stage, Stage::Catalog) {
+                self.stage = Stage::Checking(PermissionCheck::default());
+                return Poll::Pending;
+            }
+            let instance = &self.permit.instance.id;
+            let cwd = &self.target.meta.cwd;
+            if self.permit.model.is_none()
+                && let Some(model) = service.model_for_message(instance, cwd, None, None)
+                && let Some(request) = self.request.as_mut()
+            {
+                if self.approved {
+                    return Poll::Ready(Err(stale()));
+                }
+                request.model = Some(model.clone());
+                self.permit.model = Some(model);
+                *choice = CatalogChoice::new(
+                    instance,
+                    cwd,
+                    self.permit.model.as_deref(),
+                    self.permit.effort.as_deref(),
+                    Some(&self.permit.target_mode),
+                );
+                self.stage = Stage::Checking(PermissionCheck::default());
+                return Poll::Pending;
+            }
+        }
+        if self.permit.send && service.offers_no_model(&self.permit.instance.id, &self.target.meta.cwd) {
+            return Poll::Ready(Err(invalid("This harness offers no Model here. Check list_harnesses.")));
+        }
+        if !self.approved && !matches!(self.permit.mode.as_str(), "full-access" | "unrestricted") {
+            effects.broadcasts.push(self.confirm(service, peer, log)?);
+            self.stage = Stage::Confirming;
+            return Poll::Pending;
+        }
+        let link = &self.permit.link;
+        let Some(request) = &self.request else {
+            let stopped = service.has_work_to_stop(thread)
+                || !self.target.queue.is_empty()
+                || !self.target.children.is_empty()
+                || !self.target.waits.is_empty();
+            let previous = service
+                .recorded()
+                .latest_turn(thread)
+                .map_err(|_| stale())?
+                .map(|(_, state, _)| state);
+            let mut outcome = service.handle_stop(thread, None, log);
+            effects.broadcasts.append(&mut outcome.broadcasts);
+            if outcome
+                .reply
+                .as_ref()
+                .is_none_or(|reply| reply.refusal_message().is_some())
+            {
+                return Poll::Ready(Err(outcome));
+            }
+            let state = if service.has_work_to_stop(thread) {
+                "stopping"
+            } else if stopped {
+                "stopped"
+            } else {
+                previous.as_ref().map_or("idle", TurnState::as_str)
+            };
+            let value = json!({"thread_id":thread,"link":link,"stopped":stopped,"state":state});
+            return Poll::Ready(Ok(Some(mcp_result(true, value.to_string(), None))));
+        };
+        if self.delivery == Delivery::Restart
+            && let Some(turn) = self.target.meta.working_turn
+        {
+            effects.broadcasts.extend(service.stop_for_restart(thread, turn, log));
+            self.stage = Stage::Restarting;
+            return Poll::Pending;
+        }
+        let mut outcome = service.send_to_thread(peer, request, self.delivery, &self.permit, &self.target.meta, log);
+        effects.broadcasts.append(&mut outcome.broadcasts);
+        if let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) {
+            self.stage = Stage::Starting(turn);
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(outcome.reply.map(|reply| receipt(&reply, link))))
+    }
+
+    fn wait(&self, service: &Service) -> Duration {
+        let limit = self.deadline.saturating_duration_since(Instant::now());
+        let immediate = match &self.stage {
+            Stage::Checking(check) => return check.wait(service).unwrap_or(limit).min(limit),
+            Stage::Starting(turn) => service.action_prompt_sent(&self.permit.target, *turn).is_ready(),
+            Stage::Restarting => {
+                service.recorded().working_turn_number(&self.permit.target) != self.target.meta.working_turn
+                    && !service.recorded().has_working_subagent(&self.permit.target)
+            }
+            Stage::Catalog | Stage::Confirming => false,
+        };
+        if immediate { Duration::ZERO } else { limit }
+    }
+}
+
+impl Service {
+    pub(super) fn thread_action(&mut self, peer: u64, owner: &str, call: &McpCall<'_>) -> RequestOutcome {
+        if self.mcp.actions.len() >= 16
+            || self.mcp.actions.contains_key(&peer)
+            || self.mcp.launches.contains_key(&peer)
+            || self.mcp.confirmations.contains_key(&peer)
+        {
+            return RequestOutcome {
+                reply: Some(mcp_result(
+                    false,
+                    "Thread actions are busy. Try again shortly.".into(),
+                    None,
+                )),
+                ..Default::default()
+            };
+        }
+        match Action::new(self, owner, call) {
+            Ok(action) => {
+                self.mcp.actions.insert(peer, action);
+                RequestOutcome::default()
+            }
+            Err(mut outcome) => {
+                outcome.reply = outcome.reply.as_ref().map(failure);
+                outcome
+            }
+        }
+    }
+
+    pub(super) fn answer_thread_action(&mut self, peer: u64, accepted: bool) -> Option<Vec<Broadcast>> {
+        let action = self.mcp.actions.get_mut(&peer).filter(|action| action.confirming())?;
+        if accepted {
+            action.approved = true;
+            action.stage = Stage::Checking(PermissionCheck::default());
+        } else {
+            self.mcp.actions.remove(&peer);
+            self.reply_later(PeerReply {
+                peer_id: peer,
+                message: mcp_result(false, "The action was declined.".into(), None),
+                subscribe: None,
+            });
+        }
+        Some(Vec::new())
+    }
+
+    pub(in super::super) fn next_thread_action(&self) -> Option<Duration> {
+        self.mcp.actions.values().map(|action| action.wait(self)).min()
+    }
+
+    pub(in super::super) fn advance_thread_actions(&mut self, effects: &mut Effects, log: &mut Log) {
+        for (peer, mut action) in std::mem::take(&mut self.mcp.actions) {
+            let reply = match action.advance(self, peer, effects, log) {
+                Poll::Pending => {
+                    self.mcp.actions.insert(peer, action);
+                    continue;
+                }
+                Poll::Ready(Ok(reply)) => reply,
+                Poll::Ready(Err(err)) => {
+                    if action.confirming() {
+                        effects.broadcasts.extend(
+                            self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer), log),
+                        );
+                    }
+                    err.reply.as_ref().map(failure)
+                }
+            };
+            if action.choice.is_some() {
+                self.cancel_catalog_lookup(peer);
+            }
+            if let Some(message) = reply {
+                effects.replies.push(PeerReply {
+                    peer_id: peer,
+                    message,
+                    subscribe: None,
+                });
+            }
+        }
+    }
+}
+
+impl super::McpTools {
+    pub(in super::super) fn awaiting_prompt(&self, peer: u64, thread: &str, turn: u64) -> bool {
+        self.actions.get(&peer).is_some_and(|action| {
+            action.deadline > Instant::now()
+                && action.permit.target == thread
+                && matches!(action.stage, Stage::Starting(n) if n == turn)
+        })
+    }
+}

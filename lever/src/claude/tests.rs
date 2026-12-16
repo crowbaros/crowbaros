@@ -267,6 +267,28 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
 }
 
 #[test]
+fn a_thread_action_request_shows_the_harness_arguments_as_words() {
+    let detail = format_permission_request(
+        "mcp__crowbar__send_thread",
+        &json!({"thread_id":"chapter","delivery":"restart","mode":"ask-first","instance":"draft","model":"example","effort":"high","message":"Check this.\nKeep the dates."}),
+        Path::new("/tmp"),
+        None,
+    ).detail.unwrap();
+    for text in [
+        "chapter",
+        "Stop the running turn",
+        "ask-first",
+        "draft",
+        "example",
+        "high",
+    ] {
+        assert!(detail.contains(text), "{detail}");
+    }
+    assert!(detail.ends_with("Message\nCheck this.\nKeep the dates."));
+    assert!(!detail.contains('{'));
+}
+
+#[test]
 fn share_tool_results_never_keep_share_payloads_in_act_detail() {
     assert_eq!(
         format_tool_result_detail("crowbar_read_clipboard", Some(&json!("SECRET_CLIPBOARD")), false),

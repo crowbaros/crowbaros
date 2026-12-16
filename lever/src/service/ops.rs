@@ -11,7 +11,8 @@ use super::instances::{AutomaticStart, DirectoryRequest, ProjectCheck, ProjectRe
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
-use super::turns::{LaunchStart, PendingMoveCommit, TaskContext, TurnDispatch, Wanted, WorkingTurn};
+use super::thread_access::ThreadPermit;
+use super::turns::{LaunchStart, PendingMoveCommit, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
     RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title,
@@ -23,6 +24,7 @@ use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
+use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
     HandoffKind, NewThread, QueuedFolder, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence,
@@ -64,6 +66,10 @@ fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str
 #[derive(Clone, Copy)]
 enum SendOrigin<'a> {
     Client(SendClient),
+    Action {
+        permit: &'a ThreadPermit,
+        peer: Option<u64>,
+    },
     Queued {
         from_surface: bool,
         from_person: bool,
@@ -83,7 +89,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.from_surface,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Launch { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
         }
     }
 
@@ -92,7 +98,7 @@ impl SendOrigin<'_> {
             Self::Client(client) => client.caller == SendCaller::Person,
             Self::Queued { from_person, .. } => from_person,
             Self::Launch { record, .. } => record.source.is_none(),
-            Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
         }
     }
 
@@ -456,6 +462,9 @@ impl Service {
                 if !delay.is_zero() {
                     return Some(*delay);
                 }
+                if let Some(delivery) = self.turns.checking_delivery(tid) {
+                    return delivery.check.wait(self);
+                }
                 match self.recorded().archived(tid) {
                     Ok(false) if self.is_thread_instance_runnable(tid) => Some(*delay),
                     Err(_) => Some(UNSAVED_RETRY),
@@ -651,15 +660,54 @@ impl Service {
                 }
             }
         }
-        let folder = match drain {
-            Drain::Person(folders) => {
+        let mut permission = None;
+        if queued.requires_caller {
+            if let Some(mut delivery) = self.turns.take_delivery(&queued.id)
+                && let Ok(Some(meta)) = self.recorded().meta(thread_id)
+                && delivery.permit.accepts_queue(self, &meta, &queued)
+            {
+                match delivery.check.poll(self, &mut delivery.permit) {
+                    std::task::Poll::Pending => {
+                        self.turns.keep_delivery(queued.id.clone(), delivery);
+                        return;
+                    }
+                    std::task::Poll::Ready(Ok(())) => permission = Some(delivery),
+                    std::task::Poll::Ready(Err(_)) => {}
+                }
+            }
+            if permission.is_none() {
+                match self.record().settle_steer(thread_id, &queued, &QueuedState::Dropped) {
+                    Ok(true) => {
+                        let mut dropped = queued;
+                        dropped.state = QueuedState::Dropped;
+                        broadcasts.push(Broadcast {
+                            thread_id: thread_id.to_string(),
+                            message: queued_event(thread_id, behind, &dropped),
+                        });
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        store_failed(log, &err);
+                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                    }
+                }
+                return;
+            }
+        }
+        let folder = match (&permission, drain) {
+            (Some(delivery), _) => delivery
+                .permit
+                .verified
+                .as_ref()
+                .map(|scope| FolderFingerprint::checked(&scope.destination)),
+            (None, Drain::Person(folders)) => {
                 if !self.retry_in_folder(&queued.id, folders) {
                     self.turns.drain_done(thread_id);
                     return;
                 }
                 folders.map(FolderFingerprint::checked)
             }
-            Drain::Automatic(checked) => match self.automatic_folder(thread_id, Some(&queued.id), checked) {
+            (None, Drain::Automatic(checked)) => match self.automatic_folder(thread_id, Some(&queued.id), checked) {
                 StartFolder::Ready(folder) => folder,
                 StartFolder::Checking => return,
                 StartFolder::Retry => {
@@ -681,10 +729,16 @@ impl Service {
                 return;
             }
         }
-        let origin = SendOrigin::Queued {
-            from_surface: queued.from_surface || queued.context.is_some(),
-            from_person: queued.from_person,
-            person_retry,
+        let origin = match &permission {
+            Some(delivery) => SendOrigin::Action {
+                permit: &delivery.permit,
+                peer: None,
+            },
+            None => SendOrigin::Queued {
+                from_surface: queued.from_surface || queued.context.is_some(),
+                from_person: queued.from_person,
+                person_retry,
+            },
         };
         let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
         let effective_share = match queued_share.clone() {
@@ -2538,6 +2592,85 @@ impl Service {
         })
     }
 
+    pub(super) fn send_to_thread(
+        &mut self,
+        peer: u64,
+        request: &SendRequest,
+        delivery: Delivery,
+        permit: &ThreadPermit,
+        meta: &ThreadMeta,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let Some(thread_id) = request.thread.as_deref() else {
+            return error_outcome(ErrorCode::NoThread, "Choose a destination thread.");
+        };
+        if meta.working_turn.is_none() {
+            if delivery == Delivery::Steer || !self.free_for_machine_turn(thread_id) {
+                return error_outcome(ErrorCode::Working, "The destination changed before the send.");
+            }
+            return self.send_message(
+                SendOrigin::Action {
+                    permit,
+                    peer: Some(peer),
+                },
+                request,
+                None,
+                None,
+                log,
+            );
+        }
+        let client = SendClient {
+            peer_id: peer,
+            caller: SendCaller::Action {
+                steer_only: delivery == Delivery::Steer,
+            },
+            from_surface: false,
+        };
+        let input = PendingTurnInput {
+            request,
+            catalog_folder: request.catalog_folder.map(QueuedFolder::Checked),
+            thread_id,
+            meta,
+            text: &request.text,
+            shares: &[],
+            pre_attached: None,
+            wanted: Wanted {
+                mode: None,
+                model: None,
+                effort: None,
+            },
+        };
+        let outcome = if delivery != Delivery::Queue
+            && let Some((turn, session)) = self.steerable_turn(thread_id)
+        {
+            self.steer_into_turn(client, turn, &session, input, log)
+        } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {
+            self.queue_message(client, input, log)
+        } else {
+            return error_outcome(ErrorCode::Working, "The active turn cannot take this message.");
+        };
+        let id = match outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
+            Some(WireReply::Queued { queued, .. }) => Some(queued.clone()),
+            None if outcome.reply.is_none() => self
+                .turns
+                .pending_steers()
+                .find(|steer| steer.peer_id == Some(peer) && steer.thread_id == thread_id)
+                .map(|steer| steer.queued.id.clone()),
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.turns.keep_delivery(
+                id,
+                Box::new(ThreadDelivery {
+                    permit: permit.clone(),
+                    check: Default::default(),
+                    peer: None,
+                }),
+            );
+        }
+        outcome
+    }
+
     fn send_message(
         &mut self,
         origin: SendOrigin<'_>,
@@ -2565,7 +2698,10 @@ impl Service {
         log: &mut Log,
     ) -> Result<PreparedTurn<'a>, RequestOutcome> {
         let parsed = ParsedSend::of(request);
-        if parsed.requested_mode.is_some() && !origin.can_choose_access() {
+        if parsed.requested_mode.is_some()
+            && !origin.can_choose_access()
+            && !matches!(origin, SendOrigin::Action { .. })
+        {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
                 "Only the person can choose a thread's access.",
@@ -2659,8 +2795,23 @@ impl Service {
             None
         };
 
+        if let SendOrigin::Action { permit, .. } = origin
+            && !permit.accepts_model(plan.desired_model())
+        {
+            return Err(error_outcome(ErrorCode::Refused, "The destination's Model changed."));
+        }
         let mut target = self.apply_send_target(plan, &parsed, log)?;
-        let launch = self.first_launch_prompt(origin, &target, request)?;
+        if let SendOrigin::Action { permit, .. } = origin {
+            if target.mode != permit.target_mode || !permit.accepts_model(target.desired_model.as_deref()) {
+                return Err(error_outcome(ErrorCode::Refused, "The destination's settings changed."));
+            }
+            if target.desired_effort != permit.effort {
+                target.desired_effort.clone_from(&permit.effort);
+                target.effort_changed = true;
+            }
+        }
+        let chose_mode = parsed.requested_mode.is_some() && !matches!(origin, SendOrigin::Action { .. });
+        let launch = self.first_launch_prompt(origin, &target, chose_mode, request.catalog_folder)?;
         let access = if self.configured_access(&target.instance_id) {
             let project_baseline = launch
                 .as_ref()
@@ -2673,7 +2824,7 @@ impl Service {
                     .and_then(|c| c.modes.first())
                     .cloned()
                     .unwrap_or_else(|| CONFIGURED_ACCESS.to_string())
-            } else if parsed.requested_mode.is_some() || target.new_thread {
+            } else if chose_mode || target.new_thread {
                 format!("choose:{}", target.mode)
             } else {
                 match self.recorded().access_config(&target.thread_id) {
@@ -2684,6 +2835,12 @@ impl Service {
                             .map_err(|err| error_outcome(ErrorCode::StorageError, &err))? =>
                     {
                         target.mode.clone()
+                    }
+                    Ok(None)
+                        if let SendOrigin::Action { permit, .. } = origin
+                            && let Some(access) = permit.idle_launch_access(self) =>
+                    {
+                        access
                     }
                     Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
                     Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
@@ -2785,6 +2942,66 @@ impl Service {
                 Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log))
             }
         }
+    }
+
+    pub(super) fn resume_authorized_prompts(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let ready: Vec<_> = self
+            .turns
+            .working_turns()
+            .filter_map(|(thread, active)| {
+                let TurnDispatch::WaitingForAuthorization { session, tasks } = &active.dispatch else {
+                    return None;
+                };
+                Some((thread.clone(), active.turn, session.clone(), tasks.clone()))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for (thread, turn, session, tasks) in ready {
+            if let Some(mut delivery) = self.take_prompt_delivery(&thread, turn)
+                && let Ok(Some(meta)) = self.recorded().meta(&thread)
+                && meta.working_turn == Some(turn)
+                && meta.harness_session_id.as_ref() == Some(&session)
+                && delivery.permit.accepts_target(self, &meta)
+            {
+                match delivery.check.poll(self, &mut delivery.permit) {
+                    std::task::Poll::Pending => {
+                        if let Some(active) = self.turns.working_turn_mut(&thread) {
+                            active.delivery = Some(delivery);
+                        }
+                        continue;
+                    }
+                    std::task::Poll::Ready(Ok(())) => {
+                        events.extend(self.dispatch_checked_prompt(&thread, session, tasks, log));
+                        continue;
+                    }
+                    std::task::Poll::Ready(Err(_)) => {}
+                }
+            }
+            events.extend(self.fail_turn(
+                &thread,
+                turn,
+                "The sending thread no longer has permission to deliver this message.",
+                log,
+            ));
+        }
+        events
+    }
+
+    fn dispatch_checked_prompt(
+        &mut self,
+        thread: &str,
+        session: String,
+        tasks: Option<String>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let mut events = self.send_ready_prompt(thread, session, tasks, log);
+        if self.turns.working_turn(thread).is_some_and(|active| {
+            active.launch.is_some() && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
+        }) && matches!(self.recorded().title(thread), Ok(Some((_, None))))
+        {
+            events.extend(self.ask_for_first_title(thread, super::titles::FirstTitleAt::FirstMessage, log));
+        }
+        events
     }
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
@@ -3184,7 +3401,7 @@ impl Service {
         }
         if !matches!(
             origin,
-            SendOrigin::Review(_) | SendOrigin::TaskResult(_) | SendOrigin::Launch { .. }
+            SendOrigin::Review(_) | SendOrigin::TaskResult(_) | SendOrigin::Launch { .. } | SendOrigin::Action { .. }
         ) {
             self.remember_send_pick(&target, request, log);
         }
@@ -3280,6 +3497,14 @@ impl Service {
                 message: request.text.clone(),
                 from_surface: origin.uses_surface(),
                 from_person: origin.is_person_message(),
+                delivery: match origin {
+                    SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {
+                        permit: permit.clone(),
+                        check: Default::default(),
+                        peer,
+                    })),
+                    _ => None,
+                },
                 handoff_prompt,
                 handoff_pending,
                 move_commit: target.move_commit,

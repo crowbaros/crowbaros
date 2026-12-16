@@ -1,0 +1,341 @@
+use super::Service;
+use super::decode::MainCaller;
+use super::instances::{ProjectScope, ScopeCheck, VerifiedScope};
+use super::wire::{RequestOutcome, error_outcome};
+use crate::project::FolderFingerprint;
+use crate::store::{QueuedFolder, ThreadMeta};
+use crate::wayland::AllowanceCheck;
+use crowbar_protocol::lever::ErrorCode;
+use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, InstanceState};
+use std::task::Poll;
+use std::time::Duration;
+
+pub(super) fn unavailable() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Unauthorized,
+        "Choose another independent thread in this project. Check the project and folder in the drawer.",
+    )
+}
+
+pub(super) fn stale() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "The caller, destination or permissions changed. Check the thread and try again.",
+    )
+}
+
+pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> bool {
+    let Some(harness) = service.thread_harness(thread) else {
+        return meta.working_turn.is_none();
+    };
+    let Some(instance) = service.review_parent_slot(thread) else {
+        return false;
+    };
+    if Some(instance) != meta.harness_instance.as_deref() {
+        return false;
+    }
+    let Some(sid) = harness.session_for_thread(thread) else {
+        return meta.working_turn.is_none();
+    };
+    meta.harness_session_id.as_deref() == Some(sid)
+        && meta.harness_instance == meta.session_instance
+        && harness.thread_for_session(sid) == Some(thread)
+        && !harness.is_subagent_session(sid)
+        && harness.session_current_mode(sid) == Some(meta.mode.as_str())
+        && !service.session_disputed(instance, sid)
+        && !service.session_owned_or_loading_elsewhere(instance, thread, sid)
+        && service.task_session_available(instance, thread, sid)
+        && !harness.is_planning()
+}
+
+pub(super) fn within(mode: &str, current: &str) -> bool {
+    match (AccessMode::parse(mode), AccessMode::parse(current)) {
+        (Some(next), Some(prior)) => next.within(prior),
+        (None, None) => match current {
+            "plan" => mode == "plan",
+            "ask-first" => matches!(mode, "plan" | "ask-first"),
+            "accept-edits" | "auto" => mode == current || matches!(mode, "plan" | "ask-first"),
+            "full-access" => crowbar_protocol::lever::canonical_mode_name(mode).is_some(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ThreadPermit {
+    pub(super) owner: String,
+    pub(super) caller: Box<MainCaller>,
+    pub(super) mode: String,
+    pub(super) target: String,
+    pub(super) link: String,
+    pub(super) scope: ProjectScope,
+    pub(super) instance: HarnessInstanceConfig,
+    pub(super) alias: Option<String>,
+    pub(super) send: bool,
+    pub(super) verified: Option<VerifiedScope>,
+    pub(super) session: Option<String>,
+    pub(super) message: Option<String>,
+    pub(super) target_mode: String,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) live_model: Option<String>,
+    pub(super) live_effort: Option<String>,
+}
+
+impl ThreadPermit {
+    pub(super) fn idle_launch_access(&self, service: &Service) -> Option<String> {
+        let record = service.recorded();
+        let meta = record.meta(&self.target).ok()??;
+        if meta.latest_turn.is_some()
+            || meta.harness_session_id.is_some()
+            || meta.harness_instance.as_deref() != Some(&self.instance.id)
+            || meta.mode != self.target_mode
+        {
+            return None;
+        }
+        let folder = record
+            .pending_launch_folder(&self.target, &meta.cwd, &self.instance.id, &meta.mode)
+            .ok()??;
+        folder.access_matches.then(|| {
+            if folder.configured_access {
+                crowbar_protocol::lever::CONFIGURED_ACCESS.to_owned()
+            } else {
+                format!("choose:{}", meta.mode)
+            }
+        })
+    }
+
+    pub(super) fn expected_model(&self) -> Option<&str> {
+        self.model.as_deref().or(self.live_model.as_deref())
+    }
+
+    pub(super) fn accepts_model(&self, model: Option<&str>) -> bool {
+        model == self.model.as_deref() || model == self.expected_model()
+    }
+
+    pub(super) fn expected_effort(&self) -> Option<&str> {
+        self.effort.as_deref().or_else(|| {
+            self.live_effort
+                .as_deref()
+                .filter(|_| self.expected_model() == self.live_model.as_deref())
+        })
+    }
+
+    pub(super) fn can_report(&self, service: &Service) -> bool {
+        self.caller.action_mode(service, &self.owner).as_ref() == Some(&self.mode)
+            && service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope)
+            && self
+                .verified
+                .as_ref()
+                .is_none_or(|check| check.matches(service, &self.owner, &self.target, &self.scope))
+    }
+
+    pub(super) fn current(&self, service: &Service) -> bool {
+        let record = service.recorded();
+        self.can_report(service)
+            && service.review_settings_current(self.scope.revision)
+            && service.instance_config(&self.instance.id) == Some(&self.instance)
+            && !record.being_deleted(&self.target)
+            && !record.stop_pending(Some(&self.target))
+            && record.review_thread(&self.target).is_ok_and(|r| r.is_none())
+            && service.review_slot(&self.target).is_none()
+            && !service.session_change_pending(&self.target)
+            && service.pending_share_alias(&self.target) == self.alias
+            && service
+                .delegation_settings()
+                .is_some_and(|settings| !settings.disabled.contains(&self.instance.id))
+            && (!self.send || self.resources(service))
+    }
+
+    fn resources(&self, service: &Service) -> bool {
+        let id = &self.instance.id;
+        self.instance.enabled
+            && service.allows_machine_turns(&self.target)
+            && !service.any_free_models_stale_for(id)
+            && !service.checking_instances()
+            && matches!(
+                service.instance_status(&self.instance).state,
+                InstanceState::Ready | InstanceState::SignedIn
+            )
+    }
+
+    pub(super) fn accepts_queue(
+        &self,
+        service: &Service,
+        meta: &ThreadMeta,
+        queued: &crate::store::QueuedRecord,
+    ) -> bool {
+        let Some(scope) = &self.verified else {
+            return false;
+        };
+        let folder = FolderFingerprint::checked(&scope.destination);
+        service.recorded().queued_folder(&queued.id) == Ok(Some(QueuedFolder::Checked(folder)))
+            && service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder))
+            && self.accepts_target(service, meta)
+            && self.session == meta.harness_session_id
+            && self.model == meta.model
+            && self.effort == meta.effort
+            && self.accepts_model(
+                service
+                    .model_for_message(&self.instance.id, &meta.cwd, None, meta.model.clone())
+                    .as_deref(),
+            )
+            && queued.requires_caller
+            && self.message.as_ref() == Some(&queued.text)
+            && !queued.from_person
+            && !queued.from_surface
+            && !queued.had_shares
+            && queued.context.is_none()
+            && queued.documents.is_empty()
+            && queued.images.is_empty()
+    }
+
+    pub(super) fn accepts_target(&self, service: &Service, meta: &ThreadMeta) -> bool {
+        self.session
+            .as_ref()
+            .is_none_or(|session| meta.harness_session_id.as_ref() == Some(session))
+            && meta.harness_instance.as_ref() == Some(&self.instance.id)
+            && meta.cwd == self.scope.destination
+            && (!self.instance.kind.configured_access()
+                || service
+                    .recorded()
+                    .source_access(&self.target, &meta.cwd)
+                    .unwrap_or(false))
+            && !meta.needs_history
+            && !meta.has_pending_move()
+            && meta.mode == self.target_mode
+            && self
+                .model
+                .as_ref()
+                .is_none_or(|model| meta.model.as_ref() == Some(model))
+            && self
+                .effort
+                .as_ref()
+                .is_none_or(|effort| meta.effort.as_ref() == Some(effort))
+            && live_mode(service, &self.target, meta)
+            && service.thread_harness(&self.target).is_none_or(|harness| {
+                harness.session_for_thread(&self.target).is_none_or(|session| {
+                    self.expected_model()
+                        .is_none_or(|model| harness.session_current_model(session) == Some(model))
+                        && self.expected_effort().is_none_or(|effort| {
+                            harness
+                                .session_effort(session)
+                                .is_some_and(|selector| selector.current == effort && selector.offers(effort))
+                        })
+                })
+            })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PermissionCheck {
+    folders: Option<ScopeCheck>,
+    allowances: Option<AllowanceCheck>,
+}
+
+impl PermissionCheck {
+    pub(super) fn started(&self) -> bool {
+        self.folders.is_some()
+    }
+
+    pub(super) fn wait(&self, service: &Service) -> Option<Duration> {
+        if let Some(check) = &self.allowances {
+            Some(service.thread_allowance_wait(check))
+        } else if self.folders.as_ref().is_some_and(|check| check.get().is_none()) {
+            None
+        } else {
+            Some(Duration::ZERO)
+        }
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        service: &mut Service,
+        permit: &mut ThreadPermit,
+    ) -> Poll<Result<(), RequestOutcome>> {
+        if self.wait(service) != Some(Duration::ZERO) {
+            return Poll::Pending;
+        }
+        if !permit.current(service) {
+            return Poll::Ready(Err(stale()));
+        }
+        if self.folders.is_none() {
+            self.folders = Some(service.check_scope(&permit.scope, &permit.owner, &permit.target)?);
+            return Poll::Pending;
+        }
+        let Some(result) = self.folders.as_ref().and_then(|check| check.get()) else {
+            return Poll::Pending;
+        };
+        let verified = result.as_ref().ok_or_else(unavailable)?;
+        if permit.verified.as_ref().is_some_and(|initial| initial != verified)
+            || !verified.matches(service, &permit.owner, &permit.target, &permit.scope)
+            || !verified.permits(&permit.instance.id)
+        {
+            return Poll::Ready(Err(unavailable()));
+        }
+        permit.verified.get_or_insert_with(|| verified.clone());
+        let denied = || {
+            error_outcome(
+                ErrorCode::Refused,
+                "Fulcrum could not confirm that this thread covers the destination’s root and share allowances.",
+            )
+        };
+        let Some(check) = &self.allowances else {
+            self.allowances = Some(
+                service
+                    .check_thread_allowances(&permit.owner, &permit.target)
+                    .ok_or_else(denied)?,
+            );
+            return Poll::Pending;
+        };
+        service.poll_thread_allowances(check).map(|allowed| {
+            if allowed
+                && (!permit.send
+                    || permit.instance.sensitive_env.is_empty()
+                    || service.resolve_harness_config(&permit.instance.id).is_ok())
+                && permit.current(service)
+            {
+                Ok(())
+            } else {
+                Err(denied())
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within;
+
+    #[test]
+    fn a_mode_must_be_known_comparable_and_no_wider() {
+        for (new, prior) in [
+            ("plan", "ask-first"),
+            ("ask-first", "accept-edits"),
+            ("ask-first", "auto"),
+            ("accept-edits", "full-access"),
+            ("auto", "full-access"),
+            ("workspace-write+no-tmp", "workspace-write"),
+            ("read-only", "workspace-write"),
+            ("workspace-write", "unrestricted"),
+        ] {
+            assert!(within(new, prior));
+            assert!(within(new, new));
+            assert!(!within(prior, new));
+        }
+        for (new, prior) in [
+            ("configured", "configured"),
+            ("accept-edits", "auto"),
+            ("auto", "accept-edits"),
+            ("ask-first", "read-only"),
+            ("unrestricted", "full-access"),
+            ("workspace-write+network", "workspace-write"),
+            ("workspace-write+automatic", "workspace-write"),
+            ("workspace-write", "workspace-write+no-tmpdir"),
+            ("workspace-write+never", "workspace-write"),
+        ] {
+            assert!(!within(new, prior));
+        }
+    }
+}

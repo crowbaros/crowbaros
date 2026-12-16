@@ -504,7 +504,7 @@ fn a_saved_offer_waits_for_the_installed_version_before_use() {
     }
 }
 
-fn settle_instances(svc: &mut Service, log: &mut Log) {
+pub(super) fn settle_instances(svc: &mut Service, log: &mut Log) {
     if svc
         .handle_request(9, true, false, &json!({"op":"instances"}), log)
         .reply

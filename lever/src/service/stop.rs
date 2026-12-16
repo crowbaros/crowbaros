@@ -183,6 +183,15 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn stop_for_restart(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.cancel_reviews(Some(thread_id), Some(turn));
+        self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
+        let mut events = self.cancel_suggestions(Some(thread_id));
+        events.extend(self.withdraw_stopped_work(thread_id, Some(turn), true, log));
+        events.extend(self.stop_turn_work(thread_id, Some(turn), true, false, log));
+        events
+    }
+
     pub(super) fn drop_stopped_queue(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.save_stop(PendingStop::Queue(thread_id.into()), log)
     }

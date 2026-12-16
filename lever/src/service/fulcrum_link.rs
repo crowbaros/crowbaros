@@ -69,6 +69,27 @@ impl FulcrumLink {
         }
     }
 
+    pub(super) fn check_allowances(
+        &mut self,
+        caller: &str,
+        target: &str,
+        alias: Option<String>,
+    ) -> Option<crate::wayland::AllowanceCheck> {
+        self.manager
+            .as_mut()?
+            .check_allowances(caller, target, alias, fulcrum::SNAPSHOT_TIMEOUT)
+    }
+
+    pub(super) fn allowance_wait(&self, check: &crate::wayland::AllowanceCheck) -> Duration {
+        self.manager.as_ref().map_or_default(|mgr| mgr.allowance_wait(check))
+    }
+
+    pub(super) fn poll_allowances(&mut self, check: &crate::wayland::AllowanceCheck) -> Poll<bool> {
+        self.manager
+            .as_mut()
+            .map_or(Poll::Ready(false), |mgr| mgr.poll_allowances(check))
+    }
+
     pub(super) fn cached_snapshot(&self) -> Option<DesktopContext> {
         self.manager.as_ref().and_then(FulcrumWaylandManager::cached_snapshot)
     }

@@ -298,7 +298,7 @@ fn wait_thread_returns_on_a_request_and_immediately_while_the_card_is_open() {
 #[test]
 fn wait_thread_reports_an_unanswered_root_ask_but_not_a_running_command() {
     let dir = TempDir::new();
-    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let fulcrum = FakeShareFulcrum::with_manager(&dir.0, 2);
     let mut w = Work::in_folder(Some(fulcrum.sock.clone()));
     w.same_project();
     let (tx, rx) = mpsc::channel();

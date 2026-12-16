@@ -317,6 +317,39 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_action_requires_a_single_matching_main_message_hook_and_call() {
+        for (tool, args) in [
+            ("send_thread", json!({"thread_id":"chapter","message":"Read this."})),
+            ("stop_thread", json!({"thread_id":"chapter"})),
+        ] {
+            let name = format!("mcp__crowbar__{tool}");
+            assert!(hooks()["PreToolUse"][0]["matcher"].as_str().unwrap().contains(tool));
+            assert!(!super::super::format::should_auto_allow_crowbar_mcp(tool, &[]));
+            let mut msg = message();
+            msg["message"]["content"][0]["name"] = json!(name);
+            msg["message"]["content"][0]["input"] = args.clone();
+            let mut req = hook();
+            req["input"]["tool_name"] = json!(name);
+            req["input"]["tool_input"] = args.clone();
+            let permission = json!({"tool_use_id":"one","tool_name":name,"input":args});
+            for change in ["child", "changed", "ok"] {
+                let mut calls = parent();
+                let mut callback = req.clone();
+                match change {
+                    "child" => callback["input"]["agent_id"] = json!("helper"),
+                    "changed" => callback["input"]["tool_input"]["thread_id"] = json!("other"),
+                    _ => {}
+                }
+                calls.observe(&msg, &mut HashSet::new());
+                calls.callback(&callback);
+                assert_eq!(calls.permits(&permission), change == "ok");
+                assert_eq!(calls.claim("one", tool, &args), change == "ok");
+                assert!(!calls.claim("one", tool, &args));
+            }
+        }
+    }
+
+    #[test]
     fn stop_retires_a_verified_call_before_its_result_arrives() {
         let mut calls = parent();
         calls.observe(&message(), &mut HashSet::new());

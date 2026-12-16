@@ -8,6 +8,7 @@ mod copies;
 mod drafts;
 mod history;
 mod review_returns;
+mod thread_actions;
 mod wait_thread;
 
 use crate::common;
@@ -3575,6 +3576,9 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
 }
 
 struct ShareFulcrumState {
+    root_grants: std::collections::HashSet<String>,
+    allowance_checks: Vec<(String, String)>,
+    stall_allowances: bool,
     snapshot: serde_json::Value,
     clipboard: serde_json::Value,
     selection: serde_json::Value,
@@ -4698,6 +4702,13 @@ fn decode_b64_test(input: &str) -> Vec<u8> {
 
 impl FakeShareFulcrum {
     fn start(dir: &std::path::Path) -> Self {
+        Self::with_manager(
+            dir,
+            fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_manager_v1::VERSION,
+        )
+    }
+
+    fn with_manager(dir: &std::path::Path, version: u32) -> Self {
         use fulcrum_wire::protocol::crowbar_agent_v1::{
             crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1,
         };
@@ -4715,6 +4726,9 @@ impl FakeShareFulcrum {
         std::fs::create_dir_all(&threads_dir).expect("create fake threads dir");
 
         let state = Arc::new(Mutex::new(ShareFulcrumState {
+            root_grants: Default::default(),
+            allowance_checks: Vec::new(),
+            stall_allowances: false,
             snapshot: enriched_snapshot_a(),
             clipboard: json!({
                 "reply": "clipboard",
@@ -4851,7 +4865,7 @@ impl FakeShareFulcrum {
                                                 wl_registry::Event::Global {
                                                     name: 1,
                                                     interface: crowbar_agent_manager_v1::NAME.into(),
-                                                    version: crowbar_agent_manager_v1::VERSION,
+                                                    version,
                                                 },
                                             );
                                             fake_wl_send(
@@ -4888,6 +4902,7 @@ impl FakeShareFulcrum {
                                 {
                                     if id.interface == crowbar_agent_manager_v1::NAME {
                                         manager_id = id.id;
+                                        assert_eq!(id.version, version);
                                         if id.version >= 2 {
                                             st_wl.lock().unwrap().agent_manager = id.id;
                                         }
@@ -4972,6 +4987,43 @@ impl FakeShareFulcrum {
                                             g.visual_grants.retain(|(t, _, _), _| t != &thread_id);
                                             g.use_grants.retain(|(t, _), _| t != &thread_id);
                                             g.revoked_threads.push(thread_id);
+                                        }
+                                        crowbar_agent_manager_v1::Request::CheckThreadAllowances {
+                                            serial,
+                                            caller,
+                                            target,
+                                            pending_alias,
+                                        } => {
+                                            let mut g = st_wl.lock().unwrap();
+                                            g.allowance_checks.push((caller.clone(), target.clone()));
+                                            let allowed = (!g.root_grants.contains(&target)
+                                                || g.root_grants.contains(&caller))
+                                                && std::iter::once(&target).chain(pending_alias.as_ref()).all(|id| {
+                                                    (!g.grants.contains_key(id)
+                                                        || g.grants.get(&caller).is_some_and(|v| v == "allowance"))
+                                                        && g.visual_grants.keys().all(|(owner, kind, item)| {
+                                                            owner != id
+                                                                || g.visual_grants
+                                                                    .get(&(caller.clone(), kind.clone(), item.clone()))
+                                                                    .is_some_and(|v| v == "allowance")
+                                                        })
+                                                        && g.use_grants.keys().all(|(owner, item)| {
+                                                            owner != id
+                                                                || g.use_grants
+                                                                    .get(&(caller.clone(), item.clone()))
+                                                                    .is_some_and(|v| v == "allowance")
+                                                        })
+                                                });
+                                            if !g.stall_allowances {
+                                                fake_wl_send(
+                                                    &mut conn,
+                                                    manager_id,
+                                                    crowbar_agent_manager_v1::Event::ThreadAllowances {
+                                                        serial,
+                                                        allowed: u32::from(allowed),
+                                                    },
+                                                );
+                                            }
                                         }
                                         crowbar_agent_manager_v1::Request::Destroy => {}
                                     }
@@ -13199,6 +13251,25 @@ fn stop_with_hourly_wait(svc: &mut Service, log: &mut Log, db_path: &std::path::
         .unwrap();
     svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), log);
     assert_eq!(first_wait_held(svc, log), "stop");
+}
+
+fn thread_process(
+    svc: &mut Service,
+    log: &mut Log,
+    dir: &TempDir,
+    thread: &str,
+) -> crowbar_lever::channel::PeerProcess {
+    let pid = std::process::id();
+    let root = dir.0.join("simulated-groups");
+    let group = root.join("threads").join(thread);
+    std::fs::create_dir_all(&group).unwrap();
+    std::fs::write(root.join("cgroup.procs"), "").unwrap();
+    std::fs::write(group.join("cgroup.procs"), pid.to_string()).unwrap();
+    svc.set_cgroup_root_for_test(root, log);
+    crowbar_lever::channel::PeerProcess {
+        pid,
+        start_time: crowbar_lever::sys::start_time(pid),
+    }
 }
 
 #[test]

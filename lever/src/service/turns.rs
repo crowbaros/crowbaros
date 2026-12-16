@@ -43,6 +43,10 @@ pub(super) enum TaskContext {
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
+    WaitingForAuthorization {
+        session: String,
+        tasks: Option<String>,
+    },
     WaitingForPromptAccess {
         session_id: String,
     },
@@ -107,7 +111,14 @@ pub(super) struct LaunchStart {
     pub(super) revision: u64,
 }
 
+pub(super) struct ThreadDelivery {
+    pub(super) permit: super::thread_access::ThreadPermit,
+    pub(super) check: super::thread_access::PermissionCheck,
+    pub(super) peer: Option<u64>,
+}
+
 pub(super) struct WorkingTurn {
+    pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
     pub(super) message: String,
@@ -170,6 +181,7 @@ impl WorkingTurn {
         Self {
             turn,
             message: String::new(),
+            delivery: None,
             from_surface: false,
             from_person: false,
             handoff_prompt: None,
@@ -231,6 +243,7 @@ pub(super) struct WorkingSubagent {
 /// A message steered into a thread's turn under way, whose taking the
 /// harness has yet to answer.
 pub(super) struct PendingSteer {
+    pub(super) checking_queue: bool,
     /// Lever's number for it, which the harness's answer comes with.
     pub(super) steer: u64,
     pub(super) caller: super::SendCaller,
@@ -306,6 +319,7 @@ pub(super) struct PendingDelete {
 
 #[derive(Default)]
 pub(super) struct TurnTracker {
+    queued_deliveries: HashMap<String, Box<ThreadDelivery>>,
     working_turns: HashMap<String, WorkingTurn>,
     changes: changes::History,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
@@ -610,6 +624,34 @@ impl TurnTracker {
 
     pub(super) fn take_session_reset(&mut self, thread_id: &str) -> Option<Option<u64>> {
         self.pending_session_resets.remove(thread_id)
+    }
+
+    pub(super) fn keep_delivery(&mut self, id: String, delivery: Box<ThreadDelivery>) {
+        self.queued_deliveries.insert(id, delivery);
+    }
+
+    pub(super) fn checking_delivery(&self, thread: &str) -> Option<&ThreadDelivery> {
+        self.queued_deliveries
+            .values()
+            .find(|delivery| delivery.permit.target == thread && delivery.check.started())
+            .map(Box::as_ref)
+    }
+
+    pub(super) fn forget_deliveries(&mut self, thread: &str) {
+        self.queued_deliveries
+            .retain(|_, delivery| delivery.permit.target != thread);
+    }
+
+    pub(super) fn delivery_count(&self) -> usize {
+        self.queued_deliveries.len()
+    }
+
+    pub(super) fn take_delivery(&mut self, id: &str) -> Option<Box<ThreadDelivery>> {
+        self.queued_deliveries.remove(id)
+    }
+
+    pub(super) fn delivery(&self, id: &str) -> Option<&ThreadDelivery> {
+        self.queued_deliveries.get(id).map(Box::as_ref)
     }
 
     /// Every message steered into a turn that the harness has yet to answer.
@@ -1458,6 +1500,17 @@ impl Service {
         current: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.stop_turn_work(thread_id, requested_turn, current, true, log)
+    }
+
+    pub(super) fn stop_turn_work(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        current: bool,
+        hold: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         if current {
             self.turns.stop_pending_steers(thread_id);
@@ -1474,7 +1527,7 @@ impl Service {
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
-        if leaves_nothing && (current || !child_sessions_to_cancel.is_empty()) {
+        if hold && leaves_nothing && (current || !child_sessions_to_cancel.is_empty()) {
             self.turns.hold_stop(thread_id.to_string());
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
@@ -1531,6 +1584,7 @@ impl Service {
             | TurnDispatch::WaitingForPromptAccess { .. }
             | TurnDispatch::ReadyForFolderCheck
             | TurnDispatch::CheckingFolder
+            | TurnDispatch::WaitingForAuthorization { .. }
             | TurnDispatch::WaitingForSession
             | TurnDispatch::WaitingForMode
             | TurnDispatch::WaitingForEffort
@@ -2020,6 +2074,40 @@ impl Service {
         events
     }
 
+    pub(super) fn action_prompt_sent(&self, thread: &str, turn: u64) -> std::task::Poll<bool> {
+        use std::task::Poll;
+        match self.turns.working_turn(thread).filter(|active| active.turn == turn) {
+            None => Poll::Ready(false),
+            Some(active) if matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }) => Poll::Ready(true),
+            Some(_) => Poll::Pending,
+        }
+    }
+
+    pub(super) fn take_prompt_delivery(&mut self, thread: &str, turn: u64) -> Option<Box<ThreadDelivery>> {
+        let active = self.turns.working_turn_mut(thread)?;
+        let delivery = active.delivery.take()?;
+        (active.turn == turn
+            && !active.unsaved
+            && active.stop_asked.is_none()
+            && delivery
+                .peer
+                .is_none_or(|peer| self.mcp.awaiting_prompt(peer, thread, turn)))
+        .then_some(delivery)
+    }
+
+    pub(super) fn next_authorized_prompt(&self) -> Option<Duration> {
+        self.turns
+            .working_turns()
+            .filter_map(|(_, active)| {
+                if matches!(active.dispatch, TurnDispatch::WaitingForAuthorization { .. }) {
+                    active.delivery.as_ref()?.check.wait(self)
+                } else {
+                    None
+                }
+            })
+            .min()
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -2027,6 +2115,15 @@ impl Service {
         tasks: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
+            && active.delivery.is_some()
+        {
+            active.dispatch = TurnDispatch::WaitingForAuthorization {
+                session: session_id,
+                tasks,
+            };
+            return Vec::new();
+        }
         let (
             turn,
             from_surface,

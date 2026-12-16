@@ -1022,6 +1022,16 @@ today from the deliveries that establish these guarantees.
   or visible Asks on version 2 of the private Wayland manager. Use that
   set for pending root decisions. A helper connecting or an automatic
   allowance needs no answer from the person.
+- **A thread action needs a live caller.** Bind the bridge call to its
+  process, authenticated harness, main session and turn. Require the
+  same project membership as a history read and verify both folders and
+  their enclosing limits. Neither a launch receipt nor an action grants
+  access to history. Fulcrum's version 3 manager checks root and share
+  allowances. A Request covers one action with its exact destination,
+  settings and message. Recheck after approval, at restart, before steering
+  or queueing and before handing a prompt to the harness. Keep authority
+  in memory. Mark queued messages that depend on it so recovery drops them.
+  See [Lever's thread tools](../lever/README.md#sending-and-stopping-another-thread).
 - **Fork at a fixed message.** Fork and Branch from here use one operation.
   Resolve the latest completed reply or the selected message when the
   person invokes it. Persist the source thread and message IDs with the

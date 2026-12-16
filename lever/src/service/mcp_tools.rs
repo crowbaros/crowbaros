@@ -1,6 +1,7 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
+mod actions;
 mod caller;
 mod harnesses;
 mod launch;
@@ -41,6 +42,7 @@ pub(super) struct McpTools {
     waiting_lists: HashMap<u64, String>,
     lookups: HashMap<u64, harnesses::Lookup>,
     launches: HashMap<u64, launch::PendingLaunch>,
+    actions: HashMap<u64, actions::Action>,
     confirmations: HashMap<u64, Confirmation>,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -64,6 +66,7 @@ impl McpTools {
             waiting_lists: HashMap::new(),
             lookups: HashMap::new(),
             launches: HashMap::new(),
+            actions: HashMap::new(),
             confirmations: HashMap::new(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -75,7 +78,9 @@ impl McpTools {
         self.waiting_lists.remove(&peer);
         self.lookups.remove(&peer);
         self.launches.remove(&peer);
-        if self.confirmations.remove(&peer).is_some() {
+        if self.actions.remove(&peer).is_some_and(|action| action.confirming())
+            || self.confirmations.remove(&peer).is_some()
+        {
             self.disconnected.push(peer);
         }
     }
@@ -85,7 +90,9 @@ impl McpTools {
     }
 
     pub(super) fn decline(&mut self, peer_id: u64) -> Option<super::wire::PeerReply> {
-        self.confirmations.remove(&peer_id)?;
+        if self.confirmations.remove(&peer_id).is_none() {
+            self.actions.remove(&peer_id)?;
+        }
         Some(super::wire::PeerReply {
             peer_id,
             subscribe: None,
@@ -229,6 +236,7 @@ impl Service {
         {
             tools.extend(mcp::review_tool_definitions());
             tools.push(mcp::launch_tool_definition());
+            tools.extend(mcp::thread_action_definitions());
         }
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools }.into()),
@@ -259,6 +267,9 @@ impl Service {
     }
 
     pub(super) fn finish_confirmation(&mut self, peer: u64, accepted: bool, log: &mut Log) -> Option<Vec<Broadcast>> {
+        if self.mcp.actions.contains_key(&peer) {
+            return self.answer_thread_action(peer, accepted);
+        }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
@@ -318,6 +329,9 @@ impl Service {
 
         if tool == mcp::TOOL_LAUNCH_THREAD {
             return self.launch_from_bridge(peer_id, owner_tid, &call);
+        }
+        if mcp::THREAD_ACTIONS.contains(&tool) {
+            return self.thread_action(peer_id, &owner_tid, &call);
         }
         let review = if mcp::is_review_tool(tool) {
             match self.review_call(&owner_tid, &call, confirmed) {
@@ -407,7 +421,10 @@ impl Service {
                         "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation.",
                     );
                 }
-                if !super::requests::can_record_scope(&detail) || self.mcp.confirmations.contains_key(&peer_id) {
+                if !super::requests::can_record_scope(&detail)
+                    || self.mcp.confirmations.contains_key(&peer_id)
+                    || self.mcp.actions.contains_key(&peer_id)
+                {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
                 let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];

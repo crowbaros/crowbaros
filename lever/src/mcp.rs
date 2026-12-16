@@ -25,8 +25,8 @@ pub use crowbar_protocol::lever::{
     TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LAUNCH_THREAD,
     TOOL_LIST_HARNESSES, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
     TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT,
-    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SET_WAIT, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_WAIT, TOOL_WAIT_THREAD,
-    TOOL_ZOOM,
+    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT,
+    TOOL_TYPE, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 
 /// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
@@ -163,6 +163,8 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_LAUNCH_THREAD
             | TOOL_DELEGATE
             | TOOL_CANCEL_TASK
+            | TOOL_SEND_THREAD
+            | TOOL_STOP_THREAD
             | TOOL_RUN_AS_ROOT
             | TOOL_RUN_AS_ROOT_IN_ORDER
     ) || !is_builtin_tool(tool)
@@ -179,6 +181,8 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_TASK_RESULT,
     TOOL_CANCEL_TASK,
     TOOL_LAUNCH_THREAD,
+    TOOL_SEND_THREAD,
+    TOOL_STOP_THREAD,
 ];
 
 pub(crate) fn is_main_tool(tool: &str) -> bool {
@@ -277,12 +281,19 @@ pub(crate) fn launch_tool_definition() -> Value {
     })
 }
 
+pub(crate) const THREAD_ACTIONS: &[&str] = &[TOOL_SEND_THREAD, TOOL_STOP_THREAD];
+pub(crate) const SEND_APPROVAL_TITLE: &str = "Send a message to another thread";
+pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
+
 pub(crate) fn is_review_tool(tool: &str) -> bool {
-    tool != TOOL_LAUNCH_THREAD && is_main_tool(tool)
+    matches!(
+        tool,
+        TOOL_REVIEW_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
+    )
 }
 
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
-    if title == LAUNCH_APPROVAL_TITLE {
+    if matches!(title, LAUNCH_APPROVAL_TITLE | SEND_APPROVAL_TITLE | STOP_APPROVAL_TITLE) {
         return true;
     }
     let lower = title.trim().to_ascii_lowercase();
@@ -298,6 +309,120 @@ pub(crate) fn update_act_title(title: &mut String, update: Option<String>) {
     {
         *title = update;
     }
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Delivery {
+    #[default]
+    Auto,
+    Queue,
+    Steer,
+    Restart,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ThreadAction {
+    pub(crate) thread_id: String,
+    pub(crate) message: Option<String>,
+    #[serde(default)]
+    pub(crate) delivery: Delivery,
+    pub(crate) instance: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) mode: Option<String>,
+}
+
+impl ThreadAction {
+    pub(crate) fn parse(tool: &str, input: &Value) -> Result<Self, &'static str> {
+        let bad = "Give a thread_id. For send_thread include a message and optional delivery, instance, model, effort or mode.";
+        let object = input.as_object().ok_or(bad)?;
+        let send = tool == TOOL_SEND_THREAD;
+        if !THREAD_ACTIONS.contains(&tool) || object.values().any(|v| !v.is_string()) || !send && object.len() != 1 {
+            return Err(bad);
+        }
+        let args: Self = serde_json::from_value(input.clone()).map_err(|_| bad)?;
+        if args.thread_id.is_empty()
+            || args.thread_id.len() > 128
+            || !args
+                .thread_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || send != args.message.is_some()
+            || [&args.instance, &args.model, &args.effort, &args.mode]
+                .into_iter()
+                .flatten()
+                .any(|s| s.trim().is_empty() || s.trim() != s || s.contains(unsafe_launch_character))
+        {
+            return Err(bad);
+        }
+        if let Some(message) = &args.message
+            && (message.trim_start().starts_with('/') || !safe_launch_message(message))
+        {
+            return Err("Send a plain message without slash commands or hidden control characters.");
+        }
+        Ok(args)
+    }
+}
+
+pub(crate) fn thread_action_name(title: &str) -> Option<&'static str> {
+    THREAD_ACTIONS
+        .iter()
+        .copied()
+        .find(|tool| title == *tool || crowbar_protocol::lever::names_tool(title, tool))
+}
+
+pub(crate) fn thread_action_request(tool: &str, input: &Value) -> Option<String> {
+    use std::fmt::Write as _;
+    let args = ThreadAction::parse(tool, input).ok()?;
+    let thread = args.thread_id;
+    let Some(message) = args.message else {
+        return Some(format!(
+            "Ask Lever to stop thread {thread}, drop its queue and hold its waits."
+        ));
+    };
+    let delivery = match args.delivery {
+        Delivery::Auto => "Start, steer or queue",
+        Delivery::Queue => "Queue or start if idle",
+        Delivery::Steer => "Steer a running turn",
+        Delivery::Restart => "Stop the running turn and start another",
+    };
+    let mut detail = format!("Ask Lever to send a message to thread {thread}.\nDelivery  {delivery}");
+    for (label, value) in [
+        ("Harness", args.instance),
+        ("Model", args.model),
+        ("Effort", args.effort),
+        ("Mode", args.mode),
+    ] {
+        if let Some(value) = value {
+            let _ = write!(detail, "\n{label}  {value}");
+        }
+    }
+    let _ = write!(detail, "\n\nMessage\n{message}");
+    Some(detail)
+}
+
+pub(crate) fn thread_action_definitions() -> Vec<Value> {
+    let id = json!({"type":"string","minLength":1,"maxLength":128});
+    let choice = json!({"type":"string","minLength":1});
+    vec![
+        json!({
+            "name": TOOL_SEND_THREAD,
+            "description":"Send a message to another independent thread in this project. Auto starts, steers or queues. Queue waits behind active work. Steer requires a running turn that accepts it. Restart stops the active turn before starting a new one. Change harness, Model, Effort or tighten mode only when idle or restarting. Return the link verbatim.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["thread_id","message"],"properties":{
+                "thread_id":id,"message":choice,"delivery":{"type":"string","enum":["auto","queue","steer","restart"],"default":"auto"},
+                "instance":choice,"model":choice,"effort":choice,"mode":choice
+            }},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}
+        }),
+        json!({
+            "name": TOOL_STOP_THREAD,
+            "description":"Stop another independent thread in this project, including subagents. Drop queued messages and hold waits. Return the link verbatim.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["thread_id"],"properties":{"thread_id":id}},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
+        }),
+    ]
 }
 
 pub(crate) fn review_tool_definitions() -> Vec<Value> {
@@ -1406,24 +1531,19 @@ mod tests {
 
     #[test]
     fn main_tools_require_the_adapters_own_caller_field() {
-        let input = [
-            "review_targets",
-            "delegate",
-            "task_result",
-            "cancel_task",
-            "launch_thread",
-            "read_thread",
-        ]
-        .into_iter()
-        .map(|tool| {
-            json!({
-                "jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":tool,"_meta":{"sessionId":"main"}}
+        let input = MAIN_TOOLS
+            .iter()
+            .copied()
+            .chain([TOOL_READ_THREAD])
+            .map(|tool| {
+                json!({
+                    "jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":tool,"_meta":{"sessionId":"main"}}
+                })
+                .to_string()
+                    + "\n"
             })
-            .to_string()
-                + "\n"
-        })
-        .collect::<String>();
+            .collect::<String>();
         let mut seen = Vec::new();
         serve_stdio_with_tools(
             input.as_bytes(),
@@ -1440,7 +1560,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(seen, [None, None, None, None, None, Some("main".into())]);
+        let mut expected = vec![None; MAIN_TOOLS.len()];
+        expected.push(Some("main".into()));
+        assert_eq!(seen, expected);
     }
 
     #[test]

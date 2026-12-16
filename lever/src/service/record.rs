@@ -1304,6 +1304,7 @@ impl<'a> Recorder<'a> {
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
+        self.turns.forget_deliveries(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
         self.turns.take_session_reset(thread_id);

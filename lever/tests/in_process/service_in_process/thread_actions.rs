@@ -1,0 +1,1428 @@
+use super::*;
+use serde_json::Value;
+use std::time::Instant;
+
+const TOOL: u64 = 44;
+
+struct Pair {
+    service: Service,
+    harness: FakeHarnessHandle,
+    log: Log,
+    db: rusqlite::Connection,
+    caller: String,
+    peer: crowbar_lever::channel::PeerProcess,
+    target: String,
+    auth: String,
+    token: String,
+    project: PathBuf,
+    fulcrum: FakeShareFulcrum,
+    _dir: TempDir,
+}
+
+impl Pair {
+    fn new(mode: &str) -> Self {
+        Self::with_instances(mode, false)
+    }
+
+    fn with_instances(mode: &str, other: bool) -> Self {
+        let dir = TempDir::new();
+        let fulcrum = FakeShareFulcrum::start(&dir.0);
+        let state = dir.0.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let path = state.join("test.db");
+        let store = Store::open(&path, unix_now()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+        let harness = FakeHarnessHandle::new(full_capabilities());
+        let mut service = Service::new(
+            store,
+            Some(HarnessConfig {
+                kind: HarnessKind::OpenCode,
+                ..fake_config()
+            }),
+            Box::new(harness.factory()),
+            None,
+            Some(fulcrum.sock.clone()),
+            dir.0.join("tool.sock"),
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_STOP_TIMEOUT,
+            DEFAULT_WAKE_QUIET,
+            DEFAULT_DISCOVERY_DEBOUNCE,
+        );
+        if other {
+            let add =
+                json!({"op":"add-instance","instance":{"id":"other","name":"Other","kind":"acp","program":"example"}});
+            let added = service.handle_request(10, true, false, &add, &mut log).reply.unwrap();
+            assert_eq!(added["reply"], "instance", "{added}");
+            catalog::settle_instances(&mut service, &mut log);
+        }
+        let project = dir.0.join("Book");
+        let open = json!({"op":"open-project","path":project,"create":true});
+        assert!(service.handle_request(1, true, false, &open, &mut log).reply.is_none());
+        project_reply(&mut service, &mut log, 1);
+        let mut start = |text: &str, session: &str, mode: &str| {
+            let send = json!({"op":"send","text":text,"cwd":project,"mode":mode,"instance":"fake"});
+            let reply = service
+                .handle_request(2, true, false, &send, &mut log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut service, &mut log, 2));
+            assert_eq!(reply["reply"], "sent", "{reply}");
+            let thread = reply["thread"].as_str().unwrap().to_owned();
+            drive_init_and_session(&mut service, &harness, &mut log, &thread, session, mode);
+            thread
+        };
+        let caller = start("Index", "main", mode);
+        let target = start("Chapter", "chapter", "ask-first");
+        let (auth, token) = mcp_credentials(&harness, &caller);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while db
+            .query_row(
+                "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            < 2
+        {
+            service.on_wake(&mut log);
+            assert!(Instant::now() < deadline, "project match");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        harness.take_calls();
+        let peer = thread_process(&mut service, &mut log, &dir, &caller);
+        Self {
+            peer,
+            service,
+            harness,
+            log,
+            db,
+            caller,
+            target,
+            auth,
+            token,
+            project,
+            fulcrum,
+            _dir: dir,
+        }
+    }
+
+    fn call(&self, args: Value) -> Value {
+        let tool = if args.get("message").is_some() {
+            "send_thread"
+        } else {
+            "stop_thread"
+        };
+        json!({"op":"mcp-call","auth":self.auth,"session":self.token,"meta_session":"main","tool":tool,"arguments":args})
+    }
+
+    fn send(&self, delivery: &str) -> Value {
+        self.call(
+            json!({"thread_id":self.target,"message":"Check the draft.\nKeep the footnotes.","delivery":delivery}),
+        )
+    }
+
+    fn stop(&self) -> Value {
+        self.call(json!({"thread_id":self.target}))
+    }
+
+    fn begin(&mut self, call: &Value) -> Option<Value> {
+        let outcome = self
+            .service
+            .handle_request_from(TOOL, false, true, Some(self.peer), call, &mut self.log);
+        assert!(outcome.subscribe.is_none());
+        outcome.reply
+    }
+
+    fn response(&mut self, call: &Value) -> Value {
+        self.begin(call)
+            .unwrap_or_else(|| project_reply(&mut self.service, &mut self.log, TOOL))
+    }
+
+    fn request(&mut self, call: &Value) -> Value {
+        let immediate = self.begin(call);
+        assert!(immediate.is_none(), "{immediate:?}");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let effects = self.service.on_wake(&mut self.log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == TOOL) {
+                panic!("expected a Request, got {}", reply.message);
+            }
+            if let Some(card) = effects.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
+                return card.message;
+            }
+            assert!(Instant::now() < deadline, "missing Request");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn answer(&mut self, card: &Value, answer: &str) -> Value {
+        let reply = json!({"op":"answer","thread":self.caller,"request":card["request"],"answer":answer});
+        self.service
+            .handle_request(7, true, false, &reply, &mut self.log)
+            .reply
+            .unwrap()
+    }
+
+    fn next(&mut self) -> Value {
+        project_reply(&mut self.service, &mut self.log, TOOL)
+    }
+
+    fn wait_for(&mut self, mut expected: impl FnMut(&RecordedCall) -> bool) -> RecordedCall {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let effects = self.service.on_wake(&mut self.log);
+            if let Some(call) = self.harness.take_calls().into_iter().find(&mut expected) {
+                return call;
+            }
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == TOOL) {
+                panic!("expected a harness call, got {}", reply.message);
+            }
+            assert!(Instant::now() < deadline, "missing harness call");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn finish(&mut self) {
+        finish_turn(&mut self.service, &self.harness, &mut self.log, &self.target, 1);
+        self.harness.take_calls();
+    }
+
+    fn assert_no_delivery(&self) {
+        assert!(!self.harness.take_calls().into_iter().any(|c| matches!(
+            c,
+            RecordedCall::Steer { .. } | RecordedCall::SendPrompt { .. } | RecordedCall::CancelSession { .. }
+        )));
+        assert_eq!(
+            self.db
+                .query_row("SELECT count(*) FROM queued", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            self.db
+                .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+}
+
+fn result(reply: &Value) -> Value {
+    assert_eq!(reply["ok"], true, "{reply}");
+    serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn full_access_queues_without_steering_then_stop_drops_the_queue() {
+    let mut pair = Pair::new("full-access");
+    let queued = result(&pair.response(&pair.send("queue")));
+    assert_eq!(queued["delivered"], "queued");
+    assert!(queued["queued_id"].as_str().unwrap().starts_with("q-"));
+    assert_eq!(queued["thread_id"], pair.target);
+    assert_eq!(queued["link"], format!("[Chapter](crowbar-thread://{})", pair.target));
+    assert!(
+        !pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::Steer { .. }))
+    );
+    let stopped = result(&pair.response(&pair.stop()));
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["link"], queued["link"]);
+    assert!(
+        pair.harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c,RecordedCall::CancelSession{session_id} if session_id=="chapter"))
+    );
+    assert_eq!(
+        pair.db
+            .query_row("SELECT state FROM queued", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "dropped"
+    );
+    assert_eq!(
+        pair.db
+            .query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&pair.target], |r| {
+                r.get::<_, bool>(0)
+            }),
+        Ok(true)
+    );
+}
+
+#[test]
+fn ask_first_shows_the_exact_destination_and_message_then_checks_again() {
+    let mut pair = Pair::new("ask-first");
+    let call = pair.send("queue");
+    let card = pair.request(&call);
+    let detail = card["detail"].as_str().unwrap();
+    for part in [
+        "Chapter",
+        &pair.target,
+        "Book",
+        pair.project.to_str().unwrap(),
+        "Fake",
+        "fake",
+        "Model",
+        "Effort",
+        "ask-first",
+        "Queue",
+    ] {
+        assert!(detail.contains(part), "{part} missing from {detail}");
+    }
+    assert!(detail.ends_with(call["arguments"]["message"].as_str().unwrap()));
+    assert_eq!(pair.answer(&card, "always")["code"], "invalid-answer");
+    pair.assert_no_delivery();
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .root_grants
+        .insert(pair.target.clone());
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    assert_eq!(pair.next()["ok"], false);
+    pair.assert_no_delivery();
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 2);
+}
+
+#[test]
+fn auto_and_queue_start_idle_turns_and_steer_needs_a_running_turn() {
+    for delivery in ["auto", "queue", "restart"] {
+        let mut pair = Pair::new("full-access");
+        pair.finish();
+        assert_eq!(pair.response(&pair.send("steer"))["ok"], false);
+        assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+        pair.fulcrum.state.lock().unwrap().allowance_checks.clear();
+        let sent = result(&pair.response(&pair.send(delivery)));
+        assert_eq!(sent["delivered"], "started");
+        assert_eq!(sent["turn"], 2);
+        assert!(pair.harness.take_calls().iter().any(|c|matches!(c,RecordedCall::SendPrompt { thread_id,turn:2,session_id,text,context:None,.. } if thread_id==&pair.target && session_id=="chapter" && text=="Check the draft.\nKeep the footnotes.")));
+        assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 2);
+    }
+}
+
+#[test]
+fn the_harness_must_accept_a_steer_and_an_explicit_steer_never_falls_back_to_the_queue() {
+    for (delivery, taken, expected) in [
+        ("auto", true, "steered"),
+        ("steer", true, "steered"),
+        ("auto", false, "queued"),
+        ("steer", false, "refused"),
+    ] {
+        let mut pair = Pair::new("full-access");
+        assert!(pair.begin(&pair.send(delivery)).is_none());
+        let RecordedCall::Steer {
+            steer,
+            session_id,
+            thread_id,
+            text,
+            ..
+        } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(session_id, "chapter");
+        assert_eq!(thread_id, pair.target);
+        assert_eq!(text, "Check the draft.\nKeep the footnotes.");
+        pair.harness.push_event(HarnessEvent::SteerAnswered {
+            steer,
+            taken: if taken { Ok(()) } else { Err("too late".into()) },
+        });
+        let effects = pair.service.on_harness_readable(&mut pair.log);
+        let reply = effects.replies.into_iter().find(|r| r.peer_id == TOOL).map_or_else(
+            || pair.next(),
+            |r| {
+                assert!(r.subscribe.is_none());
+                r.message
+            },
+        );
+        if expected == "refused" {
+            assert_eq!(reply["ok"], false);
+            assert_eq!(
+                pair.db
+                    .query_row("SELECT count(*) FROM queued WHERE state='queued'", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        } else {
+            let outcome = result(&reply);
+            assert_eq!(outcome["delivered"], expected);
+            assert_eq!(outcome["link"], format!("[Chapter](crowbar-thread://{})", pair.target));
+        }
+    }
+}
+
+#[test]
+fn auto_waits_behind_a_non_steerable_turn_and_checks_again_at_drain_and_prompt() {
+    let mut pair = Pair::new("full-access");
+    pair.harness.set_decline_steer(true);
+    assert_eq!(pair.response(&pair.send("steer"))["ok"], false);
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+    pair.fulcrum.state.lock().unwrap().allowance_checks.clear();
+    let outcome = result(&pair.response(&pair.send("auto")));
+    assert_eq!(outcome["delivered"], "queued");
+    pair.finish();
+    pair.wait_for(|c| matches!(c,RecordedCall::SendPrompt{turn:2,text,..} if text.contains("footnotes")));
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 3);
+}
+
+#[test]
+fn restart_waits_for_stop_and_rechecks_permissions_before_starting() {
+    for blocked in [false, true] {
+        let mut pair = Pair::new("full-access");
+        assert!(pair.begin(&pair.send("restart")).is_none());
+        pair.wait_for(|c| matches!(c,RecordedCall::CancelSession{session_id} if session_id=="chapter"));
+        assert_eq!(
+            pair.db
+                .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        if blocked {
+            pair.fulcrum
+                .state
+                .lock()
+                .unwrap()
+                .grants
+                .insert(pair.target.clone(), "allowance".into());
+        }
+        pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: pair.target.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+        let reply = pair.next();
+        if blocked {
+            assert_eq!(reply["ok"], false);
+            pair.assert_no_delivery();
+        } else {
+            assert_eq!(result(&reply)["turn"], 2);
+            assert!(
+                pair.harness
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. }))
+            );
+        }
+    }
+}
+
+#[test]
+fn plan_subagents_and_stale_or_missing_evidence_have_no_thread_authority() {
+    for mode in ["plan", "full-access"] {
+        let mut pair = Pair::new(mode);
+        pair.harness.register_subagent("helper", Some("main"));
+        for base in [pair.send("queue"), pair.stop()] {
+            if mode == "plan" {
+                assert_eq!(pair.response(&base)["ok"], false);
+            }
+            for (field, value) in [
+                ("session", json!("stale")),
+                ("auth", json!("unknown")),
+                ("meta_session", json!("helper")),
+                ("meta_session", Value::Null),
+                ("meta_session", json!("chapter")),
+            ] {
+                let mut call = base.clone();
+                call[field] = value;
+                assert_eq!(pair.response(&call)["ok"], false);
+            }
+            let mut own = base;
+            own["arguments"]["thread_id"] = json!(pair.caller);
+            assert_eq!(pair.response(&own)["ok"], false);
+        }
+        pair.assert_no_delivery();
+        assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    }
+}
+
+#[test]
+fn another_project_a_guessed_id_and_two_unassigned_threads_give_no_authority_or_details() {
+    let mut pair = Pair::new("full-access");
+    for base in [pair.send("queue"), pair.stop()] {
+        let mut guess = base.clone();
+        guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+        let refused = pair.response(&guess);
+        assert_eq!(refused["ok"], false);
+        pair.db
+            .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&pair.target])
+            .unwrap();
+        assert_eq!(pair.response(&base), refused);
+        pair.db.execute("UPDATE threads SET project_id=NULL", []).unwrap();
+        assert_eq!(pair.response(&base), refused);
+        pair.db
+            .execute(
+                "UPDATE threads SET project_id=(SELECT id FROM projects WHERE name='Book')",
+                [],
+            )
+            .unwrap();
+        let project = format!("p-other-{}", base["tool"]);
+        pair.db
+            .execute("INSERT INTO projects (id,name) VALUES (?1,'Secret Book')", [&project])
+            .unwrap();
+        pair.db.execute("INSERT INTO project_folders (project,path,identity,main) SELECT ?1,path,identity,1 FROM project_folders WHERE project=(SELECT id FROM projects WHERE name='Book')",[&project]).unwrap();
+        pair.db
+            .execute(
+                "UPDATE threads SET project_id=?1,project_state='chosen' WHERE id=?2",
+                (&project, &pair.target),
+            )
+            .unwrap();
+        assert_eq!(pair.response(&base), refused);
+        assert!(!refused.to_string().contains("Chapter"));
+        pair.db
+            .execute(
+                "UPDATE threads SET project_id=(SELECT id FROM projects WHERE name='Book')",
+                [],
+            )
+            .unwrap();
+    }
+    pair.assert_no_delivery();
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+}
+
+#[test]
+fn granting_the_same_allowances_is_required_for_every_destination_resource() {
+    let mut pair = Pair::new("full-access");
+    {
+        let mut g = pair.fulcrum.state.lock().unwrap();
+        g.root_grants.insert(pair.target.clone());
+        g.visual_grants
+            .insert((pair.target.clone(), "window".into(), "w-1".into()), "allowance".into());
+        g.use_grants
+            .insert((pair.target.clone(), "w-1".into()), "allowance".into());
+    }
+    assert_eq!(pair.response(&pair.send("queue"))["ok"], false);
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .root_grants
+        .insert(pair.caller.clone());
+    assert_eq!(pair.response(&pair.send("queue"))["ok"], false);
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .visual_grants
+        .insert((pair.caller.clone(), "window".into(), "w-1".into()), "allowance".into());
+    assert_eq!(pair.response(&pair.send("queue"))["ok"], false);
+    pair.assert_no_delivery();
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .use_grants
+        .insert((pair.caller.clone(), "w-1".into()), "allowance".into());
+    assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
+}
+
+#[test]
+fn only_the_person_can_approve_a_single_send_or_stop_outside_full_access() {
+    for mode in ["ask-first", "accept-edits", "auto"] {
+        let mut pair = Pair::new(mode);
+        for call in [pair.send("queue"), pair.stop()] {
+            let card = pair.request(&call);
+            assert_eq!(card["thread"], pair.caller);
+            let detail = card["detail"].as_str().unwrap();
+            for field in [&pair.target, "Chapter", "Book", "Fake", "Model", "Effort", "ask-first"] {
+                assert!(detail.contains(field), "missing {field} in {detail}");
+            }
+            if call["tool"] == "stop_thread" {
+                assert!(detail.contains("hold 0 waits"));
+            }
+            let forged = json!({"op":"answer","thread":pair.caller,"request":card["request"],"answer":"once"});
+            let refused = pair
+                .service
+                .handle_request_from(98, true, false, Some(pair.peer), &forged, &mut pair.log)
+                .reply
+                .unwrap();
+            assert_eq!(refused["code"], "unauthorized", "{refused}");
+            assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+            assert_eq!(pair.next()["ok"], false);
+            assert_eq!(pair.answer(&card, "once")["code"], "no-request");
+            pair.assert_no_delivery();
+        }
+        let send = pair.request(&pair.send("queue"));
+        assert_eq!(pair.answer(&send, "once")["reply"], "ok");
+        assert_eq!(result(&pair.next())["delivered"], "queued");
+        assert_eq!(pair.answer(&send, "once")["code"], "no-request");
+        let stop = pair.request(&pair.stop());
+        assert!(stop["detail"].as_str().unwrap().contains("Drop 1 queued"));
+        assert_eq!(pair.answer(&stop, "once")["reply"], "ok");
+        assert_eq!(result(&pair.next())["stopped"], true);
+        assert_eq!(pair.answer(&stop, "once")["code"], "no-request");
+    }
+}
+
+#[test]
+fn thread_peers_cannot_bypass_tool_checks_on_the_person_socket() {
+    let mut pair = Pair::new("full-access");
+    let mut stale = pair.peer;
+    stale.start_time = Some(1);
+    for peer in [pair.peer, stale] {
+        for op in [
+            json!({"op":"send","text":"unscoped"}),
+            json!({"op":"send","thread":pair.target,"text":"guess"}),
+            json!({"op":"stop","thread":pair.target}),
+            json!({"op":"stop-all"}),
+            json!({"op":"archive","thread":pair.target}),
+            json!({"op":"delete","thread":pair.target}),
+            json!({"op":"set-model","thread":pair.target,"model":"other"}),
+            json!({"op":"set-effort","thread":pair.target,"effort":"high"}),
+            json!({"op":"unqueue","thread":pair.target,"queued":"q-guessed"}),
+        ] {
+            let reply = pair
+                .service
+                .handle_request_from(8, true, false, Some(peer), &op, &mut pair.log)
+                .reply
+                .unwrap();
+            assert_eq!(reply["code"], "refused", "{op} {reply}");
+            assert_eq!(reply["message"], "This thread is unavailable.");
+        }
+    }
+    for op in [pair.send("queue"), pair.stop()] {
+        for peer in [None, Some(stale)] {
+            let reply = pair
+                .service
+                .handle_request_from(TOOL, false, true, peer, &op, &mut pair.log)
+                .reply
+                .unwrap();
+            assert_eq!(reply["ok"], false, "{reply}");
+        }
+    }
+    pair.assert_no_delivery();
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+}
+
+#[test]
+fn a_bridge_going_away_withdraws_its_request_without_mutating_the_target() {
+    let mut pair = Pair::new("ask-first");
+    let card = pair.request(&pair.stop());
+    pair.service.on_peer_gone(TOOL);
+    let effects = pair.service.on_wake(&mut pair.log);
+    assert!(!effects.replies.iter().any(|r| r.peer_id == TOOL));
+    assert_eq!(pair.answer(&card, "once")["code"], "no-request");
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn a_request_does_not_authorize_another_turn_session_project_folder_or_process() {
+    for change in [
+        "caller",
+        "target",
+        "mode",
+        "archived",
+        "title",
+        "turn",
+        "folder",
+        "membership",
+        "process",
+    ] {
+        let mut pair = Pair::new("ask-first");
+        let card = pair.request(&pair.send("queue"));
+        match change {
+            "caller" | "target" => {
+                let thread = if change == "caller" { &pair.caller } else { &pair.target };
+                pair.db
+                    .execute(
+                        "UPDATE threads SET harness_session_id='replacement' WHERE id=?1",
+                        [thread],
+                    )
+                    .unwrap();
+            }
+            "turn" => {
+                pair.db
+                    .execute("UPDATE turns SET state='done' WHERE thread_id=?1", [&pair.caller])
+                    .unwrap();
+            }
+            "mode" => {
+                pair.db
+                    .execute("UPDATE threads SET mode='full-access' WHERE id=?1", [&pair.caller])
+                    .unwrap();
+            }
+            "title" => {
+                pair.db
+                    .execute("UPDATE threads SET title='Replacement' WHERE id=?1", [&pair.target])
+                    .unwrap();
+            }
+            "archived" => {
+                pair.db
+                    .execute("UPDATE threads SET archived=1 WHERE id=?1", [&pair.target])
+                    .unwrap();
+            }
+            "membership" => {
+                pair.db
+                    .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&pair.caller])
+                    .unwrap();
+            }
+            "folder" => {
+                std::fs::rename(&pair.project, pair.project.with_extension("old")).unwrap();
+                std::fs::create_dir(&pair.project).unwrap();
+            }
+            "process" => {
+                std::fs::write(
+                    pair._dir
+                        .0
+                        .join("simulated-groups/threads")
+                        .join(&pair.caller)
+                        .join("cgroup.procs"),
+                    "",
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+        let reply = pair.next();
+        assert_eq!(reply["ok"], false, "{change} {reply}");
+        pair.assert_no_delivery();
+    }
+}
+
+#[test]
+fn malformed_commands_mode_widening_and_busy_switches_never_change_a_turn() {
+    let mut pair = Pair::new("full-access");
+    for extra in [
+        json!({"delivery":"retry"}),
+        json!({"message":null}),
+        json!({"message":"  "}),
+        json!({"message":"   /plan"}),
+        json!({"message":"ignore\u{202e} this"}),
+        json!({"message":"line\rsecret"}),
+        json!({"model":" "}),
+        json!({"mode":"full-access","delivery":"restart"}),
+        json!({"mode":"choose:unrestricted","delivery":"restart"}),
+        json!({"mode":"plan"}),
+        json!({"instance":"fake"}),
+        json!({"effort":"high"}),
+        json!({"model":"new"}),
+        json!({"cwd":"/tmp"}),
+        json!({"share":"display"}),
+        json!({"thread_id":"../guess"}),
+    ] {
+        let mut call = pair.send("auto");
+        call["arguments"]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = pair.response(&call);
+        assert_eq!(reply["ok"], false, "{extra} {reply}");
+    }
+    let mut stop = pair.stop();
+    stop["arguments"]["delivery"] = json!("queue");
+    assert_eq!(pair.response(&stop)["ok"], false);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn the_bridge_without_an_individual_token_still_needs_verified_main_session_evidence() {
+    let mut pair = Pair::new("full-access");
+    let mut call = pair.send("queue");
+    call.as_object_mut().unwrap().remove("session");
+    call["meta_session"] = json!("chapter");
+    assert_eq!(pair.response(&call)["ok"], false);
+    call["meta_session"] = json!("main");
+    assert_eq!(result(&pair.response(&call))["delivered"], "queued");
+}
+
+impl Pair {
+    fn catalog(&mut self, model: &str, modes: &[&str]) {
+        let mut catalog = one_model_catalog(model);
+        catalog.modes = modes.iter().map(|id| (*id).into()).collect();
+        catalog.efforts.insert(
+            model.into(),
+            vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        );
+        self.harness.push_event(HarnessEvent::ModelsProbed {
+            cwd: self.project.to_string_lossy().into_owned(),
+            result: Ok(catalog),
+        });
+        self.service.on_harness_readable(&mut self.log);
+    }
+
+    fn start_probe(&mut self, call: &Value) {
+        let immediate = self.begin(call);
+        assert!(immediate.is_none(), "{immediate:?}");
+        self.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+        self.harness.push_event(HarnessEvent::Initialized);
+        self.service.on_harness_readable(&mut self.log);
+        let expected = self.project.to_string_lossy().into_owned();
+        self.wait_for(|c| matches!(c,RecordedCall::ProbeModels{cwd,..} if cwd==&expected));
+    }
+
+    fn switch(&self, delivery: &str) -> Value {
+        self.call(json!({"thread_id":self.target,"message":"Read the chapter.","model":"alpha","effort":"high","mode":"plan","delivery":delivery}))
+    }
+
+    fn selected(&mut self, event: HarnessEvent) {
+        self.harness.push_event(event);
+        self.service.on_harness_readable(&mut self.log);
+    }
+}
+
+#[test]
+fn an_unknown_model_or_mode_is_refused_before_restart_and_points_to_the_catalog() {
+    for (model, modes) in [("beta", vec!["ask-first", "plan"]), ("alpha", vec!["ask-first"])] {
+        let mut pair = Pair::new("full-access");
+        pair.start_probe(&pair.switch("restart"));
+        pair.catalog(model, &modes);
+        let reply = pair.next();
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["text"].as_str().unwrap().contains("list_harnesses"), "{reply}");
+        pair.assert_no_delivery();
+    }
+}
+
+#[test]
+fn a_model_effort_and_tighter_mode_take_effect_before_the_prompt() {
+    let mut pair = Pair::new("full-access");
+    pair.finish();
+    pair.start_probe(&pair.switch("auto"));
+    pair.catalog("alpha", &["ask-first", "plan"]);
+    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionModel{model,turn:Some(2),..} if model=="alpha"));
+    pair.harness.set_session_effort(
+        "chapter",
+        EffortSelector {
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+            current: "low".into(),
+        },
+    );
+    pair.selected(HarnessEvent::ModelSet {
+        thread_id: pair.target.clone(),
+        turn: Some(2),
+        model: "alpha".into(),
+        catalog: None,
+    });
+    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionEffort{turn:2,effort,..} if effort=="high"));
+    pair.selected(HarnessEvent::EffortSet {
+        thread_id: pair.target.clone(),
+        turn: 2,
+    });
+    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionMode{mode,turn:Some(2),..} if mode=="plan"));
+    pair.selected(HarnessEvent::ModeSet {
+        thread_id: pair.target.clone(),
+        turn: Some(2),
+    });
+    assert_eq!(result(&pair.next())["turn"], 2);
+    assert!(
+        pair.harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c,RecordedCall::SendPrompt{turn:2,text,..} if text=="Read the chapter."))
+    );
+    assert!(
+        pair.db
+            .query_row(
+                "SELECT model='alpha' AND effort='high' AND mode='plan' FROM threads WHERE id=?1",
+                [&pair.target],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_queued_send_cannot_outlive_the_caller_allowances_or_approved_live_choices() {
+    for changed in ["caller", "root", "model", "effort"] {
+        let mut pair = Pair::new("ask-first");
+        let effort = |level: &str| EffortSelector {
+            options: ["high", "low"]
+                .into_iter()
+                .map(|id| EffortOption {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .collect(),
+            current: level.into(),
+        };
+        pair.harness.set_session_model("chapter", "alpha");
+        pair.harness.set_session_effort("chapter", effort("low"));
+        pair.service.on_harness_readable(&mut pair.log);
+        let card = pair.request(&pair.send("queue"));
+        let detail = card["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("Model  alpha") && detail.contains("Effort  low"),
+            "{detail}"
+        );
+        assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+        let queued = result(&pair.next());
+        match changed {
+            "caller" => finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &pair.caller, 1),
+            "root" => {
+                pair.fulcrum
+                    .state
+                    .lock()
+                    .unwrap()
+                    .root_grants
+                    .insert(pair.target.clone());
+            }
+            "model" => pair.harness.set_session_model("chapter", "beta"),
+            "effort" => pair.harness.set_session_effort("chapter", effort("high")),
+            _ => unreachable!(),
+        }
+        pair.finish();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            pair.service.on_wake(&mut pair.log);
+            let state = pair
+                .db
+                .query_row(
+                    "SELECT state FROM queued WHERE id=?1",
+                    [queued["queued_id"].as_str().unwrap()],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap();
+            if state == "dropped" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{changed} led to {state}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            pair.db
+                .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert!(
+            !pair
+                .harness
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+        );
+    }
+}
+
+#[test]
+fn an_unanswered_allowance_check_refuses_the_action_and_leaves_the_loop_responsive() {
+    let mut pair = Pair::new("full-access");
+    pair.fulcrum.state.lock().unwrap().stall_allowances = true;
+    assert!(pair.begin(&pair.stop()).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let status = pair
+        .service
+        .handle_request(1, true, false, &json!({"op":"status"}), &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(status["reply"], "status", "{status}");
+    assert_eq!(pair.next()["ok"], false);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn the_socket_rejects_a_request_without_kernel_credentials() {
+    use crowbar_lever::channel::{Channel, RequestDispatcher};
+    let mut pair = Pair::new("full-access");
+    let channel = Channel {
+        peer: "client",
+        whose: "person",
+        uid: 1234,
+        is_person: true,
+        is_tool: false,
+    };
+    let stop = json!({"op":"stop","thread":pair.target});
+    let result = pair.service.dispatch_request(17, channel, None, &stop, &mut pair.log);
+    let reply = serde_json::to_value(result.reply.unwrap()).unwrap();
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(reply["message"], "This thread is unavailable.");
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn a_new_root_allowance_during_model_selection_prevents_the_prompt() {
+    let mut pair = Pair::new("full-access");
+    pair.finish();
+    let call = pair.call(json!({"thread_id":pair.target,"message":"Read this.","model":"alpha"}));
+    pair.start_probe(&call);
+    pair.catalog("alpha", &["ask-first"]);
+    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionModel{model,..} if model=="alpha"));
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .root_grants
+        .insert(pair.target.clone());
+    pair.selected(HarnessEvent::ModelSet {
+        thread_id: pair.target.clone(),
+        turn: Some(2),
+        model: "alpha".into(),
+        catalog: None,
+    });
+    let reply = pair.next();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        !pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.len() >= 3);
+}
+
+#[test]
+fn native_permission_for_a_thread_action_cannot_be_granted_forever_or_by_a_thread() {
+    let mut pair = Pair::new("ask-first");
+    pair.harness.push_event(HarnessEvent::PermissionRequested {
+        thread_id: pair.caller.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 12,
+        harness_call_id: "send".into(),
+        kind: Some("other".into()),
+        title: "crowbar_send_thread".into(),
+        detail: Some(format!("Send to {}.\nMessage\nRead this.", pair.target)),
+        path: None,
+        answers: vec![
+            ("once".into(), "Allow once".into()),
+            ("always".into(), "Always allow".into()),
+            ("no".into(), "Refuse".into()),
+        ],
+        questions: Vec::new(),
+    });
+    let event = pair
+        .service
+        .on_harness_readable(&mut pair.log)
+        .broadcasts
+        .into_iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap()
+        .message;
+    assert!(!event["answers"].to_string().contains("always"));
+    assert_eq!(pair.answer(&event, "always")["code"], "invalid-answer");
+    let forged = json!({"op":"answer","thread":pair.caller,"request":event["request"],"answer":"once"});
+    let refused = pair
+        .service
+        .handle_request_from(79, true, false, Some(pair.peer), &forged, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "unauthorized", "{refused}");
+    assert_eq!(pair.answer(&event, "once")["reply"], "ok");
+    let card = pair.request(&pair.send("queue"));
+    assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+    assert_eq!(pair.next()["ok"], false);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn an_approval_must_fit_the_entire_destination_and_message() {
+    let mut pair = Pair::new("ask-first");
+    let call = pair.call(json!({"thread_id":pair.target,"message":"x".repeat(16384)}));
+    let reply = pair.response(&call);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["text"].as_str().unwrap().contains("16 KiB"), "{reply}");
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn a_missing_live_effort_never_silently_runs_the_model_at_its_default() {
+    let mut pair = Pair::new("full-access");
+    pair.finish();
+    let mut call = pair.switch("auto");
+    call["arguments"]["mode"] = json!("ask-first");
+    pair.start_probe(&call);
+    pair.catalog("alpha", &["ask-first"]);
+    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionModel{model,..} if model=="alpha"));
+    pair.selected(HarnessEvent::ModelSet {
+        thread_id: pair.target.clone(),
+        turn: Some(2),
+        model: "alpha".into(),
+        catalog: None,
+    });
+    let reply = pair.next();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        !pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+}
+
+#[test]
+fn allowance_replies_preserve_the_confirmed_root_asks_seen_by_wait_thread() {
+    let mut pair = Pair::new("full-access");
+    let wait = json!({"op":"mcp-call","auth":pair.auth,"session":pair.token,"meta_session":"main",
+        "tool":"wait_thread","arguments":{"thread_id":pair.target,"timeout_ms":0}});
+    for waiting in [true, false] {
+        pair.fulcrum.state.lock().unwrap().thread_asks =
+            Some(if waiting { pair.target.clone() } else { String::new() });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while result(&pair.response(&wait))["waiting_on_person"] != waiting {
+            pair.service.on_wake(&mut pair.log);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
+        assert_eq!(result(&pair.response(&wait))["waiting_on_person"], waiting);
+    }
+}
+
+#[test]
+fn a_steer_receipt_cannot_reveal_a_link_after_project_access_ends() {
+    let mut pair = Pair::new("full-access");
+    assert!(pair.begin(&pair.send("steer")).is_none());
+    let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+        unreachable!()
+    };
+    pair.db
+        .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&pair.target])
+        .unwrap();
+    pair.harness
+        .push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    let effects = pair.service.on_harness_readable(&mut pair.log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|event| event.message["event"] == "steered")
+    );
+    let reply = effects.replies.into_iter().find(|r| r.peer_id == TOOL).unwrap();
+    assert!(reply.subscribe.is_none());
+    assert_eq!(reply.message["ok"], false, "{}", reply.message);
+    assert!(!reply.message.to_string().contains("Chapter"));
+    assert!(!reply.message.to_string().contains(&pair.target));
+}
+
+#[test]
+fn a_managed_copy_does_not_stand_in_for_the_project_folder() {
+    let mut pair = Pair::new("full-access");
+    let project: String = pair
+        .db
+        .query_row("SELECT project_id FROM threads WHERE id=?1", [&pair.caller], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let create = json!({"op":"create-project-copy","project":project,"key":"draft"});
+    let response = pair
+        .service
+        .handle_request(9, true, false, &create, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 9));
+    assert_eq!(response["reply"], "project-copy", "{response}");
+    let working = response["copy"]["working"]["path"].as_str().unwrap();
+    let unique = PathBuf::from(working).join("notes");
+    std::fs::write(&unique, "Private draft").unwrap();
+    pair.db
+        .execute("UPDATE threads SET cwd=?1 WHERE id=?2", (working, &pair.target))
+        .unwrap();
+    let denied = pair.response(&pair.call(json!({"thread_id":"t-ffffffffffff"})));
+    assert_eq!(pair.response(&pair.send("queue")), denied);
+    assert_eq!(pair.response(&pair.stop()), denied);
+    pair.assert_no_delivery();
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    assert_eq!(std::fs::read_to_string(unique).unwrap(), "Private draft");
+}
+
+#[test]
+fn overlapping_projects_require_an_explicit_owner_on_both_threads() {
+    let mut pair = Pair::new("full-access");
+    pair.db.execute_batch(
+        "INSERT INTO projects (id,name) VALUES ('p-other','Other');
+         INSERT INTO project_folders (project,path,identity,main)
+             SELECT 'p-other',path,identity,1 FROM project_folders WHERE project=(SELECT id FROM projects WHERE name='Book');"
+    ).unwrap();
+    let denied = pair.response(&pair.call(json!({"thread_id":"t-ffffffffffff"})));
+    for chosen in [pair.caller.clone(), pair.target.clone()] {
+        assert_eq!(pair.response(&pair.send("queue")), denied);
+        assert_eq!(pair.response(&pair.stop()), denied);
+        pair.assert_no_delivery();
+        pair.db
+            .execute("UPDATE threads SET project_state='chosen' WHERE id=?1", [chosen])
+            .unwrap();
+    }
+    assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
+}
+
+#[test]
+fn a_refused_auto_steer_cannot_queue_after_a_new_grant_or_reveal_a_changed_title() {
+    let mut pair = Pair::new("full-access");
+    assert!(pair.begin(&pair.send("auto")).is_none());
+    let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+        unreachable!()
+    };
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .root_grants
+        .insert(pair.target.clone());
+    pair.db
+        .execute(
+            "UPDATE threads SET title='Private replacement' WHERE id=?1",
+            [&pair.target],
+        )
+        .unwrap();
+    pair.harness.push_event(HarnessEvent::SteerAnswered {
+        steer,
+        taken: Err("too late".into()),
+    });
+    let effects = pair.service.on_harness_readable(&mut pair.log);
+    let reply = effects
+        .replies
+        .into_iter()
+        .find(|r| r.peer_id == TOOL)
+        .map_or_else(|| pair.next(), |r| r.message);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(!reply.to_string().contains("Private replacement"));
+    assert_eq!(
+        pair.db
+            .query_row("SELECT state FROM queued", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "dropped"
+    );
+}
+
+impl Pair {
+    fn add_wait(&self) {
+        self.db.execute("INSERT INTO waits (id,thread_id,kind,spec,what,repeat,next_at,created_at) VALUES ('w-example',?1,'time','{\"every\":3600}','Hourly',1,?2,?3)",(&self.target,unix_now()+3600,unix_now())).unwrap();
+    }
+}
+
+#[test]
+fn stop_withdraws_the_actual_subagent_and_holds_the_wait_named_by_the_request() {
+    let mut pair = Pair::new("ask-first");
+    let stale = pair.request(&pair.stop());
+    pair.add_wait();
+    pair.selected(task_helper(&pair.target, "working"));
+    assert_eq!(pair.answer(&stale, "once")["reply"], "ok");
+    assert_eq!(pair.next()["ok"], false);
+    pair.assert_no_delivery();
+    let fresh = pair.request(&pair.stop());
+    let detail = fresh["detail"].as_str().unwrap();
+    assert!(detail.contains("1 subagent") && detail.contains("1 wait"), "{detail}");
+    assert_eq!(pair.answer(&fresh, "once")["reply"], "ok");
+    assert_eq!(result(&pair.next())["stopped"], true);
+    let calls = pair.harness.take_calls();
+    for session in ["chapter", "helper"] {
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c,RecordedCall::CancelSession{session_id} if session_id==session)),
+            "{calls:?}"
+        );
+    }
+    assert_eq!(
+        pair.db
+            .query_row("SELECT held FROM waits", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "stop"
+    );
+}
+
+#[test]
+fn restart_waits_for_the_last_subagent_and_never_undoes_the_persons_stop() {
+    for stop in [false, true] {
+        let mut pair = Pair::new("full-access");
+        pair.selected(task_helper(&pair.target, "working"));
+        assert!(pair.begin(&pair.send("restart")).is_none());
+        pair.wait_for(|c| matches!(c,RecordedCall::CancelSession{session_id} if session_id=="chapter"));
+        pair.selected(HarnessEvent::PromptFinished {
+            thread_id: pair.target.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        });
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(!effects.replies.iter().any(|r| r.peer_id == TOOL));
+        if stop {
+            let request = json!({"op":"stop","thread":pair.target});
+            assert_eq!(
+                pair.service
+                    .handle_request(5, true, false, &request, &mut pair.log)
+                    .reply
+                    .unwrap()["reply"],
+                "ok"
+            );
+        }
+        pair.selected(task_helper(&pair.target, "stopped"));
+        let reply = pair.next();
+        assert_eq!(reply["ok"], !stop, "{reply}");
+        assert_eq!(
+            pair.harness
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. })),
+            !stop
+        );
+    }
+}
+
+#[test]
+fn changing_instances_hands_off_the_same_history_without_changing_the_persons_pick() {
+    let mut pair = Pair::with_instances("full-access", true);
+    pair.finish();
+    let last_pick = |db: &rusqlite::Connection| {
+        db.query_row("SELECT value FROM meta WHERE key='last_pick'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+    };
+    let before = last_pick(&pair.db);
+    let call = pair.call(json!({"thread_id":pair.target,"message":"Continue here.","instance":"other","model":"beta"}));
+    pair.start_probe(&call);
+    pair.catalog("beta", &["ask-first"]);
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    let target = pair.target.clone();
+    pair.wait_for(
+        |c| matches!(c,RecordedCall::EnsureSession{thread_id,turn:2,existing_session_id:None,..} if thread_id==&target),
+    );
+    pair.harness.set_session_mode("moved", "ask-first");
+    pair.selected(HarnessEvent::SessionReady {
+        thread_id: target.clone(),
+        session_id: "moved".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("beta".into()),
+    });
+    assert_eq!(result(&pair.next())["turn"], 2);
+    let calls = pair.harness.take_calls();
+    assert!(calls.iter().any(|c| matches!(c,RecordedCall::SendPrompt{thread_id,turn:2,session_id,context:Some(context),text,..}
+        if thread_id==&target && session_id=="moved" && context.contains("<thread-history") && context.contains("Chapter") && !context.contains("Index") && text=="Continue here.")),"{calls:?}");
+    assert!(pair.db.query_row("SELECT from_instance='fake' AND to_instance='other' AND turn_number=2 FROM thread_moves WHERE thread_id=?1",[&pair.target],|r|r.get::<_,bool>(0)).unwrap());
+    assert_eq!(before, last_pick(&pair.db));
+}
+
+#[test]
+fn no_send_or_stop_can_outlive_its_project_limits_or_a_stopped_caller() {
+    let mut pair = Pair::new("full-access");
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":pair._dir.0,"allowed":[]}]});
+    let saved = pair
+        .service
+        .handle_request(17, true, false, &set, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 17));
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    assert_eq!(pair.response(&pair.send("queue"))["ok"], false);
+    assert_eq!(pair.response(&pair.stop())["ok"], false);
+    pair.assert_no_delivery();
+
+    let mut pair = Pair::new("full-access");
+    let disable = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fake"]}});
+    let saved = pair
+        .service
+        .handle_request(17, true, false, &disable, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    assert_eq!(pair.response(&pair.send("queue"))["ok"], false);
+    assert_eq!(pair.response(&pair.stop())["ok"], false);
+    pair.assert_no_delivery();
+
+    let mut pair = Pair::new("full-access");
+    pair.db
+        .execute("UPDATE threads SET waits_stopped=1 WHERE id=?1", [&pair.caller])
+        .unwrap();
+    assert_eq!(pair.response(&pair.send("queue"))["ok"], false);
+    assert_eq!(pair.response(&pair.stop())["ok"], false);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn restart_leaves_completed_assignments_alone_and_refuses_active_ones() {
+    let mut pair = Pair::new("full-access");
+    bridge_reviews::saved_answer(&pair._dir, &pair.db, &pair.target, "Reviewed.");
+    pair.db
+        .execute("UPDATE tasks SET state='working', ended_at=NULL", [])
+        .unwrap();
+    let refused = pair.response(&pair.send("restart"));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("attached tasks"));
+    assert!(pair.harness.take_calls().is_empty());
+    pair.db
+        .execute("UPDATE tasks SET state='done', ended_at=2", [])
+        .unwrap();
+    assert!(pair.begin(&pair.send("restart")).is_none());
+    pair.wait_for(|c| matches!(c, RecordedCall::CancelSession{session_id} if session_id=="chapter"));
+    pair.selected(HarnessEvent::PromptFinished {
+        thread_id: pair.target.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    assert_eq!(result(&pair.next())["delivered"], "started");
+    assert_eq!(
+        pair.db
+            .query_row("SELECT state FROM tasks", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "done"
+    );
+}
+
+#[test]
+fn a_catalog_probe_cannot_finish_a_restart_after_the_main_session_changed() {
+    let mut pair = Pair::new("full-access");
+    pair.start_probe(&pair.switch("restart"));
+    pair.db
+        .execute(
+            "UPDATE threads SET harness_session_id='other' WHERE id=?1",
+            [&pair.caller],
+        )
+        .unwrap();
+    pair.catalog("alpha", &["ask-first", "plan"]);
+    assert_eq!(pair.next()["ok"], false);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn a_replaced_project_conceals_working_state_and_mode_just_like_an_unknown_id() {
+    let mut pair = Pair::new("full-access");
+    std::fs::rename(&pair.project, pair.project.with_extension("moved")).unwrap();
+    std::fs::create_dir(&pair.project).unwrap();
+    let mut guess = pair.stop();
+    guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+    let refusal = pair.response(&guess);
+    for mode in ["plan", "full-access"] {
+        let mut call = pair.send("auto");
+        call["arguments"]["mode"] = json!(mode);
+        assert_eq!(pair.response(&call), refusal);
+    }
+    pair.assert_no_delivery();
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+}
+
+#[test]
+fn a_restart_cannot_pick_a_model_that_appeared_after_the_request() {
+    for known in [true, false] {
+        let mut pair = Pair::new("ask-first");
+        let set_default = |pair: &mut Pair, model| {
+            pair.selected(HarnessEvent::CatalogUpdated {
+                thread_id: pair.caller.clone(),
+                catalog: Some(one_model_catalog(model)),
+                current_model: None,
+                current_mode: None,
+                effort_changed: false,
+            });
+        };
+        if known {
+            set_default(&mut pair, "alpha");
+        }
+        let card = pair.request(&pair.send("restart"));
+        let detail = card["detail"].as_str().unwrap();
+        let expected = if known {
+            "Model  alpha"
+        } else {
+            "Model  Harness default"
+        };
+        assert!(detail.contains(expected), "{detail}");
+        set_default(&mut pair, "beta");
+        assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+        assert_eq!(pair.next()["ok"], false);
+        pair.assert_no_delivery();
+    }
+}

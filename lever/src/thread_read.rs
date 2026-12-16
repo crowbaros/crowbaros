@@ -1258,15 +1258,23 @@ mod tests {
                 )
                 .unwrap();
         }
-        act.is_new = true;
-        act.harness_call_id = "independent";
-        act.title = Some("mcp__crowbar__launch_thread");
-        act.detail = Some("Private launch message");
-        store.upsert_act(&act, 202).unwrap();
-        act.is_new = false;
-        act.title = Some("Completed tool");
-        act.detail = Some("Private receipt");
-        store.upsert_act(&act, 203).unwrap();
+        for (call, title) in [
+            ("independent", "mcp__crowbar__launch_thread"),
+            ("send", "mcp__crowbar__send_thread"),
+            ("stop", "crowbar_stop_thread"),
+            ("send-request", crate::mcp::SEND_APPROVAL_TITLE),
+            ("stop-request", crate::mcp::STOP_APPROVAL_TITLE),
+        ] {
+            act.is_new = true;
+            act.harness_call_id = call;
+            act.title = Some(title);
+            act.detail = Some("Private message");
+            store.upsert_act(&act, 202).unwrap();
+            act.is_new = false;
+            act.title = Some("Completed tool");
+            act.detail = Some("Private receipt");
+            store.upsert_act(&act, 203).unwrap();
+        }
         act.harness_call_id = "reused";
         act.is_new = true;
         act.title = Some("Run tests");

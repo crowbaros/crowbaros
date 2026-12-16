@@ -27,6 +27,8 @@ pub(crate) struct FakeWindow {
 
 #[derive(Default)]
 pub(crate) struct FakeFulcrumState {
+    pub manager_version: u32,
+    pub thread_allowances: Option<bool>,
     /// Windows visible on every watcher unless filtered by `visible_threads`.
     pub windows: Vec<(FakeWindow, Option<HashSet<String>>)>,
     /// Generation bumped on every mutation so connected watchers push diffs.
@@ -100,6 +102,7 @@ impl FakeFulcrum {
         listener.set_nonblocking(true).unwrap();
 
         let state = Arc::new(Mutex::new(FakeFulcrumState {
+            manager_version: 1,
             windows: initial_windows.into_iter().map(|w| (w, None)).collect(),
             version: 1,
             ..FakeFulcrumState::default()
@@ -335,7 +338,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                                 wl_registry::Event::Global {
                                     name: 1,
                                     interface: crowbar_agent_manager_v1::NAME.into(),
-                                    version: 1,
+                                    version: state.lock().unwrap().manager_version,
                                 },
                             );
                             wl_send(
@@ -429,6 +432,17 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                                 sock_obj,
                                 crowbar_thread_socket_v1::Event::Ready {
                                     path: sock_path.display().to_string(),
+                                },
+                            );
+                        }
+                        crowbar_agent_manager_v1::Request::CheckThreadAllowances { serial, .. } => {
+                            let allowed = state.lock().unwrap().thread_allowances.expect("version 3 manager");
+                            wl_send(
+                                &mut conn,
+                                obj,
+                                crowbar_agent_manager_v1::Event::ThreadAllowances {
+                                    serial,
+                                    allowed: u32::from(allowed),
                                 },
                             );
                         }

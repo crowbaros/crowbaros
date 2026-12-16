@@ -210,6 +210,32 @@ fn a_command_keeps_its_name_what_the_harness_says_of_it_and_its_hint() {
 }
 
 #[test]
+fn a_thread_action_permission_shows_the_target_and_message_in_full() {
+    for (tool, args, expected) in [
+        (
+            "crowbar_send_thread",
+            json!({"thread_id":"chapter","message":"Check the text."}),
+            "Message\nCheck the text.",
+        ),
+        (
+            "crowbar_stop_thread",
+            json!({"thread_id":"chapter"}),
+            "drop its queue and hold its waits.",
+        ),
+    ] {
+        let fields: ToolCallUpdateFields = serde_json::from_value(json!({
+            "kind":"other","title":tool,"rawInput":args
+        }))
+        .unwrap();
+        let detail = request_detail(Some(ToolKind::Other), &fields, Path::new("/tmp"))
+            .0
+            .unwrap();
+        assert!(detail.contains("chapter") && detail.ends_with(expected), "{detail}");
+        assert!(!detail.contains('{'));
+    }
+}
+
+#[test]
 fn a_request_shows_the_exact_command_or_the_file_and_the_change() {
     let command: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind": "execute", "title": "echo hi",

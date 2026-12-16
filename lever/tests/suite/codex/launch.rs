@@ -1413,3 +1413,179 @@ fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt(
         assert_eq!(resume(&mut person, &original)["turns"].as_array().unwrap().len(), 1);
     }
 }
+
+fn manager_with_allowances(dir: &Path) -> crate::common::fake_fulcrum::FakeFulcrum {
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(dir, Vec::new());
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.manager_version = 3;
+        state.thread_allowances = Some(true);
+    }
+    fulcrum
+}
+
+#[test]
+fn an_idle_launch_rejects_thread_actions_when_its_enclosing_folder_changes() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let shelf = dir.0.join("Shelf");
+    let book = shelf.join("Book");
+    let notes = dir.0.join("Notes");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir(&notes).unwrap();
+    let mut lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let saved = call(
+        &mut peer,
+        json!({"op":"add-project-folder","project":project,"path":notes}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let idle = call(
+        &mut peer,
+        request(json!({"project":project,"instance":"fixture","request_id":"chapter"})),
+    );
+    let target = idle["thread_id"].as_str().unwrap();
+    lever.kill_and_wait();
+    let original = dir.0.join("Original");
+    fs::rename(&shelf, &original).unwrap();
+    fs::create_dir(&shelf).unwrap();
+    fs::rename(original.join("Book"), &book).unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let parent = send_in_mode(&mut peer, &notes, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+    let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Read the original."}});
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([stop, send]));
+    let refused = tool_results(&mut peer, &parent, turn);
+    for index in [0, 1] {
+        assert!(refused["replies"][index]["error"].is_string(), "{refused}");
+        assert!(!refused["replies"][index].to_string().contains(target));
+    }
+    assert_eq!(resume(&mut peer, target)["turns"], json!([]));
+    fs::rename(&book, original.join("Book")).unwrap();
+    fs::remove_dir(&shelf).unwrap();
+    fs::rename(original, shelf).unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([send]));
+    let accepted = tool_results(&mut peer, &parent, turn);
+    assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
+    assert_eq!(finished(&mut peer, target)["turns"][0]["message"], "Read the original.");
+}
+
+#[test]
+fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_changed() {
+    for change_caller in [true, false] {
+        let dir = TempDir::new();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let book = dir.0.join("Book");
+        let notes = book.join("Notes");
+        let chapter = notes.join("Chapter");
+        fs::create_dir_all(&chapter).unwrap();
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let (source, destination) = if change_caller {
+            (&chapter, &book)
+        } else {
+            (&book, &chapter)
+        };
+        let parent = send_in_mode(&mut peer, source, "unrestricted", "Index");
+        let target = send_in_mode(&mut peer, destination, "unrestricted", "Chapter");
+        wait_for_project(&mut peer, &parent, &project);
+        wait_for_project(&mut peer, &target, &project);
+        let original = book.join("Original");
+        fs::rename(&notes, &original).unwrap();
+        fs::create_dir(&notes).unwrap();
+        fs::rename(original.join("Chapter"), &chapter).unwrap();
+        let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Use the original folder."}});
+        let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, stop]));
+        let refused = tool_results(&mut peer, &parent, turn);
+        assert_eq!(refused["replies"].as_array().unwrap().len(), 2);
+        for reply in refused["replies"].as_array().unwrap() {
+            assert!(reply["error"].is_string(), "{change_caller}: {reply}");
+            assert!(!reply.to_string().contains(&target));
+        }
+        assert_eq!(resume(&mut peer, &target)["turns"].as_array().unwrap().len(), 1);
+        fs::rename(&chapter, original.join("Chapter")).unwrap();
+        fs::remove_dir(&notes).unwrap();
+        fs::rename(&original, &notes).unwrap();
+        let wait = json!({"name":"wait_thread","arguments":{"thread_id":target,"timeout_ms":5000}});
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, wait, stop]));
+        let accepted = tool_results(&mut peer, &parent, turn);
+        assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
+        assert_eq!(accepted["replies"][1]["state"], "done", "{accepted}");
+        assert_eq!(accepted["replies"][2]["thread_id"], target, "{accepted}");
+        assert_eq!(accepted["replies"][2]["stopped"], false, "{accepted}");
+    }
+}
+
+#[test]
+fn a_live_main_session_can_send_wait_and_stop_after_an_independent_idle_launch() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let args = json!({"project":project,"title":"Chapter","effort":"high","request_id":"chapter"});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args.clone())]));
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(receipt["state"], "idle", "{receipt}");
+    let child = receipt["thread_id"].as_str().unwrap();
+    let send = json!({"name":"send_thread","arguments":{"thread_id":child,"message":"Check this chapter."}});
+    let wait = json!({"name":"wait_thread","arguments":{"thread_id":child,"timeout_ms":5000}});
+    let stop = json!({"name":"stop_thread","arguments":{"thread_id":child}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send, wait, stop, launch(args)]));
+    let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
+    assert_eq!(replies[0]["delivered"], "started", "{replies}");
+    assert_eq!(replies[0]["turn"], 1);
+    assert_eq!(replies[1]["state"], "done");
+    assert_eq!(replies[2]["stopped"], false);
+    for reply in replies.as_array().unwrap() {
+        assert_eq!(reply["link"], receipt["link"], "{reply}");
+        assert_eq!(reply["thread_id"], child);
+    }
+    let record = finished(&mut peer, child);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(record["turns"][0]["message"], "Check this chapter.");
+    for field in ["cwd", "model", "mode", "effort"] {
+        assert_eq!(record[field], receipt[field], "{field}: {record}");
+    }
+    assert_eq!(list(&mut peer).len(), 2);
+}
+
+#[test]
+fn repeating_the_launch_mode_in_a_send_cannot_override_tighter_folder_access() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    let other = dir.0.join("other");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("full"), "").unwrap();
+    fs::write(other.join("record-parent"), "").unwrap();
+    fs::write(other.join("workspace"), "other").unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![codex_instance("other", "Other", &other)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let args = json!({"project":project,"title":"Chapter","instance":"other","request_id":"chapter"});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(receipt["mode"], "unrestricted", "{receipt}");
+    let child = receipt["thread_id"].as_str().unwrap();
+    fs::remove_file(other.join("full")).unwrap();
+    let send = json!({"name":"send_thread","arguments":{"thread_id":child,"mode":"unrestricted","message":"Check the draft."}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send]));
+    let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+    assert!(!other.join("parent-prompts").exists());
+}

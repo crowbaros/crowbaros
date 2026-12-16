@@ -277,6 +277,10 @@ impl Service {
         self.actions = ActionCatalog::new(Some(bin));
     }
 
+    pub fn set_cgroup_root_for_test(&mut self, root: PathBuf, log: &mut Log) {
+        self.set_cgroups(crate::cgroup::CgroupManager::init(root, log));
+    }
+
     fn answer_request(
         &mut self,
         peer_id: u64,

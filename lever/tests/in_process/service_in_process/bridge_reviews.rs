@@ -46,7 +46,7 @@ fn give(auth: &str) -> serde_json::Value {
     }})
 }
 
-fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &str, answer: &str) {
+pub(super) fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &str, answer: &str) {
     db.execute(
         "INSERT INTO threads (id,title,cwd,waits_stopped,created_at,updated_at) VALUES ('child','Review',?1,1,1,2)",
         [dir.0.to_str().unwrap()],
@@ -325,6 +325,8 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
             "task_result",
             "review_targets",
             "launch_thread",
+            "send_thread",
+            "stop_thread",
         ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), eligible, "{name}");
         }

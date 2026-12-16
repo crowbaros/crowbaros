@@ -222,10 +222,7 @@ pub(crate) fn should_auto_allow_crowbar_mcp(tool: &str, action_permissions: &[Ac
     if mcp::AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool) {
         return true;
     }
-    if matches!(
-        tool,
-        mcp::TOOL_MAKE_PROJECT | mcp::TOOL_SET_WAIT | mcp::TOOL_LAUNCH_THREAD
-    ) {
+    if mcp::is_builtin_tool(tool) {
         return false;
     }
     action_permissions
@@ -465,9 +462,12 @@ pub(crate) fn format_permission_request(
     display_name: Option<&str>,
 ) -> FormattedTool {
     let mut formatted = format_tool_call(raw_tool_name, input, home, display_name);
-    if let Some(detail) = crowbar_mcp_tool_name(raw_tool_name).and_then(|tool| mcp::os_action_input_detail(tool, input))
-    {
-        formatted.detail = Some(detail);
+    if let Some(tool) = crowbar_mcp_tool_name(raw_tool_name) {
+        if mcp::THREAD_ACTIONS.contains(&tool) {
+            formatted.detail = mcp::thread_action_request(tool, input);
+        } else if let Some(detail) = mcp::os_action_input_detail(tool, input) {
+            formatted.detail = Some(detail);
+        }
     }
     formatted
 }

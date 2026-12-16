@@ -11,7 +11,8 @@ impl Service {
         &self,
         origin: SendOrigin<'_>,
         target: &SendTarget,
-        request: &SendRequest,
+        chose_mode: bool,
+        catalog_folder: Option<FolderFingerprint>,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
         let (fingerprint, revision, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
@@ -32,12 +33,12 @@ impl Service {
                 (
                     folder.fingerprint,
                     self.review_folders(target.cwd.clone()).revision,
-                    folder.configured_access && request.mode.is_none(),
-                    folder.project_baseline.filter(|_| request.mode.is_none()),
+                    folder.configured_access && !chose_mode,
+                    folder.project_baseline.filter(|_| !chose_mode),
                 )
             }
         };
-        if request.catalog_folder.is_some_and(|checked| checked != fingerprint) {
+        if catalog_folder.is_some_and(|checked| checked != fingerprint) {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
                 "The launch folder changed. Restore the original folder before sending the first message.",
@@ -230,10 +231,6 @@ impl Service {
         if !current {
             return self.fail_turn(thread, turn, "The live session did not confirm the chosen harness, Model, effort and mode. The first message was withheld.", log);
         }
-        let mut events = self.send_ready_prompt(thread, session, None, log);
-        if matches!(self.recorded().title(thread), Ok(Some((_, None)))) {
-            events.extend(self.ask_for_first_title(thread, super::super::titles::FirstTitleAt::FirstMessage, log));
-        }
-        events
+        self.dispatch_checked_prompt(thread, session, None, log)
     }
 }
