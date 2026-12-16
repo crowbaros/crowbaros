@@ -1,6 +1,7 @@
 import base64
 from contextlib import nullcontext
 from pathlib import Path
+import struct
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -31,7 +32,7 @@ class DocumentChecks(unittest.TestCase):
         run = self.session.run.side_effect
         self.session.run.side_effect = lambda cmd: digests if cmd.startswith('sha256sum ') else run(cmd)
         with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(documents, 'frame') as capture:
-            capture.side_effect = [[bytes([v]) * 2000] for v in range(0, 210, 30)]
+            capture.side_effect = [[bytes([v]) * 2000] for v in (0, 255, 0, 255, 128, 0, 255)]
             desktop_check.ONLY[app](self.session, built)
         unlock.assert_called_once_with(self.session)
         self.session.run.assert_any_call('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
@@ -118,3 +119,61 @@ class DocumentChecks(unittest.TestCase):
     def test_reopening_must_show_the_saved_text(self):
         with self.assertRaisesRegex(AssertionError, 'reopened buffer'):
             self.editor(stale=True)
+
+    def viewer(self, *, page=12, size=(200, 320), last_thumbnail=12, second_page=1):
+        def window(filename):
+            return {'active': {'class': 'com.crowbaros.Viewer', 'address': 'one', 'title': filename + ' — Viewer'}}
+
+        self.session.snapshot.side_effect = [window('sample.png'), window('sibling.png'), {'clients': []},
+                                             window('sample.pdf'), {'clients': []}]
+        log = ['VIEWER search matches=24', 'VIEWER search match=1 page=1 offset=27', 'VIEWER page=12']
+
+        def tap(key):
+            if key == 'f3':
+                log.append(f'VIEWER search match=2 page={second_page} offset=54')
+
+        self.session.tap.side_effect = tap
+        log.extend(f'VIEWER thumbnail page={i}' for i in range(1, last_thumbnail + 1))
+        self.session.run.side_effect = lambda cmd: '\n'.join(log)
+        png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
+        text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
+        self.session.clipboard.side_effect = [png, text]
+        return self.run_check('viewer')
+
+    def test_viewer_opens_both_formats_and_copies_the_rotation_and_last_page(self):
+        self.assertEqual(self.viewer(), ['01-image', '02-rotated', '03-sibling', '04-pdf', '05-first-match',
+                                         '06-next-match', '07-last-page'])
+        self.assertEqual([c.args[0] for c in self.session.as_app.call_args_list],
+                         ["xdg-open '/tmp/with space/sample.png'", "xdg-open '/tmp/with space/sample.pdf'"])
+        self.assertEqual(self.session.key.call_args_list, [
+            call('ctrl', 'r'), call('ctrl', 'i'), call('ctrl', 'c'), call('ctrl', 'i'), call('ctrl', 'q'),
+            call('ctrl', 'f'), call('ctrl', 'g'), call('ctrl', 'shift', 'c'), call('ctrl', 'q')])
+        self.assertEqual(self.session.tap.call_args_list,
+                         [call('right'), call('ret'), call('esc'), call('f3'), call('ret')])
+        self.assertEqual(self.session.type.call_args_list, [call('CrowbarOS'), call('12')])
+        self.assertEqual(self.session.clipboard.call_args_list, [call('image/png'), call('text/plain;charset=utf-8')])
+
+    def test_viewer_requires_the_rotated_dimensions_on_the_clipboard(self):
+        with self.assertRaisesRegex(AssertionError, 'rotated PNG'):
+            self.viewer(size=(320, 200))
+
+    def test_viewer_requires_a_second_match_on_the_same_page(self):
+        with self.assertRaisesRegex(AssertionError, 'F3'):
+            self.viewer(second_page=2)
+
+    def test_viewer_waits_for_the_whole_last_thumbnail_group(self):
+        with self.assertRaisesRegex(AssertionError, 'thumbnails starting at page 9'):
+            self.viewer(last_thumbnail=11)
+
+    def test_viewer_rejects_a_copy_from_page_one(self):
+        with self.assertRaisesRegex(AssertionError, 'last page'):
+            self.viewer(page=1)
+
+    def test_colored_region_distinguishes_the_same_pixels_after_rotation(self):
+        target = (221, 163, 74)
+        for width, height in [(110, 200), (200, 110)]:
+            row = bytes(target) * width + bytes((300 - width) * 3)
+            body = [bytes(900)] * 29 + [row] * height
+            w, h = documents.color_size(body, target)
+            self.assertAlmostEqual(w, width, delta=8)
+            self.assertAlmostEqual(h, height, delta=8)

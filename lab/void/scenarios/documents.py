@@ -1,9 +1,11 @@
 """Focused document checks on the default 1280 × 960 desktop."""
 import base64
 import shlex
+import struct
 
-from desktop_session import canvas_fraction, frames_differ
+from desktop_session import canvas_fraction, frames_differ, like
 import guest
+from scenarios import apps
 
 
 NOTE = '# Field notes\n\nStatus: **draft**\n\n- Check the route\n- Pack water\n'
@@ -100,3 +102,90 @@ def editor(session):
                               lambda: session.clipboard('text/plain;charset=utf-8', 'com.crowbaros.Editor'))
         session.check('The reopened buffer matches the entire saved note', copied == saved)
         close_document(session, 'Editor', 'w')
+
+
+def viewer(session):
+    with session.backup_config((), prefix='viewer-') as directory:
+        apps.write_viewer_fixtures(session, directory)
+        viewer_images(session, directory)
+        viewer_pdf(session, directory)
+
+
+def color_size(body, color):
+    matches = [sum(like(row[x:x + 3], color) for x in range(0, len(row), 24)) for row in body[::8]]
+    return max(matches) * 8, sum(count > 0 for count in matches) * 8
+
+
+def viewer_images(session, directory):
+    log = '/tmp/viewer-image.log'
+    window = open_document(session, 'Viewer', directory + '/sample.png', log)
+    gold = (221, 163, 74)
+    blue = (74, 163, 221)
+
+    def capture(filename, stage, color, width, height):
+        def painted(body):
+            w, h = color_size(body, color)
+            return abs(w - width) <= 8 and abs(h - height) <= 8
+
+        frame(session, 'Viewer', filename, window, stage, painted)
+
+    capture('sample.png', '01-image', gold, 110, 200)
+    session.key('ctrl', 'r')
+    session.key('ctrl', 'i')
+    capture('sample.png', '02-rotated', gold, 200, 110)
+    session.key('ctrl', 'c')
+    copied = session.wait('Viewer copies the rotated image', lambda: session.clipboard('image/png'))
+    session.check('The rotated PNG on the clipboard is 200 × 320',
+                  copied.startswith(b'\x89PNG\r\n\x1a\n') and copied[16:24] == struct.pack('!2I', 200, 320))
+    session.key('ctrl', 'i')
+    session.tap('right')
+    session.wait('Right opens the sibling in the same window',
+                 lambda: focused(session, 'Viewer', 'sibling.png') == window)
+    capture('sibling.png', '03-sibling', blue, 200, 320)
+    close_document(session, 'Viewer', 'q')
+
+
+def viewer_pdf(session, directory):
+    log = '/tmp/viewer-pdf.log'
+    window = open_document(session, 'Viewer', directory + '/sample.pdf', log)
+
+    def logged(*events):
+        lines = session.run('cat ' + log).splitlines()
+        return all(event in lines for event in events)
+
+    def thumbnails(first):
+        events = [f'VIEWER thumbnail page={i}' for i in range(first, first + 4)]
+        session.wait(f'Viewer renders four visible thumbnails starting at page {first}', lambda: logged(*events))
+
+    def capture(stage, previous=None):
+        return frame(session, 'Viewer', 'sample.pdf', window, stage,
+                     lambda body: color_size(body, (38, 64, 97))[0] > 300, previous)
+
+    thumbnails(1)
+    page = capture('04-pdf')
+    session.key('ctrl', 'f')
+    session.type('CrowbarOS')
+    session.tap('ret')
+    session.wait('Viewer finds 24 matches and opens the first on page one',
+                 lambda: logged('VIEWER search matches=24')
+                 and 'VIEWER search match=1 page=1 ' in session.run('cat ' + log))
+    first = capture('05-first-match', page)
+    session.tap('esc')
+    offset = len(session.run('cat ' + log))
+    session.tap('f3')
+    session.wait('F3 advances within page one',
+                 lambda: 'VIEWER search match=2 page=1 ' in session.run('cat ' + log)[offset:])
+    second = capture('06-next-match', first)
+    session.check('Search finds 24 matches and advances to the second on page one',
+                  logged('VIEWER search matches=24') and frames_differ(first, second))
+    session.key('ctrl', 'g')
+    session.type('12')
+    session.tap('ret')
+    session.wait('Viewer renders page twelve', lambda: logged('VIEWER page=12'))
+    thumbnails(9)
+    capture('07-last-page', second)
+    session.key('ctrl', 'shift', 'c')
+    copied = session.wait('Viewer copies the current page', lambda: session.clipboard('text/plain;charset=utf-8'))
+    session.check('The last page and its copied text agree',
+                  b'CrowbarOS Viewer - page 12' in copied and b'CrowbarOS makes room to read.' in copied)
+    close_document(session, 'Viewer', 'q')

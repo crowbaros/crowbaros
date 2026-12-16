@@ -98,6 +98,13 @@ def run_editor(session, built):
     documents.editor(session)
 
 
+def run_viewer(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-viewer', 'crowbaros-shell', 'crowbar-compositor'),
+                   'Viewer, shell and Fulcrum match the build')
+    documents.viewer(session)
+
+
 def run_notifications(session, built, *, profile=None, case=None):
     unlock_desktop(session)
     programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
@@ -143,7 +150,7 @@ def run_snapshots(session, built):
 ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer, 'editor': run_editor,
         'portal': run_portal, 'launcher': run_launcher_entries,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
-        'notifications': run_notifications}
+        'notifications': run_notifications, 'viewer': run_viewer}
 
 
 def terminate(signum, _frame):
