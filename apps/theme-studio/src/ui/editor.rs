@@ -54,6 +54,7 @@ impl Studio {
         if !Self::single_row_only(w)
             && let Some(export) = &self.export
         {
+            self.browsing = false;
             export.tab(backwards, &mut self.controls, w, cx);
             return;
         }
