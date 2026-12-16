@@ -4,6 +4,9 @@
 //! The row's name in the tree is made here too, so the Agent and a screen
 //! reader are told what the row shows.
 
+mod groups;
+pub(crate) use groups::{Activity, Group, groups};
+
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ProjectSummary, ThreadState};
 
@@ -13,6 +16,7 @@ pub(crate) enum Stand {
     /// A request of the thread waits for the person.
     Waiting,
     Working,
+    Queued,
     /// The thread's newest turn failed.
     Failed,
     /// A turn ended that the person has not looked at.
@@ -29,6 +33,7 @@ impl Stand {
         match self {
             Stand::Waiting => "Waiting for you",
             Stand::Working => "Working",
+            Stand::Queued => "Queued",
             Stand::Failed => "Failed",
             Stand::Done => "Done",
             Stand::Draft => "Draft",
@@ -283,6 +288,8 @@ pub(crate) fn thread_row(
     let unread = thread.unread && !shown;
     let stand = if thread.waiting {
         Stand::Waiting
+    } else if thread.queued {
+        Stand::Queued
     } else if thread.working {
         Stand::Working
     } else if thread.state == ThreadState::Failed {
@@ -313,7 +320,8 @@ pub(crate) fn thread_row(
         .as_ref()
         .filter(|p| p.independent)
         .map(|_| "Independent".to_owned());
-    let notes: Vec<String> = [independent, subagents, waits].into_iter().flatten().collect();
+    let queued = (thread.queued && thread.waiting).then(|| "Queued".to_owned());
+    let notes: Vec<String> = [independent, subagents, waits, queued].into_iter().flatten().collect();
     ThreadRow {
         project,
         has_project,

@@ -186,7 +186,6 @@ impl AgentSurface {
 
     /// The mark and a name, at the start of a bar.
     fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
-        let waiting = state.threads().iter().filter(|t| t.waiting && !t.archived).count();
         let trouble = if !state.configured() || !state.connected() {
             Some(if name == "Threads" { "Offline" } else { "Not reachable" })
         } else if state.no_harness() {
@@ -208,25 +207,6 @@ impl AgentSurface {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .when(name == "Threads" && waiting > 0 && trouble.is_none(), |d| {
-                let label = format!("{waiting} waiting");
-                d.child(
-                    div()
-                        .id("waiting-count")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .min_w_0()
-                        .text_ellipsis()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded(px(style::RADIUS_S))
-                        .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.warning()))
-                        .child(label),
-                )
-            })
             .when_some(trouble, |d, trouble| {
                 d.child(
                     div()
@@ -867,7 +847,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(24.));
-        list = list.child(self.thread_rows(controller, false, p, cx));
+        list = list.child(self.thread_rows(controller, false, p, window, cx));
         div()
             .flex_none()
             .w(px(width))
@@ -894,6 +874,7 @@ impl AgentSurface {
                     .pt(px(12.))
                     .child(self.filter_field(p, window, cx)),
             )
+            .children(self.activity_strip(controller, p, window, cx))
             .child(list)
             .child(self.thread_list_footer("sidebar-settings", p, cx))
     }

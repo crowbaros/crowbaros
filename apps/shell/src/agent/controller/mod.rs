@@ -143,6 +143,10 @@ impl AgentController {
         self.composer.drafts.get(key).map(String::as_str)
     }
 
+    pub(crate) fn list_place(&self) -> &ListPlace {
+        &self.in_hand.list_place
+    }
+
     pub(crate) fn project(&self) -> &ProjectFormState {
         &self.project
     }

@@ -169,7 +169,7 @@ impl AgentState {
     }
 
     pub(crate) fn push_thread_for_test(&mut self, summary: ThreadSummary) {
-        self.threads.push(summary);
+        std::sync::Arc::make_mut(&mut self.threads).push(summary);
     }
 
     pub(crate) fn push_turn_for_test(&mut self, turn: Turn) {

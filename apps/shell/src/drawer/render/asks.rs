@@ -24,6 +24,7 @@ struct DockedChoiceRow<'a> {
     tracked_id: String,
     label: String,
     answer_key: &'a str,
+    owner: &'a str,
     index: usize,
     waiting: bool,
     target: DockedChoiceTarget,
@@ -37,10 +38,7 @@ enum DockedChoiceTarget {
 
 impl DockedChoiceTarget {
     fn current(&self, owner: &str, surface: &AgentSurface, cx: &App) -> bool {
-        if !surface.answering_thread(owner, cx) {
-            return false;
-        }
-        let Some(ask) = surface.model.read(cx).agent.pending_ask() else {
+        let Some(ask) = surface.answering_ask(owner, cx) else {
             return false;
         };
         match (self, ask.kind) {
@@ -661,6 +659,7 @@ impl AgentSurface {
             tracked_id,
             label,
             answer_key,
+            owner,
             index,
             waiting,
             target,
@@ -668,14 +667,7 @@ impl AgentSurface {
         let answerable = waiting && self.reachable;
         let primary = index == 0;
         let reject = matches!(answer_key, "no" | "never");
-        let owner = self
-            .model
-            .read(cx)
-            .agent
-            .state()
-            .thread()
-            .unwrap_or_default()
-            .to_owned();
+        let owner = owner.to_owned();
         let owner_click = owner.clone();
         let target_click = target.clone();
         let target_enter = target;
@@ -848,6 +840,7 @@ impl AgentSurface {
                         choices_col = choices_col.child(self.docked_choice_row(
                             DockedChoiceRow {
                                 element_id: id.clone(),
+                                owner: controller.state.thread().unwrap_or_default(),
                                 tracked_id: id,
                                 label: choice.label(),
                                 answer_key: &choice.answer,
@@ -940,6 +933,7 @@ impl AgentSurface {
                     choices_col = choices_col.child(self.docked_choice_row(
                         DockedChoiceRow {
                             element_id: id.clone(),
+                            owner: controller.state.thread().unwrap_or_default(),
                             tracked_id: id,
                             label: (*label).to_string(),
                             answer_key,

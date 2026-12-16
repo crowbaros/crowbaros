@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! The thread list as the drawer draws it: each thread's row in three lines,
-//! the menu a right click on a row brings up, and the field a row's title
-//! turns into while the person names the thread. What a row and its menu
-//! say is worked out in `rows`.
-
+mod requests;
 use gpui::{prelude::FluentBuilder as _, *};
+pub(super) use requests::control_id as request_control;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -22,7 +19,15 @@ use crate::{
 pub(super) struct Navigation {
     pub(super) sidebar: ScrollHandle,
     pub(super) focus_first: bool,
+    chooser: Option<requests::Chooser>,
+    waiting: Option<FocusHandle>,
     expanded: HashSet<String>,
+    details: HashSet<String>,
+    search_folded: HashSet<String>,
+    query: String,
+    restore_focus: Option<String>,
+    restore_offset: Option<i32>,
+    last_focus: Option<String>,
     rows: Vec<ListControl>,
     pub(super) in_thread_area: bool,
 }
@@ -35,12 +40,55 @@ struct ListControl {
 }
 
 impl Navigation {
+    pub(super) fn from_place(place: agent::controller::ListPlace) -> Self {
+        Self {
+            expanded: place.expanded,
+            details: place.details,
+            restore_offset: Some(place.offset),
+            restore_focus: place.focus,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn place(
+        &self,
+        window: Option<&Window>,
+        filter: &Entity<crowbar_ui::TextInput>,
+        cx: &App,
+    ) -> agent::controller::ListPlace {
+        let focus = if let Some(w) = window {
+            if filter.focus_handle(cx).is_focused(w) {
+                Some("filter".to_owned())
+            } else {
+                self.focused(w).map(|i| self.rows[i].id.clone())
+            }
+        } else {
+            self.last_focus.clone()
+        };
+        agent::controller::ListPlace {
+            expanded: self.expanded.clone(),
+            details: self.details.clone(),
+            filter: filter.read(cx).text().to_owned(),
+            offset: f32::from(self.sidebar.offset().y).round() as i32,
+            focus,
+        }
+    }
+
+    fn expanded(&self, id: &str) -> bool {
+        if self.query.is_empty() {
+            self.expanded.contains(id) != id.is_empty()
+        } else {
+            !self.search_folded.contains(id)
+        }
+    }
+
     fn focused(&self, window: &Window) -> Option<usize> {
         self.rows.iter().position(|row| row.focus.is_focused(window))
     }
 }
 
 struct Controls {
+    focused: Option<String>,
     previous: HashMap<String, FocusHandle>,
     visible: Vec<ListControl>,
 }
@@ -197,118 +245,135 @@ fn harness_tip(mark: &HarnessMark) -> String {
     }
 }
 
-/// Where a row is drawn, and whether it can be picked.
-struct RowPlace {
-    /// The row is of the thread the drawer shows.
+struct RowPlace<'a> {
+    id: &'a str,
+    project: Option<&'a str>,
+    draft: bool,
     current: bool,
-    /// Lever can be asked to open the thread now.
     enabled: bool,
-    /// The row scrolls with the drawer's main part.
-    in_thread_area: bool,
-    /// The thread's folder, as the person reads it, for the pointer.
-    folder: String,
+    folder: &'a str,
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    state: &'a agent::AgentState,
+}
+
+fn stand_color(stand: &Stand, p: Palette) -> u32 {
+    match stand {
+        Stand::Waiting => p.warning(),
+        Stand::Working | Stand::Queued => p.focus,
+        Stand::Failed => p.danger(),
+        Stand::Done => p.success(),
+        Stand::Draft => style::accent_ink(p),
+        Stand::Ago(_) => p.muted,
+    }
 }
 
 impl AgentSurface {
-    /// One thread in the list, in three lines: its project and how it
-    /// stands, its title, and its Model with its harness.
-    fn thread_row(
+    fn toggle_details(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
+        if expanded {
+            self.navigation_mut().details.insert(id.to_owned());
+        } else {
+            self.navigation_mut().details.remove(id);
+        }
+        cx.notify();
+    }
+
+    fn compact_row(
         &self,
-        thread: &agent::types::ThreadSummary,
         row: ThreadRow,
-        place: RowPlace,
+        place: RowPlace<'_>,
+        controls: &mut Controls,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let RowPlace {
+            id,
+            project,
+            draft,
             current,
             enabled,
-            in_thread_area,
-            folder,
+            ..
         } = place;
-        let id = thread.thread.clone();
-        let renaming = self.renaming.as_deref() == Some(id.as_str());
-        let menu_open = self
-            .thread_menu
-            .as_ref()
-            .is_some_and(|menu| menu.thread == thread.thread);
-        let open = ThreadAction::Open(id.clone());
-        let click = open.clone();
-        let fill = style::hover_fill(p);
-        let (stand_color, stand_dot) = match row.stand {
-            Stand::Waiting => (p.warning(), true),
-            Stand::Working => (p.focus, true),
-            Stand::Failed => (p.danger(), false),
-            Stand::Done => (p.success(), false),
-            Stand::Draft => (style::accent_ink(p), false),
-            Stand::Ago(_) => (p.muted, false),
+        let in_thread_area = self.navigation().in_thread_area;
+        let renaming = !draft && self.renaming.as_deref() == Some(id);
+        let menu_open = self.thread_menu.as_ref().is_some_and(|menu| menu.thread == id);
+        let control = if draft { id.to_owned() } else { format!("thread:{id}") };
+        let open = if draft {
+            ThreadAction::OpenDraft(id.to_owned())
+        } else {
+            ThreadAction::Open(id.to_owned())
         };
-        let child_status = !thread.working && !thread.waiting && !row.reviews.is_empty() && stand_dot;
-        let stands = !matches!(row.stand, Stand::Ago(_));
-        let quiet = style::mix(p.muted, p.canvas, 0.25);
-        let name = row.name();
-        let title_tip = row.title.clone();
-        let harness_says = harness_tip(&row.harness);
-
-        let first = div()
-            .w_full()
-            .h(px(18.))
+        let click = open.clone();
+        let menu_id = id.to_owned();
+        let key_id = id.to_owned();
+        let fill = style::hover_fill(p);
+        let expanded = self.navigation().details.contains(id);
+        let title = row.title.clone();
+        let status = match row.stand {
+            Stand::Waiting => "Waiting",
+            Stand::Done => "Unread",
+            _ => row.stand.label(),
+        };
+        let primary = div()
+            .id(SharedString::from(format!("thread-{id}")))
+            .role(Role::ListItem)
+            .aria_label(row.name())
+            .aria_description(if current {
+                "Current thread. Right arrow for details."
+            } else {
+                "Right arrow for details."
+            })
+            .aria_disabled(!enabled)
+            .track_focus(&controls.push(&control, project, false, cx))
+            .tab_index(0)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(30.))
+            .pl(px(8.))
+            .pr(px(3.))
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(px(style::RADIUS_S))
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .when(enabled && !renaming, |r| {
+                r.cursor_pointer().hover(move |s| s.bg(rgb(fill)))
+            })
+            .when(!enabled, |r| r.opacity(0.55))
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(style::SMALL))
-            .when(row.has_project, |line| line.child(icon("folder", p.muted, 12.)))
-            .child(
-                div()
-                    .id(SharedString::from(format!("thread-project-{id}")))
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_color(rgb(if row.has_project { p.muted } else { quiet }))
-                    .child(row.project.clone())
-                    .when(!folder.is_empty(), |line| {
-                        line.tooltip(move |_, cx| cx.new(|_| style::Tip::new(folder.clone(), p)).into())
-                    }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_color(rgb(stand_color))
-                    .when(stands, |stand| stand.font_weight(FontWeight::MEDIUM))
-                    .when(stand_dot && !child_status, |stand| {
-                        stand.child(style::state_dot(stand_color))
-                    })
-                    .when(!child_status, |stand| stand.child(row.stand.label().to_string())),
-            );
-
-        let second = if renaming {
-            div()
-                .w_full()
-                .h(px(22.))
-                .px(px(5.))
-                .mx(px(-6.))
-                .rounded(px(style::RADIUS_S))
-                .bg(rgb(p.canvas))
-                .border_1()
-                .border_color(rgb(p.focus))
-                .flex()
-                .items_center()
-                // Stop propagation so clicking inside the rename input does not open the thread.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
-                .child(tracked(&self.frame, "thread-rename".into(), in_thread_area))
-                .into_any_element()
-        } else {
-            div()
-                .id(SharedString::from(format!("thread-title-{id}")))
-                .w_full()
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .child(
+            .when(current, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
+            })
+            .when(renaming, |r| {
+                r.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
+                        .px(px(4.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgb(p.focus))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.rename_input.clone())
+                        .child(tracked(&self.frame, "thread-rename".into(), in_thread_area)),
+                )
+            })
+            .when(!renaming, |r| {
+                r.child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -320,107 +385,19 @@ impl AgentSurface {
                             FontWeight::MEDIUM
                         })
                         .text_color(rgb(if row.titling { p.muted } else { p.text }))
-                        .child(row.title.clone()),
+                        .child(title.clone()),
                 )
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title_tip.clone(), p)).into())
-                .into_any_element()
-        };
-
-        let third = div()
-            .w_full()
-            .h(px(18.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_size(px(style::SMALL))
-            .text_color(rgb(p.muted))
-            .child(
-                div()
-                    .id(SharedString::from(format!("thread-harness-{id}")))
-                    .flex_none()
-                    .child(harness_icon(
-                        &row.harness,
-                        14.,
-                        if current || menu_open { fill } else { p.canvas },
-                        p,
-                    ))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.62))
-                    .text_ellipsis()
-                    .child(row.model.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_color(rgb(quiet))
-                    .when_some(row.notes.clone(), |notes, text| notes.child(format!("·  {text}"))),
-            );
-
-        let menu_thread = id.clone();
-        let key_thread = id.clone();
-        div()
-            .id(SharedString::from(format!("thread-{id}")))
-            .role(Role::ListItem)
-            .aria_label(name)
-            .relative()
-            .tab_index(0)
-            .w_full()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(style::RADIUS_M))
-            .border_1()
-            .border_color(transparent_black())
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .when(current || menu_open, |r| r.bg(rgb(fill)))
-            .when(current, |r| {
-                r.child(
+                .child(
                     div()
-                        .absolute()
-                        .left_0()
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(rgb(p.focus)),
-                )
-            })
-            .focus(move |s| s.border_color(rgb(p.focus)))
-            .when(enabled && !renaming, |r| {
-                r.cursor_pointer().hover(move |s| s.bg(rgb(fill)))
-            })
-            .when(!enabled, |r| r.opacity(0.5))
-            .child(first)
-            .child(second)
-            .child(third)
-            .when(!row.reviews.is_empty(), |item| {
-                item.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(px(12.))
+                        .flex_none()
                         .text_size(px(style::SMALL))
-                        .line_height(px(18.))
-                        .children(row.reviews.into_iter().map(|(stand, note)| {
-                            div()
-                                .text_color(rgb(match stand {
-                                    Stand::Waiting => p.warning(),
-                                    Stand::Failed => p.danger(),
-                                    _ => p.muted,
-                                }))
-                                .child(note)
-                        })),
+                        .text_color(rgb(stand_color(&row.stand, p)))
+                        .child(status.to_owned()),
                 )
             })
-            .child(tracked(&self.frame, format!("thread:{id}"), in_thread_area))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
+            .child(tracked(&self.frame, control, in_thread_area))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled && this.renaming.is_none() {
                     this.action(click.clone(), w, cx);
@@ -430,7 +407,11 @@ impl AgentSurface {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
-                    this.open_thread_menu(menu_thread.clone(), event.position, w, cx);
+                    if draft {
+                        this.open_draft_menu(menu_id.clone(), event.position, w, cx);
+                    } else {
+                        this.open_thread_menu(menu_id.clone(), event.position, w, cx);
+                    }
                 }),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
@@ -438,14 +419,20 @@ impl AgentSurface {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
-                let shift = event.keystroke.modifiers.shift;
-                if key == "f2" {
+                if key == "f2" && !draft {
                     cx.stop_propagation();
-                    this.start_rename(key_thread.clone(), w, cx);
-                } else if key == "menu" || (key == "f10" && shift) {
+                    this.start_rename(key_id.clone(), w, cx);
+                } else if key == "menu" || (key == "f10" && event.keystroke.modifiers.shift) {
                     cx.stop_propagation();
-                    let at = this.row_corner(&key_thread);
-                    this.open_thread_menu(key_thread.clone(), at, w, cx);
+                    let at = this.row_corner(&key_id);
+                    if draft {
+                        this.open_draft_menu(key_id.clone(), at, w, cx);
+                    } else {
+                        this.open_thread_menu(key_id.clone(), at, w, cx);
+                    }
+                } else if matches!(key, "right" | "left") && !event.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    this.toggle_details(&key_id, key == "right", cx);
                 }
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
@@ -455,193 +442,230 @@ impl AgentSurface {
                 } else if enabled {
                     this.action(open.clone(), w, cx);
                 }
-            }))
-    }
-
-    /// One unsent new-thread draft row at the top of the thread list.
-    fn draft_thread_row(
-        &self,
-        draft: &agent::UnsentThreadDraft,
-        row: ThreadRow,
-        place: RowPlace,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let RowPlace {
-            current,
-            enabled,
-            in_thread_area,
-            ..
-        } = place;
-        let id = draft.id.clone();
-        let menu_open = self
-            .thread_menu
-            .as_ref()
-            .is_some_and(|menu| menu.is_draft && menu.thread == draft.id);
-        let open = ThreadAction::OpenDraft(id.clone());
-        let click = open.clone();
-        let fill = style::hover_fill(p);
-        let stand_color = style::accent_ink(p);
-        let quiet = style::mix(p.muted, p.canvas, 0.25);
-        let name = row.name();
-        let title_tip = row.title.clone();
-        let harness_says = harness_tip(&row.harness);
-
-        let first = div()
+            }));
+        let mut line = div()
             .w_full()
-            .h(px(18.))
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .text_size(px(style::SMALL))
-            .child(
+            .rounded(px(style::RADIUS_S))
+            .when(current || menu_open, |line| line.bg(rgb(fill)))
+            .child(primary);
+        if !renaming && !draft && matches!(row.stand, Stand::Waiting | Stand::Working | Stand::Queued) {
+            let stop = format!("stop-thread:{id}");
+            let tip = format!("Stop {}", row.title);
+            let intent = AgentIntent::StopListed(id.to_owned());
+            let enter = intent.clone();
+            line = line.child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_color(rgb(quiet))
-                    .child(row.project.clone()),
-            )
-            .child(
-                div()
+                    .id(SharedString::from(stop.clone()))
+                    .role(Role::Button)
+                    .aria_label(tip.clone())
+                    .aria_disabled(!place.state.connected())
+                    .track_focus(&controls.push(&stop, project, false, cx))
+                    .relative()
+                    .tab_index(0)
                     .flex_none()
+                    .size(px(26.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
-                    .text_color(rgb(stand_color))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(row.stand.label().to_string()),
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.16))))
+                    .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+                    .child(tracked(&self.frame, stop, in_thread_area))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(intent.clone(), w, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.dispatch_intent(enter.clone(), w, cx);
+                    })),
             );
-
-        let second = div()
-            .id(SharedString::from(format!("thread-title-{id}")))
-            .w_full()
-            .h(px(22.))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_size(px(style::UI))
-                    .font_weight(if current {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(rgb(p.text))
-                    .child(row.title.clone()),
-            )
-            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title_tip.clone(), p)).into());
-
-        let third = div()
-            .w_full()
-            .h(px(18.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_size(px(style::SMALL))
-            .text_color(rgb(p.muted))
-            .child(
-                div()
-                    .id(SharedString::from(format!("thread-harness-{id}")))
-                    .flex_none()
-                    .child(harness_icon(
-                        &row.harness,
-                        14.,
-                        if current || menu_open { fill } else { p.canvas },
-                        p,
-                    ))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
-            )
-            .child(div().flex_1().min_w_0().text_ellipsis().child(row.model.clone()));
-
-        let menu_draft = id.clone();
-        let key_draft = id.clone();
+        }
+        if !renaming {
+            let detail = format!("thread-details:{id}");
+            let key_id = id.to_owned();
+            let click_id = key_id.clone();
+            line = line.child(
+                style::icon_button(
+                    SharedString::from(detail.clone()),
+                    if expanded { "chevron-down" } else { "chevron-right" },
+                    format!("Details for {}", row.title),
+                    true,
+                    p,
+                )
+                .aria_expanded(expanded)
+                .track_focus(&controls.push(&detail, project, false, cx))
+                .child(tracked(&self.frame, detail, in_thread_area))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(&click_id, !expanded, cx)))
+                .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_details(&key_id, !expanded, cx);
+                })),
+            );
+        }
         div()
-            .id(SharedString::from(format!("thread-{id}")))
-            .role(Role::ListItem)
-            .aria_label(name)
-            .relative()
-            .tab_index(0)
             .w_full()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(style::RADIUS_M))
-            .border_1()
-            .border_color(transparent_black())
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(1.))
-            .when(current || menu_open, |r| r.bg(rgb(fill)))
-            .when(current, |r| {
-                r.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(rgb(p.focus)),
-                )
+            .child(line)
+            .when(expanded && !renaming, |r| {
+                r.child(self.row_details(&row, &place, controls, p, cx))
             })
-            .focus(move |s| s.border_color(rgb(p.focus)))
-            .when(enabled, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(fill))))
-            .when(!enabled, |r| r.opacity(0.5))
-            .child(first)
-            .child(second)
-            .child(third)
-            .child(tracked(&self.frame, id, in_thread_area))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if enabled && this.renaming.is_none() {
-                    this.action(click.clone(), w, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                    cx.stop_propagation();
-                    this.open_draft_menu(menu_draft.clone(), event.position, w, cx);
-                }),
-            )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                if this.renaming.is_some() || this.thread_menu.is_some() {
-                    return;
-                }
-                let key = event.keystroke.key.as_str();
-                let shift = event.keystroke.modifiers.shift;
-                if key == "menu" || (key == "f10" && shift) {
-                    cx.stop_propagation();
-                    let at = this.row_corner(&key_draft);
-                    this.open_draft_menu(key_draft.clone(), at, w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if enabled {
-                    this.action(open.clone(), w, cx);
-                }
-            }))
+    }
+
+    fn row_details(
+        &self,
+        row: &ThreadRow,
+        place: &RowPlace<'_>,
+        controls: &mut Controls,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut lines = vec![
+            row.title.clone(),
+            harness_tip(&row.harness),
+            format!("Model {}", row.model),
+            row.stand.label().to_owned(),
+        ];
+        if let Some(model) = place.model.filter(|m| *m != row.model) {
+            lines.push(model.to_owned());
+        }
+        if let Some(effort) = place.effort {
+            lines.push(format!("Effort {effort}"));
+        }
+        lines.push(place.folder.to_owned());
+        lines.extend(row.notes.iter().cloned());
+        lines.extend(row.reviews.iter().map(|(_, note)| note.clone()));
+        let mut detail = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .text_color(rgb(p.muted))
+            .text_size(px(style::SMALL))
+            .line_height(px(17.))
+            .children(lines.into_iter().enumerate().map(|(index, line)| {
+                div()
+                    .id(SharedString::from(format!("detail-{}-{index}", place.id)))
+                    .role(Role::Label)
+                    .aria_label(line.clone())
+                    .w_full()
+                    .whitespace_normal()
+                    .when(index == 0, |d| {
+                        d.text_color(rgb(p.text)).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(index == 1, |d| {
+                        d.flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(harness_icon(&row.harness, 14., p.canvas, p))
+                    })
+                    .child(line)
+            }));
+        if !place.draft {
+            for wait in place.state.waits_of(place.id) {
+                detail = detail.child(div().w_full().child(wait.what.clone()));
+            }
+            for child in place.state.threads().iter().filter(|child| {
+                !child.archived
+                    && child
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| !parent.independent && parent.thread == place.id)
+            }) {
+                let control = format!("attached:{}", child.thread);
+                let action = ThreadAction::Open(child.thread.clone());
+                let enter = action.clone();
+                let name = rows::row_title_or_untitled(&child.title);
+                let enabled = place.enabled;
+                detail = detail.child(
+                    div()
+                        .id(SharedString::from(control.clone()))
+                        .role(Role::Button)
+                        .aria_label(format!("Open attached thread {name}"))
+                        .aria_disabled(!enabled)
+                        .track_focus(&controls.push(&control, place.project, false, cx))
+                        .relative()
+                        .tab_index(0)
+                        .py(px(4.))
+                        .px(px(4.))
+                        .w_full()
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(icon("chevron-right", p.muted, 12.).flex_none())
+                        .child(div().min_w_0().flex_1().child(name))
+                        .child(tracked(&self.frame, control, self.navigation().in_thread_area))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if enabled {
+                                this.action(action.clone(), w, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            if enabled {
+                                this.action(enter.clone(), w, cx);
+                            }
+                        })),
+                );
+            }
+        }
+        detail
     }
 
     fn expand_project(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
-        if expanded {
-            self.navigation_mut().expanded.insert(id.to_string());
+        let nav = self.navigation_mut();
+        let (changes, add) = if nav.query.is_empty() {
+            (&mut nav.expanded, expanded != id.is_empty())
         } else {
-            self.navigation_mut().expanded.remove(id);
+            (&mut nav.search_folded, !expanded)
+        };
+        if add {
+            changes.insert(id.to_string());
+        } else {
+            changes.remove(id);
         }
         cx.notify();
     }
 
     pub(super) fn focus_list_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.navigation_mut().focus_first)
-            && let Some(first) = self.navigation().rows.first()
-        {
-            self.list_scroll().set_offset(Point::default());
-            window.focus(&first.focus, cx);
+        if let Some(offset) = self.navigation_mut().restore_offset.take() {
+            self.list_scroll().set_offset(point(px(0.), px(offset as f32)));
         }
+        if std::mem::take(&mut self.navigation_mut().focus_first) {
+            self.navigation_mut().restore_focus = None;
+            self.list_scroll().set_offset(Point::default());
+            if let Some(first) = self.navigation().rows.first() {
+                window.focus(&first.focus, cx);
+            }
+        } else if let Some(id) = self.navigation_mut().restore_focus.take() {
+            if id == "filter" {
+                window.focus(&self.filter_input.focus_handle(cx), cx);
+            } else if let Some(item) = self.navigation().rows.iter().find(|r| r.id == id) {
+                window.focus(&item.focus, cx);
+            }
+        }
+        self.navigation_mut().last_focus = self
+            .navigation()
+            .focused(window)
+            .map(|i| self.navigation().rows[i].id.clone());
     }
 
     fn focus_list_row(&self, row: &ListControl, w: &mut Window, cx: &mut Context<Self>) {
@@ -680,8 +704,20 @@ impl AgentSurface {
             if event.is_held {
                 return true;
             }
+            if key == "l" && modifiers.shift {
+                let activity = rows::Activity::all(self.model.read(cx).agent.state().threads());
+                self.show_requests(&activity.links, w, cx);
+                return true;
+            }
             let action = if key == "l" {
                 self.navigation_mut().focus_first = true;
+                if !self.navigation().in_thread_area
+                    && !self.navigation().rows.is_empty()
+                    && style::layout_for(w.viewport_size().width.into()) == style::Layout::Split
+                {
+                    self.focus_list_start(w, cx);
+                    return true;
+                }
                 ThreadAction::List
             } else if modifiers.shift {
                 let state = self.model.read(cx).agent.state();
@@ -712,26 +748,22 @@ impl AgentSurface {
             return false;
         }
         match key {
-            "up" | "down" => {
-                let next = if key == "up" {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(self.navigation().rows.len() - 1)
+            "up" | "down" | "home" | "end" => {
+                let last = self.navigation().rows.len() - 1;
+                let next = match key {
+                    "up" => index.saturating_sub(1),
+                    "home" => 0,
+                    "end" => last,
+                    _ => (index + 1).min(last),
                 };
                 self.focus_list_row(&self.navigation().rows[next], w, cx);
             }
             "left" | "right" if row.heading => {
-                if let Some(id) = row.project.clone() {
-                    if let Some(first) = self
-                        .navigation()
-                        .rows
-                        .iter()
-                        .find(|r| r.heading && r.project.as_ref() == Some(&id))
-                    {
-                        self.focus_list_row(first, w, cx);
-                    }
-                    self.expand_project(&id, key == "right", cx);
+                let id = row.project.clone();
+                if let Some(first) = self.navigation().rows.iter().find(|r| r.heading && r.project == id) {
+                    self.focus_list_row(first, w, cx);
                 }
+                self.expand_project(id.as_deref().unwrap_or_default(), key == "right", cx);
             }
             _ => return false,
         }
@@ -740,29 +772,31 @@ impl AgentSurface {
 
     fn project_heading(
         &self,
-        project: &crowbar_protocol::lever::ProjectSummary,
+        group: &rows::Group<'_>,
         controller: &AgentRenderSnapshot,
         controls: &mut Controls,
         in_thread_area: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let id = &project.id;
-        let expanded = self.navigation().expanded.contains(id);
+        let key = group.key();
+        let expanded = self.navigation().expanded(key);
         let ready = !controller.state.is_busy() && !controller.project.saving;
-        let name = rows::project_name(project, &controller.project.saved);
-        let heading = format!("project-heading:{id}");
-        let add = format!("new-thread-in:{id}");
-        let label = format!("New thread in {}", project.name);
-        let click = id.clone();
-        let key = id.clone();
+        let name = group.name(&controller.project.saved);
+        let heading = format!("project-heading:{}", group.id.unwrap_or("none"));
+        let click = key.to_owned();
+        let enter = key.to_owned();
+        let description = group
+            .project
+            .map_or_else(|| name.clone(), |project| project.primary.clone());
+        let tip = description.clone();
         let title = div()
             .id(SharedString::from(heading.clone()))
             .role(Role::Button)
-            .aria_label(name.clone())
-            .aria_description(project.primary.clone())
+            .aria_label(name)
+            .aria_description(description)
             .aria_expanded(expanded)
-            .track_focus(&controls.push(&heading, Some(id), true, cx))
+            .track_focus(&controls.push(&heading, group.id, true, cx))
             .tab_index(0)
             .relative()
             .min_w_0()
@@ -772,31 +806,71 @@ impl AgentSurface {
             .border_1()
             .border_color(transparent_black())
             .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
-            .px(px(6.))
+            .px(px(4.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(5.))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, p.muted, 12.).flex_none())
-            .child(icon("folder", p.muted, 14.).flex_none())
+            .when(group.project.is_some(), |r| {
+                r.child(icon("folder", p.muted, 14.).flex_none())
+            })
             .child(
                 div()
                     .min_w_0()
+                    .flex_1()
                     .text_size(px(style::UI))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_ellipsis()
-                    .child(name),
+                    .child(group.name(&controller.project.saved)),
             )
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
             .child(tracked(&self.frame, heading, in_thread_area))
             .on_click(cx.listener(move |this, _, _, cx| this.expand_project(&click, !expanded, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
                 cx.stop_propagation();
-                this.expand_project(&key, !expanded, cx);
+                this.expand_project(&enter, !expanded, cx);
             }));
-        let start = ThreadAction::NewInProject(id.clone());
-        let enter = start.clone();
-        let plus = style::icon_button(SharedString::from(add.clone()), "plus", label, ready, p)
+        let mut line = div().w_full().flex().items_center().gap(px(2.)).child(title);
+        let id = format!("project-waiting:{}", group.id.unwrap_or("none"));
+        if !group.activity.links.is_empty() || controls.focused.as_ref() == Some(&id) {
+            let focus = controls.push(&id, group.id, true, cx);
+            let label = format!("{} waiting", group.activity.waiting);
+            line = line.child(
+                self.waiting_button(&id, label, &group.activity, p, cx)
+                    .track_focus(&focus)
+                    .child(tracked(&self.frame, id, in_thread_area)),
+            );
+        } else if let Some((stand, label)) = group.activity.urgent() {
+            line = line.child(
+                div()
+                    .flex_none()
+                    .text_size(px(style::META))
+                    .text_color(rgb(stand_color(&stand, p)))
+                    .child(label),
+            );
+        } else if !expanded && !group.threads.is_empty() {
+            line = line.child(
+                div()
+                    .flex_none()
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(group.threads.len().to_string()),
+            );
+        }
+        if let Some(project) = group.project {
+            let id = &project.id;
+            let add = format!("new-thread-in:{id}");
+            let start = ThreadAction::NewInProject(id.clone());
+            let enter = start.clone();
+            let plus = style::icon_button(
+                SharedString::from(add.clone()),
+                "plus",
+                format!("New thread in {}", project.name),
+                ready,
+                p,
+            )
             .track_focus(&controls.push(&add, Some(id), true, cx))
             .aria_description(project.primary.clone())
             .aria_keyshortcuts("Control+Shift+N")
@@ -813,22 +887,29 @@ impl AgentSurface {
                     this.action(enter.clone(), w, cx);
                 }
             }));
-        let mut group = div().w_full().flex_none().flex().flex_col().child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(title)
-                .child(plus),
-        );
-        if expanded {
+            line = line.child(plus);
+        }
+        let mut panel = div().w_full().flex_none().flex().flex_col().child(line);
+        if !expanded && let Some(current) = &group.current {
+            panel = panel.child(
+                div()
+                    .ml(px(20.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .text_color(rgb(p.muted))
+                    .text_size(px(style::SMALL))
+                    .text_ellipsis()
+                    .child(format!("Current · {current}")),
+            );
+        }
+        if expanded && let Some(project) = group.project {
+            let id = &project.id;
             let detail = format!("project-details:{id}");
             let path = display_folder_path(&project.primary, controller.project.browse_home.as_deref());
             let action = ThreadAction::InspectProject(id.clone());
             let enter = action.clone();
             let enabled = ready && controller.state.connected();
-            group = group.child(
+            panel = panel.child(
                 div()
                     .id(SharedString::from(detail.clone()))
                     .role(Role::Button)
@@ -837,7 +918,7 @@ impl AgentSurface {
                     .track_focus(&controls.push(&detail, Some(id), true, cx))
                     .tab_index(0)
                     .relative()
-                    .ml(px(22.))
+                    .ml(px(18.))
                     .px(px(6.))
                     .py(px(4.))
                     .rounded(px(style::RADIUS_S))
@@ -868,53 +949,44 @@ impl AgentSurface {
                     })),
             );
         }
-        group
+        panel
     }
 
-    /// The threads, newest first, or a line that says why there are none.
     pub(super) fn thread_rows(
         &mut self,
         controller: &AgentRenderSnapshot,
         in_thread_area: bool,
         p: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &controller.state;
-        let free = state.connected() && !state.loading() && !state.sending();
-        let home = controller.project.browse_home.as_deref();
+        let ready = !state.is_busy() && !controller.project.saving;
         let now = agent::unix_now();
         let query = self.filter_input.read(cx).text().trim().to_string();
-        self.navigation_mut().in_thread_area = in_thread_area;
+        let nav = self.navigation_mut();
+        nav.in_thread_area = in_thread_area;
+        if nav.query != query {
+            nav.search_folded.clear();
+            nav.query.clone_from(&query);
+            if nav.restore_offset.is_none() {
+                nav.sidebar.set_offset(Point::default());
+            }
+        }
         let mut controls = Controls {
-            previous: std::mem::take(&mut self.navigation_mut().rows)
+            focused: nav
+                .rows
+                .iter()
+                .find(|row| nav.keeps_focus(&row.focus, window))
+                .map(|row| row.id.clone()),
+            previous: std::mem::take(&mut nav.rows)
                 .into_iter()
                 .map(|r| (r.id, r.focus))
                 .collect(),
             visible: Vec::new(),
         };
-        let projects: Vec<_> = controller
-            .project
-            .saved
-            .iter()
-            .filter(|project| style::thread_matches(&project.name, &project.primary, &query))
-            .collect();
-        let unsent: Vec<_> = controller
-            .unsent_threads
-            .iter()
-            .filter(|draft| {
-                style::thread_matches(
-                    &draft.title(),
-                    draft.project.as_ref().map_or("No project", |p| &p.primary),
-                    &query,
-                )
-            })
-            .collect();
-        let listed: Vec<_> = state
-            .listed(!query.is_empty())
-            .map(|thread| (thread, display_folder_path(&thread.cwd, home)))
-            .filter(|(thread, folder)| style::thread_matches(&thread.title, folder, &query))
-            .collect();
-        if projects.is_empty() && unsent.is_empty() && listed.is_empty() {
+        let groups = rows::groups(controller, &query);
+        if groups.is_empty() {
             let says = if !query.is_empty() {
                 format!("No thread has “{query}” in its title or folder.")
             } else if state.connected() {
@@ -939,73 +1011,70 @@ impl AgentSurface {
             .role(Role::List)
             .aria_label("Threads")
             .w_full()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(2.));
-        for project in projects {
-            list = list.child(self.project_heading(project, controller, &mut controls, in_thread_area, p, cx));
-        }
-        if !controls.visible.is_empty() && (!unsent.is_empty() || !listed.is_empty()) {
-            list = list.child(div().mx(px(8.)).my(px(6.)).h(px(1.)).flex_none().bg(rgb(p.line)));
-        }
-        for draft in unsent {
-            let current = state.thread().is_none()
-                && !state.list_view()
-                && controller.active_unsent.as_deref() == Some(draft.id.as_str());
-            let model_name = draft
-                .model
-                .as_deref()
-                .and_then(|model| state.offered_model_label(draft.instance.as_deref(), model));
-            let row = rows::draft_row(draft, state.instances(), model_name);
-            let place = RowPlace {
-                current,
-                enabled: !state.is_busy() && !controller.project.saving,
-                in_thread_area,
-                folder: String::new(),
-            };
-            let focus = controls.push(&draft.id, draft.project.as_ref().map(|p| p.id.as_str()), false, cx);
-            list = list.child(self.draft_thread_row(draft, row, place, p, cx).track_focus(&focus));
-        }
+            .gap(px(4.));
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
-        for (thread, folder) in listed {
-            let parent = query.is_empty() && state.attached_parent().is_some_and(|link| thread.thread == link.thread);
-            let current = !state.list_view() && (parent || state.thread() == Some(thread.thread.as_str()));
-            let model_name = thread
-                .model
-                .as_deref()
-                .and_then(|model| state.offered_model_label(thread.instance.as_deref(), model));
-            let has_draft = controller.draft_threads.contains(&thread.thread);
-            let row = rows::thread_row(
-                thread,
-                state.instances(),
-                model_name,
-                &controller.project.saved,
-                state.waits_note(&thread.thread),
-                // Track looked_at separately from current so marking the active thread unread sticks.
-                controller.looked_at.as_deref() == Some(thread.thread.as_str()),
-                now,
-            )
-            .with_reviews(reviews.get(thread.thread.as_str()), thread.updated, now)
-            .with_draft(has_draft);
-            let place = RowPlace {
-                current,
-                enabled: free,
-                in_thread_area,
-                folder,
-            };
-            let focus = controls.push(
-                &format!("thread:{}", thread.thread),
-                thread.project.as_deref(),
-                false,
-                cx,
-            );
-            list = list.child(
-                self.thread_row(thread, row, place, p, cx)
-                    .track_focus(&focus)
-                    .when(parent, |item| {
-                        item.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    }),
-            );
+        for group in groups {
+            let mut section = self.project_heading(&group, controller, &mut controls, in_thread_area, p, cx);
+            if self.navigation().expanded(group.key()) {
+                for draft in group.drafts {
+                    let model_name = draft
+                        .model
+                        .as_deref()
+                        .and_then(|model| state.offered_model_label(draft.instance.as_deref(), model));
+                    let row = rows::draft_row(draft, state.instances(), model_name);
+                    let place = RowPlace {
+                        id: &draft.id,
+                        project: group.id,
+                        draft: true,
+                        current: state.thread().is_none() && controller.active_unsent.as_ref() == Some(&draft.id),
+                        enabled: ready,
+                        folder: draft.project.as_ref().map_or("Home folder", |p| p.primary.as_str()),
+                        model: draft.model.as_deref(),
+                        effort: draft.effort.as_deref(),
+                        state,
+                    };
+                    section = section.child(self.compact_row(row, place, &mut controls, p, cx));
+                }
+                for thread in group.threads {
+                    let parent =
+                        query.is_empty() && state.attached_parent().is_some_and(|link| thread.thread == link.thread);
+                    let model_name = thread
+                        .model
+                        .as_deref()
+                        .and_then(|model| state.offered_model_label(thread.instance.as_deref(), model));
+                    let row = rows::thread_row(
+                        thread,
+                        state.instances(),
+                        model_name,
+                        &controller.project.saved,
+                        state.waits_note(&thread.thread),
+                        controller.looked_at.as_ref() == Some(&thread.thread),
+                        now,
+                    )
+                    .with_reviews(reviews.get(thread.thread.as_str()), thread.updated, now)
+                    .with_draft(controller.draft_threads.contains(&thread.thread));
+                    let place = RowPlace {
+                        id: &thread.thread,
+                        project: group.id,
+                        draft: false,
+                        current: parent || state.thread() == Some(thread.thread.as_str()),
+                        enabled: ready && state.connected(),
+                        folder: if thread.cwd.is_empty() {
+                            "Home folder"
+                        } else {
+                            &thread.cwd
+                        },
+                        model: thread.model.as_deref(),
+                        effort: thread.effort.as_deref(),
+                        state,
+                    };
+                    section = section.child(self.compact_row(row, place, &mut controls, p, cx));
+                }
+            }
+            list = list.child(section);
         }
         self.navigation_mut().rows = controls.visible;
         list.into_any_element()

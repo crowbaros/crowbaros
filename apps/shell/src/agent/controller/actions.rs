@@ -182,8 +182,7 @@ impl AgentController {
                 self.open_thread(thread, None, effects);
             }
             ThreadAction::OpenRequest(link) => {
-                if !self.drawer_up
-                    || !self.state.connected()
+                if !self.state.connected()
                     || self.project.saving
                     || self.confirm_delete()
                     || self.confirm_promotion()
@@ -199,7 +198,13 @@ impl AgentController {
                 let Some(previous) = self.in_hand.before_request.clone() else {
                     return false;
                 };
-                return self.apply_action(previous, effects);
+                let available = match &previous {
+                    ThreadAction::Open(id) => self.state.threads().iter().any(|t| !t.archived && t.thread == *id),
+                    ThreadAction::OpenDraft(id) => self.composer.unsent_threads.iter().any(|draft| draft.id == *id),
+                    ThreadAction::NewInProject(id) => self.project.get(id).is_some(),
+                    _ => true,
+                };
+                return self.apply_action(if available { previous } else { ThreadAction::List }, effects);
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -236,8 +241,13 @@ impl AgentController {
             }
             ThreadAction::DiscardDraft(draft_id) => {
                 let was_active = self.composer.active_unsent.as_deref() == Some(draft_id.as_str());
-                if self.composer.discard_unsent(&draft_id) && was_active && self.state.thread().is_none() {
-                    self.composer.set_composer_text_only("", effects);
+                if self.composer.discard_unsent(&draft_id) {
+                    if was_active && self.state.thread().is_none() {
+                        self.composer.set_composer_text_only("", effects);
+                    }
+                    if self.in_hand.before_list == Some(ThreadAction::OpenDraft(draft_id)) {
+                        self.in_hand.before_list = Some(ThreadAction::List);
+                    }
                 }
             }
             ThreadAction::AddProject

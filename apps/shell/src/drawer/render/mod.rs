@@ -353,7 +353,7 @@ impl Render for AgentSurface {
                 ),
             );
             if !split && state.list_view() && !controller.project.saved.is_empty() {
-                body = body.child(self.thread_rows(&controller, true, p, cx));
+                body = body.child(self.thread_rows(&controller, true, p, window, cx));
             }
         } else if state.list_view() {
             if split {
@@ -387,11 +387,8 @@ impl Render for AgentSurface {
                         ))),
                 );
             } else {
-                body = body
-                    .px(px(6.))
-                    .gap(px(24.))
-                    .child(div().px(px(10.)).child(self.filter_field(p, window, cx)));
-                body = body.child(self.thread_rows(&controller, true, p, cx));
+                body = body.px(px(6.)).pt(px(6.));
+                body = body.child(self.thread_rows(&controller, true, p, window, cx));
             }
         } else if state.loading() && state.turns().is_empty() {
             body = body.child(
@@ -650,6 +647,16 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(view == View::List && !split, |main| {
+                main.child(
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .child(self.filter_field(p, window, cx)),
+                )
+                .children(self.activity_strip(&controller, p, window, cx))
+            })
             .when(
                 view != View::Form && state.task_parent().is_none() && !self.picker_open,
                 |main| main.child(self.project_bar(&controller, column, p, cx)),
@@ -676,7 +683,11 @@ impl Render for AgentSurface {
                             .when(!inline_question, gpui::Styled::flex_1)
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.scroll.active.handle)
+                            .track_scroll(if state.list_view() && !split {
+                                self.list_scroll()
+                            } else {
+                                &self.scroll.active.handle
+                            })
                             .when(controller.share_menu.is_some() && !self.picker_open, |d| {
                                 d.opacity(0.62)
                             })
@@ -796,22 +807,22 @@ impl Render for AgentSurface {
             .key_context("AgentSurface")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, w, cx| {
-                if this.thread_menu.is_none() && !this.has_quote_popover() {
+                if !this.request_key("down", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
                     w.focus_next(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Previous, w, cx| {
-                if this.thread_menu.is_none() && !this.has_quote_popover() {
+                if !this.request_key("up", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
                     w.focus_prev(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
-                if !this.step_share_menu(true, cx) {
+                if !this.request_key("up", w, cx) && !this.step_share_menu(true, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Down, w, cx| {
-                if !this.step_share_menu(false, cx) {
+                if !this.request_key("down", w, cx) && !this.step_share_menu(false, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(1), w, cx);
                 }
             }))
@@ -828,7 +839,9 @@ impl Render for AgentSurface {
             }))
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
+                if this.request_key("enter", w, cx) {
+                    cx.stop_propagation();
+                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
                     this.confirm_quote_popover(w, cx);
                 } else if this.thread_menu.is_some() {
                     this.thread_menu_key("enter", w, cx);
@@ -839,7 +852,7 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
-                if this.cancel_column_drag(cx) {
+                if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) {
                     return;
                 }
                 if this.input.read(cx).has_context_menu() {
@@ -868,6 +881,10 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if this.request_key(key, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if key == "escape" && this.cancel_column_drag(cx) {
                     cx.stop_propagation();
                     return;
@@ -1227,6 +1244,7 @@ impl Render for AgentSurface {
             .children(self.header_menu_layer(&controller, p, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
+            .children(self.request_layer(&controller, p, window, cx))
             .when(composing, |root| {
                 root.children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
             })
@@ -1256,7 +1274,7 @@ impl Render for AgentSurface {
                 )
             })
         };
-        if !showing_project_form && state.list_view() {
+        if !showing_project_form && (split || state.list_view()) {
             self.focus_list_start(window, cx);
         }
         root.child({

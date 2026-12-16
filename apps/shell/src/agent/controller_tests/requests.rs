@@ -234,3 +234,58 @@ fn stale_requests_never_replace_the_work_in_front_or_raise_the_drawer() {
         );
     }
 }
+
+#[test]
+fn stopping_a_listed_thread_checks_its_current_activity_and_keeps_the_work_in_front() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(AgentIntent::DraftChanged("My notes".into()));
+    ctrl.handle_event(threads(&[link("first"), link("second")]));
+    let stop = AgentIntent::StopListed("second".into());
+    let effects = ctrl.handle_intent(stop.clone());
+    no_navigation(&effects);
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd, AgentCommand::Stop { thread, turn: None } if thread == "second")
+    ));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "My notes");
+    ctrl.handle_event(threads(&[link("first")]));
+    assert!(ctrl.handle_intent(stop.clone()).is_empty());
+    ctrl.handle_event(threads(&[link("second")]));
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    assert!(ctrl.handle_intent(stop).is_empty());
+}
+
+#[test]
+fn back_returns_to_the_list_when_the_previous_work_was_put_away() {
+    for discard in [false, true] {
+        let mut ctrl = controller_with_two_threads();
+        let key = link("second");
+        ctrl.handle_event(threads(std::slice::from_ref(&key)));
+        let draft = if discard {
+            act(&mut ctrl, ThreadAction::New);
+            ctrl.handle_intent(AgentIntent::DraftChanged("Unsaved".into()));
+            ctrl.render_snapshot().active_unsent
+        } else {
+            None
+        };
+        act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+        ctrl.handle_event(source(&key));
+        if let Some(id) = draft {
+            act(&mut ctrl, ThreadAction::DiscardDraft(id));
+        } else {
+            let AgentEvent::Threads { mut threads, finished } = threads(std::slice::from_ref(&key)) else {
+                unreachable!()
+            };
+            threads[0].archived = true;
+            ctrl.handle_event(AgentEvent::Threads { threads, finished });
+        }
+        let effects = act(&mut ctrl, ThreadAction::BackFromRequest);
+        assert!(ctrl.state().list_view());
+        assert!(!ctrl.render_snapshot().back_from_request);
+        assert!(!has_command(&effects, |command| matches!(
+            command,
+            AgentCommand::Select { .. }
+        )));
+    }
+}

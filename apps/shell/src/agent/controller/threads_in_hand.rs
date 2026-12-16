@@ -10,6 +10,7 @@ use crowbar_protocol::lever::RequestLink;
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
     places: VecDeque<(String, ReadingPlace)>,
+    pub(super) list_place: super::types::ListPlace,
     pub(super) opening_request: Option<RequestLink>,
     pub(super) before_request: Option<ThreadAction>,
     pub(super) before_list: Option<ThreadAction>,
@@ -36,6 +37,7 @@ impl ThreadsInHand {
         Self {
             review: Default::default(),
             places: VecDeque::new(),
+            list_place: Default::default(),
             opening_request: None,
             before_request: None,
             before_list: None,

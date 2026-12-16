@@ -544,6 +544,7 @@ impl AgentController {
         if !matches!(
             intent,
             AgentIntent::RememberPlace { .. }
+                | AgentIntent::RememberList(_)
                 | AgentIntent::TakeKeyboard
                 | AgentIntent::DesktopSnapshot { .. }
                 | AgentIntent::DisplaysChanged(_)
@@ -558,6 +559,10 @@ impl AgentController {
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match intent {
+            AgentIntent::RememberList(place) => {
+                self.in_hand.list_place = place;
+                return effects;
+            }
             AgentIntent::RememberPlace { thread, place } => {
                 if self.state.thread() == Some(&thread) {
                     self.in_hand.remember(thread, place);
@@ -758,6 +763,12 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::CancelOpenRequest => return effects,
+            AgentIntent::StopListed(thread) => {
+                if self.drawer_up && self.state.can_stop_listed(&thread) {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn: None }));
+                }
+            }
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
@@ -815,6 +826,7 @@ impl AgentController {
             AgentIntent::Action(ThreadAction::New) if !self.drawer_up && self.state.needs_first_run_card() => {
                 self.state.select_thread(None);
             }
+            AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
             AgentIntent::Action(action) => {
                 self.apply_action(action, &mut effects);
             }

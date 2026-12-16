@@ -117,7 +117,10 @@ impl AgentController {
             },
             draft_threads: self.composer.draft_thread_ids(),
             unsent_threads: self.composer.unsent_threads.clone(),
-            active_unsent: self.composer.active_unsent.clone(),
+            active_unsent: match &self.in_hand.before_list {
+                Some(ThreadAction::OpenDraft(id)) => Some(id.clone()),
+                _ => self.composer.active_unsent.clone(),
+            },
             menu,
             list_snapshot,
             highlight: self.slash_menu.highlight,
