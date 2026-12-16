@@ -16,6 +16,18 @@ pub fn resolve_bundle(path: &Path, catalog: &LocalCatalog) -> Result<ResolvedBun
     read_bundle(path, Parents::Catalog(catalog))
 }
 
+/// Resolve and verify an explicit chain of local parents, nearest first.
+pub fn resolve_chain(path: &Path, parents: &[PathBuf]) -> Result<ResolvedBundle> {
+    let resolved = read_bundle(path, Parents::Chain(parents))?;
+    if resolved.ancestors.len() != parents.len() {
+        return Err(super::ValidationError::invalid(
+            "parents",
+            "supply only the declared parents, nearest first",
+        ));
+    }
+    Ok(resolved)
+}
+
 #[derive(Debug)]
 pub struct ResolvedBundle {
     pub report: ValidationReport,
@@ -24,6 +36,8 @@ pub struct ResolvedBundle {
     pub wallpapers: BTreeMap<String, Artwork>,
     pub attribution: Attribution,
     pub ancestors: Vec<(Parent, Attribution)>,
+    /// Qualified preview IDs across the family. Preview pixels are never retained.
+    pub previews: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -37,7 +51,7 @@ pub struct ResolvedVariant {
     pub default_wallpaper: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Attribution {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -63,7 +77,10 @@ pub struct Artwork {
 pub(super) enum Parents<'a> {
     Standalone(Option<&'a Path>),
     Catalog(&'a LocalCatalog),
+    Chain(&'a [PathBuf]),
 }
+
+pub(super) const MAX_ART_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) struct Budget {
     entries: usize,
@@ -75,8 +92,8 @@ impl Budget {
     pub(super) fn new(parents: &Parents<'_>) -> Self {
         Self {
             entries: 96,
-            image_bytes: 128 * 1024 * 1024,
-            retain_wallpapers: matches!(parents, Parents::Catalog(_)),
+            image_bytes: MAX_ART_BYTES,
+            retain_wallpapers: !matches!(parents, Parents::Standalone(_)),
         }
     }
 

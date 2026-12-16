@@ -5,7 +5,9 @@ use crate::{
     state::{Location, Pane},
 };
 use crowbar_protocol::picker::{Picker, Selection};
-use crowbar_ui::{ButtonVariant, TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, button, compact};
+use crowbar_ui::{
+    ButtonLabel, ButtonVariant, Icon, TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, button, compact,
+};
 use gpui::{Context, Div, Focusable, Role, Window, div, prelude::*, px, rgb};
 use std::{
     io::{self, Write},
@@ -83,7 +85,7 @@ impl SaveForm {
             .items_center()
             .gap_2()
             .text_size(px(13.))
-            .child(label)
+            .when(w.viewport_size().width >= px(380.), |d| d.child(label))
             .child(
                 div()
                     .flex()
@@ -105,6 +107,7 @@ impl SaveForm {
             return None;
         }
         let label = format!("“{}” already exists. Replace it?", self.name.read(cx).text());
+        let narrow = w.viewport_size().width < px(440.);
         Some(
             div()
                 .flex()
@@ -113,6 +116,7 @@ impl SaveForm {
                 .py_2()
                 .gap_3()
                 .bg(rgb(p.surface))
+                .when(narrow, |d| d.flex_wrap().justify_end().px_1().py_0().gap_1())
                 .child(
                     div()
                         .id("review-filename")
@@ -122,9 +126,10 @@ impl SaveForm {
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.))
-                        .child(label),
+                        .when(narrow, |d| d.flex_none().w_full().child("Replace existing file?"))
+                        .when(!narrow, |d| d.child(label)),
                 )
-                .child(compact::keycap("Ctrl+Enter", p))
+                .when(!narrow, |d| d.child(compact::keycap("Ctrl+Enter", p)))
                 .child(
                     button(
                         "picker-replace",
@@ -137,6 +142,7 @@ impl SaveForm {
                     )
                     .h(px(32.))
                     .px_3()
+                    .when(narrow, |d| d.h(px(28.)).px_2())
                     .rounded(px(7.))
                     .on_click(cx.listener(|app, _, _, cx| app.check_destination(true, cx))),
                 )
@@ -145,6 +151,7 @@ impl SaveForm {
                         button("picker-back", None, "Go back", p, w, ButtonVariant::Secondary, true),
                         p,
                     )
+                    .when(narrow, |d| d.h(px(28.)))
                     .on_click(cx.listener(|app, _, w, cx| app.cancel_picker(w, cx))),
                 ),
         )
@@ -261,6 +268,7 @@ impl FilesApp {
         let count = paths.len();
         let pane = self.controller.pane();
         let saving = self.save_form.as_ref();
+        let small = saving.is_some() && window.viewport_size().width < px(380.);
         let enabled = saving.map_or(count > 0, |form| form.can_save(pane, cx))
             && self.controller.prompt.is_none()
             && self.controller.overlay.is_none();
@@ -280,6 +288,7 @@ impl FilesApp {
             .gap(px(10.))
             .px(px(16.))
             .py(px(10.))
+            .when(small, |d| d.p_1().gap_1())
             .bg(rgb(p.surface))
             .child(match saving {
                 Some(form) => form.field(pane, window, p, cx),
@@ -299,21 +308,19 @@ impl FilesApp {
         if let Some(review) = saving.and_then(|form| form.review_bar(pane, window, p, cx)) {
             return div().flex().flex_col().flex_shrink_0().child(review).child(row);
         }
+        let cancel = if small {
+            ButtonLabel::icon(Icon::Close, "Cancel")
+        } else {
+            "Cancel".into()
+        };
         row.child(
-            button(
-                "picker-cancel",
-                None,
-                "Cancel",
-                p,
-                window,
-                ButtonVariant::Secondary,
-                true,
-            )
-            .map(|b| compact::quiet_action(b, p))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.picker_output = None;
-                cx.quit();
-            })),
+            button("picker-cancel", None, cancel, p, window, ButtonVariant::Secondary, true)
+                .map(|b| compact::quiet_action(b, p))
+                .when(small, |b| b.w(px(28.)).px_0().flex_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.picker_output = None;
+                    cx.quit();
+                })),
         )
         .child(
             button(
@@ -329,6 +336,7 @@ impl FilesApp {
             .px_3()
             .rounded(px(7.))
             .max_w(px(240.))
+            .when(small, |b| b.max_w(px(70.)).px_1().flex_none())
             .truncate()
             .when(!enabled, |b| {
                 b.bg(rgb(p.surface))

@@ -109,8 +109,8 @@ A changed setting shows its source and offers **Use inherited value**.
 **Lock across themes** keeps a particular value everywhere. **Reset theme**
 clears personal adjustments to that theme and preserves global locks.
 Switching back recalls the last variant, wallpaper and adjustments.
-**Save as new theme** collects shareable choices and shows private or
-unlicensed assets excluded from export.
+**Save as new theme…** puts a copy in the personal library.
+[**Export…**](#create) reviews what can travel in a separate folder.
 
 Use Undo and Redo within a draft. **Apply** records the whole edit once.
 Closing a dirty editor offers **Keep editing** and **Discard**. Preserve
@@ -219,10 +219,17 @@ leaves the comparison open. Escape again returns to the editor with
 the work and Undo history intact. To keep the design, save the desired
 tone as a new theme and apply it from **Themes**.
 
+To share a saved draft, choose [**Export…**](../../apps/theme-studio/README.md#export-a-theme).
+Check the name and all three palettes. Supply a public credit and choose
+terms for your work. Include generated wallpapers only if you want to
+share their editable recipes. Pick a new folder name in Files. Review
+the credits, pictures that stay private and the first wallpaper or canvas
+color. Choose **Export** to create a verified copy. Escape returns to
+the options without writing. The library and desktop stay as they were.
+
 The rest of the creation plan includes Agent drafts and these tools.
 
-- Keep **Export** separate from saving or applying a design. Warn before
-  deleting a custom theme and identify the replacement if it is active.
+- Warn before deleting a custom theme and identify the replacement if it is active.
   Preserve designs referenced by pinned history.
 - **Theme Gallery** in Theme Studio eventually adds author credit, license,
   screenshots, app coverage, downloads and **Try**. Keep the installed

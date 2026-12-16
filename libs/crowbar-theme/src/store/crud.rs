@@ -124,6 +124,21 @@ impl ThemeStore {
         appearance: Appearance,
         background_sources: &[PathBuf],
     ) -> Result<Theme, String> {
+        self.save_custom_theme_with_credits(name, colors, appearance, background_sources, None)
+    }
+
+    /// Save a personal theme with the public credits of its source palette.
+    pub fn save_custom_theme_with_credits(
+        &self,
+        name: &str,
+        colors: ThemeColors,
+        appearance: Appearance,
+        background_sources: &[PathBuf],
+        credits: Option<&str>,
+    ) -> Result<Theme, String> {
+        if let Some(text) = credits {
+            crate::validate_label(text)?;
+        }
         if background_sources.len() > 16 {
             return Err("A theme can hold at most 16 backgrounds.".into());
         }
@@ -161,6 +176,7 @@ impl ThemeStore {
             id: slug.clone(),
             name: trimmed.to_string(),
             author: "Custom".to_string(),
+            credits: credits.map(str::to_owned),
             appearance,
             colors,
             backgrounds,

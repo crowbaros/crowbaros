@@ -1,9 +1,10 @@
 # Theme Studio
 
 Create a theme, save a draft and come back to it later. A draft stays
-private. **Save as new theme…** adds a separate copy to the theme
-library. **Compare** lets you try a saved draft temporarily. Only
-**Apply** changes the saved desktop.
+private. **Save as new theme…** adds the current tone to the theme
+library. [**Export…**](#export-a-theme) prepares a folder you can share.
+**Compare** lets you try a saved draft temporarily. Only **Apply**
+changes the saved desktop.
 
 ## Start a draft
 
@@ -288,6 +289,56 @@ icon. The [confirmation](docs/assets/delete-theme.webp) names the replacement
 for an active theme. Cancel has focus first. Removing the active design
 reveals the installed theme with the same ID or falls back to Nullkeel
 Dark. The separate draft stays in **Drafts**.
+
+## Export a theme
+
+Save the draft with Ctrl+S. Choose **Export…** (Ctrl+Shift+E) beside
+**Save as new theme…**. Look for the [package icon](docs/assets/export-compact.webp)
+in a narrow window. The copy includes Dark, Light and Warm Paper.
+The mark **first** identifies the tone the theme will open with.
+
+![The export form shows the three palettes, a public designer credit, the license and the optional switch for generated wallpapers.](docs/assets/export-options.webp)
+
+1. Check the draft name and enter a [public credit](docs/assets/export-credit.webp).
+   Both will be visible to anyone who gets the folder. Leave out paths,
+   addresses and the characters `:`, `@` and `~`. If Studio selects the
+   draft name, correct it, save the draft and choose **Export…** again.
+2. Choose **CC BY 4.0** to let others share and adapt your work with
+   credit, or [**CC0 1.0**](docs/assets/export-cc0.webp) to waive your
+   rights where possible. Check that you have permission to share the
+   design and artwork. Credits and notices for a copied collection
+   palette travel with it.
+3. Turn on **Include generated wallpapers** to share the editable
+   wallpapers you made in this draft under the same terms. The switch
+   starts off and appears only when there's work you can include.
+   Imported photos and artwork copied from another theme stay private.
+4. Select **Choose folder…**. In [Files](../files/README.md#picking-files),
+   open the destination and type a [new folder name](docs/assets/export-picker.webp).
+   **Save** returns the name to Studio for review. If Files offers
+   **Replace**, choose **Go back** and use a different name. Studio
+   always requires a new folder.
+
+![The review lists One Light's palette credit and license file, previews the Geometry wallpaper and identifies two private pictures.](docs/assets/export-review.webp)
+
+Read **Stays private** and check **First wallpaper**. If the selected
+picture stays private, the first included wallpaper takes its place.
+With [no included artwork](docs/assets/export-canvas.webp), the desktop
+uses the canvas color. Use Page Down or the wheel to inspect a
+[long list](docs/assets/export-list.webp). **Edit options** or Escape
+returns to the form without writing. Escape again returns to the draft.
+
+Choose **Export** to write the folder. With the keyboard, press Tab
+from **Edit options** and then Enter. Studio [checks the result](docs/assets/export-done.webp)
+in an empty catalog. If the [draft changed](docs/assets/export-stale.webp),
+reopen it from **Drafts** and review it again. If [the name is taken](docs/assets/export-taken.webp),
+choose another one.
+
+Keep the folder together when you share it. It contains an editable
+[`theme.json`](../../docs/appearance/theme-spec.md#portable-folders)
+and any listed wallpapers and license notices. Export leaves the
+draft, installed themes and desktop alone. Nothing is uploaded.
+To export a local bundle with its parents, use
+[`crowbar theme export`](../../libs/crowbar-actions/README.md#export-a-theme).
 
 ## Pictures and contrast
 

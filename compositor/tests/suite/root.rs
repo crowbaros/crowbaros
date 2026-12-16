@@ -237,7 +237,7 @@ fn a_yes_to_yolo_mode_lets_through_the_acts_that_wait() {
 fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
-    let _lever = compositor.lever_wayland();
+    let mut lever = compositor.lever_wayland();
     let _shell = open_drawer(&compositor);
 
     press_on_drawer(&compositor);
@@ -295,17 +295,25 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
         reply.contains(r#""decision":"yes""#) && reply.contains(r#""reason":"root-allowance""#),
         "{reply}"
     );
+    lever.roundtrip().unwrap();
+    assert!(lever.thread_asks.is_empty());
     send_thread_ask(&mut rh, "b-1", OTHER_THREAD, THREAD_ACT);
     let other = wait_for_ask(&compositor);
     assert_eq!(other.thread.as_deref(), Some(OTHER_THREAD));
+    lever.roundtrip().unwrap();
+    assert_eq!(lever.thread_asks, OTHER_THREAD);
     compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_ESC, true, 30);
         s.handle_key_from(InputSource::Human, KEY_ESC, false, 31);
     });
     assert!(rh.recv().contains(r#""decision":"no""#));
     wait_for_no_ask(&compositor);
+    lever.roundtrip().unwrap();
+    assert!(lever.thread_asks.is_empty());
     send_person_ask(&mut rh, "p-1");
     assert_eq!(wait_for_ask(&compositor).id, "p-1");
+    lever.roundtrip().unwrap();
+    assert!(lever.thread_asks.is_empty());
     compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_ESC, true, 32);
         s.handle_key_from(InputSource::Human, KEY_ESC, false, 33);

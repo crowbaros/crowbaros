@@ -167,6 +167,13 @@ impl WriteBehindJournal {
         self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
+    pub(super) fn turn_ending(&self, thread_id: &str, turn: u64) -> Option<&TurnState> {
+        self.unsaved_endings
+            .iter()
+            .rfind(|ending| ending.thread_id == thread_id && ending.turn == turn)
+            .map(|ending| &ending.state)
+    }
+
     pub(super) fn has_unsaved_for_thread(&self, thread_id: &str) -> bool {
         self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
             || self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread_id)
@@ -254,12 +261,8 @@ impl WriteBehindJournal {
         has_waiting_request: bool,
     ) {
         // Turns are 1-based, so `thread.turns` is the newest turn; overlay its unsaved ending.
-        if let Some(ending) = self
-            .unsaved_endings
-            .iter()
-            .rfind(|ending| ending.thread_id == thread.id && ending.turn == thread.turns)
-        {
-            thread.state = ThreadState::from(&ending.state);
+        if let Some(state) = self.turn_ending(&thread.id, thread.turns) {
+            thread.state = ThreadState::from(state);
             thread.working = false;
         }
         if has_working_subagent {

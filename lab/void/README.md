@@ -17,6 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Sixteen `drawer-*.png` frames, projects, keyboard focus, draft and thread checks |
+| [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
@@ -189,6 +190,20 @@ Use the full desktop check for requests, locking, two displays and recovery.
 [Measure drawer interaction times](project-timing.md) with two projects and
 20 threads or 30 projects and 600 threads. Repeat the baseline before
 comparing the list, scrolling, a new draft and its first letter.
+
+### Review a thread link
+
+Run `lab/void/desktop_check.py --only thread-links`. The
+[scenario](scenarios/thread_links.py) starts two threads on the local
+scripted Model. It echoes a message with two thread links. The person's
+message keeps the Markdown. In the answer, check the title and status of
+the first link and the muted missing thread in `drawer-links-01-answer.png`.
+The first title changes while the answer stays open. In 02, Shift+Tab
+from a draft should outline that link. Enter opens the target in 03.
+The check returns to the draft, clicks the link and verifies the same
+target. In 04, both links should be muted after deletion. Check
+`results.json` for the saved draft, original Markdown in the transcript
+and message count.
 
 ### Review an Editor change
 

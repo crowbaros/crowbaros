@@ -3,14 +3,19 @@
 mod files;
 mod flatten;
 mod json;
+mod notices;
 mod palette;
+mod portable;
 mod resolution;
 #[cfg(test)]
 mod tests;
 mod v2;
 
 pub use flatten::FlattenedBundle;
-pub use resolution::{Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle};
+pub use portable::{Exclusion, LabelIssue, PortableBundle, WallpaperChoice, public_label_issue};
+pub use resolution::{
+    Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle, resolve_chain,
+};
 use resolution::{Budget, Parents};
 
 use crate::Appearance;
@@ -149,6 +154,7 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         "id",
         "name",
         "author",
+        "credits",
         "appearance",
         "colors",
         "backgrounds",
@@ -159,6 +165,9 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         if label.text()?.len() > 128 {
             return Err(label.invalid("expected at most 128 bytes"));
         }
+    }
+    if let Some(field) = root.get("credits") {
+        crate::validate_label(field.text()?).map_err(|reason| field.invalid(reason))?;
     }
     let appearance = appearance(&root.require("appearance")?)?;
     let tone = appearance.as_str().to_owned();
@@ -214,6 +223,7 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         variants: BTreeMap::from([(tone, variant)]),
         wallpapers,
         attribution: Attribution::from_field(root)?,
+        previews: Vec::new(),
         ancestors: Vec::new(),
     })
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, Control, ControlSpec, Draft, Start, Studio};
-use crowbar_ui::{UiPalette, confirm_bar};
+use super::{Action, Control, ControlSpec, Draft, ExportCommand, Start, Studio};
+use crowbar_ui::{ButtonLabel, Icon, UiPalette, confirm_bar};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -224,11 +224,34 @@ impl Studio {
                         )
                     } else if clean {
                         let label = if compact_warning {
-                            "New theme…"
+                            ButtonLabel::icon(Icon::Palette, "Save as new theme…")
+                        } else if small {
+                            "New theme…".into()
                         } else {
-                            "Save as new theme…"
+                            "Save as new theme…".into()
+                        };
+                        let command = ExportCommand::Open;
+                        let label_export = if small {
+                            ButtonLabel::icon(Icon::Package, "Export…")
+                        } else {
+                            "Export…".into()
                         };
                         d.child(
+                            self.control(
+                                ControlSpec::new(
+                                    "export-theme",
+                                    Control::Export(command),
+                                    label_export,
+                                    Action::Export(command),
+                                ),
+                                w,
+                                cx,
+                            )
+                            .aria_keyshortcuts("Control+Shift+E")
+                            .when(small, |b| b.px_0().w(px(30.)))
+                            .tooltip(|w, cx| Tooltip::new("Export a portable theme · Ctrl+Shift+E").build(w, cx)),
+                        )
+                        .child(
                             self.control(
                                 ControlSpec::new("name-theme", Control::DraftAction, label, Action::NameTheme)
                                     .primary(true),
@@ -236,7 +259,8 @@ impl Studio {
                                 cx,
                             )
                             .when(small && !compact_warning, |b| b.px_1().flex_1())
-                            .when(compact_warning, |b| b.px_1().aria_label("Save as new theme…"))
+                            .when(compact_warning, |b| b.px_0().w(px(30.)))
+                            .when(small, |b| b.aria_label("Save as new theme…"))
                             .tooltip(|w, cx| Tooltip::new("Create a personal theme · Ctrl+Shift+S").build(w, cx)),
                         )
                     } else {

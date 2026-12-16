@@ -488,7 +488,9 @@ bundle is independent of the person's saved appearance.
   1 KiB limit. Previews must be raster images.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
-  and the built-in wallpaper mapping.
+  and the built-in wallpaper mapping. Its optional `credits` string
+  follows the v2 label limits. A personal copy retains the source
+  palette's credit through subsequent duplication and export.
 
 ### Resolve a local family
 
@@ -522,6 +524,24 @@ selected wallpapers or combined credits longer than 128 characters.
 The private draft keeps the child's ID and version. Give a changed design a
 new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.
+
+### Prepare a portable folder
+
+`validation::resolve_chain(path, parents)` checks a list of local parents
+in order from the immediate parent to the root. A missing, mismatched
+or extra parent fails resolution. Use
+[`ResolvedBundle::portable`](src/validation/portable.rs) with the IDs of
+the wallpapers cleared for distribution. The result contains a complete
+v2 manifest, encoded wallpaper bytes, permission notices, exclusions and
+each variant's wallpaper choices. It requires public credits and matching
+design terms across the chain. See the [interchange rules](../../docs/appearance/theme-spec.md#portable-folders).
+
+`PortableBundle::verify` resolves the staged folder with an empty
+`LocalCatalog` and checks the flattened manifest, artwork bytes, notices
+and directory contents against the review. The
+[export action](../crowbar-actions/README.md#export-a-theme) owns
+confirmation and publication. It can also prepare a release from a saved
+draft or a v1 source with explicit author and license details.
 
 ## Wallpaper recipes
 

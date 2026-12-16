@@ -28,6 +28,7 @@ fn elide_end(text: &str, max_chars: usize) -> String {
 impl Render for FilesApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.prepare_frame(window, cx);
+        let compact = self.save_form.is_some() && window.viewport_size().width < px(540.);
         let center_bar = panes::render_center_bars(self, p, cx);
         let footer_notice = panes::render_footer_notice(self, p, cx);
         let overlay = overlays::render_overlay(self, p, cx);
@@ -41,13 +42,14 @@ impl Render for FilesApp {
             .id("file-browser")
             .role(gpui::Role::Group)
             .aria_label("Files")
-            .child(header::render_header(self, window, p, cx))
+            .when(compact, |d| d.child(header::save_location(self, p, cx)))
+            .when(!compact, |d| d.child(header::render_header(self, window, p, cx)))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .child(sidebar::render_sidebar(self, p, cx))
+                    .when(!compact, |d| d.child(sidebar::render_sidebar(self, p, cx)))
                     .child(
                         div()
                             .flex_1()
@@ -59,7 +61,7 @@ impl Render for FilesApp {
                             .child(panes_row)
                             .when_some(footer_notice, gpui::ParentElement::child),
                     )
-                    .when(self.controller.saved.show_inspector, |d| {
+                    .when(!compact && self.controller.saved.show_inspector, |d| {
                         d.child(inspector::render_inspector(self, window, p, cx))
                     }),
             )

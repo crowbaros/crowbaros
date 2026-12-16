@@ -531,6 +531,14 @@ verified, saved draft and tone. It never acquires the appearance writer.
 Catalog publication and desktop activation are separate writes. See
 [editable drafts](appearance/architecture.md#editable-drafts).
 
+[Portable export](appearance/architecture.md#portable-export) uses
+`crowbar-theme` for resolving local parents, flattening palettes and
+checking the standalone result. The shared `theme export` action owns
+the review, confirmation and creation of a new local directory. Theme
+Studio gets the proposed name from Files. The CLI follows the same
+review and verification steps. Export leaves the appearance store and
+catalog alone.
+
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,
 catalog and wallpaper header together on a separate request. The launcher
@@ -863,6 +871,18 @@ today from the deliveries that establish these guarantees.
   for assignments. Recheck at use after a move, archive or deletion and
   invalidate stale results. This governs what Lever supplies under the
   [shared account](#what-is-not-separated).
+- **Wait on the observed turn.** Lever keeps a `wait_thread` call with
+  the caller's in-turn waits. Its deadline bounds the service loop's
+  sleep. On every wake, check the live caller and both threads through
+  `Recorded::agent_history_access` before returning a link or a bounded
+  excerpt. Require the same access the call began with. Keep the target
+  turn number even when a queued message starts another turn. The bridge
+  watches standard input alongside all pending tool sockets so cancellation
+  or disconnect can release a wait without stopping the target. A self
+  check returns immediately. Fulcrum reports the threads with queued
+  or visible Asks on version 2 of the private Wayland manager. Use that
+  set for pending root decisions. A helper connecting or an automatic
+  allowance needs no answer from the person.
 - **Fork at a fixed message.** Fork and Branch from here use one operation.
   Resolve the latest completed reply or the selected message when the
   person invokes it. Persist the source thread and message IDs with the

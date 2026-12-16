@@ -672,10 +672,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "ThemeCreate",
             "ThemeEdit",
             "ThemeSave",
+            "ThemeExport",
             "ThemePreview",
             "ThemeCancel",
         ],
         required_calls: &[
+            (
+                "apps/theme-studio/src/ui/export/mod.rs",
+                &["crowbar_actions::appearance::export::export_saved"],
+            ),
             (
                 "apps/theme-studio/src/ui/wallpapers/render.rs",
                 &["crowbar_actions::appearance::drafts::WallpaperStudy::render"],

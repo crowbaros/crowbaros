@@ -290,6 +290,7 @@ struct OpeningSocket {
 struct ManagerConn {
     raw: RawWayland,
     manager_id: u32,
+    thread_asks: String,
     context_id: Option<u32>,
     context: ContextCache,
     threads: HashMap<String, LiveThreadSocket>,
@@ -466,7 +467,11 @@ impl FulcrumWaylandManager {
             }
         }
         let manager_id = raw
-            .bind_global(crowbar_agent_manager_v1::NAME, 1, deadline)
+            .bind_global(
+                crowbar_agent_manager_v1::NAME,
+                crowbar_agent_manager_v1::VERSION,
+                deadline,
+            )
             .map_err(|e| format!("Fulcrum Wayland socket missing manager global: {e}"))?;
         let context_id = match raw.bind_global(
             crowbar_agent_context_v1::NAME,
@@ -485,6 +490,7 @@ impl FulcrumWaylandManager {
         let conn = self.conn.insert(ManagerConn {
             raw,
             manager_id,
+            thread_asks: String::new(),
             context_id,
             context: ContextCache::default(),
             threads: HashMap::new(),
@@ -505,6 +511,12 @@ impl FulcrumWaylandManager {
         self.conn.is_some()
     }
 
+    pub(crate) fn waiting_on_person(&self, thread: &str) -> bool {
+        self.conn
+            .as_ref()
+            .is_some_and(|conn| conn.thread_asks.lines().any(|id| id == thread))
+    }
+
     fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
         let deadline = Instant::now() + Duration::from_millis(50);
         let _ = conn
@@ -515,6 +527,14 @@ impl FulcrumWaylandManager {
     fn handle_manager_event(conn: &mut ManagerConn, msg: Incoming) {
         let obj = msg.header.object;
         let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
+        if obj == conn.manager_id {
+            if let Ok(crowbar_agent_manager_v1::Event::ThreadAsks { threads }) =
+                crowbar_agent_manager_v1::Event::decode(msg.header.opcode, &mut reader)
+            {
+                conn.thread_asks = threads;
+            }
+            return;
+        }
         if conn.context_id == Some(obj) {
             if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
                 let done = matches!(ev, crowbar_agent_context_v1::Event::Done);

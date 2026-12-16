@@ -39,7 +39,7 @@
     to the person's apps.
   </description>
 
-  <interface name="crowbar_agent_manager_v1" version="1">
+  <interface name="crowbar_agent_manager_v1" version="2">
     <description summary="create and manage per-thread Wayland sockets and thread lifecycle">
       Offered only on Lever's own Wayland connection to Fulcrum. Never offered
       to the shell, the person's apps, or clients of a thread's socket.
@@ -77,6 +77,15 @@
         destroyed or until Lever disconnects.
       </description>
     </request>
+
+    <event name="thread_asks" since="2">
+      <description summary="threads awaiting a decision in Fulcrum">
+        The complete set of thread IDs with a queued or visible Ask,
+        separated by line feeds. The initial set is empty. Fulcrum
+        sends a replacement whenever the set changes.
+      </description>
+      <arg name="threads" type="string"/>
+    </event>
   </interface>
 
   <interface name="crowbar_thread_socket_v1" version="1">

@@ -34,6 +34,7 @@ pub enum PictureUse {
 #[derive(Clone, Debug)]
 pub struct Picture {
     source: Source,
+    generated_here: bool,
     name: String,
     preview: Arc<BackgroundPreview>,
 }
@@ -82,11 +83,15 @@ impl WallpaperStudy {
 pub(super) struct Asset {
     name: String,
     digest: [u8; 32],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) generated_here: bool,
 }
 
 impl Asset {
     pub(super) fn matches(&self, picture: &Picture) -> bool {
-        self.name == picture.name && self.digest == picture.preview.digest
+        self.name == picture.name
+            && self.digest == picture.preview.digest
+            && self.generated_here == picture.generated_here
     }
 
     fn relative(&self, index: usize) -> PathBuf {
@@ -121,7 +126,12 @@ impl Asset {
 
     pub(super) fn open(&self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
         let file = self.file(dir, index)?;
-        let picture = Picture::retained(dir.join(self.relative(index)), self.name.clone(), file)?;
+        let picture = Picture::retained(
+            dir.join(self.relative(index)),
+            self.name.clone(),
+            file,
+            self.generated_here,
+        )?;
         if picture.preview.digest != self.digest {
             return Err(ActionError::corrupt_state("A saved draft picture changed."));
         }
@@ -146,6 +156,11 @@ impl Picture {
         }
     }
 
+    /// Only a study created in this draft can take its public credit and terms.
+    pub fn authored_recipe(&self) -> Option<Recipe> {
+        self.recipe().filter(|_| self.generated_here)
+    }
+
     pub(super) fn saved_path(&self) -> Result<PathBuf, ActionError> {
         match &self.source {
             Source::Stored { path, .. } => Ok(path.clone()),
@@ -164,13 +179,14 @@ impl Picture {
         let root = path.parent().ok_or_else(changed)?;
         let file = path.file_name().ok_or_else(changed)?;
         let handle = PictureFile::open(root, Path::new(file)).map_err(|_| changed())?;
-        Self::retained(path.into(), name, handle)
+        Self::retained(path.into(), name, handle, false)
     }
 
-    fn retained(path: PathBuf, name: String, file: PictureFile) -> Result<Self, ActionError> {
+    fn retained(path: PathBuf, name: String, file: PictureFile, generated_here: bool) -> Result<Self, ActionError> {
         let (preview, recipe) = BackgroundPreview::background(&path, file.read().map_err(|_| changed())?)?;
         Ok(Self {
             source: Source::Stored { path, file, recipe },
+            generated_here,
             name,
             preview: Arc::new(preview),
         })
@@ -199,6 +215,7 @@ impl Picture {
         Ok((
             Self {
                 source: Source::Local(file.path().to_owned()),
+                generated_here: false,
                 name,
                 preview,
             },
@@ -219,6 +236,7 @@ impl Picture {
         let asset = Asset {
             name: self.name.clone(),
             digest,
+            generated_here: self.generated_here,
         };
         let relative = asset.relative(index);
         crowbar_fs::write_private_atomic(&staging.join(&relative), &bytes).map_err(revision::store_error)?;
@@ -273,6 +291,12 @@ impl Draft {
             return Err(ActionError::invalid_input("A draft holds at most 16 wallpapers."));
         }
         let recipe = study.recipe;
+        if let Some(index) = replace
+            && self.pictures[index].recipe() == Some(recipe)
+        {
+            self.selected = index;
+            return Ok(());
+        }
         if self
             .pictures
             .iter()
@@ -285,6 +309,7 @@ impl Draft {
         let name = format!("{style}-{}.{}", recipe.settings.seed, artwork::EXTENSION);
         let picture = Picture {
             source: Source::Generated(recipe),
+            generated_here: true,
             name,
             preview: study.preview.clone(),
         };

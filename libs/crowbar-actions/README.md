@@ -43,6 +43,9 @@ conventions:
        `theme undo` (`mutates: true`, `needs_root: false`)
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
+     - [`theme export`](#export-a-theme) (`mutates: true`,
+       `needs_root: false`) reviews a portable design and writes a new
+       folder on confirmation.
    - App actions:
      - `apps list` (`mutates: false`, `needs_root: false`) — lists startable
        desktop applications from `~/.local/share/applications` and
@@ -731,6 +734,76 @@ the full measurement. `export_restrictions` lists attribution
 and license information to check before sharing. Neither changes the exit
 status or any colors. A structural error names the field in the standard
 `invalid-input` response and exits with code 2.
+
+## Export a theme
+
+Use [Theme Studio](../../apps/theme-studio/README.md#export-a-theme)
+or the [export action](src/appearance/export/mod.rs) to prepare a
+[standalone v2 folder](../../docs/appearance/theme-spec.md#portable-folders).
+The first call reads the source and checks the destination. It writes
+nothing. For a saved draft, use its ID and revision from `theme drafts`.
+Here the author has chosen to share generated wallpapers.
+
+```sh
+crowbar theme export --draft headland --expected-revision 3 \
+  --author "Tide Studio" --license CC-BY-4.0 --include-generated \
+  --to "Headland" --json
+```
+
+Use a public name and credit without paths, addresses, `:`, `@` or `~`.
+Export trims spaces around a new credit. Keep an existing v1 author
+exactly as written.
+
+Check the public name, attribution, included files, license notices
+and reasons for each exclusion. Each variant lists the original
+selection, the remaining wallpaper order and the new default.
+A null default means the canvas color. Verify permission to distribute
+the design and each included image. To proceed, copy the 64 lowercase
+hex digits from `review` into `review_code` and repeat the command.
+
+```sh
+crowbar theme export --draft headland --expected-revision 3 \
+  --author "Tide Studio" --license CC-BY-4.0 --include-generated \
+  --to "Headland" --confirm "$review_code" --json
+crowbar theme validate "Headland"
+```
+
+A successful confirmation reports `written: true`. The new folder and
+its files are private to your account until you share them. The destination
+must be a new name in an existing local directory, outside the source
+folders, CrowbarOS settings and the installed catalog. If the review
+no longer matches, review again. A name collision leaves the existing
+file or directory intact. Export never installs, uploads or applies the
+design.
+
+For a v2 family, name each local parent in order, nearest first. Use
+one `--include` per wallpaper ID you have permission to share. Without
+those flags the export contains only palettes, credits and any notices.
+For a v1 source, retain its author and supply terms for the design.
+Export preserves any palette credits. Its backgrounds lack individual
+licenses and stay behind.
+
+```sh
+crowbar theme export --bundle "Coast" --parent "Bay" --parent "Harbor" \
+  --include sea --include mist --to "Coast release"
+crowbar theme export --bundle "Harbor v1" --author "Blue Studio" \
+  --license CC0-1.0 --to "Harbor release"
+```
+
+`--input` takes an object with `source`, `destination` and an optional
+`confirm` string. Use absolute paths in JSON. Shell flags also accept
+paths relative to the working directory. Supply one source object.
+
+| Source | Required fields | Optional fields |
+| --- | --- | --- |
+| Saved draft | `draft`, `expected_revision`, `author`, `license` | `include_generated` defaults to false |
+| V2 family | `bundle` | `parents` and `include` default to empty arrays |
+| V1 theme | `bundle`, `author`, `license` | None |
+
+Use `CC-BY-4.0` or `CC0-1.0` for work you can license. V2 bundles keep
+their own terms. Omit unused fields. Explicit nulls, mixing the three
+forms and unknown fields are errors. See `crowbar describe` for both
+schemas.
 
 ## Appearance files and access preferences
 

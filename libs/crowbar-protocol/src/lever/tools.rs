@@ -75,6 +75,28 @@ pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
 pub const TOOL_READ_THREAD: &str = "read_thread";
 /// The read-only MCP tool that lists recorded threads in Lever.
 pub const TOOL_LIST_THREADS: &str = "list_threads";
+pub const TOOL_WAIT_THREAD: &str = "wait_thread";
+
+pub const THREAD_LINK_PREFIX: &str = "crowbar-thread://";
+
+pub fn thread_link(thread_id: &str, title: &str) -> Option<String> {
+    if !crowbar_ipc::cgroup::is_valid_thread_cgroup_name(thread_id) {
+        return None;
+    }
+    let mut label = String::new();
+    for c in title.trim().chars().take(256) {
+        if matches!(c, '\\' | '[' | ']' | '`' | '*' | '_' | '~' | '<' | '>' | '&') {
+            label.push('\\');
+        }
+        if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            label.push(' ');
+        } else {
+            label.push(c);
+        }
+    }
+    let label = if label.trim().is_empty() { thread_id } else { &label };
+    Some(format!("[{label}]({THREAD_LINK_PREFIX}{thread_id})"))
+}
 
 /// The name of the tool Lever makes from the OS action `thing` `act`: the two words joined by an
 /// underscore, with an underscore for
@@ -165,10 +187,21 @@ mod tests {
             (TOOL_RUN_AS_ROOT_IN_ORDER, "run_as_root_in_order"),
             (TOOL_READ_THREAD, "read_thread"),
             (TOOL_LIST_THREADS, "list_threads"),
+            (TOOL_WAIT_THREAD, "wait_thread"),
         ];
         for (name, expected) in names {
             assert_eq!(name, expected);
         }
+    }
+
+    #[test]
+    fn thread_links_keep_the_destination_separate_from_a_markdown_title() {
+        assert_eq!(
+            thread_link("t-one", "A]([another]\\\nB").unwrap(),
+            r"[A\](\[another\]\\ B](crowbar-thread://t-one)"
+        );
+        assert_eq!(thread_link("t-one", "  ").unwrap(), "[t-one](crowbar-thread://t-one)");
+        assert!(thread_link("t-one) [fake](https://example.org", "Title").is_none());
     }
 
     #[test]

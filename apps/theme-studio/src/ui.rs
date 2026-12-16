@@ -3,6 +3,7 @@ mod artwork;
 mod colors;
 mod compare;
 mod editor;
+mod export;
 mod library;
 mod review;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use crowbar_ui::{
     ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
     bootstrap_component_app, watch_component_theme,
 };
+use export::Command as ExportCommand;
 use gpui::{actions, prelude::*, *};
 use gpui_component::{
     Root,
@@ -53,6 +55,7 @@ actions!(
         BrowseColors,
         SaveDraft,
         SaveTheme,
+        ExportTheme,
         ToggleMode,
         RefreshThemes,
         StartBlank,
@@ -107,6 +110,7 @@ enum Action {
     Color(ColorCommand),
     Compare(CompareCommand),
     Artwork(ArtCommand),
+    Export(ExportCommand),
     Remove,
 }
 
@@ -128,6 +132,7 @@ enum StudioControl {
     Color(ColorCommand),
     Compare(CompareCommand),
     Artwork(ArtCommand),
+    Export(ExportCommand),
     Library,
     Section(Section),
     Row(Section, String),
@@ -139,6 +144,19 @@ enum StudioControl {
     Wallpaper(usize),
     CancelDelete,
     ConfirmDelete,
+}
+
+fn swatches(p: UiPalette, c: &crowbar_theme::ThemeColors, width: f32, height: f32) -> Div {
+    div().flex().gap(px(4.)).children(
+        [c.canvas, c.surface, c.text, c.accent, c.danger, c.success]
+            .into_iter()
+            .map(|color| {
+                crowbar_ui::compact::color_sample(p, color)
+                    .w(px(width))
+                    .h(px(height))
+                    .rounded(px(3.))
+            }),
+    )
 }
 
 fn draft_display(draft: &Draft, palette: UiPalette, studio_mode: bool) -> crowbar_theme::accessibility::DisplayColors {
@@ -170,6 +188,7 @@ struct Studio {
     previews: Vec<Arc<RenderImage>>,
     review: Option<review::Sheet>,
     comparison: Option<compare::Comparison>,
+    export: Option<export::Workspace>,
     colors: colors::Workspace,
     art: wallpapers::Workspace,
     palette: UiPalette,
@@ -241,6 +260,7 @@ impl Studio {
             previews: Vec::new(),
             review: None,
             comparison: None,
+            export: None,
             colors: colors::Workspace::new(w, cx),
             art: wallpapers::Workspace::new(w, cx),
             palette,
@@ -522,6 +542,59 @@ impl Studio {
         w.viewport_size().height < px(115.)
     }
 
+    fn open_export(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if Self::single_row_only(w) || self.library.standalone() {
+            return;
+        }
+        let Some(draft) = &self.design else { return };
+        if self.draft.is_dirty() || !draft.unchanged() {
+            self.error = true;
+            self.message = "Save the draft before exporting.".into();
+            return;
+        }
+        if self.superseded() {
+            self.offer_copy(w, cx);
+            return;
+        }
+        if let Some(error) = crowbar_actions::appearance::export::name_error(&draft.name) {
+            self.focus_editor(w, cx);
+            self.name.update(cx, |field, cx| field.select_all(w, cx));
+            self.error = true;
+            self.message = error;
+            return;
+        }
+        self.library.open = false;
+        self.error = false;
+        self.message.clear();
+        self.browsing = false;
+        self.export = Some(export::Workspace::new(draft, w, cx));
+    }
+
+    fn export_command(&mut self, command: ExportCommand, w: &mut Window, cx: &mut Context<Self>) {
+        if Self::single_row_only(w) {
+            return;
+        }
+        let Some(view) = &mut self.export else { return };
+        let Some(saved) = self.design.as_ref().and_then(Draft::saved) else {
+            return;
+        };
+        self.browsing = false;
+        match view.command(command, &self.paths, saved, w, cx) {
+            export::Outcome::Stay => (),
+            export::Outcome::Working => self.busy = true,
+            export::Outcome::Close { written } => {
+                if written {
+                    self.message = "Theme exported. Desktop unchanged.".into();
+                }
+                self.export = None;
+                self.controls
+                    .handle(StudioControl::Export(ExportCommand::Open), cx)
+                    .focus(w, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn compare_command(&mut self, command: CompareCommand, w: &mut Window, cx: &mut Context<Self>) {
         if Self::single_row_only(w) && !self.comparison.as_ref().is_some_and(compare::Comparison::trying) {
             return;
@@ -626,6 +699,12 @@ impl Studio {
         {
             return;
         }
+        if self.export.is_some() {
+            if let Action::Export(command) = action {
+                self.export_command(command, w, cx);
+            }
+            return;
+        }
         if let Some(view) = &self.comparison {
             let command = match action {
                 Action::Compare(command) => command,
@@ -678,6 +757,7 @@ impl Studio {
             Action::Browse(section) => self.browse(section, w, cx),
             Action::Back => self.focus_editor(w, cx),
             Action::Compare(command) => self.compare_command(command, w, cx),
+            Action::Export(ExportCommand::Open) => self.open_export(w, cx),
             Action::Artwork(command) => self.artwork_command(command, true, w, cx),
             Action::Refresh => self.run_job(Job::Refresh, w, cx),
             Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
@@ -919,6 +999,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-d", Duplicate, Some("ThemeStudio")),
         KeyBinding::new("ctrl-s", SaveDraft, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-s", SaveTheme, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-e", ExportTheme, Some("ThemeStudio")),
         KeyBinding::new("ctrl-1", Natural, Some("ThemeStudio")),
         KeyBinding::new("ctrl-2", Muted, Some("ThemeStudio")),
         KeyBinding::new("ctrl-3", Vivid, Some("ThemeStudio")),

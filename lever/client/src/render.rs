@@ -4,6 +4,7 @@
 //! requests, and errors go to standard error with control characters neutralized.
 
 use crate::connection::plain;
+use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
     SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnOrigin,
@@ -15,6 +16,7 @@ use std::io::{IsTerminal, Result, Write, stderr};
 /// The answer as it is written out, which knows whether its last line has ended.
 pub(crate) struct Answer {
     out: std::io::Stdout,
+    links: AnswerLinks,
     #[cfg(test)]
     pub(crate) transcript: Vec<u8>,
     open: bool,
@@ -34,6 +36,7 @@ impl Answer {
     pub(crate) fn new() -> Answer {
         Answer {
             out: std::io::stdout(),
+            links: AnswerLinks::default(),
             #[cfg(test)]
             transcript: Vec::new(),
             open: false,
@@ -41,7 +44,15 @@ impl Answer {
         }
     }
 
+    pub(crate) fn text(&mut self, piece: &str) -> Result<()> {
+        let shown = self.links.push(piece);
+        self.write(&shown)
+    }
+
     pub(crate) fn write(&mut self, piece: &str) -> Result<()> {
+        if piece.is_empty() {
+            return Ok(());
+        }
         let piece = if std::mem::take(&mut self.way_made) {
             after_way(piece)
         } else {
@@ -61,6 +72,19 @@ impl Answer {
 
     /// Ends the line the answer left open, so what is said next starts its own.
     pub(crate) fn end(&mut self) -> Result<()> {
+        let tail = self.links.finish();
+        self.write(&tail)?;
+        self.end_line()
+    }
+
+    pub(crate) fn steer(&mut self, text: &str) -> Result<()> {
+        let tail = self.links.interrupt();
+        self.write(&tail)?;
+        self.end_line()?;
+        self.write(&format!("> {}\n", plain(text)))
+    }
+
+    fn end_line(&mut self) -> Result<()> {
         if self.open { self.write("\n") } else { Ok(()) }
     }
 
@@ -70,7 +94,7 @@ impl Answer {
     /// middle of the answer.
     fn make_way(&mut self) -> Result<()> {
         if self.out.is_terminal() && stderr().is_terminal() {
-            self.end()?;
+            self.end_line()?;
             self.way_made = true;
         }
         Ok(())
@@ -176,7 +200,13 @@ pub(crate) struct ThreadActivity {
     /// Those still working, by Lever ID, with their thread.
     pub(crate) working: HashMap<String, String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
-    answers: HashMap<String, String>,
+    answers: HashMap<String, SubagentAnswer>,
+}
+
+#[derive(Default)]
+struct SubagentAnswer {
+    links: AnswerLinks,
+    body: String,
 }
 
 impl ThreadActivity {
@@ -187,6 +217,52 @@ impl ThreadActivity {
         answer.make_way()?;
         eprintln!("[task] turn {} · {}", task.turn, task_line(task));
         self.tasks.insert(task.id.clone(), task.clone());
+        Ok(())
+    }
+
+    pub(crate) fn resume_subagent_answers(&mut self, answer: &mut Answer, sub: &SubagentWire) -> Result<()> {
+        let id = plain(&sub.id);
+        for msg in &sub.messages {
+            self.subagent_text(answer, &id, &msg.role, &msg.text)?;
+        }
+        if sub.state == SubagentState::Working && !id.is_empty() {
+            if let Some(saved) = self.answers.get_mut(id.as_ref()) {
+                show_subagent_answer(answer, self.titles.get(id.as_ref()).map(String::as_str), &saved.body)?;
+                saved.body.clear();
+            }
+            Ok(())
+        } else {
+            self.finish_subagent_answer(answer, &id)
+        }
+    }
+
+    fn subagent_text(&mut self, answer: &mut Answer, id: &str, role: &str, text: &str) -> Result<()> {
+        if role == "prompt" {
+            if let Some(saved) = self.answers.get_mut(id) {
+                saved.body.push_str(&saved.links.interrupt());
+                show_subagent_answer(answer, self.titles.get(id).map(String::as_str), &saved.body)?;
+                saved.body.clear();
+            }
+        } else if role == "answer" {
+            let saved = self.answers.entry(id.to_string()).or_default();
+            saved.body.push_str(&saved.links.push(&plain(text)));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self, answer: &mut Answer) -> Result<()> {
+        answer.end()?;
+        for id in self.answers.keys().cloned().collect::<Vec<_>>() {
+            self.finish_subagent_answer(answer, &id)?;
+        }
+        Ok(())
+    }
+
+    fn finish_subagent_answer(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
+        if let Some(mut saved) = self.answers.remove(id) {
+            saved.body.push_str(&saved.links.finish());
+            show_subagent_answer(answer, self.titles.get(id).map(String::as_str), &saved.body)?;
+        }
         Ok(())
     }
 
@@ -224,10 +300,7 @@ impl ThreadActivity {
                     }
                 } else {
                     self.working.remove(&id);
-                    if let Some(body) = self.answers.remove(&id) {
-                        let sub_title = self.titles.get(&id).map(String::as_str).or(Some(title.as_str()));
-                        show_subagent_answer(answer, sub_title, &body)?;
-                    }
+                    self.finish_subagent_answer(answer, &id)?;
                     show_subagent_event(answer, subagent)?;
                 }
                 Ok(true)
@@ -235,10 +308,7 @@ impl ThreadActivity {
             Event::SubagentText {
                 subagent, role, text, ..
             } => {
-                if role != "prompt" {
-                    let id = plain(subagent).into_owned();
-                    self.answers.entry(id).or_default().push_str(&plain(text));
-                }
+                self.subagent_text(answer, &plain(subagent), role, text)?;
                 Ok(true)
             }
             Event::SubagentAct { subagent, act, .. } => {
@@ -319,7 +389,7 @@ pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str
 }
 
 /// Prints a subagent's answer text to standard error.
-pub(crate) fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
+fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
     let trimmed = text_body.trim();
     if trimmed.is_empty() {
         return Ok(());
@@ -573,19 +643,18 @@ pub(crate) fn show_pending_move(answer: &mut Answer, pending: &PendingMoveWire) 
 /// Writes a turn's answer as the record has it, with each message the Agent
 /// took into the turn at the place in the answer it took it.
 pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
-    let whole = plain(&turn.answer);
+    let whole = &turn.answer;
     let mut from = 0;
     for steered in &turn.steered {
         let at = steered
             .at
             .and_then(|offset| usize::try_from(offset).ok())
-            .map_or(from, |offset| steer_offset(&whole, from, offset));
-        answer.write(&whole[from..at])?;
-        answer.end()?;
-        answer.write(&format!("> {}\n", plain(&steered.text)))?;
+            .map_or(from, |offset| steer_offset(whole, from, offset));
+        answer.text(&plain(&whole[from..at]))?;
+        answer.steer(&steered.text)?;
         from = at;
     }
-    answer.write(&whole[from..])
+    answer.text(&plain(&whole[from..]))
 }
 
 /// The line a turn begins with: the person's message, or, for a turn the

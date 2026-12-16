@@ -412,6 +412,163 @@ fn one_request_streams_answer_acts_and_unknown_updates_cleanly() {
 }
 
 #[test]
+fn thread_links_read_the_same_as_they_stream_and_when_the_thread_reopens() {
+    let lab = Lab::with_script(json!({
+        "turns": [{"steps": [
+            {"kind":"text", "text":"See [Chapt"},
+            {"kind":"text", "text":"er two](crowbar-th"},
+            {"kind":"text", "text":"read://t-123) and [the guide](https://example.org).\n``"},
+            {"kind":"text", "text":"`md\n[Example](crowbar-thread://t-123)\n```\n"},
+            {"kind":"text", "text":"[Invalid](crowbar-thread://t-123/extra)"}
+        ]}]
+    }));
+    let message = "Describe [the plan](crowbar-thread://t-abc)";
+    let expected = "See Chapter two (t-123) and [the guide](https://example.org).\n```md\n[Example](crowbar-thread://t-123)\n```\n[Invalid](crowbar-thread://t-123/extra)\n";
+    let live = lab.run(&[message], "");
+    assert_eq!((live.status, live.out.as_str()), (0, expected), "{live:?}");
+    let saved = lab.run(&["--resume", &only_thread(&lab)], "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert_eq!(saved.out, format!("> {message}\n{expected}"));
+}
+
+fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
+    use std::os::unix::net::UnixListener;
+
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let client = Running::start(lab.agent(&["--resume", "t-1"]));
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(read_framed(&mut stream), json!({"version":1}));
+    write_framed(&mut stream, &json!({"version":1}));
+    assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
+    write_framed(&mut stream, &json!({"reply":"resumed","thread":"t-1","turns":turns}));
+    (client, stream)
+}
+
+#[test]
+fn thread_links_in_a_resumed_subagent_keep_the_open_fence_and_the_partial_label() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
+        {"subagent":"s-1","title":"Reader","state":"working","messages":[{"role":"answer","text":"~~~md\n"}]},
+        {"subagent":"s-2","title":"Writer","state":"working","messages":[{"role":"answer","text":"[Fig"}]}
+    ]}]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    for (id, piece) in [
+        (
+            "s-1",
+            "[Example](crowbar-thread://t-123)\n~~~\n[Live](crowbar-thread://t-abc)",
+        ),
+        ("s-2", "ures](crowbar-thread://t-2)"),
+    ] {
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent-text","thread":"t-1","turn":1,"subagent":id,"text":piece}),
+        );
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent","thread":"t-1","turn":1,"subagent":id,"state":"done"}),
+        );
+    }
+    client.wait_for_err("Figures (t-2)");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert!(output.contains("[Example](crowbar-thread://t-123)"), "{output}");
+    assert!(output.contains("Live (t-abc)"), "{output}");
+    assert!(output.contains("Figures (t-2)"), "{output}");
+    assert_eq!(output.matches("~~~md").count(), 1);
+}
+
+#[test]
+fn thread_links_in_steered_subagents_match_at_every_resume_boundary() {
+    let messages = [
+        json!({"role":"answer","text":"~~~md\n"}),
+        json!({"role":"prompt","text":"Go on"}),
+        json!({"role":"answer","text":"[Example](crowbar-thread://t-123)\n~~~"}),
+        json!({"role":"prompt","text":"Continue"}),
+        json!({"role":"answer","text":"[Live](crowbar-thread://t-abc)"}),
+    ];
+    for split in 0..=messages.len() {
+        let lab = Lab::empty();
+        let state = if split == messages.len() { "done" } else { "working" };
+        let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
+            {"subagent":"s-1","title":"Reader","state":state,"messages":&messages[..split]}
+        ]}]);
+        let (mut client, mut stream) = resume_for_links(&lab, turns);
+        if state == "working" {
+            for msg in &messages[split..] {
+                write_framed(
+                    &mut stream,
+                    &json!({"event":"subagent-text","thread":"t-1","turn":1,"subagent":"s-1",
+                    "role":msg["role"], "text":msg["text"]}),
+                );
+            }
+            write_framed(
+                &mut stream,
+                &json!({"event":"subagent","thread":"t-1","turn":1,"subagent":"s-1","state":"done"}),
+            );
+        }
+        client.wait_for_err("(done)");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let output = client.err.lock().unwrap();
+        assert_eq!(
+            output.matches("[Example](crowbar-thread://t-123)").count(),
+            1,
+            "{split}: {output}"
+        );
+        assert_eq!(output.matches("Live (t-abc)").count(), 1, "{split}: {output}");
+    }
+}
+
+#[test]
+fn thread_links_flush_a_subagents_partial_answer_when_leaving_early() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
+        {"subagent":"s-1","title":"Reader","state":"working","messages":[{"role":"answer","text":"See [unfinished"}]}
+    ]}]);
+    let (mut client, _stream) = resume_for_links(&lab, turns);
+    client.wait_for_err("[subagent: Reader] See");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    assert!(client.err.lock().unwrap().contains("[unfinished"));
+}
+
+#[test]
+fn thread_links_flush_unfinished_text_on_a_second_interrupt() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","answer":"See [unfinished"}]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    client.wait_for_out("See ");
+    client.signal(libc::SIGINT);
+    assert_eq!(read_framed(&mut stream)["op"], "stop");
+    client.signal(libc::SIGINT);
+    client.wait_for_out("See [unfinished\n");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn thread_links_that_arrive_while_the_prompt_waits_stay_together_until_the_turn_ends() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_for_links(&lab, json!([]));
+    for piece in ["See [Fig", "ures](crowbar-th", "read://t-2) and [unfinished"] {
+        write_framed(
+            &mut stream,
+            &json!({"event":"text","thread":"t-1","turn":1,"text":piece}),
+        );
+        write_framed(&mut stream, &json!({"event":"done","thread":"t-2","turn":1}));
+    }
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    client.wait_for_out("[unfinished\n");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    assert_eq!(*client.out.lock().unwrap(), "See Figures (t-2) and [unfinished\n");
+}
+
+#[test]
 fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_line_on_a_terminal() {
     let lab = Lab::with_script(json!({
         "turns": [

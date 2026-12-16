@@ -12,6 +12,56 @@ use crowbar_ui::{
 };
 use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgb};
 
+pub(super) fn save_location(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> gpui::Div {
+    let bar = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px_1()
+        .gap_1()
+        .h(px(34.))
+        .bg(rgb(p.surface));
+    if app.controller.prompt.is_some() {
+        return bar
+            .child(div().flex_1().min_w_0().child(app.prompt_input.clone()))
+            .child(
+                icon_button("close-location", "Cancel entry", 28., p.icon(Icon::Close, p.text, 16.))
+                    .on_click(cx.listener(|app, _, w, cx| app.cancel_overlay(w, cx))),
+            );
+    }
+    let location = &app.controller.pane().location;
+    let title = location.title(&app.controller.home);
+    let name = match location.directory() {
+        Some(path) if path == app.controller.home => "Home".into(),
+        Some(path) => path
+            .file_name()
+            .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned()),
+        None => title.clone(),
+    };
+    bar.child(
+        icon_button(
+            "parent-folder",
+            "Parent folder",
+            28.,
+            p.icon(Icon::ArrowUp, p.text, 16.),
+        )
+        .on_click(cx.listener(|app, _, w, cx| app.on_go_up(&crate::GoUp, w, cx))),
+    )
+    .child(
+        div()
+            .id("save-location")
+            .role(gpui::Role::Button)
+            .aria_label(format!("Location · {title}"))
+            .aria_keyshortcuts("Control+L")
+            .cursor_pointer()
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .child(name)
+            .on_click(cx.listener(|app, _, w, cx| app.on_focus_path(&FocusPath, w, cx))),
+    )
+}
+
 pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Titlebar {
     let ctrl = &app.controller;
     let loc = ctrl.pane().location.clone();

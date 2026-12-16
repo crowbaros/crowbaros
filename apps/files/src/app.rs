@@ -1085,7 +1085,7 @@ impl FilesApp {
         }
     }
 
-    fn on_go_up(&mut self, _: &GoUp, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_go_up(&mut self, _: &GoUp, window: &mut Window, cx: &mut Context<Self>) {
         let job = self.controller.go_up();
         self.apply_history_nav(job, window, cx);
     }

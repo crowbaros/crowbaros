@@ -226,6 +226,7 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     assert!(should_auto_allow_crowbar_mcp("read_clipboard", &perms));
     assert!(should_auto_allow_crowbar_mcp("read_thread", &perms));
     assert!(should_auto_allow_crowbar_mcp("list_threads", &perms));
+    assert!(should_auto_allow_crowbar_mcp("wait_thread", &perms));
     assert!(should_auto_allow_crowbar_mcp("wifi_scan", &perms));
     assert!(should_auto_allow_crowbar_mcp("package_install", &perms));
 

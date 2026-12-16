@@ -485,6 +485,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     migration
         .execute_batch(
             "CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
+         CREATE INDEX IF NOT EXISTS task_child_history ON tasks(child_thread);
          CREATE UNIQUE INDEX IF NOT EXISTS active_child ON tasks(child_thread) WHERE ended_at IS NULL;",
         )
         .map_err(|e| format!("could not index task history: {e}"))?;

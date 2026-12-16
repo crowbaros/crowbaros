@@ -398,12 +398,7 @@ impl Render for AgentSurface {
                     .child("Opening thread…"),
             );
         } else if !state.turns().is_empty() {
-            let sel_bg = {
-                let mut color: Hsla = rgb(p.focus).into();
-                color.a = if p.is_dark() { 0.34 } else { 0.24 };
-                color
-            };
-            let sel_ctx = self.selection_render_ctx(sel_bg, cx);
+            let sel_ctx = self.selection_render_ctx(state, &self.scroll.active.handle, p, cx);
             let turn_view = TurnView {
                 short: window.viewport_size().height < px(560.),
                 compact: layout == Layout::Single || column < 520.,
@@ -1209,7 +1204,7 @@ impl Render for AgentSurface {
                                 if this.resize_grab.is_some() {
                                     this.drag_width(event.position.x, event.pressed_button, window, cx);
                                 } else if this.is_selecting() {
-                                    this.drag_text_selection(event.position, event.pressed_button, cx);
+                                    this.drag_text_selection(event.position, event.pressed_button, window, cx);
                                 }
                             });
                         }
@@ -1224,7 +1219,7 @@ impl Render for AgentSurface {
                                     }
                                     this.end_resize(cx);
                                 } else if this.is_selecting() {
-                                    this.end_text_selection(Some(event.position), cx);
+                                    this.end_text_selection(event.position, window, cx);
                                 }
                             });
                         }
@@ -1247,10 +1242,10 @@ impl Render for AgentSurface {
             let list = controller.list_snapshot.clone();
             canvas(
                 move |_, _, cx| {
-                    let (controls, thread_area) = {
+                    let (controls, thread_area, parent_area) = {
                         let mut f = frame.borrow_mut();
                         f.parent_area = parent_scroll.as_ref().map(ScrollHandle::bounds);
-                        (controls_on_display(&f, left), f.thread_area)
+                        (controls_on_display(&f, left), f.thread_area, f.parent_area)
                     };
                     if let Ok(mut view) = agent_view.lock() {
                         view.controls = controls;
@@ -1263,11 +1258,12 @@ impl Render for AgentSurface {
                         let mut next = next_sel.borrow_mut();
                         let mut last = last_sel.borrow_mut();
                         next.thread_area = thread_area;
+                        next.parent_area = parent_area;
                         let prev_anchor = active_sel
                             .as_ref()
                             .filter(|s| !s.is_empty())
                             .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
-                        let prev_area = last.thread_area;
+                        let prev_area = last.area_for(prev_anchor);
                         std::mem::swap(&mut *next, &mut *last);
                         next.clear();
                         let valid = active_sel.as_ref().is_none_or(|sel| last.is_selection_valid(sel));
@@ -1277,7 +1273,7 @@ impl Render for AgentSurface {
                             .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
                         let anchor_changed = valid
                             && active_sel.as_ref().is_some_and(|s| !s.is_empty())
-                            && (prev_anchor != next_anchor || prev_area != last.thread_area);
+                            && (prev_anchor != next_anchor || prev_area != last.area_for(next_anchor));
                         (valid, anchor_changed)
                     };
                     if !valid {

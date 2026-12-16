@@ -297,6 +297,26 @@ fn validation_refuses_linked_directories_even_with_a_trailing_separator_or_dot()
 }
 
 #[test]
+fn v1_palette_credits_are_optional_and_follow_the_public_label_limits() {
+    let mut theme = serde_json::to_value(builtin::warm_paper()).unwrap();
+    theme["backgrounds"] = json!([]);
+    assert!(theme.get("credits").is_none());
+    assert!(check(&theme).is_ok());
+    theme["credits"] = json!("é".repeat(128));
+    assert!(check(&theme).is_ok());
+    for invalid in [
+        Value::Null,
+        json!(true),
+        json!(" "),
+        json!("a\nb"),
+        json!("é".repeat(129)),
+    ] {
+        theme["credits"] = invalid;
+        rejected(check(&theme), "credits");
+    }
+}
+
+#[test]
 fn v1_rejects_a_repeated_background_destination() {
     let mut input = serde_json::to_value(builtin::nord()).unwrap();
     input["backgrounds"] = json!(["signal-feather.png", "signal-feather.png"]);

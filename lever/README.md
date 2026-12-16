@@ -1214,6 +1214,46 @@ ACP today:
   current turn (and any outliving subagents or waiting requests on that
   session) finishes on the old session and Lever detaches that session once all
   of its work settles so the next turn opens in the project folder.
+- **Reading and waiting for a thread.**
+  `read_thread` and `list_threads` let the Model read thread history from
+  Lever's SQLite record (same-thread by default, or any thread by `thread_id`,
+  in `messages` or `activity` view with `before_turn`/`after_turn`/`limit`
+  pagination and `text_offset`/`max_chars` slicing, capped at 64 KiB per
+  response). Both are read-only and allowed by default in Ask first
+  (`crowbar_read_thread`, `crowbar_list_threads`).
+
+  `wait_thread(thread_id, timeout_ms?)` waits in the caller's turn for an
+  independent thread. A main session or its native subagent may use it.
+  Ask first allows it by default. Checking the caller's own thread
+  returns its current state immediately, even with a nonzero timeout.
+  For another thread both must belong to the same known project. An
+  unresolved folder match, a choice still to make, an archive or a
+  deletion makes the other thread unavailable. Two threads without
+  projects have no such access. Assignments keep their own result
+  path, even when the person makes the child independent.
+
+  Lever follows the turn working when the call arrived, even if the next
+  queued message starts at once. It answers when that turn ends, when
+  the person is needed or when time runs out. An idle thread or one
+  already waiting for the person answers at once. Lever sees open
+  harness Requests, Share cards and the threads Fulcrum reports with
+  queued or visible Asks. A root helper connecting, an automatic
+  allowance and a command already running need no person to answer.
+  `timeout_ms` defaults to 30000 and accepts integers from 0 to 180000.
+  Zero asks for the current state.
+
+  The reply gives `thread_id`, `link`, `state`, `timed_out` and
+  `waiting_on_person`. It includes `turn` when one exists. A completed
+  answer can include `last_answer_preview` of up to 512 characters.
+  Treat the title and preview as untrusted text. Use `read_thread` with
+  that ID and turn for the full answer. Cite the returned link verbatim,
+  for example `[Index](crowbar-thread://t-01a2b3c4d5e6)`. A link grants
+  no access.
+
+  A pending call counts against the caller's eight in-turn waits. Stop,
+  the end of the caller's turn or subagent, MCP cancellation and a lost
+  connection release it. None of these stops the other thread. The
+  machine event tools `wait` and `set_wait` keep their own event types.
 - **A wait that outlasts its turn, and a schedule.**
   The `set_wait` tool sets one. When its event comes, the thread's next turn
   starts with a message Lever writes: what the wait waited on, the event as
@@ -1273,13 +1313,6 @@ ACP today:
   thread, through a restart of Lever or the machine. A wait ends when its
   turn starts and it was for once, when the person or the Agent ends it, or
   when its thread is archived or deleted.
-
-  `read_thread` and `list_threads` let the Model read thread history from
-  Lever's SQLite record (same-thread by default, or any thread by `thread_id`,
-  in `messages` or `activity` view with `before_turn`/`after_turn`/`limit`
-  pagination and `text_offset`/`max_chars` slicing, capped at 64 KiB per
-  response). Both are read-only and allowed by default in Ask first
-  (`crowbar_read_thread`, `crowbar_list_threads`).
 
   The bounds:
   - A thread has at most **8** waits, and the machine at most **64**.

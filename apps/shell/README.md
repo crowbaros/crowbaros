@@ -690,11 +690,17 @@ historical behavior evidence, not a current Fedora workflow.
   did not take this one, it waits under the turn, faded, with **Take back**
   (`unqueue`), and goes as its own turn when the turns before it end. A Stop
   drops what waits, which then shows as not sent.
-- An answer shows as the Markdown it is: paragraphs, headings, lists, quotes,
-  strong and emphasised words, links (with the destination's host shown beside titled
-  links; clicking copies the whole URL to the clipboard since the shell runs as its
-  own account), inline code, fenced code in the
-  mono face, and tables as rows of cells, read again as each piece arrives.
+- A thread link in an answer shows the thread's current title and status.
+  Click it or use Tab or Shift+Tab and press Enter to open that thread.
+  Return through **Threads** to pick up your draft. A link can only open a
+  thread already in your list. A missing, archived or deleted thread shows
+  **Unavailable** in muted text. Following a link gives the Agent no access
+  to another thread.
+- An answer shows Markdown paragraphs, headings, lists, quotes, strong and
+  emphasised words, links, inline code, fenced code in the mono face and
+  tables as rows of cells. The drawer reads it again as each piece arrives.
+  A web link shows the destination's host beside the title. Clicking copies
+  the whole URL to the clipboard.
   A block of fenced code says the language its fence named and is coloured
   by it, with the desktop theme's terminal colours, from syntect's grammars;
   code with no grammar, over 64 KiB, or with a line over 2000 bytes shows

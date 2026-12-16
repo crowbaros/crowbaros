@@ -57,6 +57,7 @@ impl ThemeTrial {
             id: review.preview_id(),
             name: "Draft preview".into(),
             author: String::new(),
+            credits: None,
             appearance: tone,
             colors: row.colors_for(tone),
             backgrounds: pixels
