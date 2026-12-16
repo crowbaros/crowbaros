@@ -4,7 +4,7 @@ use crowbar_actions::{
     ActionError,
     appearance::{
         self, AccentChange, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, CursorChange,
-        FontChange, HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, IconChange,
+        FontChange, HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, IconChange, Overlap,
         ThemeUndoArgs,
     },
 };
@@ -77,10 +77,36 @@ impl Card {
     }
 }
 
+pub(super) struct AgentReview {
+    pub changes: Vec<String>,
+    pub overlaps: Vec<String>,
+}
+
+impl AgentReview {
+    fn read(paths: &AppearancePaths, revision: u64, current: u64) -> Result<Self, String> {
+        let result = appearance::undo(
+            paths,
+            &ThemeUndoArgs {
+                revision: Some(revision),
+                expected_revision: Some(current),
+                agent: true,
+                review: true,
+                ..Default::default()
+            },
+        )
+        .map_err(|error| error.message)?;
+        Ok(Self {
+            changes: result.undo_changes().collect(),
+            overlaps: result.undo_overlaps().collect(),
+        })
+    }
+}
+
 pub(super) struct Comparison {
     pub position: Position,
     pub current: Card,
     pub selected: Card,
+    pub agent: Option<Result<AgentReview, String>>,
     count: usize,
     next: Option<u64>,
 }
@@ -131,7 +157,11 @@ impl Comparison {
         } else {
             Card::read(paths, selected)?
         };
+        let agent = (selected.entry.from_agent
+            && (current.entry.revision != selected.entry.revision || current.entry.source != ChangeSource::Restore))
+            .then(|| AgentReview::read(paths, selected.entry.revision, current.entry.revision));
         Ok(Some(Self {
+            agent,
             position,
             current,
             selected,
@@ -167,6 +197,10 @@ impl Comparison {
         (from != &to).then_some(to)
     }
 
+    pub(super) fn review(&self) -> Option<&AgentReview> {
+        self.agent.as_ref()?.as_ref().ok()
+    }
+
     pub(super) fn action(&self, change: Change) -> Option<Reviewed> {
         let head = &self.current.entry;
         let entry = &self.selected.entry;
@@ -177,9 +211,14 @@ impl Comparison {
             Change::Remove => prior && !entry.pinned,
             Change::Restore => prior && self.current.scene.picture_available && self.selected.scene.picture_available,
             Change::Undo => head.source == ChangeSource::Restore,
+            Change::Agent => self
+                .review()
+                .is_some_and(|review| !review.changes.is_empty() || !review.overlaps.is_empty()),
         };
         available.then_some(Reviewed {
             change,
+            overlap: (change == Change::Agent && self.review().is_some_and(|review| !review.overlaps.is_empty()))
+                .then_some(Overlap::Keep),
             revision: entry.revision,
             current: head.revision,
             permanent: change == Change::Remove
@@ -195,12 +234,14 @@ pub(in crate::pages::appearance) enum Change {
     Remove,
     Restore,
     Undo,
+    Agent,
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::pages::appearance) struct Reviewed {
     pub change: Change,
     pub(super) permanent: bool,
+    pub(super) overlap: Option<Overlap>,
     revision: u64,
     current: u64,
 }
@@ -215,6 +256,7 @@ impl Reviewed {
             Change::Remove => format!("Remove revision {n} from history?"),
             Change::Restore => format!("Restore revision {n} as a new appearance?"),
             Change::Undo => format!("Undo the restore at revision {}?", self.current),
+            Change::Agent => format!("Undo Agent edit {n}?"),
         }
     }
 
@@ -249,6 +291,17 @@ impl Reviewed {
                 &HistoryTargetArgs {
                     revision,
                     expected_revision,
+                },
+            )
+            .map(outcome),
+            Change::Agent => appearance::undo(
+                paths,
+                &ThemeUndoArgs {
+                    revision: Some(revision),
+                    expected_revision,
+                    agent: true,
+                    overlap: self.overlap,
+                    review: false,
                 },
             )
             .map(outcome),

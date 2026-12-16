@@ -4,7 +4,7 @@ mod records;
 mod view;
 
 use super::{AppearanceState, Settings, tab_focus};
-use crowbar_actions::appearance::AppearancePaths;
+use crowbar_actions::appearance::{AppearancePaths, Overlap};
 use gpui::{Context, FocusHandle, KeyDownEvent, Task, Window};
 pub(super) use records::Reviewed;
 use records::{Card, Change, Comparison, Position, Step};
@@ -16,6 +16,7 @@ pub(super) enum Command {
     Move(Step),
     Edit(Change),
     Confirm,
+    Replace,
     Cancel,
 }
 
@@ -29,6 +30,8 @@ struct Controls {
     remove: FocusHandle,
     restore: FocusHandle,
     undo: FocusHandle,
+    agent: FocusHandle,
+    replace: FocusHandle,
     confirm: FocusHandle,
     cancel: FocusHandle,
 }
@@ -58,6 +61,8 @@ impl Browser {
                 remove: tab_focus(cx),
                 restore: tab_focus(cx),
                 undo: tab_focus(cx),
+                agent: tab_focus(cx),
+                replace: tab_focus(cx),
                 confirm: tab_focus(cx),
                 cancel: tab_focus(cx),
             },
@@ -155,13 +160,21 @@ impl Browser {
         {
             window.focus(&controls.cancel, cx);
         }
-        let lost_prompt =
-            self.prompt.is_none() && (controls.confirm.is_focused(window) || controls.cancel.is_focused(window));
+        let lost_prompt = self.prompt.is_none()
+            && (controls.confirm.is_focused(window)
+                || controls.cancel.is_focused(window)
+                || controls.replace.is_focused(window));
         let lost_undo = controls.undo.is_focused(window)
             && self
                 .comparison
                 .as_ref()
                 .and_then(|page| page.action(Change::Undo))
+                .is_none();
+        let lost_agent = controls.agent.is_focused(window)
+            && self
+                .comparison
+                .as_ref()
+                .and_then(|page| page.action(Change::Agent))
                 .is_none();
         let lost_page = self.comparison.is_none()
             && [
@@ -183,7 +196,7 @@ impl Browser {
         });
         let lost_adjustment = controls.next_adjustment.is_focused(window)
             && self.comparison.as_ref().is_none_or(|page| page.adjustment_count() < 2);
-        if lost_prompt || lost_undo || lost_page || lost_adjustment || lost_action {
+        if lost_prompt || lost_undo || lost_agent || lost_page || lost_adjustment || lost_action {
             window.focus(&controls.compare, cx);
         }
     }
@@ -192,7 +205,9 @@ impl Browser {
         let controls = &self.controls;
         (self.confirming()
             && crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar
-            && (controls.cancel.is_focused(window) || controls.confirm.is_focused(window)))
+            && (controls.cancel.is_focused(window)
+                || controls.confirm.is_focused(window)
+                || controls.replace.is_focused(window)))
         .then_some(&controls.compare)
     }
 
@@ -225,6 +240,9 @@ impl Browser {
         {
             hints.push(("Enter", "Review restore"));
         }
+        if self.loading.is_none() && page.action(Change::Agent).is_some() {
+            hints.push(("E", "Undo Agent edit"));
+        }
         hints.push(("Esc", "Back"));
         hints
     }
@@ -250,7 +268,7 @@ impl Browser {
         cx: &mut Context<Settings>,
     ) {
         self.note = Some(message);
-        if saved.is_some_and(|request| matches!(request.change, Change::Restore | Change::Undo)) {
+        if saved.is_some_and(|request| matches!(request.change, Change::Restore | Change::Undo | Change::Agent)) {
             self.wanted = Position::default();
         }
         self.refresh(paths, cx);
@@ -289,6 +307,7 @@ impl Browser {
             "p" => return Some(Command::Edit(self.toggle_pin())),
             "delete" => return Some(Command::Edit(Change::Remove)),
             "u" => return Some(Command::Edit(Change::Undo)),
+            "e" => return Some(Command::Edit(Change::Agent)),
             "enter" | "space" if self.controls.compare.is_focused(window) => {
                 return Some(Command::Edit(Change::Restore));
             }
@@ -334,7 +353,7 @@ impl Browser {
                 } else {
                     self.prompt = Some(request);
                     self.question_scroll.set_offset(Default::default());
-                    let focus = if request.permanent || change == Change::Restore {
+                    let focus = if request.permanent || matches!(change, Change::Restore | Change::Agent) {
                         &self.controls.cancel
                     } else {
                         &self.controls.confirm
@@ -345,6 +364,10 @@ impl Browser {
                 }
             }
             (Some(request), Command::Confirm) => Some(request),
+            (Some(mut request), Command::Replace) if request.change == Change::Agent && request.overlap.is_some() => {
+                request.overlap = Some(Overlap::Replace);
+                Some(request)
+            }
             (Some(_), Command::Cancel) => None,
             _ => return None,
         };

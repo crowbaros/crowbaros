@@ -1056,3 +1056,118 @@ fn history_keeps_both_samples_readable_and_names_access_changes_before_restore(c
     keypress(cx, "enter");
     assert!(store.display_appearance().unwrap().preferences().high_contrast);
 }
+
+fn agent_edit(root: &tempfile::TempDir, overlap: bool) -> (AppearancePaths, Backends) {
+    use crowbar_theme::{
+        store::WallpaperEdit,
+        style::{Corners, Density, Style},
+    };
+    let (paths, backends) = fake_backends(root);
+    let store = paths.theme_store();
+    let mut writer = store.lock_appearance().unwrap().with_agent_source(true);
+    let current = writer.current().clone();
+    let mut draft = current.personalization().draft();
+    draft.values.visuals.style = Style::Glass;
+    draft.values.visuals.corners = Corners::Square;
+    writer.stage_personalization(&current, &draft).unwrap();
+    writer
+        .commit(&current.preferences(), None, WallpaperEdit::Keep)
+        .unwrap();
+    let mut writer = writer.with_agent_source(false);
+    let current = writer.current().clone();
+    let mut draft = current.personalization().draft();
+    draft.values.visuals.density = Density::Compact;
+    if overlap {
+        draft.values.visuals.style = Style::Soft;
+    }
+    writer.stage_personalization(&current, &draft).unwrap();
+    writer
+        .commit(&current.preferences(), None, WallpaperEdit::Keep)
+        .unwrap();
+    (paths, backends)
+}
+
+#[gpui::test]
+fn an_agent_edit_can_be_reviewed_without_a_write_and_undone_while_keeping_personal_changes(cx: &mut TestAppContext) {
+    use crowbar_theme::style::{Corners, Density, Style};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = agent_edit(&root, true);
+    let store = paths.theme_store();
+    let head = fs::read(store.active_path()).unwrap();
+    let cx = open(paths, backends, cx);
+    super::compact::resize(cx, 1080., 800.);
+    click_control(cx, Role::Button, "Undo Agent edit…");
+    status(cx, "Undo Agent edit 2?");
+    status(cx, "Corners · Square → Inherit");
+    status(cx, "Style · Soft → Crowbar");
+    super::compact::focused(cx, Role::Button, "Cancel");
+    keypress(cx, "enter");
+    assert_eq!(fs::read(store.active_path()).unwrap(), head);
+    keypress(cx, "e");
+    keypress(cx, "escape");
+    assert_eq!(fs::read(store.active_path()).unwrap(), head);
+    keypress(cx, "e");
+    keypress(cx, "tab");
+    super::compact::focused(cx, Role::Button, "Keep later edits");
+    keypress(cx, "enter");
+    let active = store.display_appearance().unwrap();
+    assert_eq!(active.revision(), 4);
+    let saved = active.personalization().visuals;
+    assert_eq!(saved.style, Style::Soft);
+    assert_eq!(saved.corners, Corners::Inherit);
+    assert_eq!(saved.density, Density::Compact);
+    assert_eq!(store.appearance_history().unwrap()[0].source, ChangeSource::Undo);
+    assert!(assert_window_tree(cx).find(Role::Button, "Undo Agent edit…").is_none());
+}
+
+#[gpui::test]
+fn compact_agent_review_shows_both_choices_and_replaces_only_the_named_edit(cx: &mut TestAppContext) {
+    use crowbar_theme::style::{Corners, Density, Style};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = agent_edit(&root, true);
+    let store = paths.theme_store();
+    let cx = open(paths, backends, cx);
+    super::compact::resize(cx, 213., 133.);
+    keypress(cx, "e");
+    super::compact::focused(cx, Role::Button, "Cancel");
+    for action in ["Keep", "Replace"] {
+        super::compact::visible(cx, Role::Button, action);
+    }
+    keypress(cx, "pagedown");
+    keypress(cx, "end");
+    assert_eq!(store.display_appearance().unwrap().revision(), 3);
+    click_control(cx, Role::Button, "Replace");
+    let active = store.display_appearance().unwrap();
+    assert_eq!(active.revision(), 4);
+    let saved = active.personalization().visuals;
+    assert_eq!(saved.style, Style::Crowbar);
+    assert_eq!(saved.corners, Corners::Inherit);
+    assert_eq!(saved.density, Density::Compact);
+}
+
+#[gpui::test]
+fn a_stale_agent_review_never_undoes_a_more_recent_save(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = agent_edit(&root, false);
+    let store = paths.theme_store();
+    let cx = open(paths.clone(), backends, cx);
+    keypress(cx, "e");
+    status(cx, "Undo Agent edit 2?");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Replace later edits")
+            .is_none()
+    );
+    keypress(cx, "tab");
+    super::compact::focused(cx, Role::Button, "Undo edit");
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    let active = store.display_appearance().unwrap();
+    keypress(cx, "enter");
+    assert_eq!(store.display_appearance().unwrap(), active);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|c| c.name.contains("The appearance changed"))
+    );
+}
