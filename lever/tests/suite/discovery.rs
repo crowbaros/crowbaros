@@ -339,6 +339,49 @@ fn a_session_appears_while_its_store_keeps_changing() {
 }
 
 #[test]
+fn the_list_watch_places_an_incoming_terminal_session_without_reading_its_messages() {
+    let dir = TempDir::new();
+    let store = dir.0.join("harness-store");
+    let sessions = store.join("sessions.json");
+    let log = dir.0.join("rpc.jsonl");
+    let root = dir.0.join("Manual");
+    let cwd = root.join("Chapters");
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_sessions_file(&sessions, &json!([]));
+    let script = write_script(&dir.0, &json!({"list_sessions":true,"sessions_file":sessions}));
+    let lever = start_lever_with_discovery(&dir.0, &script, Some(&log), &store);
+    let mut peer = handshake(&lever.surface);
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let opened = ask_lever(&mut peer, json!({"op":"open-project","path":root}));
+    let project = opened["project"].as_str().unwrap();
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"list","watch":true}))["threads"],
+        json!([])
+    );
+    write_sessions_file(
+        &sessions,
+        &json!([{
+            "session_id":"ses_from_terminal","cwd":cwd,"title":"Notes",
+            "updated_at":"2026-04-10T12:00:00Z",
+            "history":[{"kind":"user_text","text":"Private unfinished notes"}]
+        }]),
+    );
+    let update = read_until(&mut peer, |f| {
+        f["event"] == "threads" && f["threads"][0]["project"] == project
+    });
+    let row = &update["threads"][0];
+    assert_eq!(row["cwd"], cwd.to_str().unwrap());
+    assert_eq!(row["title"], "Notes");
+    assert_eq!(row["turns"], 0);
+    assert!(!update.to_string().contains("Private unfinished notes"));
+    assert!(
+        live_log_entries(&log)
+            .iter()
+            .all(|r| r["method"] != "session/load" && r["method"] != "session/prompt")
+    );
+}
+
+#[test]
 fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_import_on_resume() {
     let dir = TempDir::new();
     let store_dir = dir.0.join("harness-store");
