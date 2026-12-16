@@ -12,7 +12,7 @@ const PREFIX: &str = ".warmer-";
 const LIMIT: usize = 3 * MAX_MANIFEST;
 
 fn valid(key: &str) -> bool {
-    key.len() == 24 && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    super::super::hex(key, 24)
 }
 
 fn draft_id(key: &str, index: usize) -> String {

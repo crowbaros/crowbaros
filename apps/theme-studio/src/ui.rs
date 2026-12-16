@@ -39,7 +39,7 @@ use gpui_component::{
 use library::Library;
 use std::{path::PathBuf, sync::Arc};
 use wallpapers::Command as ArtCommand;
-use work::{Decision, Job, Outcome};
+use work::{Decision, Job, Outcome, Proceed};
 
 actions!(
     studio,
@@ -52,6 +52,7 @@ actions!(
         ChooseImage,
         AddImage,
         MakeWallpaper,
+        CheckArtwork,
         UseWallpaper,
         EditColors,
         CompareDrafts,
@@ -103,6 +104,8 @@ enum Action {
     Start(Start),
     Suggest,
     Dismiss,
+    CheckArtwork,
+    DiscardArtwork,
     ReviewDraft,
     Apply(String),
     Delete(String),
@@ -151,6 +154,8 @@ enum StudioControl {
     Duplicate,
     Suggest,
     Dismiss,
+    CheckArtwork,
+    DiscardArtwork,
     ApplyDraft,
     Apply,
     Delete,
@@ -449,6 +454,7 @@ impl Studio {
                     | Job::Create(_)
                     | Job::Suggest(_)
                     | Job::Dismiss(_)
+                    | Job::DiscardArtwork
                     | Job::ReviewDraft
                     | Job::ApplyDraft(_)
             );
@@ -464,6 +470,8 @@ impl Studio {
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
             Job::Save(_) | Job::Create(_) => "Saving…",
             Job::Suggest(_) => "Preparing three warmer versions…",
+            Job::CheckArtwork => "Checking the Agent…",
+            Job::DiscardArtwork => "Discarding artwork…",
             Job::ApplyDraft(_) => "Applying draft…",
             _ => "",
         }
@@ -495,14 +503,18 @@ impl Studio {
                         .any(|key| !s.library.contains(&key) && s.controls.get(&key).is_some_and(|h| h.is_focused(w)));
                     s.controls.retain(|key| s.library.contains(key));
                     if s.superseded()
-                        && [StudioControl::ApplyDraft, StudioControl::Export(ExportCommand::Open)]
-                            .iter()
-                            .any(|key| s.controls.get(key).is_some_and(|h| h.is_focused(w)))
+                        && [
+                            StudioControl::ApplyDraft,
+                            StudioControl::DiscardArtwork,
+                            StudioControl::Export(ExportCommand::Open),
+                        ]
+                        .iter()
+                        .any(|key| s.controls.get(key).is_some_and(|h| h.is_focused(w)))
                     {
                         s.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
                     }
                 }
-                if landing && s.library.request().is_some() {
+                if landing && (s.library.request().is_some() || s.library.has_artwork()) {
                     s.browse(Section::Drafts, w, cx);
                 } else if restore_row {
                     s.controls.handle(s.library.current(), cx).focus(w, cx);
@@ -550,6 +562,11 @@ impl Studio {
             }
             Outcome::Decision(decision) => self.ask(decision, w, cx),
             Outcome::Dismissed(request) => self.dismissed(&request, w, cx),
+            Outcome::ArtworkDiscarded => {
+                self.clear_design(w);
+                self.message = "Artwork discarded. Desktop unchanged.".into();
+                self.browse(Section::Drafts, w, cx);
+            }
             Outcome::Applied(id, message) => {
                 self.active.clone_from(&id);
                 self.library.reveal(Section::Themes, Some(&id));
@@ -615,7 +632,15 @@ impl Studio {
         };
         self.controls.handle(back, cx).focus(w, cx);
         if confirm {
-            self.run_job(decision.job, w, cx);
+            match decision.proceed {
+                Proceed::Run(job) => self.run_job(job, w, cx),
+                Proceed::Generate => {
+                    if self.design.is_none() {
+                        self.begin(Start::Blank, w, cx);
+                    }
+                    self.artwork_command(ArtCommand::Open, true, w, cx);
+                }
+            }
         }
     }
 
@@ -677,7 +702,7 @@ impl Studio {
                 question,
                 detail: format!("{}. Saved edits and themes stay in the library.", names.join(" · ")),
                 label: "Dismiss",
-                job: Job::Dismiss(request.to_owned()),
+                proceed: Proceed::Run(Job::Dismiss(request.to_owned())),
                 back: StudioControl::Dismiss,
             },
             w,
@@ -685,17 +710,51 @@ impl Studio {
         );
     }
 
+    fn reviewing_artwork(&self) -> bool {
+        self.design
+            .as_ref()
+            .and_then(Draft::saved)
+            .is_some_and(|row| row.info.artwork)
+    }
+
+    fn review_discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.superseded() {
+            self.offer_copy(w, cx);
+            return;
+        }
+        let question = if self.draft.is_dirty() {
+            "Discard artwork and your edits?"
+        } else {
+            "Discard this artwork?"
+        };
+        self.ask(
+            Decision {
+                question: question.into(),
+                detail: "Remove this trial from Drafts. The original picture and your desktop stay unchanged.".into(),
+                label: "Discard",
+                proceed: Proceed::Run(Job::DiscardArtwork),
+                back: StudioControl::DiscardArtwork,
+            },
+            w,
+            cx,
+        );
+    }
+
+    fn clear_design(&mut self, w: &mut Window) {
+        self.design = None;
+        self.draft = Default::default();
+        self.colors.reset();
+        for image in self.previews.drain(..) {
+            let _ = w.drop_image(image);
+        }
+        self.controls
+            .retain(|key| !matches!(key, StudioControl::Accent(_) | StudioControl::Wallpaper(_)));
+        w.set_window_title("Theme Studio");
+    }
+
     fn dismissed(&mut self, request: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.working_request() == Some(request) && !self.draft.is_dirty() {
-            self.design = None;
-            self.draft = Default::default();
-            self.colors.reset();
-            for image in self.previews.drain(..) {
-                let _ = w.drop_image(image);
-            }
-            self.controls
-                .retain(|key| !matches!(key, StudioControl::Accent(_) | StudioControl::Wallpaper(_)));
-            w.set_window_title("Theme Studio");
+            self.clear_design(w);
         }
         self.message = "Suggestions dismissed. Saved work kept.".into();
         self.browse(Section::Drafts, w, cx);
@@ -979,6 +1038,20 @@ impl Studio {
             Action::Browse(section) => self.browse(section, w, cx),
             Action::Back => self.focus_editor(w, cx),
             Action::Compare(command) => self.compare_command(command, w, cx),
+            Action::CheckArtwork
+                if !Self::single_row_only(w) && !self.library.standalone() && self.previews.len() < PICTURE_LIMIT =>
+            {
+                self.run_job(Job::CheckArtwork, w, cx);
+            }
+            Action::DiscardArtwork if self.reviewing_artwork() => self.review_discard(w, cx),
+            Action::Export(ExportCommand::Open) | Action::ReviewDraft | Action::NameTheme
+                if self.reviewing_artwork() =>
+            {
+                self.focus_editor(w, cx);
+                self.message = "Keep the draft first.".into();
+                self.error = true;
+                self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
+            }
             Action::Export(ExportCommand::Open) => self.open_export(w, cx),
             Action::Artwork(command) => self.artwork_command(command, true, w, cx),
             Action::Refresh => self.run_job(Job::Refresh, w, cx),
@@ -1020,7 +1093,7 @@ impl Studio {
                     self.update_title(w);
                 }
             }
-            Action::Save if self.draft.is_dirty() || self.working_request().is_some() => {
+            Action::Save if self.draft.is_dirty() || self.working_request().is_some() || self.reviewing_artwork() => {
                 if self.name.read(cx).value().trim().is_empty() {
                     self.focus_editor(w, cx);
                     self.message = "Name your draft before saving.".into();
@@ -1093,6 +1166,7 @@ impl Studio {
             spec.key,
             StudioControl::Extract
                 | StudioControl::AddBackground
+                | StudioControl::CheckArtwork
                 | StudioControl::Artwork(ArtCommand::Open)
                 | StudioControl::Mode(_)
                 | StudioControl::RemoveBackground
@@ -1213,6 +1287,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-i", CheckArtwork, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-g", MakeWallpaper, Some("ThemeStudio")),
         KeyBinding::new("ctrl-enter", UseWallpaper, Some("ThemeStudioArtwork")),
         KeyBinding::new("ctrl-n", StartBlank, Some("ThemeStudio")),

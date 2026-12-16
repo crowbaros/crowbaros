@@ -7,9 +7,7 @@ use crate::{
     root_helper::thread_id_from_env,
 };
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
-use crowbar_protocol::lever::{
-    ClientRequest, CommandKind, InstanceState, Reply, ThreadState, default_person_socket_path, read_reply,
-};
+use crowbar_protocol::lever::{ClientRequest, CommandKind, InstanceState, Reply, ThreadState, read_reply};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -51,9 +49,9 @@ fn returned<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Retur
 impl ThemeArtworkArgs {
     pub fn run(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
         match (self.returned, self.keep, self.cancel) {
-            (None, None, None) => Ok(artwork_offer()),
+            (None, None, None) => Ok(artwork_offer(paths)),
             (Some(result), None, None) => result.stage(paths),
-            (None, Some(id), None) if valid_id(&id) => {
+            (None, Some(id), None) if super::artwork_id(&id) => {
                 let draft = super::open_draft(paths, &id)?;
                 let kept = keep_artwork(paths, &draft)?;
                 Ok(ArtworkResult::Kept {
@@ -61,7 +59,7 @@ impl ThemeArtworkArgs {
                     revision: kept.revision(),
                 })
             }
-            (None, None, Some(id)) if valid_id(&id) => {
+            (None, None, Some(id)) if super::artwork_id(&id) => {
                 discard_artwork(paths, &storage::summary(paths, &id)?)?;
                 Ok(ArtworkResult::Discarded { id })
             }
@@ -72,17 +70,9 @@ impl ThemeArtworkArgs {
     }
 }
 
-fn hex(value: &str, length: usize) -> bool {
-    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-pub(super) fn valid_id(id: &str) -> bool {
-    id.strip_prefix("art-").is_some_and(|v| hex(v, 24))
-}
-
 impl Returned {
-    fn check(&self) -> Result<(), ActionError> {
-        if matches!(artwork_offer(), ArtworkResult::Offered{offer} if offer == self.offer) {
+    fn check(&self, paths: &AppearancePaths) -> Result<(), ActionError> {
+        if matches!(artwork_offer(paths), ArtworkResult::Offered{offer} if offer == self.offer) {
             Ok(())
         } else {
             Err(ActionError::conflict(
@@ -92,14 +82,14 @@ impl Returned {
     }
 
     fn stage(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
-        if !self.image.is_absolute() || !hex(&self.offer, 64) {
+        if !self.image.is_absolute() || !super::hex(&self.offer, 64) {
             return Err(ActionError::invalid_input(
                 "Use the current offer and the absolute path of the returned picture.",
             ));
         }
-        self.check()?;
+        self.check(paths)?;
         let draft = Draft::returned_artwork(&self.image)?;
-        self.check()?;
+        self.check(paths)?;
         let info = storage::stage_artwork(paths, &draft)?;
         Ok(ArtworkResult::Review {
             id: info.id,
@@ -182,14 +172,17 @@ impl ArtworkResult {
 }
 
 /// Check this thread's advertised commands without sending a prompt or opening a picture.
-pub fn artwork_offer() -> ArtworkResult {
-    check(thread_id_from_env().as_deref()).unwrap_or(ArtworkResult::Unavailable)
+pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
+    let Some(socket) = &paths.agent_socket else {
+        return ArtworkResult::Unavailable;
+    };
+    check(socket, thread_id_from_env().as_deref()).unwrap_or(ArtworkResult::Unavailable)
 }
 
-fn check(thread: Option<&str>) -> Result<ArtworkResult, FrameError> {
+fn check(socket: &std::path::Path, thread: Option<&str>) -> Result<ArtworkResult, FrameError> {
     use ArtworkResult as Status;
     let until = Instant::now() + Duration::from_secs(2);
-    let mut stream = FramedStream::connect_before(&default_person_socket_path(), DEFAULT_MAX_FRAME, until)?;
+    let mut stream = FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, until)?;
     if crowbar_ipc::peer_uid(&stream)? != crowbar_ipc::current_euid() {
         return Ok(Status::Unavailable);
     }

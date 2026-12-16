@@ -72,6 +72,14 @@ struct Original {
     credit: Option<String>,
 }
 
+fn hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn artwork_id(id: &str) -> bool {
+    id.strip_prefix("art-").is_some_and(|v| hex(v, 24))
+}
+
 fn copy_name(mut name: String) -> String {
     let original = slugify(&name);
     name.truncate(name.floor_char_boundary(75));
@@ -100,6 +108,13 @@ pub struct Draft {
 }
 
 impl Draft {
+    fn returned_artwork(path: &std::path::Path) -> Result<Self, ActionError> {
+        let mut draft = Self::blank();
+        draft.picture(path, PictureUse::Study)?;
+        draft.pictures[0].use_generic_name()?;
+        Ok(draft)
+    }
+
     pub fn blank() -> Self {
         let samples = [
             (73, 215, 232),
@@ -268,4 +283,10 @@ impl Original {
     fn palette(&self) -> (Appearance, &ThemeColors) {
         (self.variant, &self.colors)
     }
+}
+
+/// Prepare a returned picture for editor tests without contacting a harness.
+#[cfg(feature = "test-support")]
+pub fn artwork_for_test(paths: &AppearancePaths, path: &std::path::Path) -> Result<DraftInfo, ActionError> {
+    storage::stage_artwork(paths, &Draft::returned_artwork(path)?)
 }

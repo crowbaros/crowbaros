@@ -39,7 +39,7 @@ impl Studio {
         let p = self.palette;
         let narrow = w.viewport_size().width < px(620.);
         let short = w.viewport_size().height < px(260.);
-        let apply = !decision.in_library();
+        let apply = matches!(decision.back, Control::ApplyDraft | Control::CheckArtwork);
         let title = decision.question.clone();
         let detail = decision.detail.clone();
         let label = decision.label;
@@ -217,6 +217,8 @@ impl Studio {
                 self.message.clone()
             } else if stale {
                 "Draft changed elsewhere.".into()
+            } else if self.reviewing_artwork() && clean {
+                "Review artwork · Keep saves a private draft.".into()
             } else if suggestion {
                 "Temporary suggestion".into()
             } else if clean {
@@ -278,6 +280,35 @@ impl Studio {
                                     "Keep your edits in a new draft or reopen the saved draft from the library.",
                                 )
                                 .build(w, cx)
+                            }),
+                        )
+                    } else if self.reviewing_artwork() {
+                        d.child(
+                            self.control(
+                                ControlSpec::new(
+                                    "discard-artwork",
+                                    Control::DiscardArtwork,
+                                    "Discard…",
+                                    Action::DiscardArtwork,
+                                ),
+                                w,
+                                cx,
+                            )
+                            .aria_label("Discard artwork…")
+                            .when(small, Styled::px_1)
+                            .tooltip(|w, cx| Tooltip::new("Review before removing this trial").build(w, cx)),
+                        )
+                        .child(
+                            self.control(
+                                ControlSpec::new("keep-artwork", Control::DraftAction, "Keep draft", Action::Save)
+                                    .primary(true),
+                                w,
+                                cx,
+                            )
+                            .aria_keyshortcuts("Control+S")
+                            .when(small, Styled::px_1)
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Save this private draft and your edits · Ctrl+S").build(w, cx)
                             }),
                         )
                     } else if clean {

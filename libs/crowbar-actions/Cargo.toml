@@ -10,6 +10,9 @@ description = "CrowbarOS OS actions library. Part of Base."
 name = "crowbar_actions"
 path = "src/lib.rs"
 
+[features]
+test-support = []
+
 [dependencies]
 chrono = { workspace = true }
 crowbar-fs = { path = "../crowbar-fs" }

@@ -173,7 +173,10 @@ fn applying_a_suggestion_waits_for_confirmation_and_notice_of_a_desktop_change(c
     cx.update(|_, cx| assert!(!studio.read(cx).error));
 }
 
-fn compact(cx: &mut TestAppContext, store: ThemeStore) -> (gpui::Entity<super::Studio>, &mut VisualTestContext) {
+pub(super) fn compact(
+    cx: &mut TestAppContext,
+    store: ThemeStore,
+) -> (gpui::Entity<super::Studio>, &mut VisualTestContext) {
     use crowbar_theme::typography::{Size, Weight};
     cx.update(init);
     let (studio, cx) = window(cx, store, None);

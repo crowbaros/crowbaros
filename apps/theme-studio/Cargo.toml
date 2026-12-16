@@ -23,6 +23,7 @@ gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
 
 [dev-dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions", features = ["test-support"] }
 crowbaros-theme-studio = { path = ".", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
 image = { workspace = true, features = ["png"] }

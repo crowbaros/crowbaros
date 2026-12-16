@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ThemeStore, click, init, suggestions::compact, window};
+use crowbar_actions::appearance::{
+    AppearancePaths,
+    drafts::{self, Draft},
+};
+use crowbar_ui::assert_window_tree;
+use gpui::{Role, TestAppContext, VisualTestContext};
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+fn trial(dir: &tempfile::TempDir) -> (ThemeStore, AppearancePaths, String) {
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let mut previous = Draft::blank();
+    previous.name = "Anchor".into();
+    drafts::save_draft(&paths, &previous).unwrap();
+    let image = dir.path().join("Sea.png");
+    image::RgbImage::from_pixel(32, 18, image::Rgb([25, 146, 184]))
+        .save(&image)
+        .unwrap();
+    let info = drafts::artwork_for_test(&paths, &image).unwrap();
+    std::fs::remove_file(image).unwrap();
+    (store, paths, info.id)
+}
+
+#[gpui::test]
+fn reviewing_a_returned_picture_precedes_keeping_and_applying_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, paths, id) = trial(&dir);
+    drafts::suggest(&paths, Some("nord")).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "enter");
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.design.as_ref().and_then(Draft::id), Some(id.as_str()));
+        assert_eq!(s.previews.len(), 1);
+    });
+    for shortcut in ["ctrl-shift-a", "ctrl-shift-s", "ctrl-shift-e"] {
+        keys(cx, shortcut);
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Button, "Keep draft").is_some());
+        assert!(tree.find(Role::Button, "Discard artwork…").is_some());
+        for command in ["Apply draft…", "Export…", "Save as new theme…"] {
+            assert!(tree.find(Role::Button, command).is_none());
+        }
+        cx.update(|_, cx| {
+            let s = studio.read(cx);
+            assert!(s.decision.is_none() && !s.naming_theme && s.export.is_none());
+        });
+    }
+    keys(cx, "ctrl-2");
+    click(cx, "Discard artwork…");
+    keys(cx, "enter");
+    cx.update(|_, cx| assert!(studio.read(cx).draft.is_dirty()));
+    assert!(drafts::open_draft(&paths, &id).unwrap().saved().unwrap().info.artwork);
+    click(cx, "Keep draft");
+    let kept = drafts::open_draft(&paths, &id).unwrap();
+    assert_eq!(kept.revision(), 2);
+    assert!(!kept.saved().unwrap().info.artwork);
+    assert_eq!(kept.study, crowbar_theme::extract::Study::Muted);
+    assert!(store.saved_appearance().unwrap().is_none());
+    click(cx, "Apply draft…");
+    keys(cx, "enter");
+    assert!(store.saved_appearance().unwrap().is_none());
+    keys(cx, "ctrl-shift-a");
+    keys(cx, "tab enter");
+    assert_eq!(store.saved_appearance().unwrap().unwrap().theme_id(), "agent-artwork");
+    assert_eq!(store.appearance_history().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn compact_artwork_review_starts_on_cancel_and_only_discards_the_selected_trial(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, paths, id) = trial(&dir);
+    let (studio, cx) = compact(cx, store.clone());
+    keys(cx, "ctrl-b home enter");
+    click(cx, "Discard artwork…");
+    keys(cx, "enter");
+    assert!(drafts::open_draft(&paths, &id).is_ok());
+    click(cx, "Discard artwork…");
+    keys(cx, "end");
+    click(cx, "Discard");
+    assert!(drafts::open_draft(&paths, &id).is_err());
+    assert!(drafts::open_draft(&paths, "anchor").is_ok());
+    cx.update(|_, cx| assert!(studio.read(cx).design.is_none()));
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn a_concurrent_keep_leaves_the_other_windows_edits_available_as_a_copy(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, paths, id) = trial(&dir);
+    cx.update(init);
+    let (_, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-2");
+    click(cx, "Discard artwork…");
+    let draft = drafts::open_draft(&paths, &id).unwrap();
+    drafts::keep_artwork(&paths, &draft).unwrap();
+    keys(cx, "tab enter");
+    click(cx, "Edit a copy");
+    keys(cx, "b a y ctrl-s");
+    assert_eq!(
+        drafts::open_draft(&paths, "bay").unwrap().study,
+        crowbar_theme::extract::Study::Muted
+    );
+    assert_eq!(drafts::open_draft(&paths, &id).unwrap().revision(), 2);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn checking_agent_artwork_offers_local_generation_without_a_picture_or_a_model(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    click(cx, "Agent artwork…");
+    assert!(!cx.did_prompt_for_paths());
+    assert!(
+        assert_window_tree(cx)
+            .find(
+                Role::Status,
+                "The Agent is unavailable. Use Generate for local wallpapers."
+            )
+            .is_some()
+    );
+    assert!(assert_window_tree(cx).find(Role::Button, "Generate").is_some());
+    keys(cx, "enter");
+    cx.update(|_, cx| assert!(studio.read(cx).design.is_none()));
+    keys(cx, "ctrl-shift-i");
+    click(cx, "Generate");
+    assert!(assert_window_tree(cx).find(Role::Button, "Add wallpaper").is_some());
+    keys(cx, "escape");
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+}

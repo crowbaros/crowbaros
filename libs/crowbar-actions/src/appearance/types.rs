@@ -511,6 +511,7 @@ pub struct AppearancePaths {
     store: ThemeStore,
     pub(super) session_bus: Option<String>,
     pub(super) launcher_socket: Option<PathBuf>,
+    pub(super) agent_socket: Option<PathBuf>,
 }
 
 impl AppearancePaths {
@@ -520,6 +521,13 @@ impl AppearancePaths {
         let config_dir = settings_store::user_crowbar_config_dir()?;
         let mut paths = Self::in_dir(config_dir, PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR));
         paths.launcher_socket = crowbar_protocol::launcher::trial_socket(|| paths.store.uses_account_config());
+        paths.agent_socket = match std::env::var_os(crowbar_protocol::lever::LEVER_SOCKET_ENV) {
+            Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
+            None => paths
+                .store
+                .uses_account_config()
+                .then(crowbar_protocol::lever::default_person_socket_path),
+        };
         Ok(paths)
     }
 
@@ -530,6 +538,7 @@ impl AppearancePaths {
         Self {
             store: ThemeStore::new(config_dir, system_themes_dir),
             launcher_socket: None,
+            agent_socket: None,
             session_bus: None,
         }
     }
@@ -576,6 +585,7 @@ impl From<&ThemeStore> for AppearancePaths {
         Self {
             store: store.clone(),
             launcher_socket: None,
+            agent_socket: None,
             session_bus: None,
         }
     }

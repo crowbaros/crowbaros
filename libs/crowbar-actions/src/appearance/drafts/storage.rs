@@ -47,7 +47,7 @@ impl Record {
             && info.id == id
             && info.revision > 0
             && (!info.artwork
-                || (super::artwork::valid_id(id)
+                || (super::artwork_id(id)
                     && info.revision == 1
                     && info.suggestion.is_none()
                     && info.pictures == 1

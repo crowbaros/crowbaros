@@ -147,6 +147,12 @@ impl Asset {
 }
 
 impl Picture {
+    pub(super) fn use_generic_name(&mut self) -> Result<(), ActionError> {
+        let (_, extension) = self.name.rsplit_once('.').ok_or_else(changed)?;
+        self.name = format!("artwork.{extension}");
+        Ok(())
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -261,15 +267,6 @@ fn changed() -> ActionError {
 }
 
 impl Draft {
-    pub(super) fn returned_artwork(path: &Path) -> Result<Self, ActionError> {
-        let mut draft = Self::blank();
-        draft.picture(path, PictureUse::Study)?;
-        let picture = &mut draft.pictures[0];
-        let (_, extension) = picture.name.rsplit_once('.').ok_or_else(changed)?;
-        picture.name = format!("artwork.{extension}");
-        Ok(draft)
-    }
-
     pub fn pictures(&self) -> &[Picture] {
         &self.pictures
     }
