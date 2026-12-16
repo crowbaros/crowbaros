@@ -174,8 +174,8 @@ Fulcrum reports an unlocked desktop. A lock or a lost shell connection
 clears both the displayed and pending selection. The launcher reserves a
 sequence before decoding. Stale results cannot replace a newer choice.
 Up to two workers can prepare pictures so a replacement can start while
-a discarded decode finishes. A waiting worker checks its sequence and
-connection again before decoding. Expiry uses a
+a discarded decode finishes. Waiting requests wake when their choice is superseded and check for
+disconnection while both workers are busy. Expiry uses a
 monotonic deadline. A restart forgets every trial.
 
 The shell has its own identity. On the person's socket the launcher

@@ -22,7 +22,7 @@ use std::{
     io,
     os::unix::net::{UnixDatagram, UnixStream},
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MAX_OBSERVERS: usize = 64;
@@ -70,39 +70,23 @@ impl Listener {
 #[derive(Default)]
 struct State {
     session: Session,
+    staging: usize,
     sequence: u64,
     listeners: Vec<Weak<UnixDatagram>>,
 }
 
-#[derive(Default)]
-struct Staging {
-    active: Mutex<usize>,
-    available: Condvar,
-}
-
-struct Slot<'a>(&'a Staging);
-
-impl Staging {
-    fn acquire(&self) -> Slot<'_> {
-        let mut active = self
-            .available
-            .wait_while(WriteLocks::lock(&self.active), |active| *active >= 2)
-            .unwrap_or_else(PoisonError::into_inner);
-        *active += 1;
-        Slot(self)
-    }
-}
+struct Slot<'a>(&'a Trials);
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        *WriteLocks::lock(&self.0.active) -= 1;
-        self.0.available.notify_one();
+        WriteLocks::lock(&self.0.state).staging -= 1;
+        self.0.available.notify_all();
     }
 }
 
 pub(crate) struct Trials {
     state: Mutex<State>,
-    staging: Staging,
+    available: Condvar,
     pub(crate) observers: Arc<InFlight>,
 }
 
@@ -110,7 +94,7 @@ impl Default for Trials {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            staging: Staging::default(),
+            available: Condvar::new(),
             observers: InFlight::new(MAX_OBSERVERS),
         }
     }
@@ -174,9 +158,13 @@ impl Trials {
     pub(super) fn with<R>(&self, f: impl FnOnce(&mut Session, Instant) -> R) -> R {
         let mut state = WriteLocks::lock(&self.state);
         let now = Instant::now();
+        let pending = state.session.pending.as_ref().map(|t| t.sequence);
         let before = state.session.visible().map(|v| v.ticket.sequence);
         state.session.expire(now);
         let result = f(&mut state.session, now);
+        if pending != state.session.pending.as_ref().map(|t| t.sequence) {
+            self.available.notify_all();
+        }
         if before != state.session.visible().map(|v| v.ticket.sequence) {
             state.sequence = state.sequence.saturating_add(1);
             state.listeners.retain(|weak| {
@@ -252,6 +240,25 @@ impl Trials {
         }
     }
 
+    fn acquire(&self, ticket: &Ticket, stream: &UnixStream) -> Result<Slot<'_>, ActionError> {
+        let mut state = WriteLocks::lock(&self.state);
+        while state.session.preparing(ticket) {
+            if Instant::now() >= ticket.until || disconnected(stream) {
+                state.session.abort(ticket);
+                break;
+            }
+            if state.staging < 2 {
+                state.staging += 1;
+                return Ok(Slot(self));
+            }
+            (state, _) = self
+                .available
+                .wait_timeout(state, Duration::from_millis(100))
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Err(stale())
+    }
+
     fn stage(
         &self,
         stream: &UnixStream,
@@ -272,14 +279,7 @@ impl Trials {
             s.observe_reset(saved.last_reset());
             s.reserve(client, connected, now, token)
         })?;
-        let _slot = self.staging.acquire();
-        if !self.with(|s, _| s.preparing(&ticket)) {
-            return Err(stale());
-        }
-        if disconnected(stream) {
-            self.with(|s, _| s.abort(&ticket));
-            return Err(stale());
-        }
+        let _slot = self.acquire(&ticket, stream)?;
         let result = prepare().and_then(|choice| {
             if *client == Client::Shell && choice.replaces_pin() {
                 return Err(ActionError::conflict(
@@ -482,8 +482,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn superseded_and_disconnected_waiters_leave_while_both_slots_are_occupied() {
+        use std::sync::mpsc;
+        let service = Trials::default();
+        service.set_locked(false);
+        let reserve = || {
+            service.with(|s, now| {
+                s.reserve(&Client::Shell, true, now, super::super::trial_id().unwrap())
+                    .unwrap()
+            })
+        };
+        let (_peer, socket) = UnixStream::pair().unwrap();
+        let _first = service.acquire(&reserve(), &socket).unwrap();
+        let _second = service.acquire(&reserve(), &socket).unwrap();
+        for replace in [true, false] {
+            let ticket = reserve();
+            let (peer, waiting) = UnixStream::pair().unwrap();
+            let (finished, result) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let service = &service;
+                scope.spawn(move || finished.send(service.acquire(&ticket, &waiting).is_err()).unwrap());
+                assert!(matches!(
+                    result.recv_timeout(Duration::from_millis(30)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ));
+                if replace {
+                    reserve();
+                } else {
+                    drop(peer);
+                }
+                assert!(result.recv_timeout(Duration::from_secs(2)).unwrap());
+            });
+        }
+    }
+
+    #[test]
     fn a_replacement_starts_before_a_canceled_decode_finishes() {
-        use std::{sync::mpsc, time::Duration};
+        use std::sync::mpsc;
         let home = crate::tests::Home::new();
         let paths = AppearancePaths::from(&home.store());
         let service = Trials::default();

@@ -313,6 +313,7 @@ impl LauncherClient {
 
     pub(crate) fn wallpaper_pixels(&self, revision: &str) -> Result<UnixStream> {
         let mut socket = UnixStream::connect(self.socket.as_deref().context("No launcher service")?)?;
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         write_json_line(
             &mut socket,

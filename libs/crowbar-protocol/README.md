@@ -38,7 +38,7 @@ links none of what is here (`xtask` checks it,
   longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
   `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
   `MAX_APPEARANCE_REPLY_BYTES`, `MAX_APPEARANCE_EVENT_BYTES`, `MAX_TRIAL_PALETTE_BYTES`,
-  `MAX_ENTRIES_REPLY_BYTES`), the icon square
+  `MAX_ENTRIES_REPLY_BYTES`, `MAX_WALLPAPER_HEADER_BYTES`), the icon square
   (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
   `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
   (`MAX_DOCK_PINS`). `AGENT_SIGN_IN_DESKTOP` is Base's desktop entry for a

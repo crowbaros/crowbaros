@@ -113,6 +113,7 @@ impl Subscription {
             matches!(wait(stop, Some(self), Some(Duration::ZERO))?, Wake::Retry),
             "Wallpaper request superseded"
         );
+        anyhow::ensure!(recovery.accepts_snapshot(saved), "Preview ended");
         let socket = Arc::new(launcher.wallpaper_pixels(revision)?);
         if let Some(sequence) = saved.trial_sequence {
             anyhow::ensure!(recovery.track_picture(sequence, &socket), "Preview ended");
