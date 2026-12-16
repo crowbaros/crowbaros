@@ -630,6 +630,7 @@ mod tests {
             working: false,
             waiting: false,
             pending: Vec::new(),
+            queued: false,
             subagents: 0,
             mode: Some("ask-first".into()),
             unread: false,

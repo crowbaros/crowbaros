@@ -716,6 +716,7 @@ pub(super) fn summary(
         working: state == "working",
         waiting: state == "waiting",
         pending: Vec::new(),
+        queued: false,
         subagents,
         mode: Some("ask-first".into()),
         unread: false,

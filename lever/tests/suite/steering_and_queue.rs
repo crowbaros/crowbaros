@@ -235,14 +235,25 @@ fn stop_drops_what_waits_behind_the_turn_it_stops() {
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "stall here");
     read_until(&mut peer, |f| f["event"] == "text");
+    let mut drawer = handshake(&lever.surface);
+    let initial = ask_lever(&mut drawer, json!({"op":"list","watch":true}));
+    assert!(initial["threads"][0].get("queued").is_none());
     let queued = send_while_working(&mut peer, &thread, "Change of plan");
     assert_eq!(queued["reply"], "queued", "{queued}");
+    let waiting = read_until(&mut drawer, |f| {
+        f["event"] == "threads" && f["threads"][0]["queued"] == true
+    });
+    assert_eq!(waiting["threads"][0]["thread"], thread);
 
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": turn })).unwrap();
     let dropped = read_until(&mut peer, |f| f["event"] == "queued" && f["state"] != "queued");
     assert_eq!(dropped["state"], "dropped", "{dropped}");
     read_until(&mut peer, |f| f["event"] == "stopped");
 
+    let stopped = read_until(&mut drawer, |f| {
+        f["event"] == "threads" && f["threads"][0]["working"] == false
+    });
+    assert!(stopped["threads"][0].get("queued").is_none());
     let record = resume(&mut peer, &thread);
     assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
     assert_eq!(record["working"], false, "{record}");

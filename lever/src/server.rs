@@ -209,6 +209,7 @@ fn changes_thread_list(message: &EventFrame) -> bool {
             event,
             WireEvent::Projects { .. }
                 | WireEvent::Request { .. }
+                | WireEvent::Queued { .. }
                 | WireEvent::ShareRequest { .. }
                 | WireEvent::Message { .. }
                 | WireEvent::ThreadUpdated { .. }
@@ -1138,6 +1139,11 @@ mod tests {
                 false,
             ),
             (from_a_wait, true, false),
+            (
+                event(json!({"event":"queued","thread":"t-1","turn":1,"queued":"q-1","text":"Soon","state":"queued"})),
+                true,
+                false,
+            ),
             (event(json!({"event":"projects","projects":[]})), true, false),
             (
                 event(json!({ "event": "request", "thread": "t-1", "turn": 1, "request": "r-1" })),

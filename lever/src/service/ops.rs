@@ -1522,6 +1522,7 @@ impl Service {
     /// with the archived threads or without them.
     fn thread_summaries(&self, with_archived: bool, drawer: bool) -> Result<Vec<ThreadSummary>, String> {
         let threads = self.recorded().threads()?;
+        let queued: HashSet<_> = self.recorded().queued_threads()?.into_iter().collect();
         Ok(threads
             .iter()
             .filter(|t| with_archived || !t.archived)
@@ -1529,6 +1530,7 @@ impl Service {
                 let name = self.resolve_thread_harness_name(t.harness_instance.as_deref(), t.harness_name.as_deref());
                 let mut summary = thread_summary_wire(t, name);
                 summary.titling = self.titles.is_writing(&t.id);
+                summary.queued = queued.contains(&t.id);
                 if drawer && summary.waiting {
                     summary.pending = self.recorded().pending_requests(&t.id);
                     summary.waiting = !summary.pending.is_empty();

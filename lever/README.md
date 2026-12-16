@@ -2753,6 +2753,8 @@ Reply:
   [`open-request`](#open-request). The title is the first line, up to 80
   characters. The list omits answers, details and captured content. An
   empty list is omitted.
+- `queued` is true while a sent message waits behind a turn. Omitted when
+  false. A draft still in the drawer has no effect on this field.
 - `subagents`: how many subagents this thread has.
 - `mode`: the thread's mode.
 - `model`: optional Model ID last applied to this thread, omitted when unset.

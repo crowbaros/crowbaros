@@ -426,6 +426,7 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         working: t.working,
         waiting: t.waiting,
         pending: Vec::new(),
+        queued: false,
         subagents: t.subagents,
         mode: Some(t.mode.clone()),
         unread: t.unread,
