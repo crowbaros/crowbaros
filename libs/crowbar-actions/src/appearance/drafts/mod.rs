@@ -175,6 +175,26 @@ impl Draft {
         self.saved.as_deref() == Some(row)
     }
 
+    /// Whether the working design still matches the last opened or saved revision.
+    pub fn unchanged(&self) -> bool {
+        let Some(saved) = &self.saved else { return false };
+        let info = &saved.info;
+        self.name == info.name
+            && self.study == info.study
+            && self.variant == info.variant
+            && self.accent == info.accent
+            && self.samples == info.samples
+            && self.selected() == info.selected
+            && self.plan == saved.plan
+            && self.original == saved.original
+            && self.pictures.len() == saved.assets.len()
+            && saved
+                .assets
+                .iter()
+                .zip(&self.pictures)
+                .all(|(asset, picture)| asset.matches(picture))
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.saved.as_ref().map(|row| row.info.id.as_str())
     }

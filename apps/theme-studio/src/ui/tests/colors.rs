@@ -533,3 +533,41 @@ fn compact_colors_fit_a_complete_ramp_and_keep_the_role_visible_while_locked(cx:
     assert!(role.y0 >= 30. * scale && role.height() >= 24. * scale && role.y1 <= button.y0);
     assert!(button.y1 <= 133. * scale && button.height() >= 28. * scale);
 }
+
+#[gpui::test]
+fn undoing_back_to_a_saved_palette_clears_only_the_color_edits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    let dirty = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| studio.read(cx).draft.is_dirty())
+    };
+    cx.simulate_keystrokes("ctrl-n s a i l ctrl-s");
+    assert!(!dirty(cx));
+    cx.simulate_keystrokes("ctrl-e ctrl-l");
+    assert!(dirty(cx));
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(!dirty(cx));
+    cx.simulate_keystrokes("ctrl-y ctrl-s");
+    assert!(!dirty(cx));
+    cx.simulate_keystrokes("ctrl-e ctrl-z");
+    assert!(dirty(cx));
+    cx.simulate_keystrokes("ctrl-y");
+    assert!(!dirty(cx));
+    cx.simulate_keystrokes("ctrl-shift-s");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Save theme").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, cx| studio.update(cx, |s, cx| s.focus_editor(w, cx)));
+    cx.simulate_keystrokes("ctrl-a c o v e ctrl-e ctrl-l ctrl-z");
+    assert!(dirty(cx));
+    cx.simulate_keystrokes("ctrl-s");
+    assert!(!dirty(cx));
+    let draft = open_draft(&AppearancePaths::from(&store), "sail").unwrap();
+    assert_eq!(draft.name, "cove");
+    assert_eq!(draft.revision(), 3);
+    assert_eq!(draft.variant, Appearance::Light);
+    assert!(!store.active_path().exists());
+}

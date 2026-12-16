@@ -537,3 +537,29 @@ fn replacing_only_the_link_state_invalidates_both_editor_saves() {
     assert_eq!(open_draft(&paths, "palette").unwrap().plan, replacement.plan);
     assert!(paths.theme_store().get_theme("hearth").is_none());
 }
+
+#[test]
+fn a_restored_palette_cannot_mask_changed_artwork_or_a_lock() {
+    use crowbar_actions::appearance::drafts::{ColorChange, PictureUse};
+    use crowbar_theme::editing::Role;
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let picture = home.path().join("Cove.bmp");
+    let mut draft = Draft::blank();
+    draft.name = "Cove".into();
+    image(&picture, [0, 10, 80], [0, 30, 60]);
+    draft.picture(&picture, PictureUse::Add).unwrap();
+    assert!(!draft.unchanged());
+    let mut saved = save_draft(&paths, &draft).unwrap();
+    assert!(saved.unchanged());
+    saved.change_color(ColorChange::Lock { role: Role::Comment }).unwrap();
+    assert!(!saved.unchanged());
+    saved.change_color(ColorChange::Unlock { role: Role::Comment }).unwrap();
+    assert!(saved.unchanged());
+    saved.remove(0).unwrap();
+    image(&picture, [0, 20, 80], [0, 30, 60]);
+    saved.picture(&picture, PictureUse::Add).unwrap();
+    assert_eq!(saved.colors(), draft.colors());
+    assert!(!saved.unchanged());
+    assert!(open_draft(&paths, "cove").unwrap().unchanged());
+}

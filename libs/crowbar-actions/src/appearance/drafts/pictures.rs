@@ -38,6 +38,10 @@ pub(super) struct Asset {
 }
 
 impl Asset {
+    pub(super) fn matches(&self, picture: &Picture) -> bool {
+        self.name == picture.name && self.digest == picture.preview.digest
+    }
+
     fn relative(&self, index: usize) -> PathBuf {
         PathBuf::from(index.to_string()).join(&self.name)
     }

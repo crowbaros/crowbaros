@@ -486,7 +486,11 @@ impl Studio {
         };
         let result = update(&mut editor);
         if editor.changed {
+            let restored = editor.draft.unchanged();
             self.edit_draft();
+            if restored {
+                self.draft.saved(self.draft.revision());
+            }
         }
         Some(result)
     }
