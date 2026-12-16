@@ -44,8 +44,8 @@ pub(super) enum TurnDispatch {
     WaitingForTaskAccess {
         session_id: String,
     },
-    ReviewReady,
-    WaitingForReview,
+    ReadyForFolderCheck,
+    CheckingFolder,
     WaitingForSession,
     WaitingForModel,
     WaitingForEffort,
@@ -95,7 +95,16 @@ pub(super) struct PendingMoveCommit {
     pub(super) ready_session: Option<String>,
 }
 
+pub(super) struct LaunchStart {
+    pub(super) instance: String,
+    pub(super) cwd: String,
+    pub(super) session: crate::harness::LaunchSession,
+    pub(super) fingerprint: crate::project::FolderFingerprint,
+    pub(super) revision: u64,
+}
+
 pub(super) struct WorkingTurn {
+    pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
     pub(super) message: String,
     /// Whether this turn came from the Agent's surface (as opposed to the
@@ -162,6 +171,7 @@ impl WorkingTurn {
             handoff_pending: false,
             move_commit: None,
             task_context: None,
+            launch: None,
             share_prompt: None,
             share_images: Vec::new(),
             share_audits: Vec::new(),
@@ -1504,8 +1514,8 @@ impl Service {
             }
             TurnDispatch::WaitingForInit
             | TurnDispatch::WaitingForTaskAccess { .. }
-            | TurnDispatch::ReviewReady
-            | TurnDispatch::WaitingForReview
+            | TurnDispatch::ReadyForFolderCheck
+            | TurnDispatch::CheckingFolder
             | TurnDispatch::WaitingForSession
             | TurnDispatch::WaitingForMode
             | TurnDispatch::WaitingForEffort
@@ -1682,10 +1692,14 @@ impl Service {
                 self.detach_session_for_move(thread_id, retired_turn);
             }
         }
-        if let Some(access) = self.turns.working_turn(thread_id).and_then(|a| a.access.clone())
-            && let Some(harness) = self.thread_harness_mut(thread_id)
+        if let Some((access, launch)) = self.turns.working_turn(thread_id).and_then(|active| {
+            Some((
+                active.access.clone()?,
+                active.launch.as_ref().map(|launch| launch.session.clone()),
+            ))
+        }) && let Some(harness) = self.thread_harness_mut(thread_id)
         {
-            harness.prepare_access(&access);
+            harness.prepare_access(&access, launch);
         }
         let has_session = self
             .thread_harness(thread_id)
@@ -1786,7 +1800,7 @@ impl Service {
                 )
             {
                 self.catalog.forget_pending_effort(thread_id);
-                active.dispatch = TurnDispatch::ReviewReady;
+                active.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
             return Vec::new();
         }
@@ -1852,11 +1866,17 @@ impl Service {
             let ready = harness.prepare_task_access(turn);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = if ready.is_ready() {
-                    TurnDispatch::ReviewReady
+                    TurnDispatch::ReadyForFolderCheck
                 } else {
                     TurnDispatch::WaitingForTaskAccess { session_id }
                 };
             }
+            return Vec::new();
+        }
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
+            && active.launch.is_some()
+        {
+            active.dispatch = TurnDispatch::ReadyForFolderCheck;
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)

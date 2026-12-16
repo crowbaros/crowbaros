@@ -2,10 +2,12 @@
 //! steering capability) and the peer requests that query or mutate them.
 
 mod cache;
+mod launch;
 mod probes;
 mod search;
 mod selection;
 
+pub(super) use launch::{LaunchChoice, LaunchSelection};
 pub(super) use probes::ProbeAnswer;
 use probes::{Probe, Reader};
 pub(super) use search::Search;

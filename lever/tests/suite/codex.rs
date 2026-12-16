@@ -1,5 +1,6 @@
 mod antigravity;
 mod groups;
+mod launch;
 mod opencode;
 mod promotion;
 mod research;

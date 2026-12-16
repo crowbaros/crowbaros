@@ -539,6 +539,32 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
 }
 
 #[test]
+fn a_thread_cannot_use_either_client_socket_to_launch_as_the_person() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _, _, _) = caller(&dir, HarnessKind::OpenCode);
+    let launch = json!({"op":"launch-thread","plain_talk":true,"message":"Start another thread"});
+    handle.take_calls();
+    for person in [true, false] {
+        let peer = crowbar_lever::channel::PeerProcess {
+            pid: std::process::id(),
+            start_time: None,
+        };
+        let refusal = svc
+            .handle_request_from(3, person, false, Some(peer), &launch, &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(refusal["code"], "unauthorized", "{refusal}");
+    }
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(handle.calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_thread_cannot_make_an_assignment_independent_through_either_client_socket() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, _db, thread, _, _) = caller(&dir, HarnessKind::OpenCode);

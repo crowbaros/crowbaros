@@ -268,6 +268,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ProjectCopy { .. }
         | WireReply::ProjectCopies { .. }
         | WireReply::Tasks(_)
+        | WireReply::ThreadLaunched(_)
         | WireReply::ReviewAccepted(_)
         | WireReply::ResearchAccepted(_)
         | WireReply::ReviewTargets { .. }

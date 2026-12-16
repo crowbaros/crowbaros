@@ -3,6 +3,7 @@
 
 mod caller;
 mod harnesses;
+mod launch;
 mod make_project;
 mod reviews;
 
@@ -22,8 +23,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-struct Confirmation {
-    peer: u64,
+enum Confirmation {
+    Action(ConfirmedAction),
+    Launch(Box<launch::PendingLaunch>),
+}
+
+struct ConfirmedAction {
     turn: u64,
     auth: String,
     session: String,
@@ -35,6 +40,7 @@ struct Confirmation {
 pub(super) struct McpTools {
     waiting_lists: HashMap<u64, String>,
     lookups: HashMap<u64, harnesses::Lookup>,
+    launches: HashMap<u64, launch::PendingLaunch>,
     confirmations: HashMap<u64, Confirmation>,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -57,6 +63,7 @@ impl McpTools {
             tool_socket,
             waiting_lists: HashMap::new(),
             lookups: HashMap::new(),
+            launches: HashMap::new(),
             confirmations: HashMap::new(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -67,6 +74,7 @@ impl McpTools {
     pub(super) fn disconnect(&mut self, peer: u64) {
         self.waiting_lists.remove(&peer);
         self.lookups.remove(&peer);
+        self.launches.remove(&peer);
         if self.confirmations.remove(&peer).is_some() {
             self.disconnected.push(peer);
         }
@@ -220,6 +228,7 @@ impl Service {
             && self.offers_main_tools(&thread)
         {
             tools.extend(mcp::review_tool_definitions());
+            tools.push(mcp::launch_tool_definition());
         }
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools }.into()),
@@ -251,9 +260,10 @@ impl Service {
 
     pub(super) fn finish_confirmation(&mut self, peer: u64, accepted: bool, log: &mut Log) -> Option<Vec<Broadcast>> {
         let held = self.mcp.confirmations.remove(&peer)?;
-        let mut result = if accepted {
-            self.dispatch_bridge_call(
-                held.peer,
+        let mut result = match held {
+            Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
+            Confirmation::Action(held) if accepted => self.dispatch_bridge_call(
+                peer,
                 McpCall {
                     auth: &held.auth,
                     session: &held.session,
@@ -263,17 +273,16 @@ impl Service {
                 },
                 Some(held.turn),
                 log,
-            )
-        } else {
-            RequestOutcome {
+            ),
+            _ => RequestOutcome {
                 reply: Some(mcp_result(false, "The action was declined or stopped.".into(), None)),
                 subscribe: None,
                 broadcasts: vec![],
-            }
+            },
         };
         if let Some(message) = result.reply.take() {
             self.reply_later(super::wire::PeerReply {
-                peer_id: held.peer,
+                peer_id: peer,
                 message,
                 subscribe: None,
             });
@@ -307,6 +316,9 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
+        if tool == mcp::TOOL_LAUNCH_THREAD {
+            return self.launch_from_bridge(peer_id, owner_tid, &call);
+        }
         let review = if mcp::is_review_tool(tool) {
             match self.review_call(&owner_tid, &call, confirmed) {
                 Ok(review) => Some(review),
@@ -419,15 +431,14 @@ impl Service {
                 };
                 self.mcp.confirmations.insert(
                     peer_id,
-                    Confirmation {
+                    Confirmation::Action(ConfirmedAction {
                         turn,
-                        peer: peer_id,
                         auth: auth.into(),
                         session: session.into(),
                         meta: meta_session.map(str::to_string),
                         tool: tool.into(),
                         arguments: arguments.clone(),
-                    },
+                    }),
                 );
                 return RequestOutcome {
                     reply: None,

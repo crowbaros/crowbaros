@@ -96,7 +96,9 @@ impl Service {
         call: &McpCall<'_>,
         confirmed: Option<u64>,
     ) -> Result<(Box<MainCaller>, ReviewTool), RequestOutcome> {
-        let caller = self.claim_main_call(thread, call, confirmed).ok_or_else(stale_review_caller)?;
+        let caller = self
+            .claim_main_call(thread, call, confirmed)
+            .ok_or_else(stale_review_caller)?;
         let turn = caller.turn;
         let args = call.arguments.clone();
         let tool = match call.tool {

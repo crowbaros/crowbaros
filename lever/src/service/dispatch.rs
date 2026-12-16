@@ -447,6 +447,13 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
+            ClientRequest::LaunchThread(_) if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) => {
+                error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Use launch_thread from a verified main session.",
+                )
+            }
+            ClientRequest::LaunchThread(request) => self.handle_launch(peer_id, request, None),
             ClientRequest::Review(_) | ClientRequest::Research(_) if from_thread => error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the person can give a task from the terminal.",

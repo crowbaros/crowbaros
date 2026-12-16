@@ -64,7 +64,7 @@ impl Service {
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harnesses.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
-        if self.harness_events_pending() || self.ready_reviews().next().is_some() {
+        if self.harness_events_pending() || self.ready_for_folder_check().next().is_some() {
             return 0;
         }
         let idle = self.next_idle_wait();
@@ -86,6 +86,7 @@ impl Service {
             self.next_project_check(),
             self.next_copy_deadline(),
             self.next_catalog_search(),
+            self.next_launch_check(),
             self.next_compaction_wait(),
         ]
         .into_iter()
@@ -172,6 +173,21 @@ impl Service {
                 }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
+                ProjectCheck::Launch { folders, .. } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_launch(peer, &folders, &result, log)
+                }
+                ProjectCheck::LaunchPrompt {
+                    thread,
+                    turn,
+                    session,
+                    folders,
+                } => {
+                    effects
+                        .broadcasts
+                        .extend(self.checked_launch_prompt(&thread, turn, session, &folders, &result, log));
+                    continue;
+                }
                 ProjectCheck::Assign {
                     request,
                     folders,
@@ -240,6 +256,7 @@ impl Service {
             effects.push_outcome(peer_id, outcome);
         }
         self.advance_catalog_searches(log, &mut effects.replies);
+        self.advance_launches(log, &mut effects.replies);
         self.match_known_projects(log);
         effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.replies.extend(self.drain_peer_replies());
@@ -247,7 +264,7 @@ impl Service {
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
         effects.broadcasts.extend(self.send_held_prompts(log));
-        effects.broadcasts.extend(self.check_ready_reviews(log));
+        effects.broadcasts.extend(self.check_prompt_folders(log));
         for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
             effects
                 .broadcasts

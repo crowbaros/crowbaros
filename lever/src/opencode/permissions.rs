@@ -194,6 +194,7 @@ fn ask_first_permission_for_with_actions(
     permission.insert(every_tool.clone(), rules_for(documents, agent_name, &every_tool));
     for tool in [
         crate::mcp::TOOL_MAKE_PROJECT,
+        crate::mcp::TOOL_LAUNCH_THREAD,
         crate::mcp::TOOL_DELEGATE,
         crate::mcp::TOOL_CANCEL_TASK,
     ] {

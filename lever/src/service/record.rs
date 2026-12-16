@@ -81,6 +81,53 @@ impl<'a> Recorded<'a> {
         self.store.draft_settled(key)
     }
 
+    pub(super) fn launch_project(
+        &self,
+        project: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<crate::store::ProjectStart, ProjectError> {
+        self.store.launch_project(project, path)
+    }
+
+    pub(super) fn stored_project(&self, thread: &str, cwd: &str) -> Result<Option<String>, ProjectError> {
+        self.store
+            .stored_project(thread, cwd)
+            .map(|owner| owner.map(|(id, _)| id))
+    }
+
+    pub(super) fn verified_project(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+    ) -> Result<Option<String>, ProjectError> {
+        self.store.verified_project(thread, cwd, folders)
+    }
+
+    pub(super) fn pending_launch_folder(
+        &self,
+        thread: &str,
+        cwd: &str,
+        instance: &str,
+        mode: &str,
+    ) -> Result<Option<crate::store::LaunchFolder>, String> {
+        self.store.pending_launch_folder(thread, cwd, instance, mode)
+    }
+
+    pub(super) fn prior_launch(
+        &self,
+        source: Option<&str>,
+        request: &crowbar_protocol::lever::LaunchThread,
+        project: Option<&str>,
+        folders: &[Folder],
+    ) -> Result<Option<crowbar_protocol::lever::ThreadLaunch>, ProjectError> {
+        let prior = self.store.prior_launch(source, request, project, folders)?;
+        if prior.as_ref().is_some_and(|r| self.being_deleted(&r.thread_id)) {
+            return Err(ProjectError::Invalid("That launch is being deleted.".into()));
+        }
+        Ok(prior)
+    }
+
     pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
         self.store.projects()
     }
@@ -788,6 +835,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {
         self.store.forget_unpublished_copy(id)
+    }
+
+    pub(super) fn begin_launch(&self, launch: crate::store::LaunchRecord<'_>) -> Result<(), String> {
+        self.store.begin_launch(launch, unix_now())
     }
 
     pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {

@@ -36,6 +36,88 @@ fn project_result_event(book: &TempDir, efforts: bool, value: &str) -> HarnessEv
     }
 }
 
+fn replace_parent(book: &TempDir) {
+    let parent = book.0.parent().unwrap();
+    let original = parent.with_file_name("Original");
+    std::fs::rename(parent, &original).unwrap();
+    std::fs::create_dir(parent).unwrap();
+    std::fs::rename(original.join("Book"), &book.0).unwrap();
+}
+
+#[test]
+fn a_launch_reuses_saved_models_and_efforts_only_with_the_same_folder_and_ancestors() {
+    let dir = TempDir::new();
+    let book = TempDir(dir.0.join("Shelf/Book"));
+    std::fs::create_dir_all(&book.0).unwrap();
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &book);
+        read_catalog(&mut svc, &handle, &mut log, book.0.to_str().unwrap(), "first", "high");
+    }
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let launch = json!({"op":"launch-thread","cwd":book.0,"instance":"fake","effort":"high"});
+    assert!(svc.handle_request(5, true, false, &launch, &mut log).reply.is_none());
+    let first = project_reply(&mut svc, &mut log, 5);
+    assert_eq!(first["model"], "first", "{first}");
+    assert_eq!(first["effort"], "high");
+    assert_eq!(handle.spawns(), 0);
+    replace_parent(&book);
+    let idle = svc.wait_poll_fds().len();
+    assert!(svc.handle_request(5, true, false, &launch, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    initialize_probe(&mut svc, &handle, &mut log, idle);
+    let mut updated = one_model_catalog("second");
+    updated.efforts.insert("second".into(), levels("high"));
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: book.0.to_str().unwrap().into(),
+        result: Ok(updated),
+    });
+    let fresh = &project_replies(&mut svc, &mut log, 1)[0].message;
+    assert_eq!(fresh["model"], "second", "{fresh}");
+    assert_eq!(fresh["effort"], "high");
+    assert_eq!(handle.spawns(), 1);
+}
+
+#[test]
+fn a_launch_refuses_conflicting_probe_identities_immediately_and_releases_the_peer_for_retry() {
+    let dir = TempDir::new();
+    let book = TempDir(dir.0.join("Shelf/Book"));
+    std::fs::create_dir_all(&book.0).unwrap();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    register(&mut svc, &mut log, &book);
+    let launch = json!({"op":"launch-thread","cwd":book.0,"instance":"fake","request_id":"once"});
+    let idle = svc.wait_poll_fds().len();
+    assert!(svc.handle_request(5, true, false, &launch, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    initialize_probe(&mut svc, &handle, &mut log, idle);
+    let refresh = json!({"op":"models","cwd":book.0,"refresh":true});
+    assert!(svc.handle_request(7, true, false, &refresh, &mut log).reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 7)["code"], "working");
+    replace_parent(&book);
+    assert!(svc.handle_request(6, true, false, &launch, &mut log).reply.is_none());
+    let refused = project_reply(&mut svc, &mut log, 6);
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert!(project_probes(&handle).is_empty());
+    handle.push_event(project_result_event(&book, false, "stale"));
+    let replies = project_replies(&mut svc, &mut log, 1);
+    assert_eq!(replies[0].peer_id, 5);
+    assert_eq!(replies[0].message["code"], "project-error");
+    let db = rusqlite::Connection::open(path).unwrap();
+    for table in ["threads", "launch_requests", "harness_catalogs"] {
+        let count: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    assert!(svc.handle_request(6, true, false, &launch, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(project_probes(&handle).len(), 1);
+    handle.push_event(project_result_event(&book, false, "current"));
+    let reply = &project_replies(&mut svc, &mut log, 1)[0].message;
+    assert_eq!(reply["model"], "current", "{reply}");
+    assert_eq!(handle.spawns(), 1);
+}
+
 #[test]
 fn selecting_a_saved_offer_cannot_follow_an_alias_out_of_the_threads_project() {
     let dir = TempDir::new();

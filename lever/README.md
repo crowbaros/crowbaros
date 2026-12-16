@@ -1217,6 +1217,9 @@ ACP today:
 - **Finding a Model.** `list_harnesses` finds the [harness choices](#list_harnesses) in the
   calling thread's folder. It is read-only and allowed by default in Ask
   first (`crowbar_list_harnesses`).
+- **Starting an independent thread.** A verified main session can use
+  [`launch_thread`](#launch-thread) to start fresh work and return a link.
+  It creates no assignment. Stopping the caller leaves the new thread running.
 - **Reading and waiting for a thread.**
   `list_threads` lists this thread and other available threads in the
   [same project](#who-can-read-a-thread). `read_thread` reads this thread
@@ -3118,6 +3121,63 @@ directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
 the scope or choose another starting point. No operation falls back to
 working in the original.
+
+#### `launch-thread`
+
+The person and surface sockets take `ClientRequest::LaunchThread`.
+The Crowbar bridge takes `launch_thread` with the same fields and no
+`op`. Both start a fresh thread. For example,
+`{"op":"launch-thread","project":"Book","message":"Check the ending","request_id":"ending-1"}`
+starts turn 1. Omit `message` to leave the thread idle. Omit `title`
+for automatic titling. A launch updates list watchers without subscribing
+the caller to the new conversation or changing the person's last pick.
+
+Choose exactly one destination.
+
+- `project` accepts a project ID or unique name and uses its primary folder.
+- `cwd` accepts a registered project folder's absolute path or its path
+  from `~/`. Shared folders need an unambiguous project choice.
+- `"plain_talk":true` starts without a project in the person's home.
+
+Only the person can choose another project. The Agent can use its own
+verified project or explicitly choose **No project**. A project ID,
+path or thread link grants no access. Lever verifies the calling session
+and active turn as for [reviews](#reviews-through-the-crowbar-bridge).
+Native helpers, read-only children, Plan and read-only sessions cannot
+launch. Ask first, Accept edits, Auto and workspace access require the
+person to approve the destination, harness, Model, effort, mode and
+complete message. Full access can launch directly. A harness may also
+ask permission to call the tool.
+
+Explicit `instance`, `model`, `effort` and `mode` choices take precedence
+over compatible project defaults, then Lever Settings. Name both the
+instance and Model to carry the caller's choice. A Model alone must
+match one allowed, enabled and runnable instance. Lever checks the
+offers for the destination folder, including the configured access for
+Codex. When access comes from that folder's configuration, Lever
+checks that the live default still agrees before the first message.
+A cached offer cannot override a change to the folder's access.
+A matching last pick and the harness default can supply an
+unspecified Model. Missing or incompatible selections fail. The only
+supported workspace is `{"type":"root"}`. A copy preference needs an
+explicit choice of the project folder to proceed. Creating folders,
+running scripts and opening copies are separate operations.
+
+`Reply::ThreadLaunched` uses `"reply":"thread-launched"`. The bridge
+returns the receipt directly. It includes `thread_id`, `title`, the
+Markdown `link`, `project_id` when applicable, `cwd`, `instance`,
+`harness_name`, `model`, optional `effort`, `mode`, `state` and, for a
+first message, `turn`. A working receipt records acceptance. Lever
+checks the actual session and folder before delivering the first
+message, even for a thread created idle. An Agent's first message
+has `"origin":"launch"`. History, Shares and allowances stay behind.
+
+Use the same `request_id` and fields to retry after a disconnect or
+restart. Keys belong to the originating thread across turns. The person
+and surface share a separate key space. An identical retry returns the
+original link and starting choices with the state of the launch turn.
+A conflicting key, changed destination or unavailable thread cannot
+start another copy of the work. To start different work use a fresh key.
 
 #### `make-project`
 

@@ -231,6 +231,18 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     assert!(should_auto_allow_crowbar_mcp("package_install", &perms));
 
     assert!(!should_auto_allow_crowbar_mcp("make_project", &perms));
+    assert!(!should_auto_allow_crowbar_mcp("launch_thread", &perms));
+    let launch = format_permission_request(
+        "mcp__crowbar__launch_thread",
+        &json!({
+            "plain_talk":true,"model":"small","mode":"ask-first","message":"Check the conclusion"
+        }),
+        Path::new("/home/person"),
+        None,
+    );
+    let detail = launch.detail.unwrap();
+    assert!(detail.contains("No project") && detail.contains("Check the conclusion"));
+    assert!(!detail.contains('{'));
     assert!(!should_auto_allow_crowbar_mcp("set_wait", &perms));
     assert!(!should_auto_allow_crowbar_mcp("notes_create", &perms));
     assert!(!should_auto_allow_crowbar_mcp("unknown_dynamic", &perms));

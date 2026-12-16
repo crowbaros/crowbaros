@@ -8,8 +8,8 @@ mod setup;
 
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
-    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, ModelOption, PromptAttachments,
-    SessionHistory, TurnOutcome,
+    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, ModelCatalog, ModelOption,
+    PromptAttachments, SessionHistory, TurnOutcome,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -102,6 +102,7 @@ struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
     checked_task: Option<(String, u64)>,
+    launch: Option<LaunchSession>,
     initialized: bool,
     instance: String,
     store: String,
@@ -446,14 +447,22 @@ impl Harness for Codex {
     fn session_effort(&self, sid: &str) -> Option<&EffortSelector> {
         self.thread_for_session(sid).and(self.protocol.effort.as_ref())
     }
-    fn prepare_access(&mut self, mode: &str) {
-        mode.clone_into(&mut self.protocol.requested);
+    fn prepare_access(&mut self, mode: &str, launch: Option<LaunchSession>) {
+        self.protocol.requested = if launch.as_ref().is_some_and(|s| s.configured_access) {
+            crowbar_protocol::lever::CONFIGURED_ACCESS.into()
+        } else {
+            mode.into()
+        };
+        self.protocol.launch = launch;
     }
     fn prepare_task_access(&mut self, turn: u64) -> std::task::Poll<()> {
         self.protocol.checked_task = None;
         self.protocol.work = Some(Work::CheckTask(turn));
         self.config();
         std::task::Poll::Pending
+    }
+    fn is_planning(&self) -> bool {
+        self.protocol.extras.planning()
     }
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         Some(!self.protocol.access.as_ref().is_some_and(Access::full_access))

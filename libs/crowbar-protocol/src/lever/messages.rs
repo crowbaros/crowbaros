@@ -292,6 +292,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "is_false")]
         exact: bool,
     },
+    LaunchThread(super::LaunchThread),
     Review(ReviewRequest),
     Research(ResearchRequest),
     ReviewTargets {
@@ -487,6 +488,7 @@ pub enum Reply {
     },
     Turns(TurnsWire),
     Tasks(TaskHistory),
+    ThreadLaunched(super::ThreadLaunch),
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
     Text(TextSliceWire),

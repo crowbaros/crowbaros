@@ -16,6 +16,7 @@ impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
+        self.cancel_launches();
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
             store_failed(log, &err);
             self.record().retry_stop(PendingStop::AllQueues);

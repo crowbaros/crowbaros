@@ -329,6 +329,64 @@ fn stopping_turn_during_model_switch_locks_thread_and_preserves_saved_model() {
 }
 
 #[test]
+fn a_surface_launch_gets_a_separate_wayland_socket_and_no_desktop_context() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+    let fulcrum = FakeFulcrum::start(
+        &dir.0,
+        vec![FakeWindow {
+            id: "0x1".into(),
+            app_id: "foot".into(),
+            title: "Private editing session".into(),
+            workspace: 1,
+        }],
+    );
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "models":[{"id":"stub/one","name":"One"}],
+            "modes":true,
+            "turns":[{"match":"","steps":[{"kind":"text","text":"Answered"}]}]
+        }),
+    );
+    let env_out = dir.0.join("env.json");
+    let stub = Stub::new(&script)
+        .capture_env(&env_out)
+        .lever_args(&["--fulcrum-wayland-socket", fulcrum.socket.to_str().unwrap()]);
+    let lever = stub.start_with_env(&dir.0, my_uid(), &[("WAYLAND_DISPLAY", "wayland-0")]);
+    let mut surface = handshake(&lever.surface);
+    let (parent, n) = send(&mut surface, None, "What is open?");
+    let events = turn_events(&mut surface, &parent, n);
+    assert!(events.iter().any(|v| v["event"] == "turn-context"), "{events:?}");
+    let original = fulcrum.thread_socket_path(&parent);
+    let harness_env = || serde_json::from_slice::<Value>(&std::fs::read(&env_out).unwrap()).unwrap();
+    assert_eq!(harness_env()["WAYLAND_DISPLAY"], json!(original));
+    write_frame(
+        &mut surface,
+        &json!({"op":"launch-thread","plain_talk":true,"message":"Independent question"}),
+    )
+    .unwrap();
+    let launched = read_until(&mut surface, |frame| frame.get("reply").is_some());
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let id = launched["thread_id"].as_str().unwrap();
+    assert_ne!(id, parent);
+    let mut person = handshake(&lever.person);
+    wait_until("the launched session", || {
+        resume(&mut person, id)["turns"][0]["state"] != "working"
+    });
+    let record = resume(&mut person, id);
+    let turn = &record["turns"][0];
+    assert_eq!(turn["state"], "done", "{record}");
+    assert!(turn.get("context").is_none(), "{turn}");
+    assert!(!record.to_string().contains("Private editing session"));
+    let new_socket = fulcrum.thread_socket_path(id);
+    assert_ne!(new_socket, original);
+    let env = harness_env();
+    assert_eq!(env["WAYLAND_DISPLAY"], json!(new_socket));
+    assert_eq!(env[crowbar_ipc::root_helper::ENV_THREAD_ID], id);
+}
+
+#[test]
 fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_away() {
     let dir = TempDir::new();
     let uid = my_uid();
@@ -982,6 +1040,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "edit": { "*": "ask" },
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
+            "crowbar_launch_thread": { "*": "ask" },
             "crowbar_delegate": { "*": "ask" },
             "crowbar_cancel_task": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },

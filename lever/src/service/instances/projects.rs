@@ -89,6 +89,21 @@ impl DirectoryRequest {
     }
 }
 
+impl ReviewFolders {
+    pub(in super::super) fn launch_instances(&self, resolved: &[bool]) -> Option<Vec<String>> {
+        let mut rules = self
+            .rules
+            .iter()
+            .zip(resolved)
+            .filter_map(|(rule, applies)| applies.then_some(&rule.allowed));
+        let mut allowed = rules.next()?.clone();
+        for ids in rules {
+            allowed.retain(|id| ids.contains(id));
+        }
+        Some(allowed.into_iter().collect())
+    }
+}
+
 pub(in super::super) enum ProjectCheck {
     Destination {
         client: SendClient,
@@ -117,6 +132,16 @@ pub(in super::super) enum ProjectCheck {
     },
     Make(Box<ProjectMove>),
     Folders(FolderJob),
+    Launch {
+        source: Option<String>,
+        folders: ReviewFolders,
+    },
+    LaunchPrompt {
+        thread: String,
+        turn: u64,
+        session: String,
+        folders: ReviewFolders,
+    },
     Evidence {
         child: String,
         task: String,
@@ -177,7 +202,11 @@ impl ProjectCheck {
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
-            Self::Assign { folders, .. } | Self::Prompt { folders, .. } | Self::Steer { folders, .. } => (
+            Self::Launch { folders, .. }
+            | Self::LaunchPrompt { folders, .. }
+            | Self::Assign { folders, .. }
+            | Self::Prompt { folders, .. }
+            | Self::Steer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
@@ -235,6 +264,18 @@ struct FolderCheck {
     folder: Option<ReviewFolder>,
 }
 
+impl FolderCheck {
+    fn launch_folders(&self, home: &Path, reserved: &[Folder]) -> Option<Vec<Folder>> {
+        let folder = self.folder.as_ref()?;
+        let mut folders = Folder::for_start(&folder.cwd, home, reserved).ok()?;
+        if folders.is_empty() && Path::new(&folder.cwd) == home {
+            folders = Folder::ancestors(&folder.cwd);
+        }
+        let current = folders.first()?;
+        (current.path == folder.cwd && current.identity == folder.identity).then_some(folders)
+    }
+}
+
 fn resolve(
     cwd: Option<PathBuf>,
     folders: Vec<PathBuf>,
@@ -289,11 +330,16 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
+    pub(in super::super) source: Vec<Folder>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
 }
 
 impl ProjectResult {
+    pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
+        self.destination.as_ref()?.as_deref().ok()
+    }
+
     pub(in super::super) fn matches(&self) -> Option<&[bool]> {
         self.resolved.as_ref().map(|check| check.matches.as_slice())
     }
@@ -486,7 +532,8 @@ impl Service {
         mut check: ProjectCheck,
     ) -> RequestOutcome {
         let process_cwd = match &check {
-            ProjectCheck::Prompt { child, .. }
+            ProjectCheck::LaunchPrompt { thread: child, .. }
+            | ProjectCheck::Prompt { child, .. }
             | ProjectCheck::Parent { thread: child, .. }
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
@@ -563,9 +610,24 @@ impl Service {
             }
             _ => None,
         };
+        let launch_roots = match &check {
+            ProjectCheck::Launch { .. } | ProjectCheck::LaunchPrompt { .. } => {
+                match self.recorded().reserved_project_folders() {
+                    Ok(roots) => Some(roots),
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                }
+            }
+            _ => None,
+        };
+        let source = match &check {
+            ProjectCheck::Launch { source, .. } => source.clone(),
+            _ => None,
+        };
         let require_real = matches!(
             check,
-            ProjectCheck::Assign { .. }
+            ProjectCheck::Launch { .. }
+                | ProjectCheck::LaunchPrompt { .. }
+                | ProjectCheck::Assign { .. }
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }
@@ -576,7 +638,6 @@ impl Service {
         if std::thread::Builder::new()
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
-                let destination = destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved));
                 let folders_result = job.map(|job| job.run(&home));
                 let prepared = target.map(|(target, reserved, maker)| target.prepare(&home, &reserved, maker));
                 let observation = cwd
@@ -588,9 +649,18 @@ impl Service {
                 } else {
                     resolve(cwd, folders, require_real, process_cwd)
                 };
+                let destination = match &launch_roots {
+                    Some(roots) => resolved
+                        .as_ref()
+                        .and_then(|check| check.launch_folders(&home, roots))
+                        .map(Ok),
+                    None => destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved)),
+                };
+                let source = source.as_deref().map_or_default(Folder::ancestors);
                 let _ = tx.send(ProjectResult {
                     destination,
                     prepared,
+                    source,
                     resolved,
                     observation,
                     folders: folders_result,

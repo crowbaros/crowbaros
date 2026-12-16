@@ -14,6 +14,8 @@ home = Path(os.environ["CODEX_HOME"])
 owner = os.environ.get("CROWBAR_THREAD_ID")
 cli = (home / "session_index.jsonl").exists()
 sid = "native-cli" if cli else f"native-{owner}"
+if owner and (home / "reuse-session").exists():
+    sid = (home / "reuse-session").read_text()
 turn = 0
 ready = False
 review = "agents.enabled=false" in sys.argv
@@ -139,6 +141,9 @@ for line in sys.stdin:
                               "defaultReasoningEffort": "high"}]}
             if (home / "extra-effort").exists():
                 result["data"][0]["supportedReasoningEfforts"].append({"reasoningEffort": "ultra"})
+            if owner and (home / "no-launch-effort").exists():
+                result["data"][0]["supportedReasoningEfforts"] = []
+                result["data"][0].pop("defaultReasoningEffort")
             if review and (home / "changed-catalog").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
             if (home / "no-limits").exists() or (home / "second-model").exists():
@@ -170,6 +175,13 @@ for line in sys.stdin:
         continue
     elif method == "config/read":
         full = (home / "full").exists() or params["cwd"] == "/var"
+        if owner and (home / "tighten-at-open").exists():
+            full = False
+        hold = home / "hold-launch-catalog"
+        if not owner and hold.exists() and params["cwd"] == hold.read_text():
+            (home / "checking-launch-catalog").touch()
+            while hold.exists():
+                time.sleep(.01)
         if owner and not review and (home / "opened").exists():
             if (home / "tighten-before-prompt").exists():
                 full = False
@@ -251,6 +263,7 @@ for line in sys.stdin:
         cwd = params["cwd"]
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
+                   "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
         if review:
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
@@ -304,7 +317,7 @@ for line in sys.stdin:
     elif method == "turn/start":
         assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]
-        assert policy in ("readOnly", "dangerFullAccess")
+        assert policy in ("readOnly", "workspaceWrite", "dangerFullAccess")
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
             if not review and (home / "record-parent").exists():

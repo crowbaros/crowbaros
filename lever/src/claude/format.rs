@@ -222,7 +222,10 @@ pub(crate) fn should_auto_allow_crowbar_mcp(tool: &str, action_permissions: &[Ac
     if mcp::AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool) {
         return true;
     }
-    if matches!(tool, mcp::TOOL_MAKE_PROJECT | mcp::TOOL_SET_WAIT) {
+    if matches!(
+        tool,
+        mcp::TOOL_MAKE_PROJECT | mcp::TOOL_SET_WAIT | mcp::TOOL_LAUNCH_THREAD
+    ) {
         return false;
     }
     action_permissions
@@ -284,7 +287,9 @@ pub(crate) fn format_tool_call(
         } else {
             "other"
         };
-        let detail = if tool == mcp::TOOL_MAKE_PROJECT {
+        let detail = if tool == mcp::TOOL_LAUNCH_THREAD {
+            Some(mcp::launch_request_detail(input))
+        } else if tool == mcp::TOOL_MAKE_PROJECT {
             mcp::format_make_project_detail(input, home)
         } else {
             crowbar_tool_detail(input)

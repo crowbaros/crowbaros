@@ -114,7 +114,7 @@ impl Service {
                     && active.turn == turn
                     && matches!(&active.dispatch, TurnDispatch::WaitingForTaskAccess { session_id: expected } if expected == &session_id)
                 {
-                    active.dispatch = TurnDispatch::ReviewReady;
+                    active.dispatch = TurnDispatch::ReadyForFolderCheck;
                 }
                 Effects::default()
             }
@@ -539,7 +539,7 @@ impl Service {
         let protected = self
             .turns
             .working_turn(thread_id)
-            .is_some_and(|active| active.task_context.is_some());
+            .is_some_and(|active| active.task_context.is_some() || active.launch.is_some());
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id)
             || (protected && !self.task_session_available(scope_instance, thread_id, session_id))
         {
@@ -891,7 +891,7 @@ impl Service {
             && self
                 .turns
                 .working_turn(thread_id)
-                .is_some_and(|active| active.turn == turn)
+                .is_some_and(|active| active.turn == turn && active.launch.is_none())
             && !self.recorded().has_queued(thread_id)
             && !self.set_model_pending(thread_id)
             && !self.catalog.has_pending_effort(thread_id)

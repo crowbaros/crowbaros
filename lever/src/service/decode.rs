@@ -72,6 +72,30 @@ pub(super) struct SendRequest {
 }
 
 impl SendRequest {
+    pub(super) fn for_launch(
+        launch: &crowbar_protocol::lever::ThreadLaunch,
+        message: &str,
+        catalog_folder: Option<crate::project::FolderFingerprint>,
+    ) -> Result<Self, RequestOutcome> {
+        let frame = to_wire(&ClientRequest::Send {
+            draft_key: None,
+            thread: None,
+            project: launch.project_id.clone(),
+            text: message.to_string(),
+            cwd: Some(launch.cwd.clone()),
+            instance: Some(launch.instance.clone()),
+            mode: Some(launch.mode.clone()),
+            model: Some(launch.model.clone()),
+            effort: launch.effort.clone(),
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+        });
+        let mut request = send(&frame).map_err(|outcome| *outcome)?;
+        request.catalog_folder = catalog_folder;
+        Ok(request)
+    }
+
     /// A message Lever sends a thread itself: one that waited behind a turn,
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
@@ -201,6 +225,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ChooseProject { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
+        | ClientRequest::LaunchThread(_)
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
         | ClientRequest::ReviewTargets { .. }
@@ -650,6 +675,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             };
             validate_review(&task.clone().into()).map_err(Box::new)?;
             ClientRequest::Research(task)
+        }
+        "launch-thread" => {
+            if value.as_object().is_none_or(|obj| obj.values().any(Value::is_null)) {
+                return refused("Omit launch options you have not chosen.");
+            }
+            let Ok(ClientRequest::LaunchThread(launch)) = serde_json::from_value(value.clone()) else {
+                return refused("Use only supported launch fields and a single destination.");
+            };
+            ClientRequest::LaunchThread(launch)
         }
         "review" => {
             let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
@@ -1363,6 +1397,22 @@ mod tests {
                 path: None,
                 exact: false,
             },
+            ClientRequest::LaunchThread(crowbar_protocol::lever::LaunchThread {
+                plain_talk: true,
+                ..Default::default()
+            }),
+            ClientRequest::LaunchThread(crowbar_protocol::lever::LaunchThread {
+                project: Some("Book".into()),
+                title: Some("Check the ending".into()),
+                message: Some("Check the final chapter.".into()),
+                instance: Some("desk".into()),
+                model: Some("writer".into()),
+                effort: Some("high".into()),
+                mode: Some("ask-first".into()),
+                workspace: Some(crowbar_protocol::lever::LaunchWorkspace { kind: "root".into() }),
+                request_id: Some("ending".into()),
+                ..Default::default()
+            }),
             ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
                 thread: thread(),
                 turn: 3,

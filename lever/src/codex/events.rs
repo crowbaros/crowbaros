@@ -711,6 +711,12 @@ impl Codex {
                     });
                     return Ok(());
                 }
+                if let Some(launch) = &p.launch
+                    && (launch.mode != selected.id()
+                        || launch.configured_access && launch.mode != selected.configured_id())
+                {
+                    return Err("Codex access changed before launch. Check the folder and choose access again.".into());
+                }
                 p.mode = selected.id();
                 p.access = Some(selected);
                 if matches!(p.work, Some(Work::Send { .. })) {
@@ -858,6 +864,12 @@ impl Codex {
         let mut params = json!({"threadId":p.session,"input":input,"model":p.model,
             "effort":p.effort.as_ref().map(|e|&e.current).filter(|s|!s.is_empty())});
         let access = p.access.as_ref().ok_or("No access policy for this turn.")?;
+        if let Some(launch) = p.launch.take()
+            && (p.model.as_ref() != Some(&launch.model)
+                || launch.effort.as_ref().is_some_and(|effort| params["effort"] != *effort))
+        {
+            return Err("The launch Model or effort changed before sending.".into());
+        }
         if require_review_access && !access.covers_review() {
             self.stop_for_access("The session's access changed before the task evidence could be sent.");
             return Ok(());

@@ -2308,6 +2308,123 @@ fn delegation(id: &str) -> Value {
 }
 
 #[test]
+fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_call() {
+    let dir = TempDir::new();
+    let launch = |id: &str| {
+        json!({
+            "step":"call_mcp","id":id,"server":"crowbar","tool":"launch_thread",
+            "arguments":{"plain_talk":true,"title":"Independent","message":"Check the ending",
+                "instance":"claude-code","model":"sonnet","mode":"ask-first","request_id":id}
+        })
+    };
+    let rules = json!([{"contains":"Start independent work","steps":[
+        {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+            launch("worker-launch"),{"step":"text","text":"Native reply"}
+        ]},
+        launch("main-launch"),{"step":"text","text":"Parent reply"}
+    ]}]);
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let (_, turn) = send_to(
+        &mut peer,
+        Some(&parent),
+        None,
+        "Start independent work",
+        &dir.0.join("work"),
+    );
+    let events = turn_events(&mut peer, &parent, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([["worker-launch", false], ["main-launch", true]]),
+        "{events:?}"
+    );
+    let mut person = handshake(&lever.person);
+    let listed = call(&mut person, json!({"op":"list"}));
+    let rows = listed["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{listed}");
+    let launched = rows.iter().find(|row| row["thread"] != parent).unwrap();
+    let id = launched["thread"].as_str().unwrap();
+    common::wait_until("the launched Claude Code session", || {
+        resume(&mut person, id)["turns"][0]["state"] != "working"
+    });
+    let record = resume(&mut person, id);
+    assert_eq!(record["turns"][0]["state"], "done", "{record}");
+    assert_eq!(record["turns"][0]["message"], "Check the ending");
+    assert_eq!(record["turns"][0]["origin"], "launch");
+    assert_eq!(record["mode"], "ask-first");
+    assert!(!record.to_string().contains("Parent only"));
+}
+
+#[test]
+fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_plan() {
+    for mode in ["ask-first", "accept-edits", "auto", "plan"] {
+        let dir = TempDir::new();
+        let rules = json!([{"contains":"Start another thread","steps":[
+            {"step":"call_mcp","id":"launch","server":"crowbar","tool":"launch_thread",
+             "arguments":{"plain_talk":true,"message":"Check the ending","instance":"claude-code",
+                 "model":"sonnet","effort":"high","mode":"ask-first"}},
+            {"step":"text","text":"Parent reply"}
+        ]}]);
+        std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+        let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+        let mut person = handshake(&lever.person);
+        let changed = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":mode}));
+        assert_eq!(changed["reply"], "mode-set", "{mode}: {changed}");
+        let (_, turn) = send_to(
+            &mut peer,
+            Some(&parent),
+            None,
+            "Start another thread",
+            &dir.0.join("work"),
+        );
+        let event = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        if mode == "plan" {
+            assert_eq!(event["event"], "done", "{event}");
+        } else {
+            assert_eq!(event["title"], "Start an independent thread?", "{mode}: {event}");
+            let detail = event["detail"].as_str().unwrap();
+            for text in [
+                "No project",
+                "Claude Code",
+                "sonnet",
+                "high",
+                "ask-first",
+                "Check the ending",
+            ] {
+                assert!(detail.contains(text), "{mode}: {detail}");
+            }
+            let declined = call(
+                &mut person,
+                json!({"op":"answer","thread":parent,"request":event["request"],"answer":"no"}),
+            );
+            assert_eq!(declined["reply"], "ok", "{declined}");
+            assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+        }
+        let entries = live_log_entries(&dir.0.join("log"));
+        let result = entries
+            .iter()
+            .find(|v| v["event"] == "mcp" && v["id"] == "launch")
+            .unwrap();
+        assert_eq!(result["ok"], false, "{mode}: {result}");
+        assert_eq!(
+            call(&mut person, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
 fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
     let dir = TempDir::new();
     let cancel = |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"cancel_task","arguments":{"task":"receipt"}});
@@ -2545,7 +2662,13 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
         bridge.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let response = read_frame(&mut bridge).unwrap();
         let tools = response["tools"].as_array().unwrap();
-        for name in ["review_targets", "delegate", "cancel_task", "task_result"] {
+        for name in [
+            "review_targets",
+            "delegate",
+            "cancel_task",
+            "task_result",
+            "launch_thread",
+        ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), available, "{version} {name}");
         }
         assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
