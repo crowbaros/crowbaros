@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Editor, Field, Settings, choice, editor, note, tab_focus, toggled};
+use crate::pages::appearance::AppearancePage;
 use crowbar_theme::cursor::{Cursor, CursorEdits, Family, Reset, Size};
 use crowbar_ui::{CursorShape, compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, img, prelude::*, px, rgb};
@@ -11,16 +12,47 @@ pub(super) struct Controls {
     size: Field,
     lock_family: FocusHandle,
     lock_size: FocusHandle,
+    checking: bool,
+    support_note: Option<&'static str>,
+}
+
+impl AppearancePage {
+    pub(in crate::pages::appearance) fn check_cursor_support(&mut self, cx: &mut Context<Settings>) {
+        let cursors = &mut self.inspector.icons.cursors;
+        if cursors.checking {
+            return;
+        }
+        cursors.checking = true;
+        cursors.support_note = None;
+        let bridge = self.settings_bridge.clone();
+        let query = cx.background_executor().spawn(async move { bridge.supports_cursor() });
+        cx.spawn(async move |this, cx| {
+            let result = query.await;
+            let _ = this.update(cx, |this, cx| {
+                let cursors = &mut this.pages.appearance.inspector.icons.cursors;
+                cursors.checking = false;
+                cursors.support_note = match result {
+                    Ok(true) => None,
+                    Ok(false) => Some("This desktop keeps its own cursor. You can still preview and save."),
+                    Err(_) => Some("Can’t check desktop cursor support. You can still preview and save."),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             sample: cx.focus_handle(),
-            family: Field::new("Cursor family", cx).described_by("Choose a pointer for this theme. Ctrl Shift P"),
+            family: Field::new("Cursor family", cx).described_by("Apps can supply their own cursors. Ctrl Shift P"),
             size: Field::new("Cursor size", cx).described_by("Logical pixels before display scaling."),
             lock_family: tab_focus(cx),
             lock_size: tab_focus(cx),
+            checking: false,
+            support_note: None,
         }
     }
 
@@ -93,7 +125,10 @@ impl Controls {
                     .child(self.lock(editor, Part::Family, family))
                     .child(self.lock(editor, Part::Size, size)),
             )
-            .when_some(hint, |d, text| d.child(note(p, "cursor-lock-hint", text.into())));
+            .when_some(hint, |d, text| d.child(note(p, "cursor-lock-hint", text.into())))
+            .when_some(self.support_note, |d, text| {
+                d.child(note(p, "cursor-support", text.into()))
+            });
         div()
             .id("cursor-details")
             .role(Role::Group)

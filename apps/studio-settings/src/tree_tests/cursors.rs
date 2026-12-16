@@ -129,3 +129,44 @@ fn a_contested_cursor_size_keeps_the_draft_and_follows_a_saved_family(cx: &mut T
             .is_some()
     );
 }
+
+#[gpui::test]
+fn cursor_support_is_checked_again_when_the_panel_reopens(cx: &mut TestAppContext) {
+    use std::sync::{Arc, atomic::Ordering};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&root);
+    let bridge = Arc::new(super::tests::FakeSettingsBridge::default());
+    backends.settings_bridge = bridge.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-o");
+    let note = "This desktop keeps its own cursor. You can still preview and save.";
+    assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
+    choose(cx, "Cursor family", "Solid");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().cursor.family.value, Family::Solid);
+    keypress(cx, "escape");
+    bridge.cursor.store(true, Ordering::Release);
+    keypress(cx, "ctrl-shift-p");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, note).is_none());
+    assert!(tree.find(Role::Group, "Cursor preview: Solid · 24 px").is_some());
+}
+
+#[gpui::test]
+fn an_offline_cursor_preview_can_be_saved_without_promising_desktop_support(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&root);
+    backends.settings_bridge = std::sync::Arc::new(crowbar_actions::fulcrum::SocketFulcrumBridge::disabled());
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    let note = "Can’t check desktop cursor support. You can still preview and save.";
+    assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
+    choose(cx, "Cursor size", "40 px");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().cursor.size.value.pixels(), 40);
+    assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
+}

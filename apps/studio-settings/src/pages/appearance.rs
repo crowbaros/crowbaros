@@ -19,11 +19,12 @@ use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::{self, Palette};
-use crowbar_actions::ActionError;
 use crowbar_actions::appearance::{
     self, AppearanceEdits, AppearanceError, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision,
     NoAnimations, Theme, Wallpaper,
 };
+use crowbar_actions::{ActionError, fulcrum::FulcrumBridge};
+use std::sync::Arc;
 
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
@@ -937,6 +938,7 @@ pub(crate) struct AppearancePage {
     gallery: gallery::Gallery,
     history: Option<history::Browser>,
     inspector: inspector::Inspector,
+    settings_bridge: Arc<dyn FulcrumBridge>,
     pictures: pictures::Pictures,
     wallpaper: wallpaper::Controls,
     pub(crate) scroll: gpui::ScrollHandle,
@@ -963,6 +965,7 @@ impl AppearancePage {
     pub(crate) fn new(
         paths: AppearancePaths,
         start_app: crate::pages::AppStarter,
+        settings_bridge: Arc<dyn FulcrumBridge>,
         window: &mut Window,
         cx: &mut Context<Settings>,
     ) -> Self {
@@ -972,6 +975,7 @@ impl AppearancePage {
             state,
             history: None,
             inspector: inspector::Inspector::new(start_app, cx),
+            settings_bridge,
             pictures: pictures::Pictures::default(),
             wallpaper: wallpaper::Controls::new(cx),
             scroll: gpui::ScrollHandle::new(),

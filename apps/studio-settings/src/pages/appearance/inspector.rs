@@ -285,6 +285,9 @@ impl AppearancePage {
         }
         self.inspector.choices.hide();
         self.inspector.view = View::Editing(section);
+        if matches!(section, Section::Icons | Section::Cursor) {
+            self.check_cursor_support(cx);
+        }
         self.scroll.set_offset(Default::default());
         match section {
             Section::Style => self.inspector.styles.focus(window, cx),

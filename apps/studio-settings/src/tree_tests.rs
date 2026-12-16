@@ -135,12 +135,18 @@ pub(crate) mod tests {
         }
     }
 
-    struct FakeSettingsBridge {
+    #[derive(Default)]
+    pub(super) struct FakeSettingsBridge {
+        pub(super) cursor: AtomicBool,
         input: Mutex<InputSettings>,
         power: Mutex<PowerSettings>,
     }
 
     impl FulcrumBridge for FakeSettingsBridge {
+        fn supports_cursor(&self) -> Result<bool, FulcrumError> {
+            Ok(self.cursor.load(Ordering::Acquire))
+        }
+
         fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
             Ok(self.input.lock().unwrap().clone())
         }
@@ -430,8 +436,8 @@ pub(crate) mod tests {
             start_app: Arc::new(|_| panic!("unexpected app launch")),
             fulcrum: Arc::new(FakeFulcrumControl),
             settings_bridge: Arc::new(FakeSettingsBridge {
-                input: Mutex::new(InputSettings::default()),
-                power: Mutex::new(PowerSettings::default()),
+                cursor: AtomicBool::new(true),
+                ..Default::default()
             }),
             network: Arc::new(FakeNetwork::default()),
             bluetooth: Arc::new(FakeBluetooth::default()),
