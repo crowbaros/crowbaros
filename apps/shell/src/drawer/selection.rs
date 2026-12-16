@@ -389,6 +389,7 @@ pub(crate) struct SegmentContent<'a> {
 #[derive(Default)]
 pub(crate) struct SelectionFrame {
     pub(crate) segments: Vec<SegmentMeta>,
+    pub(crate) parent_area: Option<Bounds<Pixels>>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
 }
 
@@ -396,6 +397,13 @@ impl SelectionFrame {
     pub(crate) fn clear(&mut self) {
         self.segments.clear();
         self.thread_area = None;
+        self.parent_area = None;
+    }
+
+    pub(crate) fn area_for(&self, anchor: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
+        self.parent_area
+            .filter(|area| anchor.is_some_and(|rect| rect.left() < area.right()))
+            .or(self.thread_area)
     }
 
     pub(crate) fn scope_segments(&self, scope: &str) -> Vec<&SegmentMeta> {

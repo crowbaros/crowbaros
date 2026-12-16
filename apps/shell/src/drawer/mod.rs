@@ -999,7 +999,10 @@ impl AgentSurface {
     }
 
     pub(crate) fn selection_thread_area(&self) -> Option<Bounds<Pixels>> {
-        self.quotes.last_frame.borrow().thread_area
+        self.quotes
+            .last_frame
+            .borrow()
+            .area_for(self.quotes.popover.as_ref().and_then(|p| p.anchor))
     }
 
     pub(crate) fn selection_pill_snapshot(&self) -> Option<selection::SelectionPillSnapshot> {
@@ -1013,12 +1016,7 @@ impl AgentSurface {
         Some(selection::SelectionPillSnapshot {
             extracted,
             anchor,
-            thread_area: self
-                .frame
-                .borrow()
-                .parent_area
-                .filter(|area| anchor.left() < area.right())
-                .or(frame.thread_area),
+            thread_area: frame.area_for(Some(anchor)),
             copied: self.quotes.copied,
         })
     }
