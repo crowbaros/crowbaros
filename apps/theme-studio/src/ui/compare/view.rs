@@ -475,7 +475,8 @@ impl View<'_> {
                     .tooltip(move |w, cx| Tooltip::new(message.clone()).build(w, cx)),
             );
         }
-        let scenes = scroll::follow(div(), &c.scenes, !c.browsing, None)
+        let scenes = div()
+            .when(!c.browsing, |d| scroll::follow(d, &c.scenes, true, None))
             .debug_selector(|| "Comparison viewport".into())
             .id("compare-scenes")
             .flex_1()

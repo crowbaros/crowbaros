@@ -307,6 +307,37 @@ fn compact_navigation_reveals_the_changed_control_and_respects_manual_scrolling(
 }
 
 #[gpui::test]
+fn switching_between_unsaved_work_and_its_save_keeps_the_last_scene_in_view(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, pair);
+    keys(cx, "escape ctrl-l ctrl-shift-c");
+    selected(cx, "A · Brook · Light · Unsaved");
+    for (key, side) in [
+        ("end", "A"),
+        ("right", "B"),
+        ("left", "A"),
+        ("right end", "B"),
+        ("ctrl-t", "B"),
+        ("left", "A"),
+    ] {
+        keys(cx, key);
+        let scene = format!("{side} · mpv");
+        let view = cx.debug_bounds("Comparison viewport").unwrap();
+        let tree = assert_window_tree(cx);
+        let bounds = tree.find(Role::Group, &scene).and_then(|g| g.bounds);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            bounds.is_some_and(|b| b.y1 > f64::from(f32::from(view.top())) * scale
+                && b.y0 < f64::from(f32::from(view.bottom())) * scale),
+            "{scene} after {key} was {bounds:?} in {view:?}"
+        );
+    }
+    keys(cx, "n");
+    status(cx, "Surface");
+    let view = cx.debug_bounds("Comparison viewport").unwrap();
+    assert!(view.contains(&cx.debug_bounds("Compared sample").unwrap().center()));
+}
+
+#[gpui::test]
 fn compact_comparison_names_the_display_override_and_keeps_offline_help_in_view(cx: &mut TestAppContext) {
     let (_dir, cx) = compact_pair(cx, pair);
     status(cx, "High contrast");
