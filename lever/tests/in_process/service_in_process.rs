@@ -810,6 +810,44 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
 }
 
 #[test]
+fn a_stop_or_disconnect_during_the_first_folder_check_leaves_no_turn_to_run() {
+    for stop in [true, false] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let folder = dir.0.join("Book");
+        std::fs::create_dir(&folder).unwrap();
+        let open = json!({"op":"open-project","path":folder});
+        assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
+        let project = project_reply(&mut svc, &mut log, 1)["project"].clone();
+        assert!(project.is_string());
+        let before = svc.wait_poll_fds().len();
+        let start = json!({"op":"send","text":"read","cwd":folder,"project":project});
+        assert!(svc.handle_request(1, false, false, &start, &mut log).reply.is_none());
+        assert!(svc.wait_poll_fds().len() > before);
+        if stop {
+            let all = svc.handle_request(2, false, false, &json!({"op":"stop-all"}), &mut log);
+            assert_eq!(all.reply.unwrap()["reply"], "ok");
+            let replies = svc.take_peer_replies();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].peer_id, 1);
+            assert_eq!(replies[0].message["code"], "refused");
+        } else {
+            svc.on_peer_gone(1);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while svc.wait_poll_fds().len() > before {
+            let effects = svc.on_wake(&mut log);
+            assert!(effects.replies.is_empty());
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let list = svc.handle_request(2, true, false, &json!({"op":"list"}), &mut log);
+        assert_eq!(list.reply.unwrap()["threads"], json!([]));
+        assert_eq!(handle.spawns(), 0);
+    }
+}
+
+#[test]
 fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
@@ -14515,6 +14553,7 @@ fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
     for request in [
         json!({"op":"projects","watch":true}),
         json!({"op":"open-project","path":path,"create":true}),
+        json!({"op":"send","text":"start","project":"p-book","cwd":path}),
         json!({"op":"make-project","thread":"t-book","path":path}),
         json!({"op":"add-project-folder","project":"p-book","path":dir.0}),
         json!({"op":"choose-project","project":null,"thread":"t-book"}),
