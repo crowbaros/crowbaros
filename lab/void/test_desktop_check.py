@@ -85,6 +85,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.session = Mock(spec=desktop_session.DesktopSession)
         self.actions = []
         self.session.key.side_effect = lambda *keys: self.actions.append('+'.join(keys))
+        self.session.tap.side_effect = lambda key: self.actions.append('tap ' + key)
         self.session.capture.side_effect = self.actions.append
         self.session.click.side_effect = lambda x, y: self.actions.append((x, y))
         self.session.app_log.return_value = ''
@@ -217,9 +218,18 @@ class StudioSettingsNavigation(unittest.TestCase):
         first = self.actions.index('ctrl+l')
         self.assertEqual(self.actions[first:], [
             *self.visits('dark'), 'ctrl+l', *(['shift+tab'] * len(self.pages)), 'ret',
-            'ctrl+f', 'ret', 'right', 'ctrl+s', '03-settings-saved', 'right', 'ctrl+z', 'ctrl+q', (720, 935),
+            'ctrl+f', 'ret', 'tap right', 'ctrl+s', '03-settings-saved', 'tap right', 'ctrl+z', 'ctrl+q', (720, 935),
         ])
         self.session.run.assert_not_called()
+
+    def test_gallery_arrows_press_and_release_in_one_guest_command(self):
+        self.session.qmp = Mock()
+        self.session.tap.side_effect = lambda key: desktop_session.DesktopSession.tap(self.session, key)
+        apps.settings_key(self.session, 'preview theme=Light ', 'right')
+        self.session.qmp.command.assert_called_once_with('input-send-event', events=[
+            {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'right'}}}
+            for down in (True, False)])
+        self.session.key.assert_not_called()
 
     def test_appearance_alone_visits_six_states_by_keyboard(self):
         programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
@@ -251,9 +261,9 @@ class StudioSettingsNavigation(unittest.TestCase):
         unlock.assert_called_once_with(self.session)
         self.assertEqual(self.actions, [
             'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
-            'ctrl+f', 'ret', 'right', ('02-preview-light', 'light', 'dark'),
+            'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'dark'),
             'ctrl+s', ('03-saved-light', 'light', 'light'),
-            'right', ('04-preview-warm-paper', 'warm-paper', 'light'),
+            'tap right', ('04-preview-warm-paper', 'warm-paper', 'light'),
             'ctrl+z', ('05-undo', 'light', 'light'),
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
         ])
