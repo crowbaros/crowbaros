@@ -648,3 +648,43 @@ fn adding_wallpaper_keeps_the_color_history_but_a_new_source_starts_fresh(cx: &m
     check(cx, Link::Custom);
     cx.update(|_, cx| assert_eq!(studio.read(cx).design.as_ref().unwrap().accent.rgb(), 0x0e45b9));
 }
+
+#[gpui::test]
+fn a_correction_keeps_the_display_notice_with_cancel_and_apply_at_minimum_size(cx: &mut TestAppContext) {
+    use crowbar_theme::{
+        accessibility::ContrastMode,
+        typography::{Size, Weight},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.contrast = ContrastMode::High;
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("f11");
+    cx.simulate_resize(gpui::size(px(213.), px(133.)));
+    cx.simulate_keystrokes("ctrl-n ctrl-e ctrl-g home right enter ctrl-a");
+    cx.simulate_input("#000000");
+    cx.simulate_keystrokes("enter tab tab tab tab tab tab tab");
+    cx.run_until_parked();
+    click(cx, "Preview correction");
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let tree = assert_window_tree(cx);
+    let warning = tree.find(Role::Status, "High contrast").unwrap().bounds.unwrap();
+    let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let accept = tree.find(Role::Button, "Use correction").unwrap().bounds.unwrap();
+    assert!(cancel.x1 <= warning.x0 && warning.x1 <= accept.x0);
+    assert!(cancel.x0 >= 0. && accept.x1 <= 213. * scale);
+    assert!(warning.height() >= 24. * scale && warning.y1 <= 34. * scale);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Choose role").is_some());
+}

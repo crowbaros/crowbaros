@@ -32,17 +32,6 @@ impl super::Editor<'_> {
         if self.colors.sampling() {
             return bar;
         }
-        if self.colors.correcting() {
-            let title = if w.viewport_size().width < px(320.) {
-                "Use"
-            } else {
-                "Use correction"
-            };
-            return bar.child(
-                self.color_button(Command::Accept, title, w, cx)
-                    .aria_label("Use correction"),
-            );
-        }
         if !self.colors.role_list(w) {
             let contrast =
                 crate::ui::draft_display(&self.colors.preview(self.draft, cx), self.palette, self.studio_mode).contrast;
@@ -72,6 +61,17 @@ impl super::Editor<'_> {
                         .child(short),
                 );
             }
+        }
+        if self.colors.correcting() {
+            let title = if w.viewport_size().width < px(420.) {
+                "Use"
+            } else {
+                "Use correction"
+            };
+            return bar.child(
+                self.color_button(Command::Accept, title, w, cx)
+                    .aria_label("Use correction"),
+            );
         }
         for (command, icon, name, how) in [
             (Command::Undo, Icon::Undo, "Undo", "Undo · Ctrl+Z"),
