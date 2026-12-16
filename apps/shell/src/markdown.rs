@@ -338,10 +338,6 @@ fn heading(line: &str) -> Option<(u8, &str)> {
 }
 
 /// Reads an answer into its blocks.
-pub(crate) fn blocks(source: &str) -> Vec<Block> {
-    answer_part(source, &mut None)
-}
-
 pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
@@ -440,6 +436,10 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn blocks(source: &str) -> Vec<Block> {
+        answer_part(source, &mut None)
+    }
 
     /// A line as its text and, for each part that is not plain, the part and
     /// its looks: `s`trong, `e`mphasis, struc`k`, `c`ode, and `l`ink.
