@@ -1,12 +1,22 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct DirectoryIdentity(pub String);
+
+impl<'de> Deserialize<'de> for DirectoryIdentity {
+    fn deserialize<D: Deserializer<'de>>(value: D) -> Result<Self, D::Error> {
+        let identity = String::deserialize(value)?;
+        if identity.is_empty() {
+            return Err(serde::de::Error::custom("Missing folder identity."));
+        }
+        Ok(Self(identity))
+    }
+}
 
 impl fmt::Debug for DirectoryIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

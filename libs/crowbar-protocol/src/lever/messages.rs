@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 pub const MAX_ASSIGNMENT_BYTES: usize = 64 * 1024;
 pub const MAX_CONDITION_BYTES: usize = 4096;
 
-fn condition<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(value).map(Some)
+fn condition<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,7 +251,7 @@ pub enum ClientRequest {
         path: String,
         #[serde(default, skip_serializing_if = "is_false")]
         create: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
         expected_identity: Option<DirectoryIdentity>,
     },
     AddProjectFolder {

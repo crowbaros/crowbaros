@@ -124,9 +124,19 @@ fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
     assert_eq!(fs::read_to_string(moved.join("text")).unwrap(), "original");
     assert_eq!(fs::read_to_string(target.join("text")).unwrap(), "replacement");
     fs::rename(&target, home.join("Replacement")).unwrap();
+    let mut create = request.clone();
+    create["create"] = json!(true);
+    assert_eq!(ask_lever(&mut drawer, create)["code"], "project-error");
+    assert!(!target.exists());
+    symlink(&moved, &target).unwrap();
+    assert_eq!(ask_lever(&mut drawer, request.clone())["code"], "project-error");
+    assert_eq!(target.read_link().unwrap(), moved);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"}))["projects"], json!([]));
+    fs::remove_file(&target).unwrap();
     fs::rename(&moved, &target).unwrap();
     let saved = ask_lever(&mut drawer, request.clone());
     assert_eq!(saved["reply"], "project-saved");
+    assert!(!saved.to_string().contains(&identity.0));
     assert_eq!(ask_lever(&mut drawer, request), saved);
     let projects = ask_lever(&mut drawer, json!({"op":"projects"}));
     assert_eq!(

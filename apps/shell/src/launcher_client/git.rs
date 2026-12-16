@@ -88,8 +88,7 @@ fn exchange(socket: UnixStream, job: &CloneJob) -> Result<DirectoryIdentity, Act
     write_json_line(&mut &*socket, &request).map_err(|_| if job.cancelled() { cancelled() } else { unavailable() })?;
     let line = read_bounded_line(&*socket, MAX_REPLY_BYTES).map_err(|_| unavailable())?;
     match serde_json::from_str::<Reply<GitCloneReply>>(&line).map_err(|_| unavailable())? {
-        Reply::Accepted(reply) if !reply.identity.0.is_empty() => Ok(reply.identity),
-        Reply::Accepted(_) => Err(unavailable()),
+        Reply::Accepted(reply) => Ok(reply.identity),
         Reply::Refused(error) => Err(serde_json::from_value(error).unwrap_or_else(|_| unavailable())),
     }
 }
