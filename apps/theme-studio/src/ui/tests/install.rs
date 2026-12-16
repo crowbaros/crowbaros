@@ -170,6 +170,11 @@ fn compact_review_offers_a_distinct_id_and_never_silently_accepts_a_change(cx: &
     fs::write(file.parent().unwrap().join("LICENSE"), "Check attribution").unwrap();
     keys(cx, "tab enter");
     cx.update(|_, cx| assert!(studio.read(cx).error));
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "The theme changed. Review it again.")
+            .is_some()
+    );
     assert!(store.get_theme("harbor-2").is_none());
     keys(cx, "ctrl-i");
     choose(cx, &file);

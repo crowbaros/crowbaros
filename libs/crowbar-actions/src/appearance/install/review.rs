@@ -98,9 +98,16 @@ pub fn review_local(paths: &AppearancePaths, manifest: &Path) -> Result<LocalRev
 
 /// Install only if the reviewed files, resolved variants and parent pins still agree.
 pub fn install_reviewed(paths: &AppearancePaths, review: LocalReview) -> Result<InstallReport, ActionError> {
-    let item = prepare(paths, &review.args, None, &|| false)?;
+    let changed = || ActionError::conflict("The theme changed. Review it again.");
+    let item = prepare(paths, &review.args, None, &|| false).map_err(|error| {
+        if error.kind == crate::ErrorKind::Conflict {
+            changed()
+        } else {
+            error
+        }
+    })?;
     if item.release != review.checked {
-        return Err(ActionError::conflict("The theme changed. Review it again."));
+        return Err(changed());
     }
     item.finish(paths, false, &|| false).map_err(|error| {
         if error.kind == crate::ErrorKind::Conflict {
