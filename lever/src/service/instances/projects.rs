@@ -2,7 +2,7 @@ mod copies;
 
 pub(super) use copies::PendingCopy;
 
-use super::super::decode::{ReviewCaller, SendRequest};
+use super::super::decode::{MainCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -123,7 +123,7 @@ pub(in super::super) enum ProjectCheck {
         cwd: String,
     },
     Assign {
-        caller: Option<Box<ReviewCaller>>,
+        caller: Option<Box<MainCaller>>,
         request: Box<ReviewGroup>,
         folders: ReviewFolders,
     },
@@ -140,7 +140,7 @@ pub(in super::super) enum ProjectCheck {
         cwd: String,
     },
     Result {
-        caller: Box<ReviewCaller>,
+        caller: Box<MainCaller>,
         thread: String,
         page: TaskResultPage,
         cwd: String,
@@ -151,7 +151,7 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Review {
-        caller: Option<Box<ReviewCaller>>,
+        caller: Option<Box<MainCaller>>,
         thread: String,
         instance: Option<String>,
         cwd: String,

@@ -1,6 +1,7 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
+mod caller;
 mod harnesses;
 mod make_project;
 mod reviews;
@@ -184,7 +185,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
-    pub(super) fn offers_review_tools(&self, thread: &str) -> bool {
+    pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
         self.review_parent_slot(thread)
             .and_then(|instance| self.instance_config(instance))
             .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_review_caller)
@@ -216,7 +217,7 @@ impl Service {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if let HarnessKey::Thread(thread) = owner
-            && self.offers_review_tools(&thread)
+            && self.offers_main_tools(&thread)
         {
             tools.extend(mcp::review_tool_definitions());
         }
