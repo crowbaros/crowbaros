@@ -488,3 +488,57 @@ fn a_double_click_on_hide_shortcuts_does_not_place_a_mark_open_text_or_sample(cx
         });
     }
 }
+
+fn check_menu_focus(win: &mut VisualTestContext, name: &'static str, selected: bool) {
+    let bounds = inside(win, name);
+    win.update(|window, cx| {
+        let overlay = window.root::<Overlay>().unwrap().unwrap();
+        let p = overlay.read(cx).model.read(cx).palette();
+        let quads = window.painted_quads();
+        let tile = quads.iter().filter(|q| q.bounds == bounds.scale(window.scale_factor()));
+        let border = tile
+            .clone()
+            .find(|q| q.border_style == gpui::BorderStyle::Dashed && q.border_color.is_opaque())
+            .unwrap();
+        let fill = if selected { p.accent } else { p.canvas };
+        if selected {
+            assert!(
+                tile.clone()
+                    .any(|q| q.background.as_solid() == Some(gpui::rgb(fill).into()))
+            );
+        }
+        let edge = u32::from(border.border_color.to_rgb()) >> 8;
+        let ratio = crowbar_theme::contrast_ratio(edge, fill);
+        assert!(ratio >= 3., "{name}: #{edge:06x} over #{fill:06x} at {ratio:.2}");
+    });
+}
+
+#[gpui::test]
+fn the_dashed_keyboard_outline_is_visible_on_filled_and_plain_screenshot_tiles(cx: &mut TestAppContext) {
+    use crate::theme::Theme;
+    for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
+        for high_contrast in [false, true] {
+            let model = test_model(LauncherClient::default(), cx);
+            model.update(cx, |m, _| {
+                m.preferences.theme = theme;
+                m.preferences.high_contrast = high_contrast;
+            });
+            let mut win = show(&model, cx);
+            resize(&mut win, 213., 133.);
+            for (keys, name, current) in [
+                ("m", "Smart", true),
+                ("right", "Region", false),
+                ("escape e ctrl-a f m", "Pen", true),
+                ("right", "Highlight", false),
+            ] {
+                for key in keys.split_whitespace() {
+                    win.simulate_keystrokes(key);
+                    win.run_until_parked();
+                }
+                check_menu_focus(&mut win, name, current);
+            }
+            win.simulate_keystrokes("escape escape");
+            win.run_until_parked();
+        }
+    }
+}

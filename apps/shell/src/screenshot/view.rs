@@ -74,6 +74,16 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .when(!primary, |d| d.hover(move |d| d.bg(rgb(p.surface_elevated))))
 }
 
+fn menu_item(item: Stateful<Div>, focus: Option<&FocusHandle>, filled: bool, p: Palette) -> Stateful<Div> {
+    item.border_2()
+        .border_color(transparent_black())
+        .when_some(focus, |d, handle| {
+            d.track_focus(handle)
+                .border_dashed()
+                .border_color(rgb(if filled { p.on_accent } else { p.focus }))
+        })
+}
+
 impl Render for Overlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
