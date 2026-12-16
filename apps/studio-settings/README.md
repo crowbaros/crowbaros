@@ -382,8 +382,9 @@ against the latest saved appearance and save.
 Choose **History** or press **Ctrl+H** on Appearance after saving or
 undoing your draft. The left card shows the current revision. The right
 card starts on the preceding one when available. The current choice
-appears just once at the head of the list. Each card shows local time,
-the theme, the source of the change, its pin and any Agent attribution.
+appears just once at the head of the list. Each card shows the theme,
+the source of the change, its pin and any Agent attribution. Local times
+include the UTC offset so you can tell repeated hours apart.
 Each card explains its accent and shows any local choice beneath a lock.
 Compare the style, density, effects and overrides on each card. If both revisions
 use the same custom style settings, they appear once below the samples.
@@ -417,6 +418,7 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |
 | Enter on the comparison | Review a restore |
+| E | Review Undo for the selected Agent edit |
 | U | Review Undo when the latest change was a restore |
 | Escape | Cancel a question or return to Appearance |
 
@@ -433,8 +435,36 @@ to the comparison. Tab brings **Cancel** back into view.
 In a compact window the question takes the place of the comparison.
 For a long question, scroll the text with the wheel, the scrollbar or
 Page Up and Page Down. Shift+Page Up and Shift+Page Down also work.
-Home and End take you to the first and last lines. Both actions stay in
+Home and End take you to the first and last lines. The actions stay in
 view.
+
+#### Undo one Agent edit
+
+Select the [revision marked Agent](docs/assets/history-agent-compare.webp)
+and press **E** or choose **Undo Agent edit…**. Review starts on **Cancel**.
+The first group lists what Undo can reverse without disturbing your
+later work. If you edited some of the same settings, the next group
+shows your current values and what replacing them would bring back.
+
+![Undo would revert the corners. The later style and accent are a separate decision.](docs/assets/history-agent-review.webp)
+
+In this example, the Agent changed the style, corners and accent. You
+then chose Soft, a different accent and Compact density.
+
+- [Keep later edits](docs/assets/history-agent-kept.webp) reverses only
+  the corner change.
+- [Replace later edits](docs/assets/history-agent-replaced.webp) also
+  restores the original style and accent. Both choices keep Compact density.
+- **Cancel** leaves everything as it is. If every change overlaps,
+  cancelling keeps all your later work.
+
+With no overlaps, choose [Undo edit](docs/assets/history-agent-undo.webp).
+In a [small window](docs/assets/history-agent-small.webp), scroll the
+review above **Cancel**, **Keep** and **Replace**. If the
+[desktop changes during review](docs/assets/history-agent-stale.webp),
+select the edit and review it again.
+
+#### Keep or restore a revision
 
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.
@@ -449,8 +479,9 @@ artwork. **Picture unavailable** means the saved pixels or installed
 wallpaper need repair. Restore checks both pictures so that Undo can
 bring back the current one. Choose **Refresh** after repairing the file.
 Confirming **Restore** saves the choice as a new revision if it differs
-from the current one. **Undo restore** brings back the desktop you had
-before it. A newer save cancels a pending confirmation. The
+from the current one. [Undo restore](docs/assets/history-agent-restored.webp)
+brings back the desktop you had before it. A newer save cancels a
+pending confirmation. The
 [history commands](../../libs/crowbar-actions/README.md#history-and-undo)
 work from a terminal too.
 

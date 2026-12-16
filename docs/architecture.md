@@ -493,9 +493,12 @@ expires. Pinning and removal update the active reference without changing
 the selection. A removed entry's link to its predecessor stays in the
 reference until the entry leaves the recent window. Settings draws the
 [comparison](../apps/studio-settings/README.md#appearance-history) from
-saved colors and sample windows. Restore and selective Undo publish
-through the usual writer.
-A decision about overlapping fields applies only to the revision reviewed.
+saved colors and sample windows. A [dated search](appearance/architecture.md#action-contracts)
+counts the entire retained set under one committed reference. Search
+and Undo review can run while the appearance writer is busy. Settings,
+the CLI and the Agent use the same Undo planner. Restore and selective
+Undo publish through the usual writer. A decision about overlapping
+fields applies only to the source edit and desktop revision reviewed.
 
 Clients subscribe before reading the initial choice. On the person's
 account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)

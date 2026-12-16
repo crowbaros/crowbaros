@@ -310,7 +310,8 @@ includes older pins, newest first. For a single page, `appearance_history_page`
 selects the revision numbers before reading their records. Recent entries
 follow the digest chain from the active record. Older pins use the digests
 in the verified reference. Each entry reports the revision, time in Unix
-seconds, operation, pin state, affected fields and choices before and after.
+seconds, local time with its UTC offset when available, operation, pin
+state, affected fields and choices before and after.
 The operation identifies an appearance edit, theme selection, wallpaper
 edit, restore or Undo. The `from_agent` flag records whether the action
 ran in an Agent thread. This is a display hint and grants no authority.
@@ -318,6 +319,12 @@ History stays in the person's account. It contains no thread identifiers,
 source image paths, window contents or screenshots. Unpublished objects,
 drafts and previews never appear in this list. See the
 [history commands](../crowbar-actions/README.md#history-and-undo).
+
+`ThemeStore::search_appearance_history` visits the retained records under
+one committed reference. It counts all matches and holds only the requested
+page, in revision order even if the clock moved back. An unreadable record
+fails the search so that a partial result cannot look like a single match.
+Time conversion happens on read. The stored timestamp stays in Unix seconds.
 
 `AppearanceLock::set_pinned` updates the active reference atomically
 without committing a new choice. Up to 2,048 pins fit within the 256 KiB
@@ -340,6 +347,12 @@ digest store. Each distinct picture can hold up to 16 MiB of pixels.
 [Cleanup](src/store/revisions/retention.rs) skips unknown files, links and
 objects with a mismatched digest. If it cannot verify the retained chain,
 it leaves the files in place. A later save retries cleanup.
+
+`ThemeStore::review_undo` reads the current choice and prepares an Undo
+plan without acquiring the writer lock. The plan identifies the source
+of the edit, the changes that can be reversed independently and the
+values that replacing later edits would restore. The action checks the
+source and reviewed revision again when applying the decision.
 
 `prepare_restore` selects the recorded design and pixels even if the
 catalog has changed. `prepare_undo` reverses only fields that still match
