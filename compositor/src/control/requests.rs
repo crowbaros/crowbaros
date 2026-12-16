@@ -120,12 +120,9 @@ impl State {
                     return Err("missing icon".into());
                 };
                 let icon = if text.is_empty() {
-                    crate::model::frame::icon(
-                        &self.xdg_surface(surface).ok_or("missing window")?.toplevel.app_id,
-                        self.frame_palette().ink,
-                    )
+                    self.frame_icon(&self.xdg_surface(surface).ok_or("missing window")?.toplevel.app_id)
                 } else {
-                    crate::model::frame::decode_icon(text).ok_or("invalid icon")?
+                    crate::model::icons::Icon::decode(text).ok_or("invalid icon")?
                 };
                 self.set_frame_icon(surface, icon);
                 Ok(ok_reply())
@@ -197,8 +194,9 @@ impl State {
             "resume_agent" => only(&[], &request)
                 .and_then(|()| self.resume_agent_input())
                 .map(|()| ok_reply()),
-            "frame_capabilities" => only(&[], &request)
-                .map(|()| r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true}"#.into()),
+            "frame_capabilities" => only(&[], &request).map(|()| {
+                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true}"#.into()
+            }),
             "set_frame_style" => only(
                 &[
                     "version",
@@ -209,13 +207,12 @@ impl State {
                     "radius",
                     "shadow",
                     "opacity",
+                    "icons",
                 ],
                 &request,
             )
             .and_then(|()| {
-                let colors = theme_colors(&request)?;
-                let style = frame_style(&request)?;
-                self.set_frames(colors, style);
+                self.set_frames(frame_theme(&request)?);
                 Ok(ok_reply())
             }),
             "set_theme" => only(&["focused", "unfocused", "background"], &request).and_then(|()| {
@@ -582,7 +579,11 @@ fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
     Ok([color("focused")?, color("unfocused")?, color("background")?])
 }
 
-fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::scene::FrameStyle, String> {
+fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene::FrameTheme, String> {
+    use crate::model::{
+        icons::IconTreatment,
+        scene::{FrameStyle, FrameTheme},
+    };
     if request.get("version") != Some(&Value::Number(1)) {
         return Err("unsupported frame style version".into());
     }
@@ -593,11 +594,22 @@ fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
         Some(Value::Number(n)) if (0..=i64::from(max)).contains(n) => Ok(*n as i32),
         _ => Err(format!("{name} must be a whole number from 0 to {max}")),
     };
-    Ok(crate::model::scene::FrameStyle {
+    let icons = match request.get("icons") {
+        None => IconTreatment::Outline,
+        Some(Value::String(name)) => match name.as_str() {
+            "outline" => IconTreatment::Outline,
+            "solid" => IconTreatment::Solid,
+            "duotone" => IconTreatment::Duotone,
+            _ => return Err("unknown icon treatment".into()),
+        },
+        _ => return Err("icons must name a treatment".into()),
+    };
+    let style = FrameStyle {
         border: pixels("border", crate::model::scene::FRAME_WIDTH)?,
         radius: pixels("radius", 14)?,
         shadow: pixels("shadow", 12)?,
-    })
+    };
+    Ok(FrameTheme::new(theme_colors(request)?, style, icons))
 }
 
 #[cfg(test)]

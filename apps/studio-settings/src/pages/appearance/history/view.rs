@@ -10,7 +10,7 @@ use crate::{
     theme::Palette,
 };
 use chrono::{DateTime, Local};
-use crowbar_actions::appearance::{ChangeSource, FontChoices, HistoryEntry, WallpaperOrigin};
+use crowbar_actions::appearance::{ChangeSource, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin};
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -87,6 +87,72 @@ fn shared_style(page: &Comparison) -> bool {
         && !page.current.entry.after.visuals.is_default()
 }
 
+enum Column {
+    Current,
+    Selected,
+    Shared,
+}
+
+impl Column {
+    fn shows<T: Eq>(&self, [current, selected, default]: [T; 3], single: bool) -> bool {
+        match self {
+            Self::Current | Self::Selected => current != selected || single && current != default,
+            Self::Shared => !single && current == selected && current != default,
+        }
+    }
+}
+
+fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<Item = Stateful<Div>> {
+    let current = &page.current.entry;
+    let selected = &page.selected.entry;
+    let single = current.revision == selected.revision;
+    let fonts = [
+        current.after.typography.into(),
+        selected.after.typography.into(),
+        FontChoices::default(),
+    ];
+    let icons = [
+        IconChoices::from_icons(current.after.icons, current.after.studio),
+        IconChoices::from_icons(selected.after.icons, selected.after.studio),
+        IconChoices::default(),
+    ];
+    let index = usize::from(matches!(side, Column::Selected));
+    let line = |label: &str, text: String| {
+        let key = label.to_ascii_lowercase();
+        let (id, name) = match side {
+            Column::Current => ("current", "Current"),
+            Column::Selected => ("selected", "Selected"),
+            Column::Shared => {
+                return status(
+                    p,
+                    gpui::SharedString::from(format!("shared-{key}")),
+                    format!("Shared {key} · {text}"),
+                    p.muted,
+                );
+            }
+        };
+        status(
+            p,
+            gpui::SharedString::from(format!("{id}-{key}")),
+            format!("{label} · {text}"),
+            p.text,
+        )
+        .aria_label(format!("{name} {key}: {text}"))
+    };
+    [
+        side.shows(fonts.map(|f| f.interface), single)
+            .then(|| line("Interface", fonts[index].interface.to_string())),
+        side.shows(fonts.map(|f| f.monospace), single)
+            .then(|| line("Monospace", fonts[index].monospace.to_string())),
+        side.shows(icons.map(|i| (i.treatment, i.adjustment.treatment)), single)
+            .then(|| line("Icons", icons[index].treatment_label())),
+        side.shows(icons.map(|i| (i.folder, i.adjustment.folder)), single)
+            .then(|| line("Folders", icons[index].folder_label())),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 fn card(
     page: &Comparison,
     current: bool,
@@ -116,9 +182,6 @@ fn card(
         .or_else(|| card.other_adjustments().last());
     let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
     let accent = entry.after.accent;
-    let fonts = FontChoices::from(entry.after.typography);
-    let other_fonts = FontChoices::from(compared.entry.after.typography);
-    let single = entry.revision == compared.entry.revision;
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
     let label = if current { "history-current" } else { "history-selected" };
     let picture_id = if current { "current-picture" } else { "selected-picture" };
@@ -234,34 +297,11 @@ fn card(
                 d.child(status(p, id, summary, p.text).aria_label(label))
             },
         )
-        .when(
-            fonts.interface != other_fonts.interface || single && fonts.interface != FontChoices::default().interface,
-            |d| {
-                let id = if current {
-                    "current-interface"
-                } else {
-                    "selected-interface"
-                };
-                d.child(
-                    status(p, id, format!("Interface · {}", fonts.interface), p.text)
-                        .aria_label(format!("{side} interface: {}", fonts.interface)),
-                )
-            },
-        )
-        .when(
-            fonts.monospace != other_fonts.monospace || single && fonts.monospace != FontChoices::default().monospace,
-            |d| {
-                let id = if current {
-                    "current-monospace"
-                } else {
-                    "selected-monospace"
-                };
-                d.child(
-                    status(p, id, format!("Monospace · {}", fonts.monospace), p.text)
-                        .aria_label(format!("{side} monospace: {}", fonts.monospace)),
-                )
-            },
-        )
+        .children(choice_lines(
+            page,
+            p,
+            if current { Column::Current } else { Column::Selected },
+        ))
         .when_some(entry.after.masked_accent(), |d, local| {
             let id = if current { "current-local" } else { "selected-local" };
             d.child(status(p, id, local, p.muted))
@@ -285,18 +325,24 @@ fn card(
 impl Browser {
     pub(in crate::pages::appearance) fn back_button(&self, tools: &Tools<'_, '_>, busy: bool) -> Stateful<Div> {
         tools
-            .link("history-back", &self.controls.back, "←", !busy, |this, w, cx| {
-                if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                    this.pages.appearance.history_command(Command::Back, w, cx);
-                    if crate::layout::Layout::fit(w) == crate::layout::Layout::Compact && !w.last_input_was_keyboard() {
-                        w.focus(this.page_focus(w), cx);
+            .link(
+                "history-back",
+                &self.controls.back,
+                crowbar_ui::ButtonLabel::icon(crowbar_ui::Icon::ArrowLeft, "Back to Appearance"),
+                !busy,
+                |this, w, cx| {
+                    if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                        this.pages.appearance.history_command(Command::Back, w, cx);
+                        if crate::layout::Layout::fit(w) == crate::layout::Layout::Compact
+                            && !w.last_input_was_keyboard()
+                        {
+                            w.focus(this.page_focus(w), cx);
+                        }
                     }
-                }
-            })
-            .aria_label("Back to Appearance")
+                },
+            )
             .w(px(34.))
             .px_0()
-            .text_size(px(20.))
     }
 
     pub(in crate::pages::appearance) fn render(
@@ -625,27 +671,7 @@ impl Browser {
                         shared,
                     ))
                 }));
-            if !same {
-                let current = FontChoices::from(page.current.entry.after.typography);
-                let selected = FontChoices::from(page.selected.entry.after.typography);
-                let default = FontChoices::default();
-                if current.interface == selected.interface && current.interface != default.interface {
-                    panel = panel.child(status(
-                        p,
-                        "shared-interface",
-                        format!("Shared interface · {}", current.interface),
-                        p.muted,
-                    ));
-                }
-                if current.monospace == selected.monospace && current.monospace != default.monospace {
-                    panel = panel.child(status(
-                        p,
-                        "shared-monospace",
-                        format!("Shared monospace · {}", current.monospace),
-                        p.muted,
-                    ));
-                }
-            }
+            panel = panel.children(choice_lines(page, p, Column::Shared));
             if shared_style(page) {
                 let summary = style_summary(page.current.entry.after.visuals, page.selected.entry.after.visuals);
                 panel = panel.child(

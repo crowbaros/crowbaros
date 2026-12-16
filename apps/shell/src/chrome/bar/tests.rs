@@ -805,10 +805,30 @@ fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut T
         (m.palette(), m.timer.phase)
     });
     let scale = win.update(|w, _| w.scale_factor());
-    for (width, phase, name, fill) in [
-        (1280., running, "Timer running, 05:00", None),
-        (213., Phase::Paused, "Timer paused, 05:00", Some(palette.surface)),
-        (1280., Phase::Finished, "Timer complete", Some(palette.surface)),
+    for (width, phase, name, icon, fill) in [
+        (1280., running, "Timer running, 05:00", Some("Timer icon: clock"), None),
+        (
+            1280.,
+            Phase::Paused,
+            "Timer paused, 05:00",
+            Some("Timer icon: pause"),
+            None,
+        ),
+        (
+            480.,
+            Phase::Paused,
+            "Timer paused, 05:00",
+            Some("Timer icon: pause"),
+            None,
+        ),
+        (213., Phase::Paused, "Timer paused, 05:00", None, Some(palette.surface)),
+        (
+            1280.,
+            Phase::Finished,
+            "Timer complete",
+            Some("Timer icon: check"),
+            Some(palette.surface),
+        ),
     ] {
         model.update(cx, |m, cx| {
             m.timer.phase = phase;
@@ -818,9 +838,17 @@ fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut T
         let report = resized(&mut win, width);
         let timer = report.find(Role::Button, name).unwrap();
         let center = timer.center_logical(scale).unwrap();
-        if phase == Phase::Paused {
+        if let Some(icon) = icon {
+            let symbol = win
+                .debug_bounds(icon)
+                .unwrap_or_else(|| panic!("missing {icon} at {width}"));
+            let bounds = timer.bounds.unwrap();
+            assert!(f64::from(f32::from(symbol.left()) * scale) >= bounds.x0);
+            assert!(f64::from(f32::from(symbol.right()) * scale) <= bounds.x1);
+        } else {
             let clock = report.find(Role::Button, CLOCK).unwrap().bounds.unwrap();
             assert!(timer.bounds.unwrap().y0 >= clock.y1);
+            assert!(win.debug_bounds("Timer icon: pause").is_none());
         }
         for hovered in [false, true] {
             if hovered {

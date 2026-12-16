@@ -889,6 +889,8 @@ pub(super) struct FrameCapabilities {
     pub(super) version: u8,
     pub(super) blur: bool,
     pub(super) shadows: bool,
+    #[serde(default)]
+    pub(super) icons: bool,
 }
 
 #[derive(Serialize)]
@@ -954,6 +956,8 @@ pub(super) enum ControlRequest<'a> {
         radius: u8,
         shadow: u8,
         opacity: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        icons: Option<crowbar_theme::icons::Treatment>,
     },
     Lock,
     Unlock,

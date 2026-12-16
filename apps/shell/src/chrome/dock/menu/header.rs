@@ -4,19 +4,20 @@ use super::{
     Command, DockMenu, Menu, Target,
     layout::{HEADING, Layout},
 };
-use crate::{theme::Palette, ui::icon};
+use crate::theme::Palette;
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
 impl DockMenu {
     fn arrow(&self, forward: bool, last: usize, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (id, label, step) = if forward {
-            ("chevron-down", "Next item", 1)
+            (Icon::ChevronDown, "Next item", 1)
         } else {
-            ("chevron-up", "Previous item", -1)
+            (Icon::ChevronUp, "Previous item", -1)
         };
         let enabled = if forward { self.first < last } else { self.first > 0 };
         div()
-            .id(id)
+            .id(id.name())
             .role(Role::Button)
             .aria_label(label)
             .aria_disabled(!enabled)
@@ -26,7 +27,7 @@ impl DockMenu {
             .items_center()
             .justify_center()
             .rounded(px(6.))
-            .child(icon(id, p.text, 14.))
+            .child(p.icon(id, p.text, 14.))
             .when(!enabled, |d| d.opacity(0.35))
             .when(enabled, |d| {
                 d.cursor_pointer()

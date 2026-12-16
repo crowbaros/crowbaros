@@ -2,6 +2,7 @@
 //! Live GPUI theme palette, filesystem change watcher backed by `crowbar-theme`,
 //! and optional `gpui-component` theme synchronization.
 
+mod icons;
 mod trials;
 mod wallpaper;
 
@@ -34,6 +35,7 @@ pub struct UiPalette {
     pub is_dark: bool,
     pub interface: crate::Typeface,
     pub mono: crate::Typeface,
+    pub icons: crate::IconPalette,
 }
 
 impl UiPalette {
@@ -92,6 +94,10 @@ impl UiPalette {
             is_dark: dark,
             interface: crate::Typeface::regular(crate::FONT_UI),
             mono: crate::Typeface::regular(crate::FONT_MONO),
+            icons: crate::IconPalette {
+                treatment: crowbar_theme::icons::Treatment::Outline,
+                folder: colors.accent,
+            },
         }
     }
 
@@ -103,13 +109,15 @@ impl UiPalette {
         Self::from_book(active, &crate::FontBook::default())
     }
 
-    fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
+    pub fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
         let colors = if active.studio {
             Self::studio_neutral()
         } else {
             Self::from_colors(&active.colors, active.appearance.is_dark())
         };
-        colors.with_fonts(fonts.resolve(active.typography))
+        colors
+            .with_fonts(fonts.resolve(active.typography))
+            .with_icons(active.icons.resolve(active.studio))
     }
 
     /// Derive a [`UiPalette`] from a [`Theme`] bundle.
@@ -418,6 +426,7 @@ mod tests {
             colors: theme.colors,
             visuals: Default::default(),
             typography: Default::default(),
+            icons: Default::default(),
             generation: 1,
         }
     }

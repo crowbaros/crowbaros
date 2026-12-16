@@ -289,7 +289,7 @@ fn open_views_agree_on_the_saved_source_without_redrawing_the_palette(cx: &mut g
 }
 
 #[test]
-fn a_typography_trial_follows_live_locks_but_keeps_the_reviewed_design_until_cancel() {
+fn a_font_and_icon_trial_follows_live_locks_but_keeps_the_reviewed_design_until_cancel() {
     use crowbar_theme::typography::Pairing;
     let fx = TempStore::new("trial-fonts");
     let socket = fx.root.join("launcher");
@@ -298,11 +298,22 @@ fn a_typography_trial_follows_live_locks_but_keeps_the_reviewed_design_until_can
     let mut stream = connect(&listener);
     let mut trial = make_active(builtin::nullkeel_light(), false);
     trial.typography.adjustment.pair(Pairing::Modern);
+    trial.icons.adjustment.treatment = Some(crowbar_theme::icons::Treatment::Solid);
     event(&mut stream, 1, Some(trial.clone()));
     assert_eq!(next(&rx), trial);
     let mut writer = fx.store.lock_appearance().unwrap();
     let base = writer.current().clone();
     let mut draft = base.personalization().draft();
+    draft.apply_icons(
+        &base,
+        None,
+        crowbar_theme::icons::IconEdits {
+            treatment: Some(crowbar_theme::icons::Treatment::Duotone),
+            folder: Some(crowbar_theme::icons::FolderColor::Violet),
+            lock: Some(true),
+            ..Default::default()
+        },
+    );
     draft.apply_fonts(
         &base,
         None,
@@ -319,6 +330,7 @@ fn a_typography_trial_follows_live_locks_but_keeps_the_reviewed_design_until_can
     drop(writer);
     let saved = fx.store.load_active();
     trial.typography.locked = saved.typography.locked;
+    trial.icons.locked = saved.icons.locked;
     assert_eq!(next(&rx), trial);
     event(&mut stream, 2, None);
     assert_eq!(next(&rx), saved);

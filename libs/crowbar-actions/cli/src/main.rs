@@ -279,8 +279,16 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         (e, json_requested)
     })?;
     if json_requested {
-        let encoded = serde_json::to_string_pretty(&output)
+        let mut encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
+        if encoded.len() >= 256 * 1024
+            && matches!(
+                id,
+                ActionId::AppearanceHistory | ActionId::AppearanceRestore | ActionId::ThemeUndo
+            )
+        {
+            encoded = output.to_string();
+        }
         Ok((encoded, true))
     } else {
         Ok((format_human(id, &output), false))

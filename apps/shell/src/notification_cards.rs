@@ -5,12 +5,13 @@
 //! with no shadow, blur, or motion. It moves left of the Agent's surface
 //! while that is up, so it never covers it.
 
+use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::notifications::{Card, Hide, Place};
 use crate::{
     model::Model,
-    ui::{icon, layer, layer_display_size, with_margin},
+    ui::{layer, layer_display_size, with_margin},
 };
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
@@ -88,7 +89,7 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
                 .flex_none()
                 .debug_selector(|| format!("notification-dismiss-{}", card.id));
             d.child(if compact {
-                hint.size(px(14.)).child(icon("close", p.muted, 14.))
+                hint.size(px(14.)).child(p.icon(Icon::Close, p.muted, 14.))
             } else {
                 hint.text_size(p.interface.px(11.5))
                     .text_color(rgb(p.muted))

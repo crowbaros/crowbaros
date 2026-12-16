@@ -375,6 +375,7 @@ fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown
         &[r#"{"reply":"frame_capabilities","version":2,"blur":true,"shadows":true}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"blur":"yes","shadows":true}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"shadows":true}"#],
+        &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":"yes"}"#],
     ] {
         let (compositor, peer) = scripted(vec![
             (contract!("frame_capabilities", ".request"), reply),
@@ -455,7 +456,7 @@ fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blu
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100}"##,
+              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline"}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
         (
@@ -486,5 +487,33 @@ fn the_shell_negotiates_translucency_and_shadows_independently() {
         ),
     ]);
     compositor.set_frames(&glass()).unwrap();
+    peer.join().unwrap();
+}
+
+#[test]
+fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() {
+    use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
+
+    let (compositor, peer) = scripted(vec![
+        (
+            contract!("frame_capabilities", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+        (
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+              "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone"}"##,
+            &[contract!("set_frame_style", ".reply")],
+        ),
+    ]);
+    let mut theme = glass();
+    IconEdits {
+        folder: Some(FolderColor::Gold),
+        treatment: Some(Treatment::Duotone),
+        lock: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut theme.icons);
+    theme.icons.adjustment.treatment = Some(Treatment::Solid);
+    compositor.set_frames(&theme).unwrap();
     peer.join().unwrap();
 }

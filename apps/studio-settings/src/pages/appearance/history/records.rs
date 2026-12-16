@@ -4,7 +4,7 @@ use crowbar_actions::{
     ActionError,
     appearance::{
         self, AccentChange, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, FontChange,
-        HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, ThemeUndoArgs,
+        HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, IconChange, ThemeUndoArgs,
     },
 };
 
@@ -51,9 +51,14 @@ impl Card {
             matches!(change, FontChange::Theme { theme_id, personal_theme, .. }
                 if theme_id != &shown.theme_id || *personal_theme != shown.personal_theme)
         });
+        let icons = self.entry.icon_changes.iter().filter(|change| {
+            matches!(change, IconChange::Theme { theme_id, personal_theme, .. }
+                if theme_id != &shown.theme_id || *personal_theme != shown.personal_theme)
+        });
         accents
             .map(|a| a as &dyn std::fmt::Display)
             .chain(fonts.map(|f| f as &dyn std::fmt::Display))
+            .chain(icons.map(|i| i as &dyn std::fmt::Display))
     }
 
     fn read(paths: &AppearancePaths, entry: HistoryEntry) -> Result<Self, ActionError> {

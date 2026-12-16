@@ -5,7 +5,7 @@ use crowbar_ipc::{
     peer::{current_euid, peer_uid},
 };
 use crowbar_protocol::launcher::{MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
-use crowbar_theme::{ActiveTheme, ThemeColors, ThemeStore};
+use crowbar_theme::{ActiveTheme, ThemeStore};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::{
@@ -36,12 +36,7 @@ impl Palette {
 
     fn publish(&mut self) -> bool {
         let mut next = self.trial.as_ref().unwrap_or(&self.saved).clone();
-        next.visuals = self.saved.visuals;
-        next.typography.locked = self.saved.typography.locked;
-        if self.saved.studio {
-            next.studio = true;
-            next.colors = ThemeColors::studio_neutral();
-        }
+        next.follow_saved(&self.saved);
         if next == self.displayed {
             return !self.tx.is_closed();
         }

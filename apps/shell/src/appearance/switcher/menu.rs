@@ -177,12 +177,9 @@ pub(super) fn render(
                     .px(px(8.))
                     .h(px(if compact { 27. } else { 36. }))
                     .text_size(px(13.))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .text_color(rgb(signal(p)))
-                            .child(if selected { "✓" } else { "" }),
-                    )
+                    .child(div().w(px(14.)).flex().items_center().when(selected, |mark| {
+                        mark.child(p.icon(crowbar_ui::Icon::Check, signal(p), 14.))
+                    }))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .when(width >= 260., |el| {
                         el.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut))

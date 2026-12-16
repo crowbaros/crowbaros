@@ -536,9 +536,9 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
 | `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, unminimizes the window if minimized, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
 | `{"op":"window_icon","id":"0x2","rgba":"…"}` | Supplies a 16 × 16 icon as hexadecimal RGBA, or an empty string to restore the built-in icon |
-| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version, blur and shadow support |
-| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors and validated frame measurements together |
-| [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with a square 2px border and no shadow |
+| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version, blur, shadow and icon treatment support |
+| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements and an optional icon treatment together |
+| [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with Outline symbols, a square 2px border and no shadow |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |

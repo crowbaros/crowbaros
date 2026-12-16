@@ -2,31 +2,24 @@
 
 mod fields;
 
-use super::{AppearanceState, Settings, Tools};
-use crate::pages::choices::{Choices, Field};
+use super::{
+    AppearanceState, Settings, Tools,
+    editor::{self, Editor},
+};
+use crate::pages::choices::Field;
 use crowbar_theme::{
     personalization::{Resolved, Source},
     typography::{Font, FontEdits, Pairing, Typography},
 };
 use crowbar_ui::{FontBook, TEXT_BODY, TEXT_TECHNICAL, Typeface};
 use fields::{Fields, Kind};
-use gpui::{Context, Div, FocusHandle, Role, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Role, Window, div, prelude::*, px, rgb};
 
 fn change(this: &mut Settings, edit: FontEdits, cx: &mut Context<Settings>) {
-    let state = &mut this.pages.appearance.state;
-    if state.in_flight() || state.load_error || this.close_guard.confirming_close {
-        return;
-    }
-    state.edit_fonts(edit);
-    this.navigation.reveal = true;
-    state.mark_changed();
-    state.log_preview();
-    this.close_guard.keep_editing();
-    cx.notify();
+    editor::edit(this, cx, |state| state.edit_fonts(edit));
 }
 
 pub(super) struct Controls {
-    pub(super) choices: Choices,
     pair: Field,
     interface: Fields,
     monospace: Fields,
@@ -35,7 +28,6 @@ pub(super) struct Controls {
 impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
-            choices: Choices::default(),
             pair: Field::new("Font pair", cx),
             interface: Fields::new(Kind::Interface, cx),
             monospace: Fields::new(Kind::Monospace, cx),
@@ -51,7 +43,6 @@ impl Controls {
     }
 
     pub(super) fn prepare(&mut self, state: &AppearanceState, w: &mut Window, cx: &mut Context<Settings>) {
-        self.choices.prepare(w);
         if self.focused(w) {
             let local = state.typography().adjustment;
             self.interface.prepare(local.interface.is_some(), w, cx);
@@ -66,16 +57,16 @@ impl Controls {
         }
     }
 
-    pub(super) fn render(
-        &self,
-        state: &AppearanceState,
-        scroll: &ScrollHandle,
-        reader: &FocusHandle,
-        back: &FocusHandle,
-        tools: Tools<'_, '_>,
-    ) -> Div {
-        let Tools { palette: p, window, cx } = tools;
-        let editable = !state.in_flight() && !state.load_error;
+    pub(super) fn render(&self, editor: &Editor<'_, '_>) -> Div {
+        let Editor {
+            state,
+            reader,
+            ref tools,
+            ref rows,
+            editable,
+            ..
+        } = *editor;
+        let Tools { palette: p, window, cx } = *tools;
         let fonts = state.typography();
         let resolved = FontBook::current(cx).resolve(fonts);
         let hint = match (fonts.locked.interface, fonts.locked.monospace) {
@@ -84,16 +75,6 @@ impl Controls {
             (None, Some(_)) => Some("Unlock the monospace font to use this theme’s choice."),
             (None, None) => None,
         };
-        let rows = self
-            .choices
-            .rows(
-                |this| &mut this.pages.appearance.inspector.typography.choices,
-                editable,
-                p,
-                window,
-                cx,
-            )
-            .within(scroll, reader);
         let pairing = Typography {
             adjustment: fonts.adjustment,
             ..Typography::default()
@@ -114,27 +95,7 @@ impl Controls {
                 .bg(rgb(p.surface))
                 .rounded(px(10.))
                 .when(stack, Styled::p_2)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            div()
-                                .pl_2()
-                                .text_size(p.interface.px(15.))
-                                .font_weight(p.interface.emphasis())
-                                .child("Typography"),
-                        )
-                        .child(
-                            tools.link("typography-back", back, "‹ Theme details", true, |this, w, cx| {
-                                this.pages.appearance.show_details(w, cx);
-                                this.navigation.reveal = true;
-                            }),
-                        ),
-                )
+                .child(editor.heading("Typography"))
                 .child(rows.row(
                     &self.pair,
                     pairing.map_or_else(|| "Custom".into(), |pair| format!("{pair:?}")),
@@ -169,23 +130,23 @@ impl Controls {
                         .children(column(
                             stack,
                             1,
-                            self.interface.header(&tools, fonts, editable),
+                            self.interface.header(tools, fonts, editable),
                             preview(
                                 &self.interface,
                                 "Interface",
                                 resolved.interface,
                                 p.interface,
-                                &tools,
+                                tools,
                                 stack,
                             ),
-                            self.interface.options(&tools, &rows, fonts, editable),
+                            self.interface.options(tools, rows, fonts, editable),
                         ))
                         .children(column(
                             stack,
                             2,
-                            self.monospace.header(&tools, fonts, editable),
-                            preview(&self.monospace, "Monospace", resolved.monospace, p.mono, &tools, stack),
-                            self.monospace.options(&tools, &rows, fonts, editable),
+                            self.monospace.header(tools, fonts, editable),
+                            preview(&self.monospace, "Monospace", resolved.monospace, p.mono, tools, stack),
+                            self.monospace.options(tools, rows, fonts, editable),
                         )),
                 ),
         )

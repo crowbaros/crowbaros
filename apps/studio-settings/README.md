@@ -107,19 +107,18 @@ browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
 **Customize** shows the theme variant and source, the wallpaper choice,
-the personal accent and links to [Style](#desktop-style-and-density)
-and [Typography](#typography).
+the personal accent and links to [Style](#desktop-style-and-density),
+[Typography](#typography) and [Icons](#icons).
 The accessible label for **Variant** includes the theme ID. Press
 **Ctrl+I** to open the details and focus **Customize**. While focus is
 in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text
 without changing the draft. When a page moves, the focus ring surrounds
 the panel. Tab continues to **Reset theme**.
 
-**Reset theme** clears the selected design's local accent and font
-choices and tries its first wallpaper. It keeps locked fonts, a locked
-accent, a pinned picture, the desktop style, Studio Mode and reduced
-motion, including unsaved changes. Undo can still return you to the
-saved desktop.
+**Reset theme** clears the selected design's local accent, fonts and
+icons and tries its first wallpaper. It keeps locks, a pinned picture,
+the desktop style, Studio Mode and reduced motion, including unsaved
+changes. Undo can still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -248,6 +247,39 @@ then undo and reapply them. Unrelated edits follow the saved settings.
 The [command line](../../libs/crowbar-actions/README.md#typography)
 offers the same font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 clears all font choices and locks.
+
+### Icons
+
+Open **Customize → Icons…** or press **Ctrl+Shift+O** on Appearance.
+Choose **Outline** for rounded strokes, **Solid** for filled shapes or
+**Duotone** for two intensities of the same ink. Choose **Accent** to
+follow the current accent, a color such as **Gold** to keep folders
+distinct, or **Neutral** for the text color. **Inherit** clears just
+that row for this theme. The bundled defaults are Outline and Accent.
+
+![Duotone icons and Gold folders locked across themes](docs/assets/icons.webp)
+
+Tab to a row, press Enter or Space and use the arrows to browse. Enter
+chooses the highlighted option. Escape cancels. The sample shows
+folders, app controls and status indicators at two sizes. On a narrow
+screen, press Shift+Tab from **Icon treatment** to inspect it. The
+caption names the displayed choices. Wider screens also show where
+they came from.
+
+[Large text at 300% scale](docs/assets/icons-compact.webp)
+
+**Lock icons** keeps both choices across themes. While locked, edits
+apply to the theme underneath. Unlock to see them. **Studio Mode**
+shows neutral folders and keeps the chosen color. **Undo** discards
+the draft. If a save reports a conflict, note your edits, undo and
+reapply them to the saved choices.
+
+**Save changes** updates [Files and the file picker](../files/README.md#icons),
+the shell and other native apps. The Agent mark stays the same. Other
+apps keep their launcher artwork. A window symbol stands in for missing
+artwork. The [command line](../../libs/crowbar-actions/README.md#icons)
+offers the same choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+clears every theme's icon choices and the lock.
 
 ### Personal accents
 
@@ -655,6 +687,7 @@ you requested the restore. Older images that share a subvolume with
 | Ctrl+I | Open or close Customize |
 | Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
 | Ctrl+Shift+T | Edit [typography](#typography) |
+| Ctrl+Shift+O | Edit [icons](#icons) |
 | Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |
@@ -663,7 +696,7 @@ you requested the restore. Older images that share a subvolume with
 | Enter / Space | Activate the focused control |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
-| Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Input or Power](#input-and-power) list | Browse choices without applying them |
+| Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Icons](#icons), [Input or Power](#input-and-power) list | Browse choices without applying them |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |

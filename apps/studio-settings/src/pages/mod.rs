@@ -116,6 +116,22 @@ impl PageId {
         }
     }
 
+    pub(crate) fn icon(self) -> crowbar_ui::Icon {
+        use crowbar_ui::Icon;
+        match self {
+            Self::Appearance => Icon::Palette,
+            Self::Displays => Icon::Display,
+            Self::Network => Icon::Wifi,
+            Self::Sound => Icon::Volume,
+            Self::Bluetooth => Icon::Bluetooth,
+            Self::Input => Icon::Keyboard,
+            Self::Power => Icon::Power,
+            Self::DefaultApps => Icon::Apps,
+            Self::About => Icon::Info,
+            Self::Storage => Icon::Drive,
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",

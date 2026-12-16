@@ -250,6 +250,11 @@ fn glass_resolves_to_the_shell_control_fixture_on_a_display_without_blur() {
     let frame = choice.resolve(caps["blur"].as_bool().unwrap());
     assert_eq!(caps["version"], request["version"]);
     assert_eq!(caps["shadows"], true);
+    assert_eq!(caps["icons"], true);
+    assert_eq!(
+        request["icons"],
+        serde_json::to_value(crowbar_theme::icons::Treatment::default()).unwrap()
+    );
     assert_eq!(request["border"], frame.frame_border);
     assert_eq!(request["radius"], frame.corners);
     assert_eq!(request["shadow"], frame.shadow);

@@ -11,3 +11,16 @@ this file. The shell's tests hold the app ID it gives the Agent's window, and
 the desktop entry it launches Lever Settings from, to the same file. Lever
 Settings' tests hold the app ID it gives its window, and its desktop entry, to
 it too. An app ID changed on one side alone fails a test.
+
+## Window symbols
+
+[`window-icons.json`](window-icons.json) pairs the app IDs that the shell
+and Fulcrum share with their symbol names. The shell looks up desktop IDs
+with the `.desktop` suffix. Fulcrum uses the window app ID itself.
+Tests at both ends hold these names together. The [mask exporter](../../../../libs/crowbar-ui/examples/frame_icons.rs)
+uses the same list to render all three treatments for each window symbol
+and the generic application fallback. The Agent's mark stays separate.
+
+The `chromium-browser` window ID also matches the `chromium.desktop`
+entry and uses the browser symbol. For `mpv`, Fulcrum draws the Viewer
+symbol until the shell supplies the player's own launcher artwork.

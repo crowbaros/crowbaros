@@ -15,8 +15,8 @@ pub(crate) use browse::{
     search_below_cancellable,
 };
 pub(crate) use entry::{
-    Entry, SidebarEntry, SortField, SortOrder, format_inspector_date, format_item_count, format_permissions,
-    format_short_date, format_size,
+    Entry, FileCategory, SidebarEntry, SortField, SortOrder, format_inspector_date, format_item_count,
+    format_permissions, format_short_date, format_size,
 };
 pub(crate) use ops::{
     copy_entry, create_folder, delete_permanently, duplicate_entry, item_identity, move_entry, rename_entry,

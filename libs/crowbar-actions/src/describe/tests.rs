@@ -523,3 +523,48 @@ fn typography_documents_each_control_and_the_history_of_both_roles() {
         }
     }
 }
+
+#[test]
+fn icon_settings_and_history_describe_the_same_choices_as_the_actions() {
+    let set = descriptor_for(ActionId::AppearanceSet);
+    let input = &set.input_schema["properties"]["icons"];
+    let output = &set.output_schema["properties"]["icons"]["properties"];
+    assert_eq!(input["minProperties"], 1);
+    assert_eq!(input["additionalProperties"], false);
+    let properties = input["properties"].as_object().unwrap();
+    assert_eq!(properties.len(), 4);
+    for (name, field) in properties {
+        let options = field["enum"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![json!(true), json!(false)]);
+        for value in options {
+            let args = json!({"icons":{name:value}});
+            let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
+            assert!(!edit.is_empty());
+            assert_eq!(serde_json::to_value(edit).unwrap()["icons"], args["icons"]);
+        }
+    }
+    for field in ["treatment", "folder"] {
+        assert_eq!(output[field]["properties"]["value"], properties[field]);
+    }
+    let history = descriptor_for(ActionId::AppearanceHistory);
+    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
+    let changes = &entry["icon_changes"];
+    let description = changes["description"].as_str().unwrap();
+    assert!(description.contains("unchanged") && description.contains("inherited"));
+    for field in ["icon-treatment", "folder-color", "icon-lock"] {
+        assert!(
+            entry["fields"]["items"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field))
+        );
+    }
+    for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
+        let output = descriptor_for(action).output_schema;
+        for field in ["icon_changes", "icon_conflicts"] {
+            assert_eq!(output["properties"][field], *changes);
+        }
+    }
+}

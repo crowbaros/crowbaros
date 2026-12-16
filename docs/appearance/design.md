@@ -64,8 +64,10 @@ for complexity, contrast and placement. A static result costs no idle frames.
 - **Icons.** Draw a family for native apps, settings, folders, actions,
   status indicators and cursors. Offer Outline, Solid and Duotone. Keep
   silhouettes legible at small sizes and recognizable app identities for
-  other software. Use the [shell assets](../../apps/shell/assets/README.md)
-  as reference. Preserve the Agent's mark and the meaning of each state.
+  other software. Use the [shared drawings](../../libs/crowbar-ui/assets/icons/README.md)
+  for functional symbols. Keep [brand marks](../../apps/shell/assets/README.md)
+  separate. Distinguish folders from files and muted from active audio by
+  shape, including in Studio Mode.
 - **Motion.** Aim for a coordinated 200–300 ms crossfade and palette
   transition on a settled selection. Rapid browsing and reduced motion
   update immediately. Avoid intermediate frames with unreadable text.

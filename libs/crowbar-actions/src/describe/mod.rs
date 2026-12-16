@@ -5,6 +5,7 @@ mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
 mod history;
+mod icons;
 mod settings;
 mod spelling;
 mod system;

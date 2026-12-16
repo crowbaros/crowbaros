@@ -3,7 +3,9 @@ use super::{
     Action, AddImage, Appearance, BackTab, CancelClose, ChooseImage, ControlSpec, Pick, Quit, RefreshThemes, SaveTheme,
     Studio, StudioControl as Control, Tab, ThemeColors, ToggleMode,
 };
-use crowbar_ui::{UiPalette, bind_activate, compact, confirm_bar, desktop_scene, status_footer, window_controls};
+use crowbar_ui::{
+    ButtonLabel, Icon, UiPalette, bind_activate, compact, confirm_bar, desktop_scene, status_footer, window_controls,
+};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -96,14 +98,17 @@ impl Studio {
         let enabled = self.interactive();
         let refresh = self
             .control(
-                ControlSpec::new("refresh-themes", Control::Refresh, "↻", Action::Refresh),
+                ControlSpec::new(
+                    "refresh-themes",
+                    Control::Refresh,
+                    ButtonLabel::icon(Icon::Refresh, "Refresh themes"),
+                    Action::Refresh,
+                ),
                 w,
                 cx,
             )
             .w(px(32.))
             .px_0()
-            .text_size(p.interface.px(18.))
-            .aria_label("Refresh themes")
             .tooltip(|w, cx| Tooltip::new("Refresh themes · Ctrl+R").build(w, cx));
         let mut list = div()
             .id("themes")
@@ -168,7 +173,7 @@ impl Studio {
                                 .child(name),
                         )
                         .when(active, |d| {
-                            d.child(div().text_color(rgb(compact::signal(p))).child("✓"))
+                            d.child(p.icon(Icon::Check, compact::signal(p), 15.).flex_none())
                         }),
                 )
                 .child(swatches(&theme.colors, 19., 9.));
@@ -188,7 +193,7 @@ impl Studio {
                         ControlSpec::new(
                             ("theme-delete", i),
                             Control::DeleteTheme(id.clone()),
-                            "×",
+                            ButtonLabel::icon(Icon::Trash, format!("Delete {}", self.themes[i].name)),
                             Action::Delete(id),
                         ),
                         w,
@@ -196,8 +201,6 @@ impl Studio {
                     )
                     .w(px(28.))
                     .px_0()
-                    .text_size(p.interface.px(17.))
-                    .aria_label(format!("Delete {}", self.themes[i].name))
                     .tooltip(|w, cx| Tooltip::new("Delete theme…").build(w, cx));
                 row = row.child(remove);
             }
@@ -332,9 +335,7 @@ impl Studio {
                         .items_center()
                         .justify_center()
                         .when(selected, |d| {
-                            d.text_color(rgb(crowbar_theme::contrast_fg(color)))
-                                .text_size(p.interface.px(12.))
-                                .child("✓")
+                            d.child(p.icon(Icon::Check, crowbar_theme::contrast_fg(color), 14.))
                         }),
                 );
             let target = cx.weak_entity();

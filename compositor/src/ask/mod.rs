@@ -315,14 +315,15 @@ mod tests {
                     "{canvas:#x} at {scale}"
                 );
                 let before = image.clone();
-                state.set_frames(
+                state.set_frames(crate::model::scene::FrameTheme::new(
                     [0xffaa_bbee, 0xffbb_3377, !canvas | 0xff00_0000],
                     crate::model::scene::FrameStyle {
                         border: 0,
                         radius: 14,
                         shadow: 12,
                     },
-                );
+                    crate::model::icons::IconTreatment::Solid,
+                ));
                 state.rebuild_active_ask_layout_and_render();
                 assert_eq!(&before, state.ask_rendered_image().unwrap().1);
                 let after = state.asks.active().unwrap();

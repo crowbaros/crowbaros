@@ -6,6 +6,7 @@ use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{
     ThemeStore,
+    icons::{Adjustments, FolderColor, IconEdits, Icons, Treatment},
     personalization::{Accent, Resolved, Source},
     store::{PersonalizationDraft, SavedAppearance},
     style::{StyleEdits, StyleSettings},
@@ -85,6 +86,51 @@ impl From<Typography> for FontChoices {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IconChoices {
+    pub treatment: Resolved<Treatment>,
+    pub folder: Resolved<FolderColor>,
+    pub adjustment: Adjustments,
+}
+
+impl Default for IconChoices {
+    fn default() -> Self {
+        Self::from_icons(Icons::default(), false)
+    }
+}
+
+fn icon_choice<T: std::fmt::Debug>(value: Resolved<T>, local: Option<T>) -> String {
+    use std::fmt::Write;
+    let mut text = format!("{:?} · {}", value.value, value.source.label());
+    if value.source != value.choice_source {
+        let _ = write!(text, " (keeps {:?} · {})", value.choice, value.choice_source.label());
+    }
+    if value.choice_source == Source::Locked {
+        let label = local.map_or_else(|| "inherited".to_owned(), |v| format!("{v:?}"));
+        let _ = write!(text, " · This theme: {label}");
+    }
+    text
+}
+
+impl IconChoices {
+    pub fn treatment_label(self) -> String {
+        icon_choice(self.treatment, self.adjustment.treatment)
+    }
+
+    pub fn folder_label(self) -> String {
+        icon_choice(self.folder, self.adjustment.folder)
+    }
+
+    pub fn from_icons(icons: Icons, studio: bool) -> Self {
+        let resolved = icons.resolve(studio);
+        Self {
+            treatment: resolved.treatment,
+            folder: resolved.folder,
+            adjustment: icons.adjustment,
+        }
+    }
+}
+
 /// The saved catalog choice and wallpaper, even while Studio Mode masks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
@@ -93,6 +139,8 @@ pub struct Appearance {
     pub visuals: StyleSettings,
     #[serde(default)]
     pub typography: FontChoices,
+    #[serde(default)]
+    pub icons: IconChoices,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -121,6 +169,7 @@ impl Appearance {
             revision: saved.revision(),
             visuals: saved.personalization().visuals,
             typography: saved.typography().into(),
+            icons: IconChoices::from_icons(saved.icons(), prefs.studio),
             theme_id: identity.theme_id,
             personal_theme: saved.personal_theme(),
             accent: saved.accent(),
@@ -294,6 +343,12 @@ pub struct AppearanceSetArgs {
         deserialize_with = "settings_edits"
     )]
     pub typography: FontEdits,
+    #[serde(
+        default,
+        skip_serializing_if = "IconEdits::is_empty",
+        deserialize_with = "settings_edits"
+    )]
+    pub icons: IconEdits,
     #[serde(default)]
     pub theme: Option<Theme>,
     #[serde(default)]
@@ -326,6 +381,7 @@ impl AppearanceSetArgs {
     pub fn is_empty(&self) -> bool {
         self.visuals.is_empty()
             && self.typography.is_empty()
+            && self.icons.is_empty()
             && self.theme.is_none()
             && self.wallpaper.is_none()
             && self.studio.is_none()

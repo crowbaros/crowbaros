@@ -2,16 +2,16 @@
 //! Modal and popover overlays: View menu, Sort menu, Context menu, Delete confirmation,
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
+use super::icons::icon_button;
 use crate::{
     FilesApp,
-    assets::icon,
     fs_model::{
-        Entry, SortField, SortOrder,
+        Entry, SortField,
         archive::{Action, Format},
     },
     state::{Overlay, QuickPreviewContent, ViewMode},
 };
-use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
 };
@@ -53,6 +53,9 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(
             div()
                 .id(("view-opt", mode as usize))
+                .role(gpui::Role::RadioButton)
+                .aria_label(mode.label())
+                .aria_toggled(active.into())
                 .h(px(30.))
                 .px(px(10.))
                 .rounded(px(4.))
@@ -69,7 +72,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon(mode.icon(), if active { p.signal_fg() } else { p.muted }, 13.5))
+                        .child(p.icon(mode.icon(), if active { p.signal_fg() } else { p.muted }, 13.5))
                         .child(mode.label()),
                 )
                 .child(
@@ -88,6 +91,9 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
             div()
                 .id("view-split-toggle")
+                .role(gpui::Role::Switch)
+                .aria_label("Split pane")
+                .aria_toggled(is_split.into())
                 .h(px(30.))
                 .px(px(10.))
                 .rounded(px(4.))
@@ -103,7 +109,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon("split", if is_split { p.signal_fg() } else { p.muted }, 13.5))
+                        .child(p.icon(Icon::Split, if is_split { p.signal_fg() } else { p.muted }, 13.5))
                         .child("Split pane"),
                 )
                 .child(
@@ -151,17 +157,9 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         .flex()
         .flex_col()
         .gap(px(2.));
+    let (arrow, order) = ctrl.sort_order.indicator();
     for field in SortField::ALL {
         let active = ctrl.sort_field == field;
-        let arrow = if active {
-            if ctrl.sort_order == SortOrder::Asc {
-                "↑"
-            } else {
-                "↓"
-            }
-        } else {
-            ""
-        };
         menu = menu.child(
             div()
                 .id(("sort-opt", field as usize))
@@ -176,8 +174,13 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .hover(move |s| s.bg(rgb(p.canvas)))
                 .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(if active { p.signal_fg() } else { p.text }))
+                .role(gpui::Role::RadioButton)
+                .aria_label(field.label())
+                .aria_toggled(active.into())
                 .child(field.label())
-                .child(arrow)
+                .when(active, |row| {
+                    row.aria_description(order).child(p.icon(arrow, p.signal_fg(), 15.))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_sort(field, cx);
                     this.dismiss_overlay(cx);
@@ -187,6 +190,9 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
     menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
         div()
             .id("sort-hidden-toggle")
+            .role(gpui::Role::Switch)
+            .aria_label("Show hidden")
+            .aria_toggled(ctrl.saved.show_hidden.into())
             .h(px(30.))
             .px(px(10.))
             .rounded(px(4.))
@@ -624,7 +630,7 @@ fn render_quick_preview(
                 .items_center()
                 .justify_center()
                 .gap(px(12.))
-                .child(icon(entry.icon_name(), p.signal_fg(), 56.))
+                .child(entry.icon(p, p.signal_fg(), 56.))
                 .child(
                     div()
                         .text_size(p.interface.px(TEXT_BODY))
@@ -690,17 +696,16 @@ fn render_quick_preview(
                                 ),
                         )
                         .child(
-                            div()
-                                .id("close-preview")
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.surface)))
-                                .child(icon("close", p.muted, 14.))
-                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                            icon_button(
+                                "close-preview",
+                                "Close quick preview",
+                                24.,
+                                p.icon(Icon::Close, p.muted, 14.),
+                            )
+                            .aria_keyshortcuts("Escape")
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
                         ),
                 )
                 .child(body),
@@ -795,11 +800,16 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
                                 .child("Keyboard Shortcuts"),
                         )
                         .child(
-                            div()
-                                .id("close-help")
-                                .cursor_pointer()
-                                .child(icon("close", p.muted, 14.))
-                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                            icon_button(
+                                "close-help",
+                                "Close keyboard shortcuts",
+                                24.,
+                                p.icon(Icon::Close, p.muted, 14.),
+                            )
+                            .aria_keyshortcuts("Escape")
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
                         ),
                 )
                 .child(rows),

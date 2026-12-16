@@ -5,8 +5,9 @@ use crate::{
     icons::app_icon,
     model::Popover,
     theme::Palette,
-    ui::{Close, DOCK_HEIGHT, LayerArea, Next, Previous, hint, icon},
+    ui::{Close, DOCK_HEIGHT, LayerArea, Next, Previous, hint},
 };
+use crowbar_ui::Icon;
 use crowbar_ui::{
     TextInput, bind_activate,
     compact::{shortcut, signal},
@@ -131,7 +132,7 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(app_icon(app, &m.icons, ink, if compact { 16. } else { 20. })),
+                .child(app_icon(app, &m.icons, p.ui, ink, if compact { 16. } else { 20. })),
         )
         .child(
             div()
@@ -199,7 +200,7 @@ impl Launcher {
                     .font_weight(p.interface.emphasis())
                     .child("Clear")
             })
-            .when(!clear, |d| d.child(icon("close", p.muted, 15.)))
+            .when(!clear, |d| d.child(p.icon(Icon::Close, p.muted, 15.)))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if this.menu.is_none() && clear != this.query.is_empty() && event.click_count() == 1 {
                     if clear {
@@ -217,7 +218,7 @@ impl Launcher {
             .pl(px(if layout.compact { 12. } else { 18. }))
             .pr(px(if layout.compact { 6. } else { 12. }))
             .h(px(layout.header))
-            .child(icon("search", p.muted, if layout.compact { 16. } else { 18. }))
+            .child(p.icon(Icon::Search, p.muted, if layout.compact { 16. } else { 18. }))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(hint(button, label.into(), p))
     }
@@ -274,7 +275,7 @@ impl Launcher {
                     .justify_center()
                     .rounded(px(6.))
                     .hover(move |s| s.bg(rgb(p.canvas)))
-                    .child(icon("more", ink, 17.))
+                    .child(p.icon(Icon::More, ink, 17.))
                     .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                         cx.stop_propagation();
                         if event.click_count() == 1 && page.can_select(this, cx) && this.selected == i {
@@ -402,7 +403,7 @@ impl Launcher {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(p.canvas)))
-                            .child(icon("close", p.muted, 15.)),
+                            .child(p.icon(Icon::Close, p.muted, 15.)),
                     ),
             )
     }
@@ -443,7 +444,7 @@ impl Launcher {
                     .child(text),
             )
             .when(valid, |d| {
-                d.child(icon("copy", signal(p.ui), 17.))
+                d.child(p.icon(Icon::Copy, signal(p.ui), 17.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if page.can_select(this, cx) {

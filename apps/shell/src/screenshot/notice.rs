@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 use std::{sync::Arc, time::Duration};
 
+use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{Frame, document::Document, open};
 use crate::{
     model::{Model, close_active_popover},
-    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, icon, layer, with_margin},
+    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, layer, with_margin},
 };
 
 #[derive(Clone)]
@@ -224,7 +225,7 @@ impl Render for Notice {
                 action("Close", Self::dismiss)
                     .w(row)
                     .flex_none()
-                    .child(icon("close", p.muted, 14.)),
+                    .child(p.icon(Icon::Close, p.muted, 14.)),
             );
         div()
             .id("screenshot-notice")

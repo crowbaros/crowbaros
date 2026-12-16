@@ -883,3 +883,87 @@ fn history_cycles_through_font_edits_on_inactive_designs(cx: &mut TestAppContext
     click_control(cx, Role::Button, "Next adjustment");
     status(cx, &message("installed"));
 }
+
+#[gpui::test]
+fn history_distinguishes_icons_beneath_a_lock_and_neutral_folders_in_studio_mode(cx: &mut TestAppContext) {
+    use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let commit = |treatment, folder, lock, studio| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                icons: IconEdits {
+                    treatment: Some(treatment),
+                    folder: Some(folder),
+                    lock,
+                    ..Default::default()
+                },
+                studio: Some(studio),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .icons
+    };
+    let first = commit(Treatment::Solid, FolderColor::Blue, Some(true), false);
+    let latest = commit(Treatment::Outline, FolderColor::Teal, None, true);
+    let cx = open(paths.clone(), backends, cx);
+    status(cx, "Current icons: Solid · Locked across themes · This theme: Outline");
+    status(cx, "Selected icons: Solid · Locked across themes · This theme: Solid");
+    status(
+        cx,
+        "Current folders: Neutral · Studio Mode (keeps Blue · Locked across themes) · This theme: Teal",
+    );
+    status(cx, "Selected folders: Blue · Locked across themes · This theme: Blue");
+    for key in ["enter", "tab", "enter"] {
+        keypress(cx, key);
+    }
+    assert_eq!(appearance::get(&paths).unwrap().icons, first);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().icons, latest);
+}
+
+#[gpui::test]
+fn history_lists_other_designs_and_shares_matching_icon_choices(cx: &mut TestAppContext) {
+    use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let icons = IconEdits {
+        treatment: Some(Treatment::Duotone),
+        folder: Some(FolderColor::Rose),
+        ..Default::default()
+    };
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            icons,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    let mut draft = base.choice().personalization().draft();
+    let mut design = appearance::Theme::Light.builtin();
+    let mut local = Default::default();
+    icons.apply(&mut local);
+    draft.values.set_icons(&design, local);
+    design.builtin = false;
+    draft.values.set_icons(&design, local);
+    let edits = appearance::AppearanceEdits {
+        personalization: Some(draft),
+        ..Default::default()
+    };
+    appearance::save_checked(&paths, base.preferences(), &base, edits, &appearance::NoAnimations).unwrap();
+    let cx = open(paths, backends, cx);
+    status(cx, "Shared icons · Duotone · This theme");
+    status(cx, "Shared folders · Rose · This theme");
+    let message =
+        |scope| format!("Icons for {scope} nullkeel-light · Treatment inherited → Duotone · Folders inherited → Rose");
+    status(cx, &message("installed"));
+    keypress(cx, "a");
+    status(cx, &message("personal"));
+    click_control(cx, Role::Button, "Next adjustment");
+    status(cx, &message("installed"));
+}

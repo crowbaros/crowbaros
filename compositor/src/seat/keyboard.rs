@@ -255,7 +255,7 @@ mod tests {
             minimized: true,
             floating: None,
             restore: None,
-            icon: crate::model::frame::icon("", state.frame_palette().ink),
+            icon: state.frame_icon(""),
             icon_serial: 0,
             split: None,
             resize_anchor: None,

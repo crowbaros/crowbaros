@@ -7,7 +7,7 @@ use super::types::{
     AppearanceSetArgs, Motion, NoAnimations,
 };
 use crate::error::ActionError;
-use crowbar_theme::store::{AppearanceLock, PersonalizationDraft, SavedAppearance, WallpaperEdit};
+use crowbar_theme::store::{AppearanceLock, DesignKey, PersonalizationDraft, SavedAppearance, WallpaperEdit};
 
 /// Apply a partial appearance update (`appearance set`) using CrowbarOS's
 /// default [`NoAnimations`] motion adapter.
@@ -24,7 +24,7 @@ pub fn set_with_motion(
 ) -> Result<SaveResult, ActionError> {
     if args.is_empty() {
         return Err(ActionError::invalid_input(
-            "Choose a theme, style, font, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
+            "Choose a theme, style, font, icon, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
         ));
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
@@ -60,7 +60,11 @@ impl AppearanceSetArgs {
     }
 
     fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
-        if self.accent.is_none() && self.lock_accent.is_none() && self.visuals.is_empty() && self.typography.is_empty()
+        if self.accent.is_none()
+            && self.lock_accent.is_none()
+            && self.visuals.is_empty()
+            && self.typography.is_empty()
+            && self.icons.is_empty()
         {
             return None;
         }
@@ -71,17 +75,14 @@ impl AppearanceSetArgs {
         let mut draft = base.personalization().draft();
         draft.apply_style(self.visuals);
         draft.apply_fonts(base, selected.as_ref(), self.typography);
+        draft.apply_icons(base, selected.as_ref(), self.icons);
         let next = &mut draft.values;
         if let Some(edit) = self.accent {
             let value = match edit {
                 AccentEdit::Set(color) => Some(color),
                 AccentEdit::Inherit => None,
             };
-            if let Some(design) = &selected {
-                next.set_accent(design, value);
-            } else {
-                next.set_saved_accent(base, value);
-            }
+            next.set_accent(DesignKey::selected(base, selected.as_ref()), value);
         }
         if let Some(lock) = self.lock_accent {
             if !lock {
@@ -90,7 +91,7 @@ impl AppearanceSetArgs {
                 next.locked_accent = None;
                 let local = match &selected {
                     Some(design) => next.accents(design).resolve(&design.colors, false),
-                    None => next.saved_accents(base).resolve(base.colors(), false),
+                    None => next.accents(base).resolve(base.colors(), false),
                 };
                 next.locked_accent = Some(local.choice);
             }

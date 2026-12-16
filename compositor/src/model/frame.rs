@@ -1,6 +1,5 @@
 use crate::{
     geometry::Rect,
-    image::Image,
     model::{modes::Mode, scene::FRAME_WIDTH},
 };
 use fulcrum_wire::protocol::{
@@ -151,68 +150,6 @@ impl Palette {
     }
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) enum Icon {
-    Symbol(Image),
-    Launcher(Image),
-}
-
-impl Icon {
-    pub(crate) fn image(&self) -> &Image {
-        match self {
-            Self::Symbol(image) | Self::Launcher(image) => image,
-        }
-    }
-
-    pub(crate) fn recolour(&mut self, ink: u32) -> bool {
-        let Self::Symbol(image) = self else {
-            return false;
-        };
-        for pixel in &mut image.pixels {
-            *pixel = premultiply(ink, *pixel >> 24);
-        }
-        true
-    }
-}
-
-fn premultiply(rgb: u32, alpha: u32) -> u32 {
-    let channel = |shift: u32| (((rgb >> shift) & 255) * alpha + 127) / 255;
-    alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)
-}
-
-pub(crate) fn icon(app_id: &str, ink: u32) -> Icon {
-    let mask = match app_id {
-        "com.crowbaros.StudioSettings" | "com.crowbaros.LeverSettings" => include_bytes!("../../assets/settings.alpha"),
-        "com.crowbaros.Files" => include_bytes!("../../assets/files.alpha"),
-        "com.crowbaros.Editor" => include_bytes!("../../assets/pencil.alpha"),
-        "com.crowbaros.Monitor" => include_bytes!("../../assets/display.alpha"),
-        "com.crowbaros.Calc" | "com.crowbaros.Software" => include_bytes!("../../assets/apps.alpha"),
-        "com.crowbaros.ThemeStudio" => include_bytes!("../../assets/palette.alpha"),
-        "com.crowbaros.Viewer" | "mpv" => include_bytes!("../../assets/image.alpha"),
-        "com.crowbaros.Agent" => include_bytes!("../../assets/robot.alpha"),
-        "foot" | "footclient" | "foot-server" => include_bytes!("../../assets/terminal.alpha"),
-        "chromium" | "chromium-browser" => include_bytes!("../../assets/browser.alpha"),
-        _ => include_bytes!("../../assets/application.alpha"),
-    };
-    Icon::Symbol(Image {
-        width: 16,
-        height: 16,
-        pixels: mask.iter().map(|a| premultiply(ink, u32::from(*a))).collect(),
-    })
-}
-
-pub(crate) fn decode_icon(text: &str) -> Option<Icon> {
-    if text.len() != 2048 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut icon = Image::new(16, 16);
-    for (i, pixel) in icon.pixels.iter_mut().enumerate() {
-        let rgba = u32::from_str_radix(&text[8 * i..8 * i + 8], 16).ok()?;
-        *pixel = premultiply(rgba >> 8, rgba & 255);
-    }
-    Some(Icon::Launcher(icon))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,19 +175,5 @@ mod tests {
         assert_eq!(studio.surface, 0xff21_2121);
         assert_eq!(studio.ink, 0xffe5_e5e5);
         assert_eq!(studio.hover, 0xff3d_3d3d);
-    }
-
-    #[test]
-    fn only_built_in_icons_change_ink_even_when_the_launcher_sends_the_same_pixels() {
-        let mut symbol = icon("com.crowbaros.Files", 0xff22_2222);
-        let mut supplied = Icon::Launcher(symbol.image().clone());
-        assert!(symbol != supplied);
-        let original = symbol.image().clone();
-        assert!(symbol.recolour(0xffe5_e5e5));
-        assert!(!supplied.recolour(0xffe5_e5e5));
-        assert_eq!(supplied.image(), &original);
-        assert_ne!(symbol.image(), &original);
-        assert!(symbol.recolour(0xff22_2222));
-        assert_eq!(symbol.image(), &original);
     }
 }

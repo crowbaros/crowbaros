@@ -29,6 +29,14 @@ INTERFACE = {"family": "inter", "size": "large", "weight": "regular"}
 MONOSPACE = {"family": "jetbrains-mono", "size": "medium", "weight": "semibold"}
 
 
+ICONS = {"treatment": "duotone", "folder": "gold"}
+
+
+def icons(theme):
+    adjustment = ICONS if theme == "harbor" else {"treatment": None, "folder": None}
+    return {"locked": ICONS, "adjustment": adjustment}
+
+
 def typography(theme):
     return {
         "locked": {"interface": INTERFACE, "monospace": None},
@@ -187,6 +195,14 @@ class Account:
         )
         assert current["theme_id"] == active["theme_id"] == theme
         if revision:
+            assert active.get("icons") == icons(theme)
+            assert current["icons"]["adjustment"] == icons(theme)["adjustment"]
+            for field, choice in ICONS.items():
+                masked = current["studio"] and field == "folder"
+                assert current["icons"][field] == {
+                    "choice": choice, "choice_source": "locked",
+                    "value": "neutral" if masked else choice, "source": "studio" if masked else "locked",
+                }
             assert active.get("typography") == typography(theme)
             assert current["typography"] == {
                 "interface": {
@@ -216,6 +232,8 @@ class Account:
             assert view == {
                 "theme_id": theme, "background": current["background"],
                 "accent": colors["accent"], "canvas": colors["canvas"],
+                "icons": current["icons"]["treatment"]["value"],
+                "neutral_folders": current["studio"],
             }
         if revision:
             foot = (self.config / "foot/theme.ini").read_text()
@@ -253,6 +271,7 @@ class Account:
         assert preview["revision"] == committed["revision"]
         assert preview["active"]["visuals"] == committed["visuals"]
         assert preview["active"]["typography"] == typography("nullkeel-light")
+        assert preview["active"]["icons"] == icons("nullkeel-light")
         current = self.cli("appearance", "get")
         if receipt is not None:
             trial = current.pop("trial")
@@ -320,6 +339,8 @@ class Account:
         assert reset["automation_paused"] and not reset["reduced_motion"]
         assert reset["visuals"] == self.defaults
         assert reset["typography"] == self.default_fonts
+        assert reset["icons"] == initial["icons"]
+        print("The icon lock followed trials, switches and Undo. Studio Mode kept Gold under neutral folders. Reset cleared the lock.")
         print("The interface lock followed previews and switches. Harbor kept its own monospace. Reset cleared both.")
         print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")
         assert self.connected == PEERS.keys(), f"Missing peers: {sorted(PEERS.keys() - self.connected)}"

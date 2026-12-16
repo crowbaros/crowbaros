@@ -346,33 +346,11 @@ impl FilesApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ListingOptions, SavedState, load_location};
+    use crate::{
+        state::{ListingOptions, load_location},
+        tree_tests::save_picker,
+    };
     use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
-
-    fn save_picker<'a>(
-        cx: &'a mut gpui::TestAppContext,
-        folder: &Path,
-        name: &str,
-    ) -> (gpui::Entity<FilesApp>, &'a mut gpui::VisualTestContext) {
-        let spec = Picker {
-            title: "Save File".into(),
-            accept: "Save".into(),
-            directory: false,
-            multiple: false,
-            folder: None,
-            wayland_parent: None,
-            save_name: Some(name.into()),
-        };
-        cx.update(|cx| {
-            crowbar_ui::bootstrap_app(cx);
-            crowbar_ui::bind_text_input_keys(cx);
-            cx.bind_keys(crate::key_bindings(true));
-        });
-        let (app, cx) = cx
-            .add_window_view(|w, cx| FilesApp::new(folder.to_owned(), false, Some(spec), SavedState::default(), w, cx));
-        cx.run_until_parked();
-        (app, cx)
-    }
 
     #[gpui::test]
     fn spelling_skips_file_names_and_locations(cx: &mut gpui::TestAppContext) {

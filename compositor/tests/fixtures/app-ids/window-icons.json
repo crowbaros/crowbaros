@@ -1,0 +1,15 @@
+{
+  "com.crowbaros.Files": "folder",
+  "com.crowbaros.Calc": "calculator",
+  "com.crowbaros.Editor": "pencil",
+  "com.crowbaros.Monitor": "monitor",
+  "com.crowbaros.Software": "package",
+  "com.crowbaros.StudioSettings": "settings",
+  "com.crowbaros.LeverSettings": "settings",
+  "com.crowbaros.ThemeStudio": "palette",
+  "com.crowbaros.Viewer": "image",
+  "chromium": "browser",
+  "foot": "terminal",
+  "footclient": "terminal",
+  "foot-server": "terminal"
+}

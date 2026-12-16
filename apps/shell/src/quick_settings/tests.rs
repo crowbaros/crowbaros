@@ -538,3 +538,38 @@ fn a_shorter_display_keeps_the_active_control_in_view(cx: &mut TestAppContext) {
     focused(&mut win, Role::Button, "Studio Settings");
     assert!(center(&mut win, Role::Button, "Studio Settings").y < px(192.));
 }
+
+#[test]
+fn status_and_media_keys_use_the_same_non_color_cues() {
+    use super::{Control, OsdKind};
+    use crowbar_ui::Icon;
+
+    let mut status = devices();
+    for off in [true, false] {
+        status.audio.muted = off;
+        status.audio.mic_muted = off;
+        status.wifi.powered = !off;
+        status.bluetooth.powered = !off;
+        assert_eq!(
+            Control::Wifi.icon(&status),
+            if off { Icon::WifiOff } else { Icon::Wifi }
+        );
+        assert_eq!(
+            Control::Bluetooth.icon(&status),
+            if off { Icon::BluetoothOff } else { Icon::Bluetooth }
+        );
+        for (control, kind, on_icon, off_icon) in [
+            (Control::Mute, OsdKind::Volume, Icon::Volume, Icon::Muted),
+            (
+                Control::Microphone,
+                OsdKind::Microphone,
+                Icon::Microphone,
+                Icon::MicrophoneOff,
+            ),
+        ] {
+            let expected = if off { off_icon } else { on_icon };
+            assert_eq!(control.icon(&status), expected);
+            assert_eq!(kind.icon(off), expected);
+        }
+    }
+}

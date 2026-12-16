@@ -4,6 +4,7 @@ mod menu;
 
 use std::fmt::Write as _;
 
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 use layout::{APP, CHIP, Group, Layout, SHIELD, THREAD, TOOL};
 
@@ -273,11 +274,15 @@ fn timer_ink(p: Palette, opacity: u8) -> u32 {
 
 fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Option<Stateful<Div>> {
     let compact = fit.timer <= 48.;
-    let (label, value) = match timer.phase {
+    let (label, value, icon) = match timer.phase {
         Phase::Ready => return None,
-        Phase::Running(_) => ("Timer running", timer.formatted()),
-        Phase::Paused => ("Timer paused", timer.formatted()),
-        Phase::Finished => ("Timer complete", if compact { "Done" } else { "Timer done" }.to_owned()),
+        Phase::Running(_) => ("Timer running", timer.formatted(), Icon::Clock),
+        Phase::Paused => ("Timer paused", timer.formatted(), Icon::Pause),
+        Phase::Finished => (
+            "Timer complete",
+            if compact { "Done" } else { "Timer done" }.to_owned(),
+            Icon::Check,
+        ),
     };
     let finished = timer.phase == Phase::Finished;
     let paused = timer.phase == Phase::Paused;
@@ -316,19 +321,18 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
         .font_weight(face.emphasis())
         .when(finished || paused && fit.timer == 0., |d| d.bg(rgb(p.surface)))
         .hover(move |s| s.bg(rgb(p.surface_elevated)))
-        .when(paused && fit.timer > 0., |d| {
+        .when(!compact || paused && fit.timer > 0., |d| {
             d.child(
                 div()
                     .flex()
-                    .items_center()
                     .justify_center()
                     .w(px(if compact { 6. } else { 13. }))
-                    .gap(px(2.))
-                    .children((0..2).map(|_| div().w(px(2.)).h(px(9.)).rounded(px(1.)).bg(rgb(color)))),
+                    .child(
+                        p.icon(icon, color, 13.)
+                            .flex_none()
+                            .debug_selector(move || format!("Timer icon: {}", icon.name())),
+                    ),
             )
-        })
-        .when(!compact && !paused, |d| {
-            d.child(icon(if finished { "check" } else { "clock" }, color, 13.))
         })
         .child(div().whitespace_nowrap().child(value));
     Some(button)
@@ -458,21 +462,21 @@ impl Bar {
             .when(matches!(fit.group, Group::None | Group::Workspaces), |d| {
                 d.child(
                     button("theme-switcher", "Quick Themes", APP, p.surface, Some(themes))
-                        .child(icon("palette", p.muted, 15.))
+                        .child(p.icon(Icon::Palette, p.muted, 15.))
                         .on_click(
                             cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
                         ),
                 )
                 .child(
                     button("lock", "Lock", TOOL, p.surface, None)
-                        .child(icon("lock", p.muted, 13.5))
+                        .child(p.icon(Icon::Lock, p.muted, 13.5))
                         .on_click(move |_, _, _| lock.lock(true)),
                 )
             })
             .when(fit.group != Group::All, |d| {
                 d.child(
                     button("quick-settings", "Quick Settings", TOOL, p.surface, Some(quick))
-                        .child(icon("settings", if quick { p.accent } else { p.muted }, 13.5))
+                        .child(p.icon(Icon::Settings, if quick { p.accent } else { p.muted }, 13.5))
                         .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
                 )
             })
@@ -563,7 +567,7 @@ impl Render for Bar {
                         )
                     },
                 )
-                .child(icon("chevron-down", p.on_accent, 10.))
+                .child(p.icon(Icon::ChevronDown, p.on_accent, 10.))
                 .when(using || elsewhere, |d| {
                     d.child(
                         div()

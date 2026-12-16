@@ -246,6 +246,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             let mut map = Map::new();
             let mut visuals = Map::new();
             let mut typography = Map::new();
+            let mut icons = Map::new();
             let mut i = 0;
             while i < flags.len() {
                 let (flag, inline_val) = split_flag(&flags[i]);
@@ -276,6 +277,18 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                     "--lock-accent" => {
                         map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
+                    }
+                    "--icon-treatment" | "--folder-color" | "--reset-icons" | "--lock-icons" => {
+                        let argument = take_val(&mut i)?;
+                        let (key, value) = match flag {
+                            "--icon-treatment" => ("treatment", Value::from(argument)),
+                            "--folder-color" => ("folder", Value::from(argument)),
+                            "--reset-icons" => ("reset", Value::from(argument)),
+                            _ => ("lock", Value::from(parse_bool(flag, &argument)?)),
+                        };
+                        if icons.insert(key.into(), value).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
+                        }
                     }
                     "--font-pair" | "--reset-fonts" | "--interface-family" | "--monospace-family"
                     | "--interface-size" | "--monospace-size" | "--interface-weight" | "--monospace-weight"
@@ -325,6 +338,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
+            }
+            if !icons.is_empty() {
+                map.insert("icons".into(), Value::Object(icons));
             }
             if !typography.is_empty() {
                 map.insert("typography".into(), Value::Object(typography));

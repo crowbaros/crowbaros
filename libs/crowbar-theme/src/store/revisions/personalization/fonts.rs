@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceField, LIMIT, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid, key, valid,
+    AppearanceField, DesignKey, LIMIT, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid, valid,
 };
 use crate::typography::{Font, FontEdits, FontPair, Interface, Monospace, Typography};
 use serde::{Deserialize, Serialize};
@@ -14,25 +14,17 @@ const LOCKED: &str = "locked";
 
 impl SavedAppearance {
     pub fn typography(&self) -> Typography {
-        self.personalization().saved_typography(self)
+        self.personalization().typography(self)
     }
 }
 
 impl Personalization {
-    pub fn typography(&self, theme: &Theme) -> Typography {
-        self.fonts_for(&key(&theme.id, !theme.builtin))
+    pub fn typography(&self, design: impl Into<DesignKey>) -> Typography {
+        self.fonts_for(&design.into().0)
     }
 
-    pub fn saved_typography(&self, saved: &SavedAppearance) -> Typography {
-        self.fonts_for(&key(saved.theme_id(), saved.personal_theme()))
-    }
-
-    pub fn set_typography(&mut self, theme: &Theme, fonts: Typography) {
-        self.set_fonts(key(&theme.id, !theme.builtin), fonts);
-    }
-
-    pub fn set_saved_typography(&mut self, saved: &SavedAppearance, fonts: Typography) {
-        self.set_fonts(key(saved.theme_id(), saved.personal_theme()), fonts);
+    pub fn set_typography(&mut self, design: impl Into<DesignKey>, choices: Typography) {
+        self.set_fonts(design.into().0, choices);
     }
 
     fn fonts_for(&self, design: &str) -> Typography {
@@ -184,10 +176,7 @@ impl PersonalizationDraft {
         if edits.is_empty() {
             return;
         }
-        let scope = theme.map_or_else(
-            || key(saved.theme_id(), saved.personal_theme()),
-            |design| key(&design.id, !design.builtin),
-        );
+        let scope = DesignKey::selected(saved, theme).0;
         let mut fonts = self.values.fonts_for(&scope);
         let locks = fonts.locked;
         edits.apply(&mut fonts);
