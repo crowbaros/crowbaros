@@ -2,7 +2,7 @@ use super::{INVOKE_TIMEOUT, SpawnHarnessError, WorkerChild, set_child_env};
 use crate::cgroup::ProjectActionGroup;
 use crate::project::copies;
 use crate::sys;
-use crowbar_protocol::lever::{CopyFolder, ProjectScriptRun, ProjectScriptStatus as Status};
+use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectScriptRun, ProjectScriptStatus as Status};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
@@ -20,6 +20,7 @@ pub(crate) struct Script {
     pub(crate) run: ProjectScriptRun,
     pub(crate) source: CopyFolder,
     pub(crate) destination: CopyFolder,
+    pub(crate) copy: Option<Box<ProjectCopy>>,
     pub(crate) group: PathBuf,
     pub(crate) wayland_display: Option<PathBuf>,
 }
@@ -178,7 +179,11 @@ impl Script {
     ) -> Result<(), &'static str> {
         let (mut group, procs) =
             ProjectActionGroup::open(&self.group, self.run.thread_id.is_none()).map_err(|_| GROUP_FAILED)?;
-        copies::verify(&self.source).map_err(|_| FOLDER_FAILED)?;
+        if let Some(copy) = &self.copy {
+            copies::verify_launch(copy).map_err(|_| FOLDER_FAILED)?;
+        } else {
+            copies::verify(&self.source).map_err(|_| FOLDER_FAILED)?;
+        }
         let cwd = copies::verify(&self.destination).map_err(|_| FOLDER_FAILED)?;
         if cancel.load(Ordering::Acquire) {
             failed(

@@ -1,7 +1,7 @@
 use super::*;
-use crate::project::directory_identity;
+use crowbar_protocol::lever::DirectoryIdentity;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 struct Fixture(PathBuf);
@@ -16,7 +16,7 @@ fn folder(path: &Path) -> CopyFolder {
     let meta = path.metadata().unwrap();
     CopyFolder {
         path: path.to_str().unwrap().into(),
-        identity: directory_identity(meta.dev(), meta.ino(), meta.created().ok()),
+        identity: DirectoryIdentity::from(&meta).0,
     }
 }
 
@@ -59,6 +59,7 @@ impl Fixture {
             },
             source: folder(&self.0.join("source")),
             destination,
+            copy: None,
             group: self.0.join("threads/t-parent"),
             wayland_display: None,
         }

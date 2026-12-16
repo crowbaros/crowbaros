@@ -29,7 +29,7 @@ pub(super) struct RunPlan {
     setup: bool,
 }
 
-fn supported(mode: &str) -> bool {
+pub(in crate::service::mcp_tools) fn supported(mode: &str) -> bool {
     matches!(
         mode,
         "ask-first" | "accept-edits" | "auto" | "full-access" | "unrestricted"
@@ -151,7 +151,7 @@ pub(in crate::service::mcp_tools) struct ActiveRun {
     settings: u64,
 }
 
-fn progress(run: &ProjectScriptRun) -> Broadcast {
+pub(in crate::service::mcp_tools) fn progress(run: &ProjectScriptRun) -> Broadcast {
     Broadcast {
         thread_id: PROJECTS_SUBSCRIPTION.into(),
         message: Event::ProjectScript(Box::new(run.clone())).into(),
@@ -192,48 +192,19 @@ impl RunPlan {
         {
             return Err(refused("The selected thread cannot work in this folder."));
         }
-        let run_id = format!("a-{}", crate::sys::random_hex(12));
-        let group = service
-            .cgroups
-            .project_action_dir(self.thread.as_deref().unwrap_or(&run_id))
-            .ok_or_else(|| {
-                refused("The action needs a control group. Check that Lever can create one and try again.")
-            })?;
         let turn = match &caller {
             Caller::Main(main) => Some(main.caller.turn),
             _ => None,
         };
-        let display = self
-            .thread
-            .as_deref()
-            .and_then(|thread| service.fulcrum.thread_socket_path(thread));
-        let run = ProjectScriptRun {
-            run_id,
-            project: self.project,
-            script_id: self.script.id,
-            name: self.script.name,
-            command: self.script.command,
-            cwd: self.destination.path.clone(),
-            thread_id: self.thread,
-            setup: self.setup,
-            status: Status::Starting,
-            elapsed_ms: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            stdout_truncated: false,
-            stderr_truncated: false,
-            exit_code: None,
-            signal: None,
-            diagnostic: None,
-        };
-        let event = progress(&run);
-        let script = Script {
-            run,
-            source: self.source,
-            destination: self.destination,
-            group,
-            wayland_display: display,
-        };
+        let script = service.project_command(
+            self.project,
+            self.script,
+            self.source,
+            self.copy,
+            self.thread,
+            self.setup,
+        )?;
+        let event = progress(&script.run);
         service
             .pending_actions
             .start_script(peer, script, turn)
@@ -247,6 +218,55 @@ impl RunPlan {
 }
 
 impl Service {
+    pub(in crate::service::mcp_tools) fn project_command(
+        &self,
+        project: String,
+        script: ProjectScript,
+        source: CopyFolder,
+        copy: Option<Box<ProjectCopy>>,
+        thread: Option<String>,
+        setup: bool,
+    ) -> Result<Script, RequestOutcome> {
+        let run_id = format!("a-{}", crate::sys::random_hex(12));
+        let group = self
+            .cgroups
+            .project_action_dir(thread.as_deref().unwrap_or(&run_id))
+            .ok_or_else(|| {
+                refused("The action needs a control group. Check that Lever can create one and try again.")
+            })?;
+        let destination = copy.as_ref().map_or(&source, |copy| &copy.working);
+        let display = thread
+            .as_deref()
+            .and_then(|thread| self.fulcrum.thread_socket_path(thread));
+        let run = ProjectScriptRun {
+            run_id,
+            project,
+            script_id: script.id,
+            name: script.name,
+            command: script.command,
+            cwd: destination.path.clone(),
+            thread_id: thread,
+            setup,
+            status: Status::Starting,
+            elapsed_ms: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            exit_code: None,
+            signal: None,
+            diagnostic: None,
+        };
+        Ok(Script {
+            run,
+            destination: destination.clone(),
+            source,
+            group,
+            wayland_display: display,
+            copy,
+        })
+    }
+
     pub(in crate::service) fn project_action_before_start(&self, thread: &str) -> bool {
         self.pending_actions.has_initial_script(thread)
             || self.mcp.project_actions.values().any(|action| {
