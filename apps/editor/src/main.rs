@@ -47,6 +47,7 @@ struct Tab {
     preview: bool,
     ignored: crowbar_spelling::IgnoredWords,
     marks: Option<gpui_component::input::TextDecorationCollection>,
+    idle: Option<(usize, spelling::Worker)>,
     _events: Subscription,
 }
 
@@ -180,6 +181,11 @@ impl Editor {
                 s.leave_word(cx);
             }
             if matches!(event, InputEvent::Change) {
+                if changed != s.tab().buffer
+                    && let Some(tab) = s.tabs.iter_mut().find(|t| t.buffer == changed)
+                {
+                    tab.idle = None;
+                }
                 if s.working.is_none() && s.tab().buffer == changed {
                     s.saved_notice = None;
                 }
@@ -193,6 +199,7 @@ impl Editor {
             preview: false,
             ignored: crowbar_spelling::IgnoredWords::default(),
             marks: None,
+            idle: None,
             _events: events,
         });
         self.select(self.tabs.len() - 1, w, cx);

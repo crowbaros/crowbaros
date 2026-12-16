@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::scan::{Document, Finding, Scan};
+use super::{
+    scan::Finding,
+    worker::{Request, Worker},
+};
 use crate::{Editor, document};
-use crowbar_spelling::{IgnoredWords, prose::Prose};
-use crowbar_ui::spelling::{Dictionary, EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys, underline};
+use crowbar_spelling::IgnoredWords;
+use crowbar_ui::spelling::{EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys, underline};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Rope, RopeExt,
@@ -20,12 +23,10 @@ pub(crate) struct Writing {
     buffer: Entity<EditorState>,
     marks: TextDecorationCollection,
     ignored: IgnoredWords,
-    format: Prose,
-    dictionary: Option<Dictionary>,
+    worker: Option<Worker>,
     text: Rope,
-    scan: Option<Scan>,
     refresh: bool,
-    edits: Vec<InputEdit>,
+    edits: Option<Vec<InputEdit>>,
     task: Option<Task<()>>,
     view: Range<usize>,
     page: Vec<Finding>,
@@ -44,12 +45,31 @@ impl Editor {
     pub(crate) fn start_spelling(&mut self, cx: &mut Context<Self>) {
         if let Some(old) = self.writing.take() {
             old.marks.clear(cx);
+            if old.task.is_none()
+                && !old.pending
+                && !old.composing
+                && let Some(tab) = self.tabs.iter_mut().find(|t| t.buffer == old.buffer)
+            {
+                let version = old.buffer.read(cx).display_map().version();
+                tab.idle = old.worker.map(|worker| (version, worker));
+            }
+        }
+        for tab in &mut self.tabs {
+            if tab.idle.as_ref().is_some_and(|(_, worker)| !worker.current()) {
+                tab.idle = None;
+            }
         }
         cx.notify();
         let tab = &mut self.tabs[self.active];
         let Some(format) = document::prose(tab.path()).filter(|_| !tab.preview) else {
             return;
         };
+        let worker = tab
+            .idle
+            .take()
+            .filter(|(version, w)| *version == tab.buffer.read(cx).display_map().version() && w.matches(format))
+            .map(|(_, w)| w)
+            .or_else(|| Worker::start(format, tab.ignored.clone(), cx));
         let buffer = tab.buffer.clone();
         let marks = tab
             .marks
@@ -74,12 +94,10 @@ impl Editor {
             buffer: buffer.clone(),
             marks,
             ignored: tab.ignored.clone(),
-            format,
-            dictionary: Dictionary::current(cx),
+            worker,
             text: state.text().clone(),
-            scan: None,
             refresh: false,
-            edits: vec![],
+            edits: Some(vec![]),
             task: None,
             view: viewport(state),
             page: Vec::new(),
@@ -149,13 +167,11 @@ impl Writing {
         self.page.truncate(self.page.partition_point(|f| f.range.end <= stable));
         self.pending = true;
         self.paint(palette, cx);
-        if self.dictionary.is_some() {
-            if !event.edits().is_empty() {
-                self.edits.extend(event.edits().iter().map(|(edit, _)| *edit));
-            } else {
-                self.task = None;
-                self.scan = None;
-                self.edits.clear();
+        if self.worker.is_some() {
+            if event.edits().is_empty() {
+                self.edits = None;
+            } else if let Some(edits) = &mut self.edits {
+                edits.extend(event.edits().iter().map(|(edit, _)| *edit));
             }
             self.schedule(cx);
         }
@@ -192,47 +208,28 @@ impl Writing {
         if self.task.is_some() || self.composing {
             return;
         }
-        let Some(dictionary) = self.dictionary.clone().filter(Dictionary::is_current) else {
+        let Some(worker) = self.worker.clone().filter(Worker::current) else {
             return;
         };
-        let text = self.text.clone();
-        let ignored = self.ignored.clone();
-        let rows = text.lines_len();
+        let rows = self.text.lines_len();
         let view = self.view.start.min(rows)..self.view.end.min(rows);
-        let refresh = std::mem::take(&mut self.refresh);
-        let need_page = self.pending;
-        let format = self.format;
-        let mut scan = self.scan.take();
-        let edits = std::mem::take(&mut self.edits);
-        let worker = cx.background_executor().spawn(async move {
-            let checker = dictionary.checker().ok()?;
-            if let Some(index) = &mut scan
-                && edits.into_iter().any(|edit| index.edited(edit).is_none())
-            {
-                scan = None;
-            }
-            let mut scan = scan.unwrap_or_else(|| Scan::new(format, rows));
-            if refresh {
-                scan.refresh();
-            }
-            let batch = scan.batch(
-                Document {
-                    text: &text,
-                    checker: &checker,
-                    ignored: &ignored,
-                },
-                view.clone(),
-                need_page,
-            );
-            Some((scan, batch, view))
+        let result = worker.run(Request {
+            text: self.text.clone(),
+            edits: self.edits.replace(Vec::new()),
+            view: view.clone(),
+            need_page: self.pending,
+            refresh: std::mem::take(&mut self.refresh),
         });
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result = worker.await;
+            let batch = result.recv().await;
             let _ = this.update(cx, |editor, cx| {
                 let Some(writing) = &mut editor.writing else { return };
+                if !worker.current() || !writing.worker.as_ref().is_some_and(|w| w.same(&worker)) {
+                    return;
+                }
                 writing.task = None;
-                let Some((scan, batch, view)) = result else {
-                    writing.edits.clear();
+                let Ok(batch) = batch else {
+                    writing.edits = None;
                     writing.page.clear();
                     writing.pending = false;
                     writing.paint(editor.palette, cx);
@@ -240,11 +237,7 @@ impl Writing {
                     cx.notify();
                     return;
                 };
-                if !writing.dictionary.as_ref().is_some_and(Dictionary::is_current) {
-                    return;
-                }
-                writing.scan = Some(scan);
-                if writing.edits.is_empty()
+                if writing.edits.as_ref().is_some_and(Vec::is_empty)
                     && !writing.refresh
                     && view == writing.view
                     && let Some(page) = batch.page

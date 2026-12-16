@@ -274,7 +274,7 @@ fn ignore_while_another_batch_owns_the_scan_rechecks_the_cached_view(cx: &mut Te
         editor.update(cx, |e, cx| {
             let writing = e.writing.as_mut().unwrap();
             writing.schedule(cx);
-            assert!(writing.task.is_some() && writing.scan.is_none());
+            assert!(writing.task.is_some());
             writing.ignored.ignore("instalation");
             e.apply_edit(EditAction::Ignore, w, cx);
         });
@@ -410,4 +410,48 @@ fn save_starts_with_a_check_outstanding_and_preserves_crlf_and_unicode(cx: &mut 
         let e = editor.read(cx);
         assert!(e.working.is_none() && !e.tab().dirty(cx));
     });
+}
+
+#[gpui::test]
+fn idle_tabs_reuse_the_worker_until_the_buffer_or_dictionary_changes(cx: &mut TestAppContext) {
+    let updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    win.simulate_input("instalation ");
+    assert_first_word_marked(&editor, win);
+    let worker = |win: &mut VisualTestContext| {
+        win.update(|_, cx| editor.read(cx).writing.as_ref().unwrap().worker.clone().unwrap())
+    };
+    let first = worker(win);
+    win.simulate_keystrokes("ctrl-n ctrl-tab");
+    assert_first_word_marked(&editor, win);
+    assert!(first.same(&worker(win)));
+    win.simulate_keystrokes("ctrl-tab");
+    win.update(|w, cx| {
+        let other = editor.read(cx).tabs[0].buffer.clone();
+        other.update(cx, |input, cx| input.set_value("notes", w, cx));
+    });
+    win.simulate_keystrokes("ctrl-tab");
+    assert!(marks(&editor, win).is_empty());
+    assert_eq!(text(&editor, win), "notes");
+    let second = worker(win);
+    assert!(!first.same(&second));
+    win.simulate_keystrokes("ctrl-tab");
+    updates
+        .try_send(Some(SpellingSnapshot {
+            enabled: false,
+            words: vec![],
+        }))
+        .unwrap();
+    win.run_until_parked();
+    win.update(|_, cx| assert!(editor.read(cx).tabs.iter().all(|tab| tab.idle.is_none())));
+    assert!(!second.current());
+    updates
+        .try_send(Some(SpellingSnapshot {
+            enabled: true,
+            words: vec![],
+        }))
+        .unwrap();
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-tab");
+    assert!(!second.same(&worker(win)));
 }
