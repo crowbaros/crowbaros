@@ -242,6 +242,56 @@ fn search_reaches_past_the_preview_and_applies_the_persons_model_settings() {
     assert!(!reply.to_string().contains("private"));
 }
 
+fn neon_variants() -> ModelCatalog {
+    let mut catalog = neon();
+    for i in 0..28 {
+        catalog.models.push(ModelOption {
+            id: format!("org/neon-8-{i}"),
+            name: format!("Neon 8 variant {i}"),
+            provider: None,
+        });
+    }
+    catalog.models.rotate_left(1);
+    catalog
+}
+
+#[test]
+fn an_exact_model_id_ranks_ahead_of_variants_before_limiting_search_results() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
+    let mut catalog = neon_variants();
+    catalog.efforts.insert("org/neon-8".into(), levels("high"));
+    caller.begin(&mut svc, &mut log, 20, json!({"search":"org/neon-8"}));
+    finish_models(&mut svc, &handle, &mut log, &dir, catalog);
+    let result = payload(&received(&mut svc, &mut log, 20));
+    let harness = &result["instances"][0];
+    assert_eq!(harness["models"][0]["id"], "org/neon-8");
+    assert_eq!(harness["models"].as_array().unwrap().len(), 24);
+    assert_eq!(harness["omitted"], 5);
+    assert!(handle.take_calls().is_empty());
+}
+
+#[test]
+fn an_exact_model_id_probes_its_efforts_even_when_many_variants_match() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
+    caller.begin(&mut svc, &mut log, 20, json!({"search":"org/neon-8"}));
+    finish_models(&mut svc, &handle, &mut log, &dir, neon_variants());
+    wait_for_effort(&mut svc, &handle, &mut log, &dir);
+    handle.push_event(HarnessEvent::EffortsProbed {
+        target: EffortTarget::new(dir.0.to_string_lossy().into_owned(), "org/neon-8"),
+        result: Ok(levels("high")),
+    });
+    svc.on_harness_readable(&mut log);
+    let result = payload(&received(&mut svc, &mut log, 20));
+    let model = &result["instances"][0]["models"][0];
+    assert_eq!(model["id"], "org/neon-8");
+    assert_eq!(model["efforts"][0]["id"], "high");
+    assert!(handle.take_calls().is_empty());
+}
+
 #[test]
 fn broad_search_bounds_bytes_and_skips_a_probe_per_model() {
     let dir = TempDir::new();

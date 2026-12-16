@@ -2454,6 +2454,8 @@ the words the person used, pass
   order, across the instance ID, name and kind, Model and provider IDs
   and names, and one effort's ID and name. Use up to 16 words in 256
   characters. Search covers each selected instance's full visible catalog.
+  An exact Model ID comes first in that instance. If its efforts are
+  unknown, Lever checks that Model alone for the instance.
 - `include_hidden` includes Models hidden in Settings. It defaults to
   `false`. Added Models, stars and the person's order apply to the results.
 - `refresh` asks for a fresh catalog. It defaults to `false`. Lever

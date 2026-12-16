@@ -172,7 +172,9 @@ pub(super) fn find(snapshot: &Snapshot, search: &str, hidden: bool, lazy: bool) 
             .default_model
             .as_deref()
             .filter(|id| id.len() <= 512 && models.iter().any(|m| m.id == *id));
-        models.sort_by_key(|m| !m.starred);
+        let exact = |m: &ModelInfo| m.id == search.trim();
+        models.sort_by_key(|m| (!exact(m), !m.starred));
+        let targeted = models.first().is_some_and(exact);
         let mut ordinary = 0;
         let mut candidates = Vec::new();
         let mut fewest_missing = usize::MAX;
@@ -186,13 +188,12 @@ pub(super) fn find(snapshot: &Snapshot, search: &str, hidden: bool, lazy: bool) 
             };
             let missing: Vec<_> = remaining.iter().copied().filter(|word| !text.contains(word)).collect();
             if levels.is_none()
-                && !remaining.is_empty()
-                && missing.len() < remaining.len()
+                && (exact(&model) || missing.len() < remaining.len())
                 && missing.len() <= 2
                 && model.id.len() <= 512
                 && catalog.supported
             {
-                if lazy && missing.len() <= fewest_missing {
+                if lazy && (!targeted || exact(&model)) && missing.len() <= fewest_missing {
                     if missing.len() < fewest_missing {
                         fewest_missing = missing.len();
                         candidates.clear();
