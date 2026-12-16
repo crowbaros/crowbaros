@@ -460,3 +460,47 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
     assert!(h.handle.take_calls().is_empty());
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn a_move_keeps_the_old_session_out_of_history_until_the_harness_lets_go() {
+    let mut h = History::start();
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_id IS NOT NULL");
+    h.check_visible();
+    let (auth, token) = mcp_credentials(&h.handle, &h.target);
+    let request = json!({"op":"mcp-call","auth":auth,"session":token,"tool":"make_project",
+                         "arguments":{"place":h.dir.0,"name":"Manual"}});
+    let outcome = h.svc.handle_request(3, false, true, &request, &mut h.log);
+    let moved = outcome
+        .reply
+        .unwrap_or_else(|| project_reply(&mut h.svc, &mut h.log, 3));
+    assert_eq!(moved["ok"], true, "{moved}");
+    h.check_hidden();
+    let old = json!({"op":"mcp-call","auth":auth,"session":token,"tool":"list_threads","arguments":{}});
+    assert_eq!(h.invoke(old.clone())["ok"], false);
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.target, 1);
+    assert_eq!(h.invoke(old.clone())["ok"], false);
+    let next = h.person(json!({"op":"send","thread":h.target,"text":"Continue here"}));
+    assert_eq!(next["turn"], 2);
+    assert!(h.handle.take_calls().iter().any(|call| matches!(call,
+        RecordedCall::DetachSession { thread_id, .. } if thread_id == &h.target
+    )));
+    h.handle.set_session_mode("new", "ask-first");
+    h.handle.push_event(HarnessEvent::SessionReady {
+        thread_id: h.target.clone(),
+        session_id: "new".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    h.svc.on_harness_readable(&mut h.log);
+    assert_eq!(h.invoke(old)["ok"], false);
+    assert_eq!(h.list(json!({}))["total"], 2);
+    let saved = payload(h.call("read_thread", json!({"thread_id":h.target,"turn":1})));
+    assert_eq!(saved["turns"][0]["message"], "Private draft");
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.target, 2);
+    let moved = h.person(json!({"op":"make-project","thread":h.target,"path":h.dir.0.join("Elsewhere")}));
+    assert_eq!(moved["reply"], "project-made", "{moved}");
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
+}

@@ -14714,6 +14714,11 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
             .reply
             .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1))
     };
+    let outer = ask(json!({"op":"open-project","path":root}));
+    let inner = ask(json!({"op":"open-project","path":alias}));
+    assert_eq!(outer["reply"], "project-saved");
+    assert_eq!(inner["reply"], "project-saved");
+    assert_ne!(outer["project"], inner["project"]);
     let sent = ask(json!({"op":"send","text":"work","cwd":alias,"mode":"full-access"}));
     let thread = sent["thread"].as_str().unwrap();
     let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":other});
