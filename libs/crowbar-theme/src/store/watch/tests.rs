@@ -163,6 +163,7 @@ fn a_release_follows_its_index_and_each_art_folder_through_source_replacement() 
     let mut watcher = ThemeWatcher::with_catalog(store).unwrap();
     for path in [
         "release.json",
+        "selection.json",
         "source/wallpapers/one.png",
         "source/backgrounds/two.png",
         "resolved/three.png",
@@ -285,4 +286,80 @@ fn the_launcher_serves_only_the_configuration_under_the_accounts_recorded_home()
         let account_store = ThemeStore::new(config, other.system_dir().to_owned());
         assert!(account_store.uses_account_config());
     }
+}
+
+#[test]
+fn only_the_selected_edition_is_visible_and_its_artwork_is_watched() {
+    use crate::store::releases::{INDEX, Release, ReleaseRef, SELECTION, Selection, VERSIONS};
+    let (_root, store) = temp_store();
+    let dir = store.releases_dir().join("fixture");
+    let mut theme = store.get_theme("nord").unwrap();
+    theme.id = "fixture".to_owned();
+    theme.builtin = false;
+    theme.root_dir = None;
+    theme.backgrounds = vec!["sea.png".to_owned()];
+    let mut release = Release {
+        family: theme.id.clone(),
+        version: Some("1.0.0".into()),
+        sha256: "a".repeat(64),
+        content_sha256: "b".repeat(64),
+        remote: None,
+        parents: Vec::new(),
+        default_variant: "dark".into(),
+        variants: [("dark".into(), theme)].into(),
+    };
+    let write = |folder: &Path, value: &Release| {
+        fs::create_dir_all(folder.join("source/wallpapers")).unwrap();
+        fs::write(folder.join(INDEX), value.index("fixture").unwrap()).unwrap();
+        fs::write(
+            folder.join("source/wallpapers/sea.png"),
+            value.version.as_ref().unwrap(),
+        )
+        .unwrap();
+    };
+    write(&dir, &release);
+    let old = store.installation("fixture").unwrap();
+    let shown = store.get_theme("fixture").unwrap();
+    let reference = |edition: &Release, original| ReleaseRef {
+        original,
+        index: edition.index_digest("fixture").unwrap(),
+        files: "c".repeat(64),
+    };
+    release.version = Some("2.0.0".into());
+    let next = reference(&release, false);
+    let folder = dir.join(VERSIONS).join(&next.index);
+    write(&folder, &release);
+    assert_eq!(store.installation("fixture").unwrap(), old);
+    let writer = store.lock_appearance().unwrap();
+    let mut watcher = ThemeWatcher::with_catalog(store.clone()).unwrap();
+    let selection = Selection {
+        generation: 1,
+        current: Some(next),
+        previous: Some(reference(&old.release, true)),
+        ..Selection::default()
+    };
+    writer.select_release("fixture", &old, &selection).unwrap();
+    assert!(watcher.drain_changed().unwrap());
+    assert_eq!(store.installation("fixture").unwrap().release, release);
+    let latest = store.get_theme("fixture").unwrap();
+    for (design, value) in [(&shown, "1.0.0"), (&latest, "2.0.0")] {
+        assert_eq!(
+            fs::read_to_string(store.resolve_background_path(design, None).unwrap()).unwrap(),
+            value
+        );
+    }
+    assert!(writer.select_release("fixture", &old, &selection).is_err());
+    fs::write(folder.join("source/wallpapers/sea.png"), "replacement").unwrap();
+    assert!(watcher.drain_changed().unwrap());
+    assert!(!watcher.drain_changed().unwrap());
+    let file = dir.join(SELECTION);
+    let good = fs::read(&file).unwrap();
+    for bad in ["null", "{}", "[]", "{\"generation\":0}"] {
+        fs::write(&file, bad).unwrap();
+        assert!(store.get_theme("fixture").is_none());
+    }
+    fs::write(&file, good).unwrap();
+    fs::write(folder.join(INDEX), old.release.index("fixture").unwrap()).unwrap();
+    assert!(store.installation("fixture").is_none());
+    assert!(store.saved_appearance().unwrap().is_none());
 }

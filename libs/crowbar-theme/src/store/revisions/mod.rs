@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod favorites;
-mod files;
+pub(super) mod files;
 mod history;
 mod personalization;
 mod remembered;

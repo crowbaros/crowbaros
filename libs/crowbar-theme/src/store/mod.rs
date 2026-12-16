@@ -160,26 +160,13 @@ impl ThemeStore {
         if shipped.is_dir() {
             return Some((shipped, None));
         }
-        let root = self.releases_dir().join(id);
-        let release = releases::Release::read(&root)?;
-        (release.family == id).then(|| (root.join("source"), Some(release)))
+        let installed = self.installation(id)?;
+        (installed.release.family == id).then(|| (installed.root.join("source"), Some(installed.release)))
     }
 
     /// Read the small catalog indexes without decoding artwork or opening author files.
     pub fn installed_releases(&self) -> BTreeMap<PathBuf, releases::Release> {
-        let dir = self.releases_dir();
-        if crowbar_fs::refuse_symlink_ancestors(&dir).is_err() {
-            return BTreeMap::new();
-        }
-        dir.read_dir()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let root = entry.path();
-                Some((root.clone(), releases::Release::read(&root)?))
-            })
-            .collect()
+        self.installations().map(|item| (item.root, item.release)).collect()
     }
 
     fn installed(&self) -> BTreeMap<String, Theme> {
@@ -196,10 +183,20 @@ impl ThemeStore {
             theme.builtin = true;
             by_id.insert(theme.id.clone(), theme);
         }
-        for (root, release) in self.installed_releases() {
-            if release.variants.values().all(|entry| !by_id.contains_key(&entry.id)) {
-                for mut theme in release.variants.into_values() {
-                    theme.root_dir = Some(root.clone());
+        for item in self.installations() {
+            if item
+                .release
+                .variants
+                .values()
+                .all(|entry| !by_id.contains_key(&entry.id))
+            {
+                for mut theme in item.release.variants.into_values() {
+                    if let Some(name) = item.selection.backgrounds.get(&theme.id)
+                        && let Some(index) = theme.backgrounds.iter().position(|file| file == name)
+                    {
+                        theme.backgrounds.rotate_left(index);
+                    }
+                    theme.root_dir = Some(item.root.clone());
                     theme.builtin = true;
                     by_id.insert(theme.id.clone(), theme);
                 }

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+mod selection;
+
 use super::{MAX_JSON_BYTES, read_bundle_file};
 use crate::{SCHEMA_VERSION, Theme, validate_filename, validate_label, validate_slug};
+pub(super) use selection::SELECTION;
+pub use selection::{Installation, ReleaseRef, Selection, VERSIONS};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -126,8 +130,7 @@ impl Release {
         (bytes.len() as u64 <= MAX_JSON_BYTES).then_some(bytes)
     }
 
-    pub(super) fn read(root: &Path) -> Option<Self> {
-        let id = root.file_name()?.to_str()?;
+    fn read(root: &Path, id: &str) -> Option<Self> {
         validate_slug(id).ok()?;
         let bytes = read_bundle_file(root, Path::new(INDEX), MAX_JSON_BYTES).ok()?;
         let release: Self = serde_json::from_slice(&bytes).ok()?;
@@ -137,10 +140,20 @@ impl Release {
 
 pub(super) const ART_FOLDERS: &[&str] = &["source/wallpapers", "source/backgrounds", "resolved"];
 
-pub(super) fn picture(root: &Path, file: &str) -> Option<PathBuf> {
+pub(super) fn picture(dir: &Path, root: &Path, file: &str) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     crowbar_fs::refuse_symlink_ancestors(root).ok()?;
-    let release = Release::read(root)?;
+    let relative = root.strip_prefix(dir).ok()?;
+    let mut components = relative.iter();
+    let id = components.next()?.to_str()?;
+    let release = Release::read(root, id)?;
+    if let Some(folder) = components.next()
+        && (folder != VERSIONS
+            || components.next()?.to_str()? != release.index_digest(id)?
+            || components.next().is_some())
+    {
+        return None;
+    }
     let dir = if !release.parents.is_empty() {
         "resolved"
     } else if release.version.is_some() {
