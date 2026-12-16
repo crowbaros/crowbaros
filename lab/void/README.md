@@ -6,6 +6,64 @@ build --lab-account` and boot a fresh copy of it under UEFI in an isolated run
 directory. Base builds the only Void root and the only disk image; this lab
 keeps the checks and the code that drives a guest.
 
+## Check a desktop change
+
+From the repository root, run one check at a time. Each builds the current
+checkout and drives a disposable guest with QEMU input. See [host
+requirements](../../base/README.md#what-the-host-needs). The build replaces
+`.lab/base/base.raw` with a lab image with a public password.
+
+| Changed behavior | Run | Inspect in the printed run directory |
+| --- | --- | --- |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
+| [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
+| Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
+| App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
+| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, installed payload and advancing mpv position |
+| Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
+| [Drawer, Editor, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
+| [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
+
+Headless tests can check a control while leaving shell focus, window
+placement and the displayed frame untested. The full desktop run reaches
+many of these paths late, so an unrelated failure can leave no capture.
+For example, Studio Settings changed in 16 of the 100 commits ending at
+`2900998cd`. Its full check visits nine system pages before trying Light.
+The focused check goes straight to Appearance. A new interaction outside
+the scripted path still needs a step in the relevant [scenario](scenarios/)
+and a capture of its result.
+
+### Review an Appearance change
+
+```sh
+lab/void/desktop_check.py --only appearance
+```
+
+Open the six PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+The [check](desktop_check.py) compares guest programs with the build.
+The [scenario](scenarios/apps.py) waits for fresh app events, compares the gallery and bar colors after two
+matching frames below the bar, checks keyboard focus and reads the saved
+appearance through `crowbar`. Inspect the words and layout yourself.
+
+| Input after unlock | Frames | What to look for |
+| --- | --- | --- |
+| Super+Shift+A | 01 | Nullkeel Dark is active. The gallery and thumbnails have loaded. |
+| Ctrl+F, Enter, Right | 02 | Light has the focus ring and check mark. The bar stays dark. The saved name, Undo and Save changes are readable. |
+| Ctrl+S | 03 | Light is active across the window and bar. Draft actions disappear. |
+| Right, then Ctrl+Z | 04 → 05 | Warm Paper stays local. Undo restores Light and clears the draft without moving focus out of Settings. |
+| Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
+
+For a defect, compare the same numbered frames before and after. Give the
+input, expected and observed result, revision and base on main, and relevant
+`results.json` checks. Keep raw logs and `run.json` local. On failure, inspect
+the last frame, `final-or-failure.png` and `desktop.log`. If a build or boot
+failed, report where it stopped and which states remain unseen.
+Use `--no-build` only to iterate on the driver. It cannot show a source edit.
+These captures cover the default 1280 × 960 guest. Use a recording for
+motion, timing data for speed and the full check for reboot persistence.
+
+## Lab tools
+
 Through the substrate vision this lab also ran
 [Milestone 1](../../docs/archive/substrate-vision/milestones/milestone-1.md)
 and the Warden's tests; those are at the

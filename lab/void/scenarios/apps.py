@@ -8,7 +8,7 @@ import struct
 import time
 import zlib
 
-from desktop_session import APPEARANCE_CONFIG, encode_recording, like
+from desktop_session import APPEARANCE_CONFIG, CANVAS, encode_recording, like
 import guest
 from scenarios import shell as shell_scenarios
 
@@ -582,9 +582,12 @@ SETTINGS_PAGES = (
 )
 
 
-def launch_settings(session, theme):
+def launch_settings(session, theme, *, shortcut=False):
     offset = len(session.app_log())
-    session.click(720, 935)
+    if shortcut:
+        session.key('meta_l', 'shift', 'a')
+    else:
+        session.click(720, 935)
     session.wait(f'Settings opens in {theme}',
                  lambda: f'STUDIO event=opened theme={theme} ' in session.app_log()[offset:])
 
@@ -639,9 +642,50 @@ def studio_settings_appearance_flow(session, terminal):
     for _ in SETTINGS_PAGES:
         session.key('shift', 'tab')
     session.key('ret')
+    return appearance_drafts(session, settings)
+
+
+def canvas_fraction(rows, theme):
+    samples = [row[i:i + 3] for row in rows[::8] for i in range(0, len(row), 24)]
+    return sum(like(pixel, CANVAS[theme]) for pixel in samples) / len(samples)
+
+
+def appearance_frame(session, settings, stage, pane, bar):
+    name = 'appearance-' + stage
+    previous = None
+
+    def settled():
+        nonlocal previous
+        session.capture(name)
+        width, height, rows = guest.png_pixels(session.work / f'{name}.png')
+        if (width, height) != (1280, 960):
+            raise AssertionError(f'{name}.png expected 1280 × 960, got {width} × {height}')
+        body = rows[24:]
+        stable = previous == body
+        previous = body
+        if stable:
+            return rows
+
+    rows = session.wait(f'{name}.png settles below the bar', settled, timeout=15)
+    gallery = [row[320 * 3:960 * 3] for row in rows[96:720]]
+    inside = canvas_fraction(gallery, pane)
+    outside = canvas_fraction(rows[:24], bar)
+    focused = session.snapshot()['active']['address'] == settings['address']
+    session.check(f'{name}.png shows {pane} in focused Settings and {bar} in the bar',
+                  focused and 0.10 < inside < 0.90 and outside > 0.50,
+                  f'gallery {inside:.1%}, bar {outside:.1%}, focused={focused}')
+
+
+def appearance_drafts(session, settings, *, review=False):
+    def capture(stage, pane, bar):
+        if review:
+            appearance_frame(session, settings, stage, pane, bar)
+
+    capture('01-dark', 'dark', 'dark')
     session.key('ctrl', 'f')
     session.key('ret')
     settings_key(session, 'preview theme=Light ', 'right')
+    capture('02-preview-light', 'light', 'dark')
     session.check('preview has not written preferences', session.preferences() is None)
     shell_offset = len(session.shell_log())
     settings_key(session, 'saved theme=Light ', 'ctrl', 's')
@@ -649,14 +693,21 @@ def studio_settings_appearance_flow(session, terminal):
     session.check('Save persists Light appearance', saved['theme'] == 'light')
     session.wait('shell follows saved appearance',
                  lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
-    session.capture('03-settings-saved')
+    if review:
+        capture('03-saved-light', 'light', 'light')
+    else:
+        session.capture('03-settings-saved')
     settings_key(session, 'preview theme=WarmPaper ', 'right')
+    capture('04-preview-warm-paper', 'warm-paper', 'light')
+    session.check('Warm Paper preview leaves Light saved', session.preferences() == saved)
     settings_key(session, 'undo', 'ctrl', 'z')
+    capture('05-undo', 'light', 'light')
     session.check('Undo keeps saved preferences unchanged', session.preferences() == saved)
     session.key('ctrl', 'q')
     session.wait('Settings closes cleanly',
                  lambda: not any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
-    settings = launch_settings(session, 'Light')
+    settings = launch_settings(session, 'Light', shortcut=review)
+    capture('06-reopened', 'light', 'light')
     session.check('Settings relaunch restores saved appearance', session.preferences() == saved)
     return settings, saved
 

@@ -92,9 +92,11 @@ sides hold.
   GitHub does not support a VM inside its runners: then show the check's
   `.lab/base/boot-<time>.log` and open an issue.
 - A bug fix comes with a test that fails without the fix.
-- Graphical guest checks are optional and run locally. A request to verify
-  a graphical flow covers the [focused lab check](lab/void/README.md)
-  and its captures. Use a fresh build for pull request evidence. Include
+- Graphical guest checks are optional and run locally. When asked to verify
+  a graphical flow, use the [feature map](lab/void/README.md#check-a-desktop-change)
+  to find the shortest check, such as `lab/void/desktop_check.py --only appearance`.
+  Open the captures in order and report what you saw, including gaps the
+  check missed. Use a fresh build for pull request evidence. Include
   the tested revision, its base on `main`, and the relevant checks from
   the evidence log or the desktop run's `desktop.log` and `results.json`.
   Keep local paths and machine details out of public evidence.

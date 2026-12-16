@@ -221,6 +221,68 @@ class StudioSettingsNavigation(unittest.TestCase):
         ])
         self.session.run.assert_not_called()
 
+    def test_appearance_alone_visits_six_states_by_keyboard(self):
+        programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
+        built = {name: f'digest-{name}' for name in programs}
+        self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
+        opened = {'address': 'first', 'class': 'com.crowbaros.StudioSettings'}
+        reopened = dict(opened, address='second')
+        saved = {'theme': 'light'}
+        self.session.preferences.side_effect = [None, saved, saved, saved, saved]
+        self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
+        windows = iter([opened, reopened])
+
+        def wait(name, probe):
+            if name == 'Settings has keyboard focus':
+                return next(windows)
+            if name == 'Settings Save':
+                return probe()
+            return True
+
+        def frame(session, window, stage, pane, bar):
+            self.assertEqual(window, reopened if stage == '06-reopened' else opened)
+            self.actions.append((stage, pane, bar))
+
+        self.session.wait.side_effect = wait
+        with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(apps, 'appearance_frame', frame):
+            desktop_check.ONLY['appearance'](self.session, built)
+        unlock.assert_called_once_with(self.session)
+        self.assertEqual(self.actions, [
+            'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
+            'ctrl+f', 'ret', 'right', ('02-preview-light', 'light', 'dark'),
+            'ctrl+s', ('03-saved-light', 'light', 'light'),
+            'right', ('04-preview-warm-paper', 'warm-paper', 'light'),
+            'ctrl+z', ('05-undo', 'light', 'light'),
+            'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
+        ])
+
+    def test_appearance_needs_a_settled_gallery_the_saved_bar_and_the_same_focus(self):
+        dark = bytes(desktop_session.CANVAS['dark']) * 1280
+        light = bytes(desktop_session.CANVAS['light']) * 1280
+        gallery = [light] * 400 + [dark] * 536
+        self.session.work = Path('run')
+        self.session.snapshot.return_value = {'active': {'address': 'settings'}}
+
+        def wait(name, probe, timeout):
+            self.assertFalse(probe())
+            self.assertFalse(probe())
+            return probe()
+
+        self.session.wait.side_effect = wait
+        for bar, body, focus, passes in [
+            (dark, gallery, 'settings', True),
+            (light, gallery, 'settings', False),
+            (dark, [dark] * 936, 'settings', False),
+            (dark, [light] * 936, 'settings', False),
+            (dark, gallery, 'other', False),
+        ]:
+            rows = [bar] * 24 + body
+            loading = [*rows[:-1], bytes(1280 * 3)]
+            with self.subTest(bar=bar[:3], focus=focus, passes=passes), patch.object(
+                    guest, 'png_pixels', side_effect=[(1280, 960, frame) for frame in [loading, rows, rows]]):
+                apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                self.assertEqual(self.session.check.call_args.args[1], passes)
+
 
 class StudioPicker(unittest.TestCase):
     def test_waits_for_files_and_for_each_decoded_picture_before_continuing(self):
