@@ -93,6 +93,7 @@ fn appearance_journey_editor() {
     let owner = appearance::connected_trial(
         &AppearancePaths::for_user().unwrap(),
         &appearance::ThemePreviewArgs {
+            draft: None,
             id: "nullkeel-light".into(),
             background: None,
         },
@@ -690,6 +691,7 @@ impl Desktop {
 
 fn selection(file: Option<&str>) -> appearance::ThemePreviewArgs {
     appearance::ThemePreviewArgs {
+        draft: None,
         id: "harbor".into(),
         background: file.map(str::to_owned),
     }
@@ -1113,4 +1115,140 @@ fn a_locked_accent_reaches_the_switcher_trial_clients_and_saved_app_files() {
         let css = std::fs::read_to_string(store.xdg_config_dir().join(gtk).join("colors.css")).unwrap();
         assert!(css.contains("accent_bg_color #ff9149"));
     }
+}
+
+#[test]
+fn a_private_trial_can_be_canceled_but_never_kept_as_a_same_named_theme() {
+    use appearance::drafts::{Draft, PictureUse, save_as_theme, save_draft, summaries};
+
+    let desktop = Desktop::new();
+    let paths = desktop.paths();
+    let mut draft = Draft::blank();
+    draft.name = "Seabird".into();
+    draft
+        .picture(&desktop.home.path().join("west.png"), PictureUse::Add)
+        .unwrap();
+    let draft = save_draft(&paths, &draft).unwrap();
+    save_as_theme(&paths, &draft, &draft.name).unwrap();
+    let review = draft.saved().unwrap().review(crowbar_theme::Appearance::Light).unwrap();
+    let command = TrialCommand::PreviewDraft {
+        review: review.clone(),
+        connected: false,
+    };
+    let before = appearance::apply_theme(&paths, "harbor", Some("east.png")).unwrap();
+    let saved = appearance::get(&paths).unwrap();
+    let history = desktop.home.store().appearance_history().unwrap();
+    let drafts = summaries(&paths).unwrap();
+    assert_eq!(desktop.command(command.clone())["ok"], false);
+    let mut watch = desktop.watch();
+    let mut native = desktop.person(PersonRequest::WatchThemeTrial {});
+    assert!(next(&mut native)["active"].is_null());
+    let opened = desktop.command(command);
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(opened["base_revision"], saved.revision);
+    assert_eq!(opened["draft"], serde_json::to_value(&review.choice).unwrap());
+    assert_eq!(opened["theme_id"], review.preview_id());
+    let token = opened["trial_id"].as_str().unwrap();
+    assert_eq!(next(&mut watch)["revision"], saved.revision);
+    let snapshot = desktop.snapshot();
+    assert_eq!(snapshot["active"]["theme_id"], review.preview_id());
+    assert_eq!(snapshot["active"]["appearance"], "light");
+    assert_eq!(snapshot["active_in_catalog"], false);
+    assert_eq!(next(&mut native)["active"]["appearance"], "light");
+    assert!(!snapshot["active"].to_string().contains("west.png"));
+    assert!(!snapshot["active"].to_string().contains("seabird"));
+    let revision = snapshot["wallpaper"]["revision"].as_str().unwrap().to_owned();
+    assert_eq!(
+        next(&mut desktop.shell(Request::WallpaperData {
+            revision: revision.clone()
+        }))["ok"],
+        true
+    );
+    for id in [review.preview_id(), "seabird".into()] {
+        for trial_id in [Some(token.to_owned()), None] {
+            assert_eq!(
+                desktop.command(TrialCommand::Apply {
+                    id: id.clone(),
+                    background: None,
+                    trial_id
+                })["ok"],
+                false
+            );
+        }
+    }
+    let mut stale = review;
+    stale.fingerprint[5] ^= 0x80;
+    let refused = desktop.command(TrialCommand::PreviewDraft {
+        review: stale,
+        connected: false,
+    });
+    assert_eq!(refused["ok"], false);
+    assert_eq!(desktop.command(TrialCommand::Current {})["trial"]["trial_id"], token);
+    let canceled = desktop.command(TrialCommand::Cancel {
+        trial_id: token.to_owned(),
+    });
+    assert_eq!(canceled["revision"], saved.revision);
+    assert_eq!(next(&mut watch)["revision"], saved.revision);
+    assert!(next(&mut native)["active"].is_null());
+    assert_eq!(desktop.snapshot()["active"]["theme_id"], before.theme_id);
+    assert_eq!(
+        next(&mut desktop.shell(Request::WallpaperData { revision }))["ok"],
+        false
+    );
+    assert_eq!(appearance::get(&paths).unwrap(), saved);
+    assert_eq!(desktop.home.store().appearance_history().unwrap(), history);
+    assert_eq!(summaries(&paths).unwrap(), drafts);
+}
+
+#[test]
+fn a_connected_simulator_follows_locks_and_releases_the_preview_on_drop_or_lock() {
+    use appearance::drafts::{Draft, save_draft};
+    use std::sync::mpsc;
+
+    let d = Desktop::new();
+    let mut watch = d.watch();
+    let (paths, worker) = d.endpoint(2);
+    let mut design = Draft::blank();
+    design.name = "Beacon".into();
+    let saved = save_draft(&paths, &design).unwrap();
+    let row = saved.saved().unwrap();
+    let before = appearance::set(
+        &paths,
+        &AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
+            lock_accent: Some(true),
+            high_contrast: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let history = d.home.store().appearance_history().unwrap();
+    for lock in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let connection = appearance::connect_draft_trial(&paths, row, crowbar_theme::Appearance::Light).unwrap();
+        assert!(d.snapshot()["trial_sequence"].is_null());
+        let owner = connection.watch(move |state| tx.send(state).unwrap()).unwrap();
+        let info = rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap().unwrap();
+        assert_eq!(info.draft.unwrap().id, "beacon");
+        assert_eq!(info.base_revision, before.revision);
+        let shown = d.snapshot();
+        assert_eq!(shown["active"]["contrast"], "high");
+        assert_eq!(shown["active"]["colors"]["canvas"], "#ffffff");
+        assert_eq!(shown["trial_sequence"], info.sequence);
+        if lock {
+            write_json_line(watch.get_mut(), &TrialLock { locked: true }).unwrap();
+            assert!(rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap().is_none());
+            drop(owner);
+        } else {
+            drop(owner);
+            assert!(rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap().is_none());
+            while !d.snapshot()["trial_sequence"].is_null() {
+                let _ = next(&mut watch);
+            }
+        }
+        assert!(d.snapshot()["trial_sequence"].is_null());
+        assert_eq!(d.home.store().appearance_history().unwrap(), history);
+        assert_eq!(appearance::get(&paths).unwrap(), before);
+    }
+    worker.join().unwrap();
 }

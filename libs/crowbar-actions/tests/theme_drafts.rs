@@ -563,3 +563,185 @@ fn a_restored_palette_cannot_mask_changed_artwork_or_a_lock() {
     assert!(!saved.unchanged());
     assert!(open_draft(&paths, "cove").unwrap().unchanged());
 }
+
+#[test]
+fn comparing_working_and_saved_tones_never_reopens_artwork_or_edits_either_draft() {
+    use crowbar_actions::appearance::drafts::{ColorChange, PictureUse, summaries};
+    use crowbar_theme::{color::Rgb, editing::Role};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut work = Draft::duplicate(&paths, "nullkeel-dark").unwrap();
+    work.name = "Breakwater".into();
+    work.change_color(ColorChange::Set {
+        role: Role::Keyword,
+        value: Rgb::from_color(0xcc8844),
+    })
+    .unwrap();
+    work.change_color(ColorChange::Companion {}).unwrap();
+    let source = home.path().join("Harbor.bmp");
+    image(&source, [12, 104, 238], [34, 88, 145]);
+    work.picture(&source, PictureUse::Add).unwrap();
+    let mut work = save_draft(&paths, &work).unwrap();
+    let rows = summaries(&paths).unwrap();
+    let saved = &rows[0];
+    assert_eq!(work.saved(), Some(saved));
+    assert_eq!(work.variant, Appearance::Light);
+    std::fs::remove_dir_all(paths.config_dir().join("theme-drafts")).unwrap();
+    for tone in Appearance::ALL {
+        let mut expected = work.clone();
+        expected.variant = tone;
+        assert_eq!(work.colors_for(tone), expected.colors());
+        assert_eq!(saved.colors_for(tone), expected.colors());
+        assert!(work.unchanged());
+    }
+    work.change_color(ColorChange::Set {
+        role: Role::Ansi15,
+        value: Rgb::from_color(0xaeddee),
+    })
+    .unwrap();
+    assert_ne!(work.colors(), saved.colors_for(work.variant));
+    assert_eq!(work.saved(), Some(saved));
+    assert!(!work.unchanged());
+    assert_eq!(saved.info.variant, work.variant);
+    assert_eq!(work.revision(), 1);
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}
+
+#[test]
+fn a_trial_uses_only_the_reviewed_private_tone_and_selected_picture_and_cannot_publish() {
+    use crowbar_actions::appearance::{
+        self, ThemeTrial,
+        drafts::{PictureUse, save_as_theme},
+    };
+    use std::fs;
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut draft = Draft::blank();
+    draft.name = "Low tide".into();
+    let first = home.path().join("Morning.bmp");
+    let second = home.path().join("Private.bmp");
+    image(&first, [191, 160, 100], [120, 120, 40]);
+    image(&second, [24, 48, 72], [88, 0, 116]);
+    draft.picture(&first, PictureUse::Add).unwrap();
+    draft.picture(&second, PictureUse::Add).unwrap();
+    let saved = save_draft(&paths, &draft).unwrap();
+    let installed = save_as_theme(&paths, &saved, &saved.name).unwrap();
+    let before = paths.theme_store().list_themes();
+    let review = saved.saved().unwrap().review(Appearance::Light).unwrap();
+    let dir = paths.config_dir().join("theme-drafts/low-tide");
+    fs::remove_file(dir.join("0").join(saved.pictures()[0].name())).unwrap();
+    let trial = ThemeTrial::stage_draft(&paths, &review).unwrap();
+    assert_eq!(trial.draft(), Some(&review.choice));
+    assert_ne!(trial.design().id, installed.id);
+    assert_eq!(trial.design().appearance, Appearance::Light);
+    assert_eq!(trial.design().colors, draft.colors_for(Appearance::Light));
+    assert_eq!(trial.active(true).colors, crowbar_theme::ThemeColors::studio_neutral());
+    let public = serde_json::to_string(&trial.active(false)).unwrap().to_lowercase();
+    assert!(!public.contains("private.bmp") && !public.contains("low tide") && !public.contains("low-tide"));
+    assert!(!trial.keeps_photo());
+    let (info, pixels) = crowbar_theme::wallpaper::decode(trial.pixels().unwrap()).unwrap();
+    assert_eq!(trial.wallpaper(), Some(&info));
+    assert_eq!(&pixels[..4], &[24, 48, 72, 255]);
+    assert_eq!(trial.active(false).background_revision, Some(info.revision));
+    assert_eq!(trial.base_revision(), 0);
+    assert!(
+        trial
+            .apply(&paths, false, || panic!("a draft trial must not enter the writer"))
+            .is_err()
+    );
+    assert_eq!(paths.theme_store().list_themes(), before);
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+    assert!(
+        appearance::history(&paths, &Default::default())
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    fs::write(dir.join("1").join(saved.pictures()[1].name()), b"changed").unwrap();
+    assert!(ThemeTrial::stage_draft(&paths, &review).is_err());
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::pin_wallpaper(&paths, &base, &first).unwrap();
+    let pinned = ThemeTrial::stage_draft(&paths, &review).unwrap();
+    assert!(pinned.keeps_photo());
+    assert_eq!(pinned.pixels(), None);
+    assert_eq!(pinned.active(false).background, None);
+    assert_eq!(pinned.base_revision(), 1);
+}
+
+#[test]
+fn a_trial_cannot_substitute_a_different_tone_revision_or_recreated_draft() {
+    use crowbar_actions::{
+        ErrorKind,
+        appearance::{ThemeTrial, drafts::PictureUse},
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let build = |tint| {
+        let mut draft = Draft::blank();
+        draft.name = "Dune".into();
+        let file = home.path().join("Photo.bmp");
+        image(&file, tint, [22, 21, 20]);
+        draft.picture(&file, PictureUse::Add).unwrap();
+        save_draft(&paths, &draft).unwrap()
+    };
+    let first = build([100, 80, 32]);
+    let review = first.saved().unwrap().review(Appearance::WarmPaper).unwrap();
+    assert!(ThemeTrial::stage_draft(&paths, &review).is_ok());
+    let mut different = review.clone();
+    different.choice.variant = "dark".into();
+    assert!(ThemeTrial::stage_draft(&paths, &different).is_err());
+    save_draft(&paths, &first).unwrap();
+    assert_eq!(
+        ThemeTrial::stage_draft(&paths, &review).err().unwrap().kind,
+        ErrorKind::Conflict
+    );
+    std::fs::remove_dir_all(paths.config_dir().join("theme-drafts/dune")).unwrap();
+    let next = build([32, 80, 100]);
+    assert_eq!(first.saved().unwrap().info, next.saved().unwrap().info);
+    assert_eq!(
+        ThemeTrial::stage_draft(&paths, &review).err().unwrap().kind,
+        ErrorKind::Conflict
+    );
+    assert!(ThemeTrial::stage_draft(&paths, &next.saved().unwrap().review(Appearance::WarmPaper).unwrap()).is_ok());
+}
+
+#[test]
+fn closing_the_simulator_during_staging_disconnects_before_the_launcher_replies() {
+    use crowbar_actions::appearance::connect_draft_trial;
+    use std::{
+        io::{BufRead, BufReader, Read},
+        os::unix::net::UnixListener,
+        sync::mpsc,
+        time::Duration,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("service");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let paths =
+        AppearancePaths::in_dir(home.path().join("config"), home.path().join("system")).with_launcher_socket(socket);
+    let mut work = Draft::blank();
+    work.name = "Evening".into();
+    let saved = save_draft(&paths, &work).unwrap();
+    let row = saved.saved().unwrap();
+    let pending = connect_draft_trial(&paths, row, Appearance::Dark).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut stream = BufReader::new(peer);
+    let (tx, rx) = mpsc::channel();
+    let owner = pending.watch(move |state| tx.send(state).unwrap()).unwrap();
+    let mut request = String::new();
+    stream.read_line(&mut request).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&request).unwrap()["command"],
+        serde_json::json!({
+            "action":"preview_draft", "review":row.review(Appearance::Dark).unwrap(), "connected":true
+        })
+    );
+    drop(owner);
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}

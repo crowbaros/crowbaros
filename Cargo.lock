@@ -1832,6 +1832,7 @@ dependencies = [
 name = "crowbaros-theme-studio"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "crowbar-actions",
  "crowbar-theme",
  "crowbar-ui",

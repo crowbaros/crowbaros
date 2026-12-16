@@ -281,7 +281,7 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result
     active.background_path = None;
     let catalog = store.list_themes();
     let selected = catalog.iter().find(|theme| match &trial {
-        Some(shown) => *theme == shown.choice.design(),
+        Some(shown) => shown.choice.draft().is_none() && *theme == shown.choice.design(),
         None => saved.matches_theme(theme),
     });
     let shipped_backgrounds = if trial.is_some() {

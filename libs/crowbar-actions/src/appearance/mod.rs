@@ -48,13 +48,13 @@ pub use themes::{
     set_background_for, theme_catalog,
 };
 pub use trials::{
-    ConnectedTrial, EditorTrial, ThemeApplied, TrialWatch, accept_trial, apply_named_theme, cancel_trial,
-    connected_trial, current_trial, preview_theme,
+    ConnectedTrial, DraftConnection, EditorTrial, ThemeApplied, TrialWatch, accept_trial, apply_named_theme,
+    cancel_trial, connect_draft_trial, connected_trial, current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths,
-    AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, CursorChoices, FontChoice, FontChoices, IconChoices,
-    Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs,
-    ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs, WallpaperPinArgs,
-    WallpaperSetArgs,
+    AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, CursorChoices, DraftPreviewArgs, FontChoice,
+    FontChoices, IconChoices, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList,
+    ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs,
+    WallpaperPinArgs, WallpaperSetArgs,
 };

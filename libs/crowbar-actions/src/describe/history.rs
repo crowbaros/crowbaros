@@ -67,7 +67,7 @@ fn scoped_changes(lock: &Value, adjustment: &Value, description: &str) -> Value 
             {
                 "type":"object", "additionalProperties":false, "required":["scope","theme_id","personal_theme","before","after"],
                 "properties":{
-                    "scope":{"const":"theme"},"theme_id":settings::theme_id_schema(),
+                    "scope":{"const":"theme"},"theme_id":super::theme_id_schema(),
                     "personal_theme":{"type":"boolean"},"before":adjustment,"after":adjustment
                 }
             }
@@ -82,7 +82,7 @@ fn font_changes() -> Value {
         "items":{
             "type":"object","additionalProperties":false,"required":["scope","before","after"],
             "properties":{
-                "scope":{"enum":["lock","theme"]},"theme_id":settings::theme_id_schema(),"personal_theme":{"type":"boolean"},
+                "scope":{"enum":["lock","theme"]},"theme_id":super::theme_id_schema(),"personal_theme":{"type":"boolean"},
                 "before":super::typography::pair(),"after":super::typography::pair()
             },
             "if":{"properties":{"scope":{"const":"theme"}}},"then":{"required":["theme_id","personal_theme"]}

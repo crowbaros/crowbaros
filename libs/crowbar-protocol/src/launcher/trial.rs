@@ -21,6 +21,32 @@ pub struct TrialReview {
     pub wallpaper_only: bool,
 }
 
+/// The saved draft and tone selected in the simulator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftChoice {
+    pub id: String,
+    pub revision: u64,
+    pub variant: String,
+}
+
+/// A private draft preview is bound to the original manifest, including the ordered picture digests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftReview {
+    pub choice: DraftChoice,
+    pub fingerprint: [u8; 32],
+}
+
+impl DraftReview {
+    /// Identify the overlay independently of catalog names and the private trial token.
+    pub fn preview_id(&self) -> String {
+        let mut id = [0; 16];
+        id.copy_from_slice(&self.fingerprint[..16]);
+        format!("draft-{:032x}", u128::from_be_bytes(id))
+    }
+}
+
 /// A temporary appearance change. Ownership always comes from the connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -34,6 +60,12 @@ pub enum TrialCommand {
             skip_serializing_if = "Option::is_none"
         )]
         background: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        connected: bool,
+    },
+    /// Try a saved private draft. This preview can only be canceled or replaced.
+    PreviewDraft {
+        review: DraftReview,
         #[serde(default, skip_serializing_if = "is_false")]
         connected: bool,
     },
@@ -79,6 +111,8 @@ pub struct TrialInfo {
     pub sequence: u64,
     pub base_revision: u64,
     pub theme_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftChoice>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub background: Option<String>,
     pub keeps_photo: bool,

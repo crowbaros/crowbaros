@@ -182,6 +182,7 @@ mod tests {
         let start = pending.start(
             LauncherClient::with_socket(path.clone()),
             ThemePreviewArgs {
+                draft: None,
                 id: "nord".into(),
                 background: None,
             },
@@ -223,6 +224,7 @@ mod tests {
             pending.start(
                 LauncherClient::with_socket(path.clone()),
                 ThemePreviewArgs {
+                    draft: None,
                     id: "nord".into(),
                     background: None,
                 },

@@ -256,8 +256,26 @@ pub struct ThemeListArgs {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DraftPreviewArgs {
+    pub expected_revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub variant: Option<crowbar_theme::Appearance>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThemePreviewArgs {
     pub id: String,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub draft: Option<DraftPreviewArgs>,
     #[serde(
         default,
         deserialize_with = "settings_store::deserialize_some",

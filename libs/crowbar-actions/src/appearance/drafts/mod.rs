@@ -5,6 +5,8 @@ mod actions;
 mod colors;
 mod pictures;
 mod storage;
+mod trial;
+pub(super) use storage::summary;
 #[cfg(test)]
 mod tests;
 
@@ -195,6 +197,11 @@ impl Draft {
                 .all(|(asset, picture)| asset.matches(picture))
     }
 
+    /// The exact revision opened or last saved, even while the working copy has unsaved changes.
+    pub fn saved(&self) -> Option<&DraftSummary> {
+        self.saved.as_deref()
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.saved.as_ref().map(|row| row.info.id.as_str())
     }
@@ -208,12 +215,17 @@ impl Draft {
     }
 
     pub fn colors(&self) -> ThemeColors {
-        self.colors_with(&self.plan)
+        self.colors_for(self.variant)
     }
 
-    fn colors_with(&self, plan: &ColorPlan) -> ThemeColors {
+    /// Resolve another tone without changing the working choices or reading artwork.
+    pub fn colors_for(&self, tone: Appearance) -> ThemeColors {
+        self.colors_with(tone, &self.plan)
+    }
+
+    fn colors_with(&self, tone: Appearance, plan: &ColorPlan) -> ThemeColors {
         plan.palette(
-            self.variant,
+            tone,
             self.study,
             self.accent,
             self.original.as_ref().map(Original::palette),

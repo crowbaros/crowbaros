@@ -157,6 +157,13 @@ with light and dark content, active and inactive windows, hover, disabled,
 selected, keyboard focus, errors and long labels. Include every default app,
 the bar, dock, launcher, all 16 ANSI colors and representative code.
 
+For a [draft comparison](../../apps/theme-studio/README.md#compare-drafts),
+keep each pair of scenes aligned as the reader scrolls. On a narrow
+screen switch sides in place. Show the changed role and mark its use
+without relying on color. Check an individual code token, a button
+state and a numbered terminal slot. Verify that trying either saved
+side and canceling leaves both designs and desktop history intact.
+
 Automate palette checks, deterministic scene inputs and fallback tests.
 Inspect small screens, high DPI, ultrawide crops, reduced motion and reduced
 effects. Compare trusted surfaces before and during a trial. Verify the source,

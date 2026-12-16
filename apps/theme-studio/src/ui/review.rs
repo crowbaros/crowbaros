@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 use crowbar_theme::{
     Appearance, ThemeColors,
+    editing::Role as Ink,
     review::{self, DARK_CONTENT, Frame, LIGHT_CONTENT, Overlay, Sample, Scene},
 };
-use crowbar_ui::{RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
+use crowbar_ui::{RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING, UiPalette, scroll};
 use gpui::{prelude::*, *};
 
 pub(super) struct Sheet {
@@ -100,7 +101,7 @@ impl Sheet {
                     .child(heading("Sample desktop"))
                     .child(div().id("review-contrast").role(Role::Status).aria_label(summary.clone()).child(summary))
                     .child("Left and Right change the palette. Page Down shows more. Escape returns to the editor.")
-                    .child(grid().children(review::SCENES.iter().map(|s| scene(s, c, p))))
+                    .child(grid().children(review::SCENES.iter().map(|s| scene(s, c, p, None, columns == 1 && w.viewport_size().width < px(340.)))))
                     .child(heading("Notification fallbacks"))
                     .child("The same notification over light and dark content, paused halfway through a transition or shown immediately.")
                     .child(grid().children(review::overlays(c).map(|o| overlay(o, p))))
@@ -123,7 +124,7 @@ fn columns_for(width: Pixels) -> u16 {
     ((f32::from(width) / 380.) as u16).clamp(1, 6)
 }
 
-fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette) -> Div {
+pub(super) fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette, mark: Option<Ink>, narrow: bool) -> Div {
     let (state, title, edge, ground) = match scene.frame {
         Frame::Active => ("Active", c.text, c.focus, c.canvas),
         Frame::Inactive => ("Inactive", c.muted, c.line, c.canvas),
@@ -142,13 +143,24 @@ fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap_1()
                 .px_3()
                 .py_2()
+                .when(narrow, Styled::py_1)
+                .rounded_t(px(RADIUS_CARD - 1.))
                 .bg(rgb(c.surface))
                 .text_color(rgb(title))
                 .text_size(p.interface.px(TEXT_SECTION))
                 .font_weight(p.interface.emphasis())
-                .child(scene.title)
+                .child(
+                    div()
+                        .min_w_0()
+                        .when(mark.is_some_and(|role| scene.marks_title(role)), |d| {
+                            target(d.underline())
+                        })
+                        .child(scene.title),
+                )
                 .child(
                     div()
                         .text_size(p.interface.px(TEXT_SUPPORTING))
@@ -157,16 +169,20 @@ fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette) -> Div {
                 ),
         )
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .p_3()
-                .gap_2()
-                .children(scene.rows.iter().map(|row| sample(*row, c, ground, p))),
+            div().flex().flex_col().p_3().gap_2().children(
+                scene
+                    .rows
+                    .iter()
+                    .map(|row| sample(*row, c, ground, p, mark.filter(|&role| row.marks(role)), narrow)),
+            ),
         )
 }
 
-fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
+fn target(element: Div) -> Div {
+    scroll::target(element.debug_selector(|| "Compared sample".into()), true)
+}
+
+fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<Ink>, narrow: bool) -> Div {
     let inset = || div().min_w_0().px_2().py_1().rounded(px(RADIUS_PREVIEW));
     let note = |text: &'static str| {
         div()
@@ -179,10 +195,15 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(label))
-            .child(note(state).flex_shrink_0())
+            .when(narrow, |d| d.flex_col().items_start().gap_1())
+            .child(div().min_w_0().when(!narrow, Styled::flex_1).child(label))
+            .child(
+                note(state)
+                    .flex_shrink_0()
+                    .when(mark.is_some(), |d| target(d.underline())),
+            )
     };
-    match row {
+    let element = match row {
         Sample::Text(text) => div().child(text),
         Sample::Muted(text) => note(text),
         Sample::Hover(text) => labeled(text, "Hover").bg(rgb(c.surface)),
@@ -192,7 +213,19 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
             .border_2()
             .border_color(rgb(c.line))
             .child(text),
-        Sample::Primary(text) => inset().bg(rgb(c.accent)).text_color(rgb(c.on_accent)).child(text),
+        Sample::Primary(text) => div().flex().flex_wrap().gap_1().children(
+            [(Ink::Accent, text), (Ink::Hover, "Hover"), (Ink::Pressed, "Pressed")].map(|(role, label)| {
+                inset()
+                    .bg(rgb(role.rgb(c)))
+                    .text_color(rgb(c.on_accent))
+                    .when(mark == Some(role) || mark == Some(Ink::OnAccent), Styled::underline)
+                    .when(
+                        mark == Some(role) || mark == Some(Ink::OnAccent) && role == Ink::Accent,
+                        target,
+                    )
+                    .child(label)
+            }),
+        ),
         Sample::Selected(text) => labeled(text, "Selected")
             .bg(rgb(review::selection(c, ground)))
             .border_1()
@@ -211,10 +244,16 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
             for (syntax, text) in tokens {
                 let start = code.len();
                 code.push_str(text);
+                let underline = mark.is_some_and(|role| role == Ink::Surface || syntax.marks(text, role));
                 highlights.push((
                     start..code.len(),
                     HighlightStyle {
                         color: Some(rgb(syntax.ink(c).1).into()),
+                        underline: underline.then_some(UnderlineStyle {
+                            thickness: px(1.5),
+                            color: None,
+                            wavy: false,
+                        }),
                         ..Default::default()
                     },
                 ));
@@ -223,6 +262,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
                 .font(p.mono.font())
                 .text_size(p.mono.px(13.))
                 .when(matches!(row, Sample::ActiveCode(_)), |d| d.bg(rgb(c.surface)))
+                .when(mark.is_some(), target)
                 .child(StyledText::new(code).with_highlights(highlights))
         }
         Sample::Terminal(text) => div().font(p.mono.font()).text_size(p.mono.px(13.)).child(text),
@@ -234,7 +274,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
             .child(text),
         Sample::Ansi => div()
             .grid()
-            .grid_cols(8)
+            .grid_cols(if narrow { 4 } else { 8 })
             .gap_1()
             .font(p.mono.font())
             .text_size(p.mono.px(TEXT_SUPPORTING))
@@ -244,7 +284,12 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
                     .flex_col()
                     .items_center()
                     .child(div().w_full().h(px(8.)).bg(rgb(pair.foreground)))
-                    .child(div().text_color(rgb(pair.foreground)).child("Aa"))
+                    .child(
+                        div()
+                            .text_color(rgb(pair.foreground))
+                            .when(mark.and_then(Ink::ansi_index) == Some(i), |d| target(d.underline()))
+                            .child("Aa"),
+                    )
                     .child(format!("{i:02}"))
             })),
         Sample::LightPage(text) => inset()
@@ -268,7 +313,20 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
                     .bg(rgb(c.line))
                     .child(div().h_full().w(relative(f32::from(percent) / 100.)).bg(rgb(c.focus))),
             ),
-    }
+    };
+    element.when(
+        mark.is_some()
+            && !matches!(
+                row,
+                Sample::Code(_)
+                    | Sample::ActiveCode(_)
+                    | Sample::Ansi
+                    | Sample::Primary(_)
+                    | Sample::Selected(_)
+                    | Sample::Focused(_)
+            ),
+        |d| target(d.underline()),
+    )
 }
 
 fn overlay(sample: Overlay, p: UiPalette) -> Div {

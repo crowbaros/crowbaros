@@ -3,8 +3,8 @@
 use super::{Client, Session, Ticket, stale};
 use crate::{InFlight, WriteLocks, person_state, sys::Account};
 use crowbar_actions::{
-    ActionError,
-    appearance::{self, AppearanceError, AppearancePaths, ThemePreviewArgs, ThemeTrial},
+    ActionError, ErrorKind,
+    appearance::{self, AppearanceError, AppearancePaths, ThemeTrial},
 };
 use crowbar_ipc::{
     cgroup::{self, CgroupCaller, DEFAULT_LEVER_CGROUP_PATH},
@@ -112,6 +112,38 @@ fn safe_error(error: AppearanceError) -> ActionError {
     ActionError::new(error.kind(), person_state::theme_error(error))
 }
 
+fn draft_error(error: ActionError) -> ActionError {
+    let message = match error.kind {
+        ErrorKind::Conflict => "The draft or its picture changed. Review the draft again.",
+        ErrorKind::Unavailable => "Draft not found. Refresh the library.",
+        ErrorKind::PermissionDenied => "No permission to read this draft.",
+        ErrorKind::CorruptState => "Check the saved draft and its picture.",
+        _ => "Could not preview this draft. Check the saved design.",
+    };
+    ActionError::new(error.kind, message)
+}
+
+fn reviewed_tile(
+    paths: &AppearancePaths,
+    id: &str,
+    background: Option<&str>,
+    tile: TrialReview,
+) -> Result<ThemeTrial, ActionError> {
+    let choice = if tile.wallpaper_only {
+        ThemeTrial::stage_background(paths, id, background.ok_or_else(stale)?)
+    } else {
+        ThemeTrial::stage(paths, id, background)
+    }
+    .map_err(safe_error)?;
+    if tile.base_revision != choice.base_revision()
+        || tile.design != appearance::catalog_fingerprint(choice.design())?
+        || tile.digest.is_some() && tile.digest != choice.background_digest()
+    {
+        return Err(stale());
+    }
+    Ok(choice)
+}
+
 fn disconnected(stream: &UnixStream) -> bool {
     let mut fds = [PollFd::new(stream, PollFlags::IN)];
     loop {
@@ -210,13 +242,9 @@ impl Trials {
         stream: &UnixStream,
         paths: &AppearancePaths,
         client: &Client,
-        args: ThemePreviewArgs,
         connected: bool,
-        review: Option<TrialReview>,
+        prepare: impl FnOnce() -> Result<ThemeTrial, ActionError>,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
-        if review.is_some() && *client != Client::Shell {
-            return Err(stale());
-        }
         let token = super::trial_id()?;
         let saved = paths
             .theme_store()
@@ -233,22 +261,7 @@ impl Trials {
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());
         }
-        let result = match review {
-            Some(tile) if tile.wallpaper_only => args
-                .background
-                .as_deref()
-                .ok_or_else(stale)
-                .and_then(|name| ThemeTrial::stage_background(paths, &args.id, name).map_err(safe_error)),
-            _ => ThemeTrial::stage(paths, &args.id, args.background.as_deref()).map_err(safe_error),
-        }
-        .and_then(|choice| {
-            if let Some(tile) = review
-                && (tile.base_revision != choice.base_revision()
-                    || tile.design != appearance::catalog_fingerprint(choice.design())?
-                    || tile.digest.is_some() && tile.digest != choice.background_digest())
-            {
-                return Err(stale());
-            }
+        let result = prepare().and_then(|choice| {
             if *client == Client::Shell && choice.replaces_pin() {
                 return Err(ActionError::conflict(
                     "Follow the theme wallpaper before previewing a different picture.",
@@ -329,8 +342,10 @@ impl Trials {
         stream: &UnixStream,
         command: TrialCommand,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
-        if !matches!(command, TrialCommand::Preview { .. } | TrialCommand::Browse { .. })
-            && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
+        if !matches!(
+            command,
+            TrialCommand::Preview { .. } | TrialCommand::PreviewDraft { .. } | TrialCommand::Browse { .. }
+        ) && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
             && let Ok(saved) = paths.theme_store().display_appearance()
         {
             self.observe_reset(saved.last_reset());
@@ -341,24 +356,25 @@ impl Trials {
                 background,
                 connected,
             } => {
-                return self.stage(
-                    stream,
-                    paths,
-                    client,
-                    ThemePreviewArgs { id, background },
-                    connected,
-                    None,
-                );
+                return self.stage(stream, paths, client, connected, || {
+                    ThemeTrial::stage(paths, &id, background.as_deref()).map_err(safe_error)
+                });
+            }
+            TrialCommand::PreviewDraft { review, connected } => {
+                if *client == Client::Shell {
+                    return Err(stale());
+                }
+                return self.stage(stream, paths, client, connected, || {
+                    ThemeTrial::stage_draft(paths, &review).map_err(draft_error)
+                });
             }
             TrialCommand::Browse { id, background, review } => {
-                return self.stage(
-                    stream,
-                    paths,
-                    client,
-                    ThemePreviewArgs { id, background },
-                    true,
-                    Some(review),
-                );
+                if *client != Client::Shell {
+                    return Err(stale());
+                }
+                return self.stage(stream, paths, client, true, || {
+                    reviewed_tile(paths, &id, background.as_deref(), review)
+                });
             }
             TrialCommand::Accept {
                 invitation,

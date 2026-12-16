@@ -280,3 +280,122 @@ fn saved_appearance_survives_a_busy_or_restarting_preview_service() {
     );
     assert_eq!(denied.status.code(), Some(5));
 }
+
+#[test]
+fn missing_preview_arguments_show_catalog_and_draft_choices() {
+    let home = TempHome::new("preview-usage");
+    let out = home.run(&["theme", "preview"], None);
+    assert_eq!(out.status.code(), Some(2));
+    let usage = String::from_utf8(out.stderr).unwrap();
+    assert!(usage.contains("theme preview <id> [<background>]"), "{usage}");
+    assert!(
+        usage.contains("theme preview --draft <id> --expected-revision"),
+        "{usage}"
+    );
+}
+
+#[test]
+fn private_preview_requires_a_reviewed_draft_and_never_offers_to_apply() {
+    use appearance::drafts::{Draft, save_draft};
+
+    let home = TempHome::new("draft-preview");
+    let paths = home.appearance_paths();
+    let mut draft = Draft::blank();
+    draft.name = "Foam".into();
+    let saved = save_draft(&paths, &draft).unwrap();
+    let catalog = read(home.run(&["describe"], None));
+    let descriptor = catalog["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["thing"] == "theme" && entry["act"] == "preview")
+        .unwrap();
+    assert_eq!(
+        descriptor["input_schema"]["properties"]["draft"]["required"],
+        json!(["expected_revision"])
+    );
+    let help = home.run(&["theme", "preview", "--help"], None);
+    assert!(String::from_utf8(help.stdout).unwrap().contains("--draft"));
+    let command = |tone| {
+        let review = saved.saved().unwrap().review(tone).unwrap();
+        let info = json!({"trial_id":ID,"sequence":2,"base_revision":0,"theme_id":review.preview_id(),"draft":review.choice,
+            "background":null,"keeps_photo":false,"expires_in_seconds":29});
+        (json!({"action":"preview_draft","review":review}), info)
+    };
+    let (request, info) = command(saved.plan.clone().companion(saved.variant));
+    let mut receipt = info.clone();
+    receipt["ok"] = json!(true);
+    let flags = [
+        "theme",
+        "preview",
+        "--draft",
+        "foam",
+        "--expected-revision",
+        "1",
+        "--variant=light",
+        "--json",
+    ];
+    assert_eq!(read(run(&home, &flags, request.clone(), receipt.clone())), info);
+    let input = [
+        "theme",
+        "preview",
+        "--input",
+        r#"{"id":"foam","draft":{"expected_revision":1,"variant":"light"}}"#,
+        "--json",
+    ];
+    assert_eq!(read(run(&home, &input, request.clone(), receipt.clone())), info);
+    let shown = run(&home, &flags[..7], request.clone(), receipt.clone());
+    assert!(shown.status.success(), "{shown:?}");
+    let text = String::from_utf8(shown.stdout).unwrap();
+    assert!(
+        text.contains("foam")
+            && text.contains("light")
+            && text.contains("theme cancel")
+            && !text.contains("theme apply"),
+        "{text}"
+    );
+    let (default, mut reply) = command(saved.variant);
+    reply["ok"] = json!(true);
+    assert!(
+        run(
+            &home,
+            &["theme", "preview", "--expected-revision=1", "--draft=foam"],
+            default,
+            reply
+        )
+        .status
+        .success()
+    );
+    for args in [
+        vec!["--draft", "foam"],
+        vec!["--draft", "foam", "--expected-revision", "2"],
+        vec!["--draft", "foam", "--expected-revision", "1", "extra.png"],
+        vec!["--draft", "foam", "--expected-revision", "1", "--variant", "night"],
+        vec![
+            "--input",
+            r#"{"id":"foam","draft":{"expected_revision":1},"background":"west.png"}"#,
+        ],
+        vec![
+            "--input",
+            r#"{"id":"foam","draft":{"expected_revision":1,"variant":null}}"#,
+        ],
+        vec![
+            "--input",
+            r#"{"id":"foam","draft":{"expected_revision":1,"apply":true}}"#,
+        ],
+        vec!["--input", r#"{"id":"foam","draft":null}"#],
+    ] {
+        let args = [vec!["theme", "preview"], args].concat();
+        assert!(!home.run(&args, None).status.success(), "{args:?}");
+    }
+    for bad in [
+        json!(null),
+        json!({"id":"foam","revision":2,"variant":"light"}),
+        json!({"id":"foam","revision":1,"variant":"dark"}),
+    ] {
+        receipt["draft"] = bad;
+        assert!(!run(&home, &flags, request.clone(), receipt.clone()).status.success());
+    }
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+    assert!(paths.theme_store().get_theme("foam").is_none());
+}

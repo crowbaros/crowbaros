@@ -512,6 +512,7 @@ impl ThemeSwitcher {
         let choice = &pending.choice;
         let hint = self.browser.hint(choice.index)?;
         let args = ThemePreviewArgs {
+            draft: None,
             id: hint.id.clone(),
             background: choice.background.clone(),
         };

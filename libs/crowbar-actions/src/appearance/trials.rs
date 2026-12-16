@@ -2,13 +2,13 @@
 
 use super::{
     AppReport, Appearance, AppearancePaths, ThemeApplyArgs, ThemeCancelArgs, ThemePreviewArgs, apply_theme_result,
-    catalog_fingerprint,
+    catalog_fingerprint, drafts,
 };
 use crate::ActionError;
 use crowbar_ipc::{current_euid, line::line_exchange_stream, peer_uid};
 use crowbar_protocol::launcher::{
-    CONNECTED_TRIAL, MAX_REPLY_BYTES, ONE_SHOT_TRIAL, PersonRequest, Reply, TrialApplied, TrialCanceled, TrialCommand,
-    TrialDraft, TrialInfo, TrialReview, TrialStatus,
+    CONNECTED_TRIAL, DraftChoice, DraftReview, MAX_REPLY_BYTES, ONE_SHOT_TRIAL, PersonRequest, Reply, TrialApplied,
+    TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialReview, TrialStatus,
 };
 use crowbar_theme::{validate_filename, validate_slug, wallpaper};
 use serde::de::DeserializeOwned;
@@ -41,11 +41,19 @@ impl ConnectedTrial {
     /// Connect a switcher preview to the catalog tile and saved appearance shown on screen.
     pub fn browse_on(socket: UnixStream, args: &ThemePreviewArgs, review: TrialReview) -> Result<Self, ActionError> {
         check_choice(&args.id, args.background.as_deref())?;
+        if args.draft.is_some() {
+            return Err(ActionError::invalid_input("Choose a catalog theme in the switcher."));
+        }
         stage_on(socket, args, true, Some(review))
     }
 
     /// Apply this exact preview through a second connection to the same launcher.
     pub fn apply_on(&self, socket: UnixStream) -> Result<ThemeApplied, ActionError> {
+        if self.info.draft.is_some() {
+            return Err(ActionError::conflict(
+                "Cancel the draft preview before applying a theme.",
+            ));
+        }
         apply_on(
             socket,
             &ThemeApplyArgs {
@@ -101,7 +109,7 @@ pub fn accept_trial(paths: &AppearancePaths, invitation: &str, base_revision: u6
         },
     )?;
     let info = draft.trial;
-    if !valid(&info) || info.base_revision != base_revision {
+    if !valid(&info) || info.draft.is_some() || info.base_revision != base_revision {
         return Err(invalid_reply());
     }
     let changed = || ActionError::conflict("The preview changed. Choose the theme again.");
@@ -184,8 +192,17 @@ fn check_choice(id: &str, name: Option<&str>) -> Result<(), ActionError> {
     Ok(())
 }
 
+fn valid_draft(draft: &DraftChoice) -> bool {
+    validate_slug(&draft.id).is_ok()
+        && draft.revision > 0
+        && crowbar_theme::Appearance::ALL
+            .iter()
+            .any(|v| v.as_str() == draft.variant)
+}
+
 fn valid(info: &TrialInfo) -> bool {
     valid_id(&info.trial_id)
+        && info.draft.as_ref().is_none_or(valid_draft)
         && info.sequence != 0
         && (1..=CONNECTED_TRIAL.as_secs()).contains(&info.expires_in_seconds)
         && check_choice(&info.theme_id, info.background.as_deref()).is_ok()
@@ -193,6 +210,18 @@ fn valid(info: &TrialInfo) -> bool {
 
 fn preview(paths: &AppearancePaths, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
     check_choice(&args.id, args.background.as_deref())?;
+    if let Some(request) = &args.draft {
+        if args.background.is_some() {
+            return Err(ActionError::invalid_input("A draft uses its selected picture."));
+        }
+        let row = drafts::summary(paths, &args.id)?;
+        if row.info.revision != request.expected_revision {
+            return Err(ActionError::conflict(
+                "This draft changed. Check the revision with theme drafts.",
+            ));
+        }
+        return connect_draft_trial(paths, &row, request.variant.unwrap_or(row.info.variant))?.start(connected);
+    }
     stage_on(connect(paths)?.ok_or_else(unavailable)?, args, connected, None)
 }
 
@@ -216,6 +245,7 @@ fn stage_on(
     };
     let info: TrialInfo = request(&mut socket, command)?;
     if !valid(&info)
+        || info.draft.is_some()
         || review.is_some_and(|shown| shown.base_revision != info.base_revision)
         || info.theme_id != args.id
         || (!connected && info.expires_in_seconds > ONE_SHOT_TRIAL.as_secs())
@@ -227,6 +257,75 @@ fn stage_on(
         return Err(invalid_reply());
     }
     Ok(ConnectedTrial { info, owner: socket })
+}
+
+/// A verified connection that has not started a desktop trial.
+pub struct DraftConnection {
+    socket: UnixStream,
+    review: DraftReview,
+    picture: bool,
+}
+
+/// Connect for a private preview of the saved snapshot and tone shown in the simulator.
+pub fn connect_draft_trial(
+    paths: &AppearancePaths,
+    draft: &drafts::DraftSummary,
+    variant: crowbar_theme::Appearance,
+) -> Result<DraftConnection, ActionError> {
+    Ok(DraftConnection {
+        review: draft.review(variant)?,
+        socket: connect(paths)?.ok_or_else(unavailable)?,
+        picture: draft.info.selected.is_some(),
+    })
+}
+
+impl DraftConnection {
+    fn start(mut self, connected: bool) -> Result<ConnectedTrial, ActionError> {
+        let info: TrialInfo = request(
+            &mut self.socket,
+            TrialCommand::PreviewDraft {
+                review: self.review.clone(),
+                connected,
+            },
+        )?;
+        if !valid(&info)
+            || info.draft.as_ref() != Some(&self.review.choice)
+            || info.theme_id != self.review.preview_id()
+            || (!connected && info.expires_in_seconds > ONE_SHOT_TRIAL.as_secs())
+            || info.background.is_some() != (!info.keeps_photo && self.picture)
+        {
+            return Err(invalid_reply());
+        }
+        Ok(ConnectedTrial {
+            info,
+            owner: self.socket,
+        })
+    }
+
+    /// Start on a worker. Drop the handle to cancel even while a wallpaper is decoding.
+    /// Report a receipt followed by None at the end, or one error if staging fails.
+    pub fn watch(
+        self,
+        mut notify: impl FnMut(Result<Option<TrialInfo>, ActionError>) + Send + 'static,
+    ) -> io::Result<TrialWatch> {
+        let watch = TrialWatch(self.socket.try_clone()?);
+        std::thread::Builder::new()
+            .name("draft-preview".into())
+            .spawn(move || match self.start(true) {
+                Err(error) => notify(Err(error)),
+                Ok(mut trial) => {
+                    let timeout = Duration::from_secs(trial.info.expires_in_seconds);
+                    if trial.owner.set_read_timeout(Some(timeout)).is_err() {
+                        notify(Err(unavailable()));
+                        return;
+                    }
+                    notify(Ok(Some(trial.info)));
+                    let _ = trial.owner.read_exact(&mut [0]);
+                    notify(Ok(None));
+                }
+            })?;
+        Ok(watch)
+    }
 }
 
 /// Stage a short-lived preview for the calling terminal or Agent thread.

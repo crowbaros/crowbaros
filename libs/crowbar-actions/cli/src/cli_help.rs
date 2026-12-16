@@ -99,7 +99,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ThemePreview => format!(
-            "Usage: crowbar theme preview <id> [<background>] [--json]\n       crowbar theme preview --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme preview <id> [<background>] [--json]\n       crowbar theme preview --draft <id> --expected-revision <number> [--variant dark|light|warm-paper] [--json]\n       crowbar theme preview --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeCancel => format!(

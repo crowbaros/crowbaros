@@ -111,6 +111,14 @@ trial. It uses the [appearance actions](../../libs/crowbar-actions/README.md#des
 and returns the saved revision and application report. The switcher's
 direct writes cannot silently replace another person's active trial.
 
+Only the person's socket accepts `preview_draft`. The [draft action](../../libs/crowbar-actions/README.md#preview-a-saved-draft)
+checks the reviewed manifest and chosen tone. It decodes the selected
+picture after checking its digest, unless a pinned photo stays in place.
+The owner sees the draft ID, revision and tone. The display uses an
+opaque ID, the name **Draft preview** and a generic wallpaper name.
+This choice stays in memory. An owner must end the draft preview before
+applying a catalog theme.
+
 The shell asks [the catalog](src/person_state/browse.rs) for
 `browse_themes` and requests individual pictures with `theme_thumbnail`.
 The first reply lists up to 128 designs with their fingerprints,

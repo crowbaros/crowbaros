@@ -37,6 +37,17 @@ fn draft(info: &DraftInfo) -> String {
 }
 
 fn preview(info: &TrialInfo) -> String {
+    if let Some(draft) = &info.draft {
+        let pin = if info.keeps_photo {
+            " Your pinned photo stays."
+        } else {
+            ""
+        };
+        return format!(
+            "Trying draft {} · revision {} · {} for up to {} seconds.{pin} Saved revision {} stays in place.\nCancel with crowbar theme cancel {}",
+            draft.id, draft.revision, draft.variant, info.expires_in_seconds, info.base_revision, info.trial_id,
+        );
+    }
     let picture = if info.keeps_photo {
         "your photo".to_owned()
     } else {

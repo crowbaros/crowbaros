@@ -49,7 +49,7 @@ impl Record {
     }
 }
 
-fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
+pub(super) fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
     let root = paths.config_dir().join(DIRECTORY);
     crowbar_fs::refuse_symlink_ancestors(&root).map_err(revision::store_error)?;
     Ok(root)
@@ -154,7 +154,7 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
     Ok(())
 }
 
-pub(super) fn summary(paths: &AppearancePaths, id: &str) -> Result<DraftSummary, ActionError> {
+pub(in crate::appearance) fn summary(paths: &AppearancePaths, id: &str) -> Result<DraftSummary, ActionError> {
     Ok(record(&directory(paths)?, id)?.summary())
 }
 
