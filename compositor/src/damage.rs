@@ -14,6 +14,8 @@
 //! damage of every frame since: the tracker keeps the last few frames'
 //! damage, and a buffer older than those is drawn whole.
 
+use std::collections::HashMap;
+
 use crate::{
     State,
     geometry::Rect,
@@ -32,17 +34,23 @@ impl DamageTracker {
     /// Whether a scene differs from the last one drawn, so that it must be
     /// drawn at all. Nothing is recorded.
     pub(crate) fn changes(&self, state: &State, scene: &Scene) -> bool {
-        match &self.last {
-            Some((size, background, last)) if *size == scene.size && *background == scene.background => {
-                let drawn: Vec<Drawn> = scene
-                    .elements
-                    .iter()
-                    .map(|element| (*element, commits_of(state, element)))
-                    .collect();
-                !changed(last, &drawn, &since(state)).is_empty()
-            }
-            _ => true,
-        }
+        let Some((size, background, last)) = &self.last else {
+            return true;
+        };
+        *size != scene.size
+            || *background != scene.background
+            || last.len() != scene.elements.len()
+            || last.iter().zip(&scene.elements).any(|((before, commits), element)| {
+                if before != element {
+                    return true;
+                }
+                let Element::Surface { surface, .. } = element else {
+                    return false;
+                };
+                state
+                    .surface(*surface)
+                    .map_or(*commits != 0, |surface| surface.has_damage_since(*commits))
+            })
     }
 
     /// What to draw of `scene` into a buffer that holds the frame drawn
@@ -124,42 +132,74 @@ fn onto(damaged: &Rect, size: (i32, i32), rect: &Rect) -> Rect {
 }
 
 /// Where two frames' elements differ.
-fn changed(old: &[Drawn], new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
+fn changed(mut old: &[Drawn], mut new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
     let mut damage = Vec::new();
-    // Damage both new/moved element rects and partial commit rects for elements at the same position.
-    for drawn in new.iter().filter(|drawn| !old.contains(drawn)) {
-        let before = old.iter().find(|(element, _)| *element == drawn.0);
-        if let (Element::Surface { surface, rect, .. }, Some((_, commits))) = (&drawn.0, before)
-            && let Some((rects, size)) = since(*surface, *commits)
-        {
-            let visible = drawn.0.visible_rect();
-            damage.extend(
-                rects
-                    .iter()
-                    .map(|damaged| onto(damaged, size, rect).intersection(&visible)),
-            );
-            continue;
-        }
-        damage.push(drawn.0.visible_rect());
+    while let ([before, old_rest @ ..], [after, new_rest @ ..]) = (old, new)
+        && before.0 == after.0
+    {
+        record_commit(&mut damage, after, before.1, since);
+        (old, new) = (old_rest, new_rest);
     }
-    for drawn in old.iter().filter(|drawn| !new.contains(drawn)) {
-        // One that is where it was was dealt with above.
-        if !new.iter().any(|(element, _)| *element == drawn.0) {
+    while let ([old_rest @ .., before], [new_rest @ .., after]) = (old, new)
+        && before.0 == after.0
+    {
+        record_commit(&mut damage, after, before.1, since);
+        (old, new) = (old_rest, new_rest);
+    }
+    if old.is_empty() || new.is_empty() {
+        damage.extend(old.iter().chain(new).map(|(element, _)| element.visible_rect()));
+        return damage;
+    }
+    let mut previous = HashMap::with_capacity(old.len());
+    for (element, commits) in old {
+        let (_, copies) = previous.entry(element).or_insert((*commits, 0usize));
+        *copies += 1;
+    }
+    let mut kept = Vec::with_capacity(old.len().min(new.len()));
+    for drawn in new {
+        if let Some((commits, copies)) = previous.get_mut(&drawn.0)
+            && *copies > 0
+        {
+            *copies -= 1;
+            kept.push(&drawn.0);
+            record_commit(&mut damage, drawn, *commits, since);
+        } else {
             damage.push(drawn.0.visible_rect());
         }
     }
-    // What is on both but in another place in the order, committed or not.
-    let elements = |drawn: &[Drawn]| drawn.iter().map(|(element, _)| *element).collect::<Vec<_>>();
-    let (old, new) = (elements(old), elements(new));
-    let kept_old = old.iter().filter(|element| new.contains(element));
-    let kept_new = new.iter().filter(|element| old.contains(element));
-    for (before, after) in kept_old.zip(kept_new) {
-        if before != after {
+    let mut kept = kept.into_iter();
+    for (before, _) in old {
+        if let Some((_, copies)) = previous.get_mut(before)
+            && *copies > 0
+        {
+            *copies -= 1;
+            damage.push(before.visible_rect());
+        } else if let Some(after) = kept.next()
+            && before != after
+        {
             damage.push(before.visible_rect());
             damage.push(after.visible_rect());
         }
     }
     damage
+}
+
+fn record_commit(damage: &mut Vec<Rect>, (element, commits): &Drawn, before: u64, since: Since<'_>) {
+    if *commits == before {
+        return;
+    }
+    let visible = element.visible_rect();
+    if let Element::Surface { surface, rect, .. } = element
+        && let Some((rects, size)) = since(*surface, before)
+    {
+        damage.extend(
+            rects
+                .iter()
+                .map(|damaged| onto(damaged, size, rect).intersection(&visible)),
+        );
+    } else {
+        damage.push(visible);
+    }
 }
 
 /// Rectangles inside the output, with none overlapping another: those that
@@ -317,6 +357,58 @@ mod tests {
         let rect = Rect::new(8, 8, 2, 100);
         let damage = changed(&[solid(rect, 1)], &[solid(rect, 2)], &whole_surfaces);
         assert_eq!(simplify(damage, OUTPUT), [rect]);
+    }
+
+    #[test]
+    fn adding_or_removing_another_copy_above_a_different_colour_damages_the_rect() {
+        let rect = Rect::new(20, 10, 40, 40);
+        let red = solid(rect, 0xffff_0000);
+        let blue = solid(rect, 0xff00_00ff);
+        let blue_on_top = [red, blue];
+        let red_on_top = [red, blue, red];
+        assert_eq!(
+            simplify(changed(&blue_on_top, &red_on_top, &whole_surfaces), OUTPUT),
+            [rect]
+        );
+        assert_eq!(
+            simplify(changed(&red_on_top, &blue_on_top, &whole_surfaces), OUTPUT),
+            [rect]
+        );
+    }
+
+    #[test]
+    fn an_extra_copy_between_other_changes_is_counted_in_both_directions() {
+        let rect = Rect::new(20, 10, 40, 40);
+        let a = solid(rect, 1);
+        let b = solid(rect, 2);
+        let left = solid(Rect::new(0, 0, 5, 5), 3);
+        let right = solid(Rect::new(90, 0, 5, 5), 4);
+        let old = [left, a, b];
+        let new = [a, b, a, right];
+        for (from, to) in [(&old[..], &new[..]), (&new[..], &old[..])] {
+            let damage = simplify(changed(from, to, &whole_surfaces), OUTPUT);
+            assert!(damage.contains(&rect));
+            assert!(damage.contains(&left.0.visible_rect()));
+            assert!(damage.contains(&right.0.visible_rect()));
+        }
+    }
+
+    #[test]
+    fn matching_elements_between_changes_keep_their_partial_damage_and_order() {
+        let left = Rect::new(0, 0, 10, 10);
+        let middle = Rect::new(50, 40, 100, 100);
+        let right = Rect::new(200, 0, 10, 10);
+        let still = solid(Rect::new(300, 0, 10, 10), 1);
+        let old = [solid(left, 1), surface(1, middle, 3), still, solid(right, 1)];
+        let new = [solid(left, 2), surface(1, middle, 5), still, solid(right, 2)];
+        let since = |surface, commits| {
+            assert_eq!((surface, commits), (1, 3));
+            Some((vec![Rect::new(5, 5, 4, 7)], (100, 100)))
+        };
+        let damage = simplify(changed(&old, &new, &since), OUTPUT);
+        assert_eq!(damage.len(), 3);
+        assert!(damage.contains(&left) && damage.contains(&right));
+        assert!(damage.contains(&Rect::new(55, 45, 4, 7)));
     }
 
     #[test]

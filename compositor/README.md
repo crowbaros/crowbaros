@@ -452,7 +452,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   not, or `FULCRUM_RENDERER=cpu` says so, the CPU renderer draws into dumb
   buffers. Both draw the same scene: what each output shows, back to front.
   The GPU draws only what changed: each frame's scene beside the last one
-  gives its damage, and a buffer is brought up to date with the damage of
+  gives its damage. Fulcrum compares the elements in order and checks each
+  surface's commits for damage. When elements move, appear, or go away, it
+  counts matching elements between the first and last differences and checks
+  their drawing order. A buffer is brought up to date with the damage of
   every frame since it was last drawn. EGL, GLES, and GBM are loaded at run
   time, so building Fulcrum needs none of them.
 - **The nested backend**, for development: the desktop in a window on a host
