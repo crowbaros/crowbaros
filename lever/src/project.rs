@@ -1,9 +1,18 @@
+pub(crate) mod copies;
 mod folders;
 
-pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget, directory_identity};
+pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
+    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
+        None => format!("{device}:{inode}"),
+    }
+}
 
 /// The default parent directory under the person's home for new projects.
 pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
@@ -12,6 +21,7 @@ pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 /// folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectError {
+    Cancelled,
     Invalid(String),
     Filesystem(String),
     Storage(String),
@@ -20,6 +30,7 @@ pub(crate) enum ProjectError {
 impl ProjectError {
     pub(crate) fn code(&self) -> ErrorCode {
         match self {
+            Self::Cancelled => ErrorCode::Cancelled,
             Self::Storage(_) => ErrorCode::StorageError,
             Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::Filesystem(_) => ErrorCode::ProjectError,
@@ -28,6 +39,7 @@ impl ProjectError {
 
     pub(crate) fn message(&self) -> &str {
         match self {
+            Self::Cancelled => "The copy was cancelled. The original is unchanged.",
             Self::Invalid(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
         }
     }

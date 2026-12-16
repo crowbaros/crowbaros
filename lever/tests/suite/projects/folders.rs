@@ -5,7 +5,7 @@ use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-fn open(peer: &mut UnixStream, folder: &Path) -> Value {
+pub(super) fn open(peer: &mut UnixStream, folder: &Path) -> Value {
     let reply = ask_lever(peer, json!({"op":"open-project","path":folder}));
     assert_eq!(reply["reply"], "project-saved", "{reply}");
     assert!(reply["project"].is_string());

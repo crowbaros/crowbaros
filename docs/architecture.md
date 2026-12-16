@@ -833,6 +833,16 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **Lever prepares its own [managed copies](../lever/README.md#create-project-copy-project-copies-cancel-project-copy).**
+  The person chooses one registered folder. A bounded worker verifies
+  its identity and builds a private directory in Lever's state. Ordinary
+  files use copy-on-write where available. Git copies have independent
+  worktrees, indexes and filtered object stores. Preparation leaves
+  source refs and worktree registrations alone and runs no project code.
+  The service records the project, request key, starting choices and
+  both folder identities before the worker publishes by a rename that
+  cannot replace another entry. A copy ID grants no authority. A later
+  launch must recheck the source and destination and their rules.
 - **Resolve the destination before acting.** Match known roots by path
   components and verified folder identity, accounting for aliases and
   nested or overlapping roots. Ambiguity needs a choice. Recheck the

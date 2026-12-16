@@ -1,24 +1,17 @@
-use super::{DEFAULT_PROJECTS_DIR, ProjectError, expand_tilde_candidate, list_subdirectories};
-use crowbar_protocol::lever::{DirEntry, DirListing};
+use super::copies::{self, CopyPage};
+use super::{DEFAULT_PROJECTS_DIR, ProjectError, directory_identity, expand_tilde_candidate, list_subdirectories};
+use crowbar_protocol::lever::{DirEntry, DirListing, ProjectCopy, ProjectCopyStatus};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
     pub(crate) path: String,
     pub(crate) identity: String,
-}
-
-pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
-    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
-        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
-        None => format!("{device}:{inode}"),
-    }
 }
 
 fn checked_text(path: &Path) -> Result<&str, ProjectError> {
@@ -314,6 +307,8 @@ impl MatchBatch {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    InspectCopies(CopyPage),
+    ReopenCopy(Box<ProjectCopy>),
     Browse {
         path: Option<String>,
         exact: bool,
@@ -336,6 +331,11 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Copies {
+        copies: Vec<ProjectCopyStatus>,
+        before: Option<String>,
+    },
+    ReopenedCopy(Box<ProjectCopy>),
     Listing(DirListing),
     Opened(Folder, Option<String>),
     Choice {
@@ -350,6 +350,15 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
+            Self::InspectCopies(page) => CheckedFolders::Copies {
+                copies: page.copies.into_iter().map(copies::inspect).collect(),
+                before: page.before,
+            },
+            Self::ReopenCopy(copy) => {
+                copies::verify(&copy.source)?;
+                copies::verify(&copy.working)?;
+                CheckedFolders::ReopenedCopy(copy)
+            }
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
             Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
             Self::Open {
