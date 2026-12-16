@@ -75,6 +75,7 @@ impl ThemeTrial {
         active.visuals = personalization.visuals;
         active.typography = personalization.typography(self.design());
         active.icons = personalization.icons(self.design());
+        active.cursor = personalization.cursor(self.design());
         active.colors = personalization
             .accents(self.design())
             .colors(&self.design().colors, studio);
@@ -133,6 +134,14 @@ impl ThemeTrial {
         }
         if reviewed.folder != saved.folder {
             fields.push(AppearanceField::FolderColor);
+        }
+        let reviewed = expected.cursor(self.design()).adjustment;
+        let saved = latest.cursor(self.design()).adjustment;
+        if reviewed.family != saved.family {
+            fields.push(AppearanceField::CursorFamily);
+        }
+        if reviewed.size != saved.size {
+            fields.push(AppearanceField::CursorSize);
         }
         if !fields.is_empty() {
             return Err(AppearanceError::Conflict {

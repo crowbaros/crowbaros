@@ -4,6 +4,7 @@
 mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
+mod cursor;
 mod history;
 mod icons;
 mod settings;

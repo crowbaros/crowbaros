@@ -148,6 +148,14 @@ impl AppearanceRevision {
                     self.choice.icons().adjustment.folder != current.choice.icons().adjustment.folder
                 }
                 AppearanceField::IconLock => self.choice.icons().locked != current.choice.icons().locked,
+                AppearanceField::CursorFamily => {
+                    let (before, after) = (self.choice.cursor(), current.choice.cursor());
+                    before.adjustment.family != after.adjustment.family || before.locked.family != after.locked.family
+                }
+                AppearanceField::CursorSize => {
+                    let (before, after) = (self.choice.cursor(), current.choice.cursor());
+                    before.adjustment.size != after.adjustment.size || before.locked.size != after.locked.size
+                }
                 AppearanceField::Visual(field) => {
                     field.value(self.choice.personalization().visuals)
                         != field.value(current.choice.personalization().visuals)

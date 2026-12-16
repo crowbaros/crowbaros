@@ -40,6 +40,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--folder-color <accent|blue|teal|gold|rose|violet|neutral>] \\\n\
              \x20                            [--lock-icons <true|false>] \\\n\
              \x20                            [--reset-icons <treatment|folder|both>] \\\n\
+             \x20                            [--cursor-family <outline|solid|duotone>] \\\n\
+             \x20                            [--cursor-size <20|24|32|40|48>] \\\n\
+             \x20                            [--lock-cursor-family <true|false>] \\\n\
+             \x20                            [--lock-cursor-size <true|false>] \\\n\
+             \x20                            [--reset-cursor <family|size|both>] \\\n\
              \x20                            [--style <crowbar|minimal|glass|sharp|soft|classic>] \\\n\
              \x20                            [--density <compact|comfortable|spacious>] \\\n\
              \x20                            [--bar-height <inherit|small|medium|large>] \\\n\

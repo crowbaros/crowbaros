@@ -22,7 +22,7 @@ pub(super) fn edits() -> Value {
     })
 }
 
-fn resolved(values: Value, studio: bool) -> Value {
+pub(super) fn resolved(values: Value, studio: bool) -> Value {
     let sources = ["default", "adjustment", "locked"];
     let mut displayed = sources.to_vec();
     if studio {

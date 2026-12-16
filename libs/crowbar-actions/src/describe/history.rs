@@ -17,6 +17,8 @@ fn fields() -> Value {
         json!("icon-treatment"),
         json!("folder-color"),
         json!("icon-lock"),
+        json!("cursor-family"),
+        json!("cursor-size"),
         json!("wallpaper"),
         json!("studio"),
         json!("reduced-motion"),
@@ -42,6 +44,15 @@ fn icon_changes() -> Value {
         &super::icons::lock(),
         &super::icons::adjustment(),
         "A null lock means unlocked. For each theme field, null in both before and after means unchanged. Null on one side means inherited on that side.",
+    )
+}
+
+fn cursor_changes() -> Value {
+    let pair = super::cursor::pair();
+    scoped_changes(
+        &pair,
+        &pair,
+        "Null in both before and after means unchanged. Null on one side means inherited for a theme or unlocked for a lock.",
     )
 }
 
@@ -96,6 +107,7 @@ fn choices() -> Value {
             "visuals": settings::visuals_schema(),
             "typography": super::typography::stored(),
             "icons": super::icons::stored(),
+            "cursor": super::cursor::stored(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -131,6 +143,7 @@ fn entry() -> Value {
             "accent_changes": accent_changes(),
             "font_changes": font_changes(),
             "icon_changes": icon_changes(),
+            "cursor_changes": cursor_changes(),
             "before": choices(),
             "after": choices()
         }
@@ -203,6 +216,8 @@ fn outcome(statuses: &[&str]) -> Value {
     props["font_conflicts"] = font_changes();
     props["icon_changes"] = icon_changes();
     props["icon_conflicts"] = icon_changes();
+    props["cursor_changes"] = cursor_changes();
+    props["cursor_conflicts"] = cursor_changes();
     props["accent_conflicts"]["description"] = json!(
         "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
     );

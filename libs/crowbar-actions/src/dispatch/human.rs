@@ -66,6 +66,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("monospace-font: {}", app.typography.monospace),
                     format!("icon-treatment: {}", app.icons.treatment_label()),
                     format!("folder-color: {}", app.icons.folder_label()),
+                    format!("cursor-family: {}", app.cursor.family_label()),
+                    format!("cursor-size: {}", app.cursor.size_label()),
                     format!(
                         "background: {}",
                         app.background.as_deref().unwrap_or("none").escape_debug()

@@ -206,6 +206,11 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
             "revision": before.revision() + 1, "theme_id": "nord", "personal_theme": false,
             "accent": {"source": "author", "choice_source":"author", "value": "#c2dfe7", "choice":"#c2dfe7"},
             "theme_accent": null,
+            "cursor": {
+                "family": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
+                "size": {"source":"default","choice_source":"default","choice":24,"value":24},
+                "adjustment": {"family":null,"size":null}
+            },
             "icons": {
                 "treatment": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
                 "folder": {"source":"default","choice_source":"default","choice":"accent","value":"accent"},

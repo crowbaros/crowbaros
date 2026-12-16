@@ -37,6 +37,12 @@ pub enum FolderColor {
     Neutral,
 }
 
+impl fmt::Display for FolderColor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
 impl FolderColor {
     pub const ALL: [Self; 7] = [
         Self::Accent,
