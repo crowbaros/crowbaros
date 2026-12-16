@@ -23,7 +23,6 @@ impl Controls {
             return;
         }
         self.checking = true;
-        self.support_note = None;
         let query = cx.background_executor().spawn(async move { bridge.supports_cursor() });
         cx.spawn(async move |this, cx| {
             let result = query.await;

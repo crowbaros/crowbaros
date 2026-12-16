@@ -157,7 +157,7 @@ fn cursor_support_is_checked_again_when_the_panel_reopens(cx: &mut TestAppContex
     let bridge = Arc::new(super::tests::FakeSettingsBridge::default());
     backends.settings_bridge = bridge.clone();
     cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     resize(cx, 1280., 940.);
     keypress(cx, "ctrl-shift-o");
     let note = "This desktop keeps its own cursor. You can still preview and save.";
@@ -165,6 +165,19 @@ fn cursor_support_is_checked_again_when_the_panel_reopens(cx: &mut TestAppContex
     choose(cx, "Cursor family", "Solid");
     keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap().cursor.family.value, Family::Solid);
+    keypress(cx, "escape");
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.pages
+                .appearance
+                .focus_section(crate::pages::appearance::Section::Cursor, window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let pending = crowbar_ui::audit_tree(cx.last_a11y_tree_update().as_ref()).unwrap();
+    assert!(pending.find(Role::Group, "Cursor preview: Solid · 24 px").is_some());
+    assert!(pending.find(Role::Status, note).is_some());
+    assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
     keypress(cx, "escape");
     bridge.cursor.store(true, Ordering::Release);
     keypress(cx, "ctrl-shift-p");
