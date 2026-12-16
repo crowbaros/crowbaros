@@ -13,6 +13,35 @@ fn background_schema() -> Value {
     })
 }
 
+pub(super) fn install(id: ActionId) -> ActionDescriptor {
+    let sha = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Install a theme without applying it.".into(),
+        description: "Use an absolute folder path. Review first with review=true, then pass its sha256. Choose an unused alias on collision. Apply a listed ID separately.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type":"object","additionalProperties":false,"required":["source"],
+            "properties":{
+                "source":{"type":"string","minLength":1},
+                "alias":{"type":"string","maxLength":64,"pattern":"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
+                "review":{"type":"boolean"},"sha256":sha
+            }
+        }),
+        output_schema: json!({
+            "type":"object","additionalProperties":false,
+            "required":["id","name","version","sha256","variants","warnings","installed"],
+            "properties":{
+                "id":{"type":"string"},"name":{"type":"string"},"version":{"type":["string","null"]},
+                "sha256":sha,"variants":{"type":"object","additionalProperties":{"type":"string"}},
+                "warnings":{"type":"integer","minimum":0},"installed":{"type":"boolean"}
+            }
+        }),
+    }
+}
+
 pub(super) fn list(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),

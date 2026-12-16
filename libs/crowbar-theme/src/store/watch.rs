@@ -71,7 +71,7 @@ impl ThemeWatcher {
         let mut targets = catalog_targets(store);
         for (root, art) in catalog_roots(store) {
             for dir in bundles(&root, store) {
-                targets.push(target(&dir, &["theme.json", art]));
+                targets.push(target(&dir, &["theme.json", super::releases::INDEX, art]));
                 let artwork = dir.join(art);
                 if !artwork.is_symlink() {
                     targets.push(target(&artwork, &[]));
@@ -144,10 +144,11 @@ fn revision_targets(store: &ThemeStore) -> Vec<Target> {
     ]
 }
 
-fn catalog_roots(store: &ThemeStore) -> [(PathBuf, &'static str); 3] {
+fn catalog_roots(store: &ThemeStore) -> [(PathBuf, &'static str); 4] {
     [
         (store.system_dir().to_owned(), "backgrounds"),
         (store.user_themes_dir(), "backgrounds"),
+        (store.releases_dir(), "backgrounds"),
         (store.system_dir().join(collection::DIRECTORY), "wallpapers"),
     ]
 }

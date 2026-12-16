@@ -6,6 +6,7 @@ pub mod export;
 mod favorites;
 mod ghostty;
 mod history;
+pub mod install;
 mod pictures;
 mod preferences;
 mod projection;

@@ -76,6 +76,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceRestore
         | ActionId::ThemeUndo => parse_history_flags(id, flags),
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
+        ActionId::ThemeInstall => parse_install_flags(flags),
         ActionId::ThemeExport => parse_theme_export_flags(flags),
         ActionId::ThemeSuggest => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
@@ -832,6 +833,38 @@ fn parse_theme_export_flags(flags: &[String]) -> Result<Value, ActionError> {
         source.insert("include".into(), Value::Array(include));
     }
     args.insert("source".into(), Value::Object(source));
+    Ok(Value::Object(args))
+}
+
+fn parse_install_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(ActionId::ThemeInstall).trim_end());
+    let mut args = Map::new();
+    let mut words = flags.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (flag, inline) = split_flag(word);
+        let mut value = || {
+            inline
+                .or_else(|| words.next().filter(|s| !s.starts_with('-')))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(usage)
+        };
+        let (key, item) = match flag {
+            "--review" if inline.is_none() => ("review", Value::Bool(true)),
+            "--as" => ("alias", Value::from(value()?)),
+            "--sha256" => ("sha256", Value::from(value()?)),
+            _ if !word.starts_with('-') && !word.is_empty() => {
+                let path = std::path::absolute(word).map_err(|_| usage())?;
+                ("source", Value::from(path.to_str().ok_or_else(usage)?))
+            }
+            _ => return Err(usage()),
+        };
+        if args.insert(key.into(), item).is_some() {
+            return Err(usage());
+        }
+    }
+    if !args.contains_key("source") {
+        return Err(usage());
+    }
     Ok(Value::Object(args))
 }
 

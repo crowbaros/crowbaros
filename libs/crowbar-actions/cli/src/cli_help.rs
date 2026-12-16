@@ -171,6 +171,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar theme undo --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemeInstall => format!(
+            "Usage: crowbar theme install <folder> [--as ID] [--review] [--sha256 DIGEST] [--json]\n\
+             \x20      crowbar theme install --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeValidate => format!(
             "Usage: crowbar theme validate <path> [--parent <path>] [--json]\n\
              \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",

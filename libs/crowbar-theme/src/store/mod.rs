@@ -5,6 +5,7 @@ mod applications;
 mod backgrounds;
 mod collection;
 mod crud;
+pub mod releases;
 mod revisions;
 mod watch;
 
@@ -160,6 +161,15 @@ impl ThemeStore {
         for mut theme in scan_theme_dir(&self.system_dir) {
             theme.builtin = true;
             by_id.insert(theme.id.clone(), theme);
+        }
+        for (root, release) in self.installed_releases() {
+            if release.variants.values().all(|entry| !by_id.contains_key(&entry.id)) {
+                for mut theme in release.variants.into_values() {
+                    theme.root_dir = Some(root.clone());
+                    theme.builtin = true;
+                    by_id.insert(theme.id.clone(), theme);
+                }
+            }
         }
         by_id
     }

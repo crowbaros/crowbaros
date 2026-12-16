@@ -607,7 +607,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Theme bundle validation",
-        actions: &["ThemeValidate"],
+        actions: &["ThemeValidate", "ThemeInstall"],
         required_calls: &[],
         forbidden_writes: &[(
             Scan::EveryDesktopSurface,

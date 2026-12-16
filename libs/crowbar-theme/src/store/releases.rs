@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT
+
+use super::{MAX_JSON_BYTES, ThemeStore, read_bundle_file};
+use crate::{SCHEMA_VERSION, Theme, validate_filename, validate_label, validate_slug};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+pub const INDEX: &str = "release.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub family: String,
+    pub version: Option<String>,
+    pub sha256: String,
+    pub default_variant: String,
+    pub variants: BTreeMap<String, Theme>,
+}
+
+/// The default variant takes the chosen catalog ID.
+pub fn choice_id(id: &str, variant: &str, default: &str) -> String {
+    if variant == default {
+        id.to_owned()
+    } else {
+        format!("{id}-{variant}")
+    }
+}
+
+impl Release {
+    pub fn valid_for(&self, id: &str) -> bool {
+        validate_slug(id).is_ok()
+            && validate_slug(&self.family).is_ok()
+            && self
+                .version
+                .as_deref()
+                .is_none_or(|v| v.len() <= 128 && validate_label(v).is_ok())
+            && self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && self.variants.contains_key(&self.default_variant)
+            && self.variants.len() <= 16
+            && self.variants.iter().all(|(key, theme)| {
+                validate_slug(key).is_ok()
+                    && theme.schema_version == SCHEMA_VERSION
+                    && theme.id == choice_id(id, key, &self.default_variant)
+                    && validate_slug(&theme.id).is_ok()
+                    && theme.name.len() <= 128
+                    && validate_label(&theme.name).is_ok()
+                    && (theme.author.is_empty() || validate_label(&theme.author).is_ok())
+                    && theme.credits.as_deref().is_none_or(|c| validate_label(c).is_ok())
+                    && theme.backgrounds.len() <= 16
+                    && theme
+                        .backgrounds
+                        .iter()
+                        .all(|file| validate_filename(file).is_ok() && !file.contains(char::is_control))
+            })
+    }
+
+    fn read(root: &Path) -> Option<Self> {
+        let id = root.file_name()?.to_str()?;
+        validate_slug(id).ok()?;
+        let bytes = read_bundle_file(root, Path::new(INDEX), MAX_JSON_BYTES).ok()?;
+        let release: Self = serde_json::from_slice(&bytes).ok()?;
+        release.valid_for(id).then_some(release)
+    }
+}
+
+impl ThemeStore {
+    /// Author releases are installed separately from editable personal themes.
+    pub fn releases_dir(&self) -> PathBuf {
+        self.config_dir().join("theme-releases")
+    }
+
+    /// Read the small catalog indexes without decoding artwork or opening author files.
+    pub fn installed_releases(&self) -> BTreeMap<PathBuf, Release> {
+        let dir = self.releases_dir();
+        if crowbar_fs::refuse_symlink_ancestors(&dir).is_err() {
+            return BTreeMap::new();
+        }
+        dir.read_dir()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let root = entry.path();
+                Some((root.clone(), Release::read(&root)?))
+            })
+            .collect()
+    }
+}
