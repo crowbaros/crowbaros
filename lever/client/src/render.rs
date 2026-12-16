@@ -200,7 +200,13 @@ pub(crate) struct ThreadActivity {
     /// Those still working, by Lever ID, with their thread.
     pub(crate) working: HashMap<String, String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
-    answers: HashMap<String, String>,
+    answers: HashMap<String, SubagentAnswer>,
+}
+
+#[derive(Default)]
+struct SubagentAnswer {
+    links: AnswerLinks,
+    body: String,
 }
 
 impl ThreadActivity {
@@ -211,6 +217,32 @@ impl ThreadActivity {
         answer.make_way()?;
         eprintln!("[task] turn {} · {}", task.turn, task_line(task));
         self.tasks.insert(task.id.clone(), task.clone());
+        Ok(())
+    }
+
+    pub(crate) fn resume_subagent_answers(&mut self, answer: &mut Answer, sub: &SubagentWire) -> Result<()> {
+        let title = plain(&sub.title);
+        for (index, msg) in sub.messages.iter().enumerate() {
+            if msg.role != "answer" {
+                continue;
+            }
+            let text = plain(&msg.text);
+            let shown = if sub.state == SubagentState::Working && index + 1 == sub.messages.len() {
+                let id = plain(&sub.id).into_owned();
+                self.answers.entry(id).or_default().links.push(&text)
+            } else {
+                links::display(&text)
+            };
+            show_subagent_answer(answer, Some(&title), &shown)?;
+        }
+        Ok(())
+    }
+
+    fn finish_subagent_answer(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
+        if let Some(mut saved) = self.answers.remove(id) {
+            saved.body.push_str(&saved.links.finish());
+            show_subagent_answer(answer, self.titles.get(id).map(String::as_str), &saved.body)?;
+        }
         Ok(())
     }
 
@@ -248,10 +280,7 @@ impl ThreadActivity {
                     }
                 } else {
                     self.working.remove(&id);
-                    if let Some(body) = self.answers.remove(&id) {
-                        let sub_title = self.titles.get(&id).map(String::as_str).or(Some(title.as_str()));
-                        show_subagent_answer(answer, sub_title, &body)?;
-                    }
+                    self.finish_subagent_answer(answer, &id)?;
                     show_subagent_event(answer, subagent)?;
                 }
                 Ok(true)
@@ -259,9 +288,12 @@ impl ThreadActivity {
             Event::SubagentText {
                 subagent, role, text, ..
             } => {
-                if role != "prompt" {
-                    let id = plain(subagent).into_owned();
-                    self.answers.entry(id).or_default().push_str(&plain(text));
+                let id = plain(subagent);
+                if role == "prompt" {
+                    self.finish_subagent_answer(answer, &id)?;
+                } else {
+                    let saved = self.answers.entry(id.into_owned()).or_default();
+                    saved.body.push_str(&saved.links.push(&plain(text)));
                 }
                 Ok(true)
             }
@@ -343,9 +375,8 @@ pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str
 }
 
 /// Prints a subagent's answer text to standard error.
-pub(crate) fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
-    let shown = links::display(text_body);
-    let trimmed = shown.trim();
+fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
+    let trimmed = text_body.trim();
     if trimmed.is_empty() {
         return Ok(());
     }

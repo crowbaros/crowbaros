@@ -6,7 +6,7 @@ use crate::ended::Ended;
 use crate::onboarding;
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
-    show_queued, show_request, show_subagent, show_subagent_act, show_subagent_answer, task_origin, write_answer,
+    show_queued, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
 };
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
@@ -438,7 +438,10 @@ fn watch(
             }
         })? {
             Happening::Server(msg) => *msg,
-            Happening::Interrupt if stopping => return Ok(Some(Ended::Stopped)),
+            Happening::Interrupt if stopping => {
+                answer.end()?;
+                return Ok(Some(Ended::Stopped));
+            }
             Happening::Interrupt => {
                 let was_asking = asking.take().is_some();
                 if was_asking {
@@ -891,11 +894,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                     for act in &sub.acts {
                         show_subagent_act(&mut answer, Some(sub_title.as_ref()), act)?;
                     }
-                    for msg in &sub.messages {
-                        if msg.role == "answer" {
-                            show_subagent_answer(&mut answer, Some(sub_title.as_ref()), &plain(&msg.text))?;
-                        }
-                    }
+                    activity.resume_subagent_answers(&mut answer, sub)?;
                 }
                 for request in &turn.requests {
                     if request.state != RequestState::Waiting {
@@ -1107,6 +1106,7 @@ pub(crate) fn repl(
                                     return Ok(left(last));
                                 };
                                 answer = Answer::new();
+                                streaming = None;
                                 last = ended;
                                 if prompted {
                                     eprint!("> ");
@@ -1137,6 +1137,7 @@ pub(crate) fn repl(
                             }
                             Event::Deleted { thread: tid, warning } if thread.as_deref() == Some(tid.as_str()) => {
                                 answer.end()?;
+                                streaming = None;
                                 thread = None;
                                 match warning {
                                     Some(why) => eprintln!(
@@ -1174,6 +1175,7 @@ pub(crate) fn repl(
                                     return Ok(left(last));
                                 };
                                 answer = Answer::new();
+                                streaming = None;
                                 last = ended;
                                 eprint!("> ");
                             }
