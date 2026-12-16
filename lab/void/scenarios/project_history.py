@@ -96,7 +96,7 @@ def run(session):
                      and v['state']['connected'])
         stub.refresh_lever_models()
         session.wait('only the scripted Model is available', lambda: (v := session.agent_view())
-                     and stub.control(v, 'send') and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
+                     and v['state']['models_chosen'] and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
         exercise(stub, repo, project, manuscript)
 
 

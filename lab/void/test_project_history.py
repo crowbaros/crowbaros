@@ -16,7 +16,7 @@ class ProjectHistory(unittest.TestCase):
         session = Mock()
         built = Mock()
         session.snapshot.return_value = {'active': {'class': 'foot'}}
-        state = {'connected': True, 'models': [{'id': 'stub/stub-1'}]}
+        state = {'connected': True, 'list_view': True, 'models_chosen': True, 'models': [{'id': 'stub/stub-1'}]}
         session.agent_view.return_value = {'drawer_up': True, 'state': state}
         session.wait.side_effect = lambda _, probe: self.assertTrue(probe())
         with (patch.object(desktop_check, 'unlock_desktop') as unlock,
@@ -25,6 +25,7 @@ class ProjectHistory(unittest.TestCase):
               patch.object(history, 'seed') as seed,
               patch.object(history, 'exercise') as exercise):
             stub = factory.return_value.__enter__.return_value
+            stub.control.return_value = None
             seed.return_value = ('repo', 'project', 'book')
             desktop_check.ONLY['project-history'](session, built)
         unlock.assert_called_once_with(session)
