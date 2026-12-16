@@ -108,15 +108,15 @@ unreadable files and a newer selection leave the saved choice alone.
 
 **Customize** shows the theme variant and source, the wallpaper choice,
 the personal accent and links to [Style](#desktop-style-and-density),
-[Typography](#typography) and [Icons](#icons).
+[Typography](#typography) and [Icons & cursors](#icons).
 The accessible label for **Variant** includes the theme ID. Press
 **Ctrl+I** to open the details and focus **Customize**. While focus is
 in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text
 without changing the draft. When a page moves, the focus ring surrounds
 the panel. Tab continues to **Reset theme**.
 
-**Reset theme** clears the selected design's local accent, fonts and
-icons and tries its first wallpaper. It keeps locks, a pinned picture,
+**Reset theme** clears the selected design's local accent, fonts,
+icons and cursor, then tries its first wallpaper. It keeps locks, a pinned picture,
 the desktop style, Studio Mode and reduced motion, including unsaved
 changes. Undo can still return you to the saved desktop.
 
@@ -250,7 +250,7 @@ clears all font choices and locks.
 
 ### Icons
 
-Open **Customize → Icons…** or press **Ctrl+Shift+O** on Appearance.
+Open **Customize → Icons & cursors…** or press **Ctrl+Shift+O** on Appearance.
 Choose **Outline** for rounded strokes, **Solid** for filled shapes or
 **Duotone** for two intensities of the same ink. Choose **Accent** to
 follow the current accent, a color such as **Gold** to keep folders
@@ -280,6 +280,37 @@ apps keep their launcher artwork. A window symbol stands in for missing
 artwork. The [command line](../../libs/crowbar-actions/README.md#icons)
 offers the same choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 clears every theme's icon choices and the lock.
+
+### Cursors
+
+Open **Customize → Icons & cursors…** or press **Ctrl+Shift+P** to
+focus **Cursor family**. Choose Outline, Solid or Duotone independently
+of the icons. **Cursor size** offers 20, 24, 32, 40 and 48 logical
+pixels before display scaling. **Inherit** clears just that row for
+this theme. The default is Outline at 24 px.
+
+![Duotone at 48 px with the size locked across themes](docs/assets/cursor.webp)
+
+The sample draws the effective cursor at the chosen size. On a small
+screen, press Shift+Tab from **Cursor family** to focus the sample.
+The rows show this theme’s own choices. **Lock family** and **Lock size**
+each keep one choice across themes. For example, lock the size at 48 px
+and select 32 px on another theme. The sample stays at 48 px until you
+unlock the size. [History](#appearance-history) shows both values.
+
+[Large text at 300%](docs/assets/cursor-compact.webp) ·
+[Locked size and local choice](docs/assets/cursor-history.webp)
+
+**Save changes** applies the cursor to the desktop and apps that ask
+for a standard pointer shape. An app can supply its own cursor or hide
+it. Settings says when the [desktop keeps its own cursor](docs/assets/cursor-unsupported.webp)
+or when it [cannot check support](docs/assets/cursor-offline.webp).
+You can still preview and save in either case.
+The lock screen and protected prompts keep their own pointer.
+
+The [command line](../../libs/crowbar-actions/README.md#cursors) offers
+the same controls. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+clears all cursor choices and both locks.
 
 ### Personal accents
 
@@ -688,6 +719,7 @@ you requested the restore. Older images that share a subvolume with
 | Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
 | Ctrl+Shift+T | Edit [typography](#typography) |
 | Ctrl+Shift+O | Edit [icons](#icons) |
+| Ctrl+Shift+P | Edit the [cursor](#cursors) |
 | Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |

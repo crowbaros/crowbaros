@@ -111,8 +111,9 @@ Base installs Manrope Regular, SemiBold and Bold and IBM Plex Mono
 Regular. Native apps also embed IBM Plex Mono SemiBold and Bold inside
 their executables. [GPUI registers all six faces](../../libs/crowbar-ui/src/lib.rs)
 independently and can use local fallback fonts such as DejaVu Sans.
-[Base](../../base/config.json) includes DejaVu and supplies the
-Vanilla-DMZ cursor. No extra pack is needed. Additional large artwork
+[Base](../../base/config.json) includes DejaVu and supplies Vanilla-DMZ
+for startup. The desktop uses [bundled cursor families](../../libs/crowbar-ui/assets/cursors/README.md).
+No extra pack is needed. Additional large artwork
 sets and fonts are [planned optional downloads](https://github.com/crowbaros/crowbaros/issues/897).
 There is no pack downloader in this catalog.
 

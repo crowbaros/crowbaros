@@ -143,6 +143,16 @@ historical behavior evidence, not a current Fedora workflow.
   Fulcrum receives only the icon treatment when it supports
   [window symbols](../../compositor/assets/README.md). The Agent mark,
   lock screen and launcher artwork from other apps keep their own shapes.
+- [Cursor family and size](../studio-settings/README.md#cursors) apply
+  independently of icons. The shell sends the effective pair in
+  [`set_frame_style`](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
+  when Fulcrum advertises cursor support. A cursor change alone can
+  trigger that update. The [settings bridge](../../compositor/tests/fixtures/settings-bridge/README.md)
+  shares the capabilities for preview guidance. Only the shell can
+  apply the cursor choice. The screenshot picker and pen ask for a
+  [crosshair](docs/assets/cursor-crosshair.webp). The text tool asks
+  for a [text cursor](docs/assets/cursor-text.webp). Apps can supply
+  their own images.
 - [Typography](../studio-settings/README.md#typography) applies to ordinary
   shell text, including Quick Themes, notifications and the screenshot
   picker. Notifications measure the displayed fonts again when they

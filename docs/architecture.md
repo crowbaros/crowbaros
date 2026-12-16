@@ -147,6 +147,15 @@ holds the shell and Fulcrum to the same names. The shell draws the
 The Agent keeps its own mark. Neither workspace depends on the other's
 renderer. A treatment change updates built-in symbols in place.
 
+When Fulcrum advertises `cursor`, the shell includes the resolved
+cursor family and size in the same update. Settings can read the
+negotiated capabilities on the settings bridge. A family names
+[embedded artwork](../compositor/assets/README.md#cursors). No personal
+file path or pixel data travels with the selection. The app can still
+set its own cursor surface or hide its pointer. The lock screen and an
+ask that owns the pointer keep a separate, fixed cursor. Recovery selects
+Outline at 24 logical pixels.
+
 The shell can supply a 16px launcher icon over the same channel. Fulcrum preserves
 the supplied colors, decodes a fixed number of pixels and opens no path
 the app or shell names.

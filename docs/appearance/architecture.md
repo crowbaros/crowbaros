@@ -96,8 +96,8 @@ bound the cost of extra displays and failed draws.
 | `crowbar-ui` | Map a resolved snapshot to native controls, typography and component themes. Subscribe once per client and redraw affected surfaces |
 | Studio Settings, Theme Studio, Viewer and other apps | Hold local drafts, call actions, display results and errors. No competing writers |
 | Launcher service | Serve the shell on behalf of the person's account. Send bounded metadata and decoded pixels with no personal paths. Coordinate desktop trials through the same actions |
-| Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame settings to Fulcrum |
-| Fulcrum | Own frame rendering, effects support and recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
+| Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame and cursor choices to Fulcrum |
+| Fulcrum | Own frame rendering, system cursors, effects support and the recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
 | Portal and app integrations | Project committed state into supported preferences and generated files. Report reload limits |
 | Lever | Discover the action catalog through `crowbar describe` as usual. No theme library dependency or separate theme implementation |
 
@@ -180,6 +180,16 @@ shell sends a treatment to Fulcrum when the connection advertises
 support. A folder color change stays in clients. External apps retain
 their artwork and the Agent retains its mark.
 
+[Cursors](../../libs/crowbar-theme/README.md#cursors) resolve the family
+and size separately. Each has a local choice and an independent lock.
+The preview renderer and Fulcrum share the [same drawings and click
+points](../../libs/crowbar-ui/assets/cursors/README.md). The shell sends
+only the resolved pair to a supporting compositor. The settings bridge
+shares the negotiated capabilities on request, so the panel can explain
+unavailable desktop support while keeping the local preview and Save.
+App-supplied cursor images stay under app control. The lock screen and
+an ask that owns the pointer use a fixed system cursor.
+
 [Desktop style and density](../../libs/crowbar-theme/README.md#desktop-style-and-density)
 apply across designs. The style supplies the shape and materials. The
 density supplies spacing and sizes. Each override has its own history
@@ -190,8 +200,8 @@ the displayed palette. A solid fallback leaves the saved value intact.
 The shell caches Fulcrum's [frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
 for the connection. After a timeout it asks again on the next frame
 update. The shell resolves the saved style against those capabilities
-and sends colors, measurements and the supported icon treatment in
-one request.
+and sends colors, measurements and any supported icon and cursor
+choices in one request.
 Automatic and Full both use the available effects. Without blur, frames
 stay opaque. Minimal also suppresses shadows and makes the bar and dock
 opaque. Neither fallback changes the saved choices. Fulcrum owns the
@@ -204,7 +214,7 @@ lives in the person's CrowbarOS configuration directory. An account without
 a store reads the embedded defaults as revision zero. Each save records
 the theme ID, installed or personal origin, name, tone, unmasked palette,
 selected background, wallpaper choice, personal accents, fonts, icons,
-locks, desktop style, density, overrides, effects, Studio Mode and
+cursor choices, locks, desktop style, density, overrides, effects, Studio Mode and
 reduced motion.
 Records without style settings use Crowbar and Comfortable density.
 Missing effects settings mean Automatic.
