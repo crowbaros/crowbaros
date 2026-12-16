@@ -143,9 +143,7 @@ impl CatalogChoice {
         } else {
             self.read_models = true;
         }
-        service
-            .probe_catalog(peer, &self.instance, probe.clone(), refresh, log)
-            .map_err(|msg| error_outcome(ErrorCode::HarnessError, msg))?;
+        service.probe_catalog(peer, &self.instance, probe.clone(), refresh, log)?;
         self.waiting = Some(probe);
         Poll::Pending
     }

@@ -1,4 +1,4 @@
-use super::{CatalogState, HarnessKey, Log, Service};
+use super::{CatalogState, ErrorCode, HarnessKey, Log, RequestOutcome, Service, error_outcome};
 use crate::keyring::Keyring;
 use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
@@ -99,13 +99,15 @@ impl Service {
         probe: Probe,
         refresh: bool,
         log: &mut Log,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), RequestOutcome> {
+        let failed = |message: &str| error_outcome(ErrorCode::HarnessError, message);
+        let busy = || error_outcome(ErrorCode::Working, "The harness is busy. Try again shortly.");
         let key = HarnessKey::Probe(instance.to_owned());
         let inst = self
             .resolve_runnable_instance(instance, false, None)
-            .map_err(|_| "The harness is unavailable.")?;
+            .map_err(|_| failed("The harness is unavailable."))?;
         if self.any_free_models_stale_for(instance) || self.slot_is_stale(&key) {
-            return Err("The harness is unavailable.");
+            return Err(failed("The harness is unavailable."));
         }
         let pending_selection = self
             .catalog
@@ -115,7 +117,7 @@ impl Service {
         let cat = self.catalog.instance_mut(instance);
         if let Some(peers) = cat.lookups.get_mut(&probe) {
             if refresh && !peers.values().any(|v| *v) {
-                return Err("The harness is busy. Try refreshing again shortly.");
+                return Err(busy());
             }
             *peers.entry(peer).or_default() |= refresh;
             return Ok(());
@@ -139,23 +141,20 @@ impl Service {
             if !pending && !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "to read the current harness choices", log);
             } else {
-                return Err("The harness is busy. Try refreshing again shortly.");
+                return Err(busy());
             }
         }
         if self.probe_harness(instance).is_none() && !inst.sensitive_env.is_empty() {
             let cat = self.catalog.instance_mut(instance);
             if cat.reading_keys.is_none() {
-                cat.reading_keys = Some(ReadingKeys::start(
-                    self.instances.keyring(),
-                    inst.id,
-                    inst.sensitive_env,
-                )?);
+                cat.reading_keys =
+                    Some(ReadingKeys::start(self.instances.keyring(), inst.id, inst.sensitive_env).map_err(failed)?);
             }
             cat.lookups.entry(probe).or_default().insert(peer, refresh);
             return Ok(());
         }
         self.ensure_harness(key.clone(), instance, log)
-            .map_err(|_| "The harness could not start.")?;
+            .map_err(|_| failed("The harness could not start."))?;
         self.clear_idle_since(&key);
         self.catalog
             .instance_mut(instance)

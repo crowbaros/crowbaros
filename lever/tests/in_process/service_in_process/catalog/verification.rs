@@ -194,6 +194,41 @@ fn a_global_refresh_cannot_restore_a_late_project_result() {
 }
 
 #[test]
+fn a_busy_adapter_keeps_its_pending_read_and_reports_a_retryable_choice_check() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let cwd = common::home_dir();
+    read_catalog(&mut svc, &handle, &mut log, &cwd, "alpha", "low");
+    handle.take_calls();
+    let query = json!({"op":"models","cwd":dir.0});
+    assert!(svc.handle_request(3, true, false, &query, &mut log).reply.is_none());
+    for (model, effort) in [("alpha", Some("high")), ("beta", None)] {
+        let mut check = Service::check_catalog_choice_for_test(10, "fake", &cwd, model, effort);
+        let std::task::Poll::Ready(Err(outcome)) = check(&mut svc, &mut log) else {
+            panic!("expected the busy probe to refuse a recheck");
+        };
+        let reply = outcome.reply.unwrap();
+        assert_eq!(reply["code"], "working", "{reply}");
+        assert_eq!(reply["message"], "The harness is busy. Try again shortly.");
+    }
+    assert_eq!(handle.spawns(), 1);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Stopped))
+    );
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: dir.0.to_string_lossy().into_owned(),
+        result: Ok(one_model_catalog("gamma")),
+    });
+    let replies = svc.on_harness_readable(&mut log).replies;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 3);
+    assert_eq!(replies[0].message["default"], "gamma");
+}
+
+#[test]
 fn a_model_or_effort_miss_rechecks_an_idle_adapter_before_rejecting_the_choice() {
     for (model, effort) in [("alpha", Some("high")), ("beta", None)] {
         let dir = TempDir::new();
@@ -245,7 +280,7 @@ fn a_model_or_effort_miss_rechecks_an_idle_adapter_before_rejecting_the_choice()
             });
         }
         svc.on_harness_readable(&mut log);
-        assert_eq!(check(&mut svc, &mut log), std::task::Poll::Ready(true));
+        assert!(matches!(check(&mut svc, &mut log), std::task::Poll::Ready(Ok(()))));
         assert_eq!(handle.spawns(), 2);
     }
 }
