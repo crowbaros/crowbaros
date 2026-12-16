@@ -421,7 +421,12 @@ fn track_picker_focus(button: Stateful<Div>, window: &mut Window, cx: &mut App) 
     )
 }
 
-fn picker_tab(button: Stateful<Div>, scrolls: &[&ScrollHandle], window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub(in crate::drawer) fn reveal_on_focus(
+    button: Stateful<Div>,
+    scrolls: &[&ScrollHandle],
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
     let (button, focus) = track_picker_focus(button, window, cx);
     button.when(focus.reveal, |d| d.child(reveal_picker_row(scrolls)))
 }
@@ -1304,7 +1309,7 @@ impl AgentSurface {
                     })
                     .when(offers, |r| {
                         r.cursor_pointer()
-                            .map(|b| picker_tab(b, &[&lists_scroll, &panel_scroll], window, cx))
+                            .map(|b| reveal_on_focus(b, &[&lists_scroll, &panel_scroll], window, cx))
                             .focus(move |s| s.border_color(rgb(p.focus)))
                     })
                     .when(offers && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
@@ -1398,7 +1403,7 @@ impl AgentSurface {
                     .when(!on, |r| {
                         r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
                     })
-                    .map(|b| picker_tab(b, &[&providers_scroll, &lists_scroll, &panel_scroll], window, cx))
+                    .map(|b| reveal_on_focus(b, &[&providers_scroll, &lists_scroll, &panel_scroll], window, cx))
                     .border_1()
                     .border_color(transparent_black())
                     .focus(move |s| s.border_color(rgb(p.focus)))
@@ -1604,7 +1609,7 @@ impl AgentSurface {
                     })
                     .child(tracked(&self.frame, control, false))
                     .when(!locked, |button| {
-                        let button = picker_tab(button, &[&panel_scroll], window, cx)
+                        let button = reveal_on_focus(button, &[&panel_scroll], window, cx)
                             .focus(move |s| s.border_color(rgb(p.focus)));
                         picker_action(button, AgentIntent::Pick(run), cx)
                     })
@@ -1806,7 +1811,7 @@ impl AgentSurface {
                     .gap(px(4.))
                     .when(locked, |d| d.opacity(0.55))
                     .when(summarize_settings, |d| {
-                        d.child(picker_tab(
+                        d.child(reveal_on_focus(
                             self.current_settings(state, short, p, cx),
                             &[&panel_scroll],
                             window,

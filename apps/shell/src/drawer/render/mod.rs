@@ -61,6 +61,7 @@ use markdown_view::{
     BubbleBlock, bubble_quotes, code_spans, link_place, parse_bubble_blocks, quote_pictures, quote_source_line,
     table_cells,
 };
+pub(super) use picker::reveal_on_focus;
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{
@@ -398,12 +399,7 @@ impl Render for AgentSurface {
                     .child("Opening thread…"),
             );
         } else if !state.turns().is_empty() {
-            let sel_bg = {
-                let mut color: Hsla = rgb(p.focus).into();
-                color.a = if p.is_dark() { 0.34 } else { 0.24 };
-                color
-            };
-            let sel_ctx = self.selection_render_ctx(sel_bg, cx);
+            let sel_ctx = self.selection_render_ctx(state, &self.scroll.active.handle, p, cx);
             let turn_view = TurnView {
                 short: window.viewport_size().height < px(560.),
                 compact: layout == Layout::Single || column < 520.,
@@ -1209,7 +1205,7 @@ impl Render for AgentSurface {
                                 if this.resize_grab.is_some() {
                                     this.drag_width(event.position.x, event.pressed_button, window, cx);
                                 } else if this.is_selecting() {
-                                    this.drag_text_selection(event.position, event.pressed_button, cx);
+                                    this.drag_text_selection(event.position, event.pressed_button, window, cx);
                                 }
                             });
                         }
@@ -1224,7 +1220,7 @@ impl Render for AgentSurface {
                                     }
                                     this.end_resize(cx);
                                 } else if this.is_selecting() {
-                                    this.end_text_selection(Some(event.position), cx);
+                                    this.end_text_selection(event.position, window, cx);
                                 }
                             });
                         }

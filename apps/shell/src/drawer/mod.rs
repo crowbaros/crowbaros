@@ -45,6 +45,12 @@ pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
 /// state, the mark, and its Stop.
 pub(super) const MARK_OVERLAY_WIDTH: f32 = 248.;
 
+fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types::ThreadSummary> {
+    state
+        .listed(true)
+        .filter(|row| state.connected() && !state.is_busy() && state.thread() != Some(row.thread.as_str()))
+}
+
 /// What the summon gesture, Super+Space, does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gesture {
@@ -943,17 +949,16 @@ impl AgentSurface {
         self.quotes.reset();
     }
 
-    pub(crate) fn selection_render_ctx(
-        &self,
-        highlight_bg: Hsla,
+    pub(crate) fn selection_render_ctx<'a>(
+        &'a self,
+        state: &'a agent::AgentState,
+        scroll: &'a ScrollHandle,
+        p: crate::theme::Palette,
         cx: &Context<Self>,
-    ) -> selection::SelectionRenderCtx<'_> {
-        selection::SelectionRenderCtx::new(
-            cx.entity().downgrade(),
-            &self.quotes.next_frame,
-            self.quotes.selection.as_ref(),
-            highlight_bg,
-        )
+    ) -> selection::SelectionRenderCtx<'a> {
+        let mut highlight: Hsla = rgb(p.focus).into();
+        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
+        selection::SelectionRenderCtx::new(cx.entity().downgrade(), self, state, scroll, highlight)
     }
 
     pub(crate) fn selection_frame_handles(
@@ -1086,7 +1091,7 @@ impl AgentSurface {
         self.quotes.pending_link = (start.click_count == 1)
             .then_some(start.clicked_link)
             .flatten()
-            .map(|url| (url, start.position));
+            .map(|link| (link, start.position));
         let mut sel = selection::ThreadSelection {
             scope: start.scope,
             anchor,
@@ -1111,13 +1116,14 @@ impl AgentSurface {
         &mut self,
         position: Point<Pixels>,
         pressed: Option<MouseButton>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.quotes.selecting {
             return;
         }
         if pressed != Some(MouseButton::Left) {
-            self.end_text_selection(Some(position), cx);
+            self.end_text_selection(position, window, cx);
             return;
         }
         let Some(sel) = self.quotes.selection.as_mut() else {
@@ -1196,8 +1202,18 @@ impl AgentSurface {
         cx.notify();
     }
 
-    /// Finishes a pointer drag, firing short-click link copy if no text was selected.
-    pub(crate) fn end_text_selection(&mut self, release_pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    fn open_thread_link(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if link_targets(self.model.read(cx).agent.state()).any(|row| row.thread == id) {
+            self.action(ThreadAction::Open(id), window, cx);
+        }
+    }
+
+    pub(crate) fn end_text_selection(
+        &mut self,
+        release_pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.quotes.selecting {
             return;
         }
@@ -1208,14 +1224,12 @@ impl AgentSurface {
             .as_ref()
             .is_none_or(selection::ThreadSelection::is_empty);
         if is_empty {
-            if let Some((url, down_pos)) = self.quotes.pending_link.take() {
-                let moved = release_pos.is_some_and(|up_pos| {
-                    let dx: f32 = (up_pos.x - down_pos.x).into();
-                    let dy: f32 = (up_pos.y - down_pos.y).into();
-                    dx.hypot(dy) > 4.
-                });
-                if !moved {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+            if let Some((link, down_pos)) = self.quotes.pending_link.take()
+                && (release_pos - down_pos).magnitude() <= 4.
+            {
+                match link {
+                    selection::Link::Copy(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
+                    selection::Link::Thread { id, .. } => self.open_thread_link(id, window, cx),
                 }
             }
             self.quotes.selection = None;

@@ -4,6 +4,7 @@
 //! requests, and errors go to standard error with control characters neutralized.
 
 use crate::connection::plain;
+use crate::links::{self, AnswerLinks};
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
     SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnOrigin,
@@ -15,6 +16,7 @@ use std::io::{IsTerminal, Result, Write, stderr};
 /// The answer as it is written out, which knows whether its last line has ended.
 pub(crate) struct Answer {
     out: std::io::Stdout,
+    links: AnswerLinks,
     #[cfg(test)]
     pub(crate) transcript: Vec<u8>,
     open: bool,
@@ -34,6 +36,7 @@ impl Answer {
     pub(crate) fn new() -> Answer {
         Answer {
             out: std::io::stdout(),
+            links: AnswerLinks::default(),
             #[cfg(test)]
             transcript: Vec::new(),
             open: false,
@@ -41,7 +44,15 @@ impl Answer {
         }
     }
 
+    pub(crate) fn text(&mut self, piece: &str) -> Result<()> {
+        let shown = self.links.push(piece);
+        self.write(&shown)
+    }
+
     pub(crate) fn write(&mut self, piece: &str) -> Result<()> {
+        if piece.is_empty() {
+            return Ok(());
+        }
         let piece = if std::mem::take(&mut self.way_made) {
             after_way(piece)
         } else {
@@ -61,6 +72,12 @@ impl Answer {
 
     /// Ends the line the answer left open, so what is said next starts its own.
     pub(crate) fn end(&mut self) -> Result<()> {
+        let tail = self.links.finish();
+        self.write(&tail)?;
+        self.end_line()
+    }
+
+    fn end_line(&mut self) -> Result<()> {
         if self.open { self.write("\n") } else { Ok(()) }
     }
 
@@ -70,7 +87,7 @@ impl Answer {
     /// middle of the answer.
     fn make_way(&mut self) -> Result<()> {
         if self.out.is_terminal() && stderr().is_terminal() {
-            self.end()?;
+            self.end_line()?;
             self.way_made = true;
         }
         Ok(())
@@ -320,7 +337,8 @@ pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str
 
 /// Prints a subagent's answer text to standard error.
 pub(crate) fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
-    let trimmed = text_body.trim();
+    let shown = links::display(text_body);
+    let trimmed = shown.trim();
     if trimmed.is_empty() {
         return Ok(());
     }
@@ -573,19 +591,19 @@ pub(crate) fn show_pending_move(answer: &mut Answer, pending: &PendingMoveWire) 
 /// Writes a turn's answer as the record has it, with each message the Agent
 /// took into the turn at the place in the answer it took it.
 pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
-    let whole = plain(&turn.answer);
+    let whole = &turn.answer;
     let mut from = 0;
     for steered in &turn.steered {
         let at = steered
             .at
             .and_then(|offset| usize::try_from(offset).ok())
-            .map_or(from, |offset| steer_offset(&whole, from, offset));
-        answer.write(&whole[from..at])?;
+            .map_or(from, |offset| steer_offset(whole, from, offset));
+        answer.text(&plain(&whole[from..at]))?;
         answer.end()?;
         answer.write(&format!("> {}\n", plain(&steered.text)))?;
         from = at;
     }
-    answer.write(&whole[from..])
+    answer.text(&plain(&whole[from..]))
 }
 
 /// The line a turn begins with: the person's message, or, for a turn the

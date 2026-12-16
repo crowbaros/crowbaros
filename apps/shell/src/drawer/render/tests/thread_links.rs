@@ -1,0 +1,336 @@
+use super::{click_drawer_control, review_drawer};
+use crate::{
+    agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event},
+    drawer::{AgentSurface, controls_on_display},
+};
+use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, px, size};
+use serde_json::json;
+
+fn drawer<'a>(cx: &'a mut TestAppContext, answer: &str) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        for event in [
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Research"},
+                {"thread":"t-abc","title":"Check the tables","working":true},
+                {"thread":"t-123","title":"Hidden title","archived":true}
+            ]}),
+            json!({"reply":"resumed","thread":"parent","turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":answer}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+        m.agent
+            .handle_intent(AgentIntent::DraftChanged("Keep this draft".into()));
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.run_until_parked();
+    (view, win)
+}
+
+fn shown(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> String {
+    view.read_with(win, |v, _| {
+        v.quotes
+            .last_frame
+            .borrow()
+            .segments
+            .iter()
+            .map(|s| s.display_text.as_str())
+            .collect()
+    })
+}
+
+fn check_links(win: &mut VisualTestContext, expected: &[&str]) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let names = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Link)
+        .map(|(_, n)| n.label().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, expected);
+}
+
+#[gpui::test]
+fn thread_links_follow_renames_and_status_and_open_by_keyboard_without_sending(cx: &mut TestAppContext) {
+    let answer = "See [old **title**](crowbar-thread://t-abc) for details.";
+    let (view, win) = drawer(cx, answer);
+    check_links(win, &["Open thread Check the tables, Working"]);
+    assert!(shown(&view, win).contains("See Check the tables ● Working for details."));
+    win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"t-abc","title":"Tables for chapter two","working":true,"waiting":true}
+                ]}))
+                .unwrap(),
+            );
+            assert_eq!(m.agent.state().turns()[0].answer, answer);
+        });
+        w.focus(&view.read(cx).input.focus_handle(cx), cx);
+        w.refresh();
+    });
+    win.run_until_parked();
+    check_links(win, &["Open thread Tables for chapter two, Waiting for you"]);
+    win.simulate_keystrokes("shift-tab");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(focused.1.role(), Role::Link, "{:?}", focused.1.label());
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        assert!(!agent.state().sending());
+        assert!(agent.render_snapshot().draft_threads.contains("parent"));
+    });
+}
+
+#[gpui::test]
+fn keyboard_focus_brings_an_earlier_thread_link_into_view(cx: &mut TestAppContext) {
+    let answer = format!(
+        "[Earlier](crowbar-thread://t-abc)\n\n{}",
+        "A longer paragraph.\n\n".repeat(65)
+    );
+    let (view, win) = drawer(cx, &answer);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let visible = |win: &mut VisualTestContext| {
+        view.read_with(win, |v, _| {
+            controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|control| control.id == "thread-link:t-abc")
+        })
+    };
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        v.scroll.active.handle.scroll_to_bottom();
+        w.focus(&v.input.focus_handle(cx), cx);
+        w.refresh();
+    });
+    win.run_until_parked();
+    assert!(!visible(win));
+    check_links(win, &["Open thread Check the tables, Working"]);
+    win.simulate_keystrokes("shift-tab");
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(focused.1.role(), Role::Link, "{:?}", focused.1.label());
+    assert!(visible(win));
+}
+
+#[gpui::test]
+fn dragging_across_a_thread_link_selects_it_and_web_links_still_copy(cx: &mut TestAppContext) {
+    let (view, win) = drawer(
+        cx,
+        "[stale](crowbar-thread://t-abc)\n\n[Guide](https://example.org/help)",
+    );
+    let (start, end, web) = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segments = frame.scope_segments("md-1");
+        let chip = &segments[0];
+        let rect = |s: &crate::drawer::selection::SegmentMeta| {
+            crate::drawer::selection::selection_rects(&s.layout, 0..s.display_text.len())[0]
+        };
+        let bounds = rect(chip);
+        (
+            bounds.center(),
+            gpui::point(bounds.right(), bounds.center().y),
+            rect(segments[1]).center(),
+        )
+    });
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.has_non_empty_selection());
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+    });
+    win.simulate_click(web, Default::default());
+    win.run_until_parked();
+    win.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("https://example.org/help")
+        );
+    });
+}
+
+#[gpui::test]
+fn thread_links_ignore_code_archived_unknown_and_malformed_targets(cx: &mut TestAppContext) {
+    let (view, win) = drawer(
+        cx,
+        concat!(
+            "[Archived](crowbar-thread://t-123) [Missing](crowbar-thread://t-404)\n",
+            "[Lookalike](CROWBAR-THREAD://t-abc) [Path](crowbar-thread://t-abc/extra)\n",
+            "[Other](crowbar-thread://t-abc@example.org)\n",
+            "![Image](crowbar-thread://t-abc) \\[Literal](crowbar-thread://t-abc) [ ](crowbar-thread://t-abc)\n",
+            "`[Inline](crowbar-thread://t-abc)`\n",
+            "```md\n[Example](crowbar-thread://t-abc)\n```\n",
+            "[Guide](https://example.org/help)"
+        ),
+    );
+    check_links(win, &[]);
+    let text = shown(&view, win);
+    for label in ["Archived", "Missing", "Lookalike", "Path", "Other"] {
+        assert!(text.contains(&format!("{label} ● Unavailable")), "{text}");
+    }
+    assert!(!text.contains("Hidden title"));
+    assert!(!text.contains("Check the tables"));
+    assert!(text.contains("![Image](crowbar-thread://t-abc)"));
+    assert!(text.contains("[Literal](crowbar-thread://t-abc)"));
+    assert!(text.contains("[Inline](crowbar-thread://t-abc)"));
+    assert!(text.contains("[Example](crowbar-thread://t-abc)"));
+    assert!(text.contains("Guide (example.org/…)"));
+}
+
+#[gpui::test]
+fn unavailable_links_do_nothing_and_the_end_of_a_wrapped_link_opens_its_thread(cx: &mut TestAppContext) {
+    let (view, win) = drawer(
+        cx,
+        concat!(
+            "[Gone](crowbar-thread://t-404)\n\n",
+            "[Other](crowbar-thread://t-abc@example.org)\n\n",
+            "[Tables](crowbar-thread://t-abc)"
+        ),
+    );
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"t-abc","title":"A long title that wraps across several lines in a narrow drawer","state":"done"}
+            ]})).unwrap());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    let points = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segments = frame.scope_segments("md-1");
+        let rects = |index: usize| {
+            let segment = segments[index];
+            crate::drawer::selection::selection_rects(&segment.layout, 0..segment.display_text.len())
+        };
+        let wrapped = rects(2);
+        assert!(wrapped.len() > 1);
+        [
+            rects(0)[0].center(),
+            rects(1)[0].center(),
+            wrapped.last().unwrap().center(),
+        ]
+    });
+    let clipboard = win.read_from_clipboard().and_then(|item| item.text());
+    for (point, expected) in points.into_iter().zip(["parent", "parent", "t-abc"]) {
+        win.simulate_click(point, Default::default());
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.state().thread(), Some(expected));
+        });
+        assert_eq!(win.read_from_clipboard().and_then(|item| item.text()), clipboard);
+    }
+}
+
+#[gpui::test]
+fn thread_links_open_on_click_and_recheck_the_row_at_release(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, "[target](crowbar-thread://t-abc)");
+    let point = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "thread-link:t-abc")
+            .unwrap()
+            .1
+            .center()
+    });
+    win.simulate_mouse_down(point, MouseButton::Left, Default::default());
+    win.update(|_, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&json!({"event":"threads","threads":[]})).unwrap());
+        });
+    });
+    win.simulate_mouse_up(point, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    check_links(win, &[]);
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+    });
+    win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"t-abc","state":"done"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    check_links(win, &["Open thread target, Done"]);
+    click_drawer_control(&view, win, "thread-link:t-abc");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("t-abc"));
+    });
+}
+
+#[gpui::test]
+fn parent_and_review_links_use_the_same_visible_rows_and_preserve_both_drafts(cx: &mut TestAppContext) {
+    let citation = "[Old name](crowbar-thread://t-abc)";
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        for event in [
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Review the work"},
+                {"thread":"child","title":"Review","parent":{"thread":"parent","turn":1,"group":"check","task":"test"}},
+                {"thread":"t-abc","title":"Tables","state":"failed"}
+            ]}),
+            json!({"reply":"resumed","thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+                "turns":[{"turn":1,"message":"Review","state":"done","answer":citation}]}),
+            json!({"reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":[
+                {"turn":1,"message":"Parent","state":"done","answer":format!("{citation} and {citation}")}
+            ]}}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+        m.agent.handle_intent(AgentIntent::DraftChanged("Review draft".into()));
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 940., false, cx));
+    win.simulate_resize(size(px(940.), px(900.)));
+    win.run_until_parked();
+    check_links(win, &["Open thread Tables, Failed"; 3]);
+    click_drawer_control(&view, win, "thread-link:t-abc");
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        let drafts = agent.render_snapshot().draft_threads;
+        assert!(drafts.contains("child") && drafts.contains("parent"));
+    });
+}
+
+#[gpui::test]
+fn thread_links_are_inert_while_disconnected(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, "[Old title](crowbar-thread://t-abc)");
+    win.update(|w, cx| {
+        view.read(cx)
+            .model
+            .clone()
+            .update(cx, |m, _| m.agent.handle_event(AgentEvent::Disconnected));
+        w.refresh();
+    });
+    win.run_until_parked();
+    check_links(win, &[]);
+    assert!(shown(&view, win).contains("Old title ● Unavailable"));
+}

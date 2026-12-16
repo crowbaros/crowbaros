@@ -1,13 +1,32 @@
 // SPDX-License-Identifier: MIT
 //! Selectable text elements and cross-block selection state for the Agent's surface.
 
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    borrow::Cow,
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use base64::Engine as _;
 use gpui::{prelude::*, *};
 
-use super::AgentSurface;
-use crate::{composer::Composer, markdown, theme::Palette};
+use super::{AgentSurface, ControlFrame};
+use crate::{
+    agent::{AgentState, types::ThreadSummary},
+    composer::Composer,
+    markdown,
+    theme::Palette,
+    ui::SendMessage,
+};
+
+#[derive(Clone, Debug)]
+pub(crate) enum Link {
+    Copy(String),
+    Thread { id: String, name: String },
+}
 
 /// Snapshot needed to render the floating selection pill.
 #[derive(Clone, Debug)]
@@ -170,7 +189,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) selection: Option<ThreadSelection>,
     pub(crate) selecting: bool,
     pub(crate) drag_origin: Option<Point<Pixels>>,
-    pub(crate) pending_link: Option<(String, Point<Pixels>)>,
+    pub(crate) pending_link: Option<(Link, Point<Pixels>)>,
     pub(crate) copied: bool,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
@@ -565,6 +584,10 @@ impl SelectionFrame {
 /// Per-frame counter assigning deterministic `segment_ix` values during `AgentSurface::render`.
 pub(crate) struct SelectionRenderCtx<'a> {
     pub(crate) surface: WeakEntity<AgentSurface>,
+    state: &'a AgentState,
+    link_targets: OnceCell<HashMap<&'a str, &'a ThreadSummary>>,
+    controls: &'a Rc<RefCell<ControlFrame>>,
+    scroll: &'a ScrollHandle,
     pub(crate) frame: &'a Rc<RefCell<SelectionFrame>>,
     pub(crate) active: Option<&'a ThreadSelection>,
     pub(crate) highlight_bg: Hsla,
@@ -580,23 +603,39 @@ pub(crate) struct SelectableSegmentSpec {
     pub(crate) block_kind: BlockKind,
     pub(crate) join_plain: Cow<'static, str>,
     pub(crate) join_markdown: Cow<'static, str>,
-    pub(crate) links: Vec<(Range<usize>, String)>,
+    pub(crate) links: Vec<(Range<usize>, Link)>,
 }
 
 impl<'a> SelectionRenderCtx<'a> {
     pub(crate) fn new(
         surface: WeakEntity<AgentSurface>,
-        frame: &'a Rc<RefCell<SelectionFrame>>,
-        active: Option<&'a ThreadSelection>,
+        view: &'a AgentSurface,
+        state: &'a AgentState,
+        scroll: &'a ScrollHandle,
         highlight_bg: Hsla,
     ) -> Self {
         Self {
             surface,
-            frame,
-            active,
+            state,
+            link_targets: OnceCell::new(),
+            scroll,
+            controls: &view.frame,
+            frame: &view.quotes.next_frame,
+            active: view.quotes.selection.as_ref(),
             highlight_bg,
             counts: RefCell::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn linked_thread(&self, id: &str) -> Option<&ThreadSummary> {
+        self.link_targets
+            .get_or_init(|| {
+                super::link_targets(self.state)
+                    .map(|row| (row.thread.as_str(), row))
+                    .collect()
+            })
+            .get(id)
+            .copied()
     }
 
     pub(crate) fn next_segment(&self, scope: &str) -> usize {
@@ -623,6 +662,8 @@ impl<'a> SelectionRenderCtx<'a> {
             join_plain: spec.join_plain,
             join_markdown: spec.join_markdown,
             links: spec.links,
+            controls: self.controls.clone(),
+            scroll: self.scroll.clone(),
             frame: self.frame.clone(),
             active_range,
             highlight_bg: self.highlight_bg,
@@ -654,7 +695,7 @@ pub(crate) struct SelectionStart {
     pub(crate) offset: usize,
     pub(crate) click_count: usize,
     pub(crate) position: Point<Pixels>,
-    pub(crate) clicked_link: Option<String>,
+    pub(crate) clicked_link: Option<Link>,
 }
 
 /// Custom GPUI element wrapping `StyledText` with selection highlight painting and pointer hit-testing.
@@ -667,16 +708,66 @@ pub(crate) struct SelectableText {
     block_kind: BlockKind,
     join_plain: Cow<'static, str>,
     join_markdown: Cow<'static, str>,
-    links: Vec<(Range<usize>, String)>,
+    links: Vec<(Range<usize>, Link)>,
+    controls: Rc<RefCell<ControlFrame>>,
+    scroll: ScrollHandle,
     frame: Rc<RefCell<SelectionFrame>>,
     active_range: Option<Range<usize>>,
     highlight_bg: Hsla,
     surface: WeakEntity<AgentSurface>,
 }
 
+impl SelectableText {
+    fn thread_controls(&self, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+        let mut controls = Vec::new();
+        for (index, (range, target)) in self.links.iter().enumerate() {
+            let Link::Thread { id, name } = target else { continue };
+            let Some(area) = selection_rects(self.text.layout(), range.clone()).into_iter().next() else {
+                continue;
+            };
+            let key = format!("thread-link-{}-{}-{index}-{id}", self.scope, self.segment_ix);
+            let focus = Hsla {
+                a: 1.,
+                ..self.highlight_bg
+            };
+            let view = self.surface.clone();
+            let thread = id.clone();
+            let open = move |w: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.open_thread_link(thread.clone(), w, cx));
+            };
+            let click = open.clone();
+            let mut button = div()
+                .id(SharedString::from(key))
+                .role(Role::Link)
+                .aria_label(name.clone())
+                .map(|button| super::render::reveal_on_focus(button, &[&self.scroll], window, cx))
+                .w(area.size.width)
+                .h(area.size.height)
+                .border_1()
+                .border_color(transparent_black())
+                .rounded(px(super::style::RADIUS_S))
+                .focus(move |s| s.border_color(focus))
+                .child(super::tracked(&self.controls, format!("thread-link:{id}"), true))
+                .on_action(move |_: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    open(w, cx);
+                })
+                .on_click(move |event, w, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        click(w, cx);
+                    }
+                })
+                .into_any_element();
+            button.prepaint_as_root(area.origin, area.size.into(), window, cx);
+            controls.push(button);
+        }
+        controls
+    }
+}
+
 impl Element for SelectableText {
     type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
+    type PrepaintState = (Hitbox, Vec<AnyElement>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -718,7 +809,7 @@ impl Element for SelectableText {
             layout: self.text.layout().clone(),
             bounds,
         });
-        hitbox
+        (hitbox, self.thread_controls(window, cx))
     }
 
     fn paint(
@@ -727,7 +818,7 @@ impl Element for SelectableText {
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        hitbox: &mut Self::PrepaintState,
+        (hitbox, controls): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -754,6 +845,9 @@ impl Element for SelectableText {
             }
         }
         let _ = layout.paint_foreground(window, cx);
+        for control in controls {
+            control.paint(window, cx);
+        }
 
         let hitbox = hitbox.clone();
         let scope = self.scope.clone();
@@ -773,7 +867,7 @@ impl Element for SelectableText {
                 .index_for_position(event.position)
                 .ok()
                 .and_then(|ix| links.iter().find(|(range, _)| range.contains(&ix)))
-                .map(|(_, url)| url.clone());
+                .map(|(_, link)| link.clone());
             let _ = surface.update(cx, |this, cx| {
                 this.close_thread_menu(cx);
                 this.begin_text_selection(

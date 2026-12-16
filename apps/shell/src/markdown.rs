@@ -7,6 +7,7 @@
 //! arrives, so a mark that has not been closed yet, as a fence still being
 //! written, reads as what it will be.
 
+use crowbar_protocol::lever::LinkTarget;
 use std::ops::Range;
 
 /// A part of an answer that stands apart from the parts beside it.
@@ -175,21 +176,33 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                 let link = rest.find("](").and_then(|mid| {
                     let label = &rest[1..mid];
                     let end = rest[mid + 2..].find(')')?;
-                    let target = rest[mid + 2..mid + 2 + end].trim();
+                    let destination = &rest[mid + 2..mid + 2 + end];
+                    let thread = LinkTarget::parse(destination) != LinkTarget::Other;
+                    let target = if thread { destination } else { destination.trim() };
                     (!label.is_empty()
+                        && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !label.contains('\n')
                         && !label.contains('[')
                         && !label.contains(']')
                         && !target.is_empty()
-                        && !target.contains(' '))
-                    .then_some((label, target, mid + 2 + end + 1))
+                        && (thread || !target.contains(' ')))
+                    .then_some((label, target, thread, mid + 2 + end + 1))
                 });
                 match link {
-                    Some((label, target, len)) => {
+                    Some((label, target, thread, len)) => {
                         flush!(at);
                         let mut inner = look.clone();
                         inner.link = Some(target.to_string());
-                        inline(label, &inner, out);
+                        if thread {
+                            let start = out.text.len();
+                            out.text.push_str(&line(label).text);
+                            out.spans.push(Span {
+                                range: start..out.text.len(),
+                                look: inner,
+                            });
+                        } else {
+                            inline(label, &inner, out);
+                        }
                         at += len;
                         plain_from = at;
                     }

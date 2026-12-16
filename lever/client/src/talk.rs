@@ -649,7 +649,7 @@ fn watch(
             Event::Text {
                 turn: ev_turn, text, ..
             } if Some(ev_turn) == turn => {
-                answer.write(&plain(&text))?;
+                answer.text(&plain(&text))?;
                 continue;
             }
             Event::Note {
@@ -912,7 +912,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                     show_note(&mut answer, note)?;
                 }
                 write_answer(&mut answer, turn)?;
-                if !turn.queued.is_empty() {
+                if !turn.queued.is_empty() && turn.state != TurnState::Working {
                     answer.end()?;
                 }
                 for queued in &turn.queued {
@@ -1054,10 +1054,18 @@ pub(crate) fn repl(
         if prompted {
             eprint!("> ");
         }
+        let mut answer = Answer::new();
+        let mut streaming = None;
         let line = loop {
-            match lever.next(Typing::Wanted)? {
-                Happening::Line(line) => break line,
+            match lever.next(Typing::Wanted).inspect_err(|_| {
+                let _ = answer.end();
+            })? {
+                Happening::Line(line) => {
+                    answer.end()?;
+                    break line;
+                }
                 Happening::EndOfInput | Happening::Interrupt => {
+                    answer.end()?;
                     if prompted {
                         eprintln!();
                     }
@@ -1066,7 +1074,6 @@ pub(crate) fn repl(
                 Happening::Server(msg) => match msg.into_event() {
                     Err(_) => {}
                     Ok(event) => {
-                        let mut answer = Answer::new();
                         if let Event::Task { thread: parent, .. } = &event
                             && thread.as_deref() != Some(parent.as_str())
                         {
@@ -1083,6 +1090,7 @@ pub(crate) fn repl(
                                 origin,
                                 ..
                             } => {
+                                answer.end()?;
                                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), &text)))?;
                                 let watched = watch(
                                     lever,
@@ -1099,14 +1107,28 @@ pub(crate) fn repl(
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };
+                                answer = Answer::new();
                                 last = ended;
                                 if prompted {
                                     eprint!("> ");
                                 }
                             }
-                            Event::Text { text, .. } => {
-                                answer.write(&plain(&text))?;
+                            Event::Text { thread, turn, text } => {
+                                let source = (thread, turn);
+                                if streaming.as_ref() != Some(&source) {
+                                    answer.end()?;
+                                    streaming = Some(source);
+                                }
+                                answer.text(&plain(&text))?;
+                            }
+                            Event::Done { thread, turn }
+                            | Event::Stopped { thread, turn }
+                            | Event::Failed { thread, turn, .. }
+                            | Event::Interrupted { thread, turn }
+                                if streaming.as_ref().is_some_and(|(id, n)| id == &thread && *n == turn) =>
+                            {
                                 answer.end()?;
+                                streaming = None;
                             }
                             Event::Note { note, .. } => {
                                 show_note(&mut answer, &note)?;
@@ -1115,6 +1137,7 @@ pub(crate) fn repl(
                                 show_move(&mut answer, &moved)?;
                             }
                             Event::Deleted { thread: tid, warning } if thread.as_deref() == Some(tid.as_str()) => {
+                                answer.end()?;
                                 thread = None;
                                 match warning {
                                     Some(why) => eprintln!(
@@ -1134,6 +1157,7 @@ pub(crate) fn repl(
                                 turn: req_turn,
                                 request,
                             } if request.state == RequestState::Waiting && prompted => {
+                                answer.end()?;
                                 eprintln!();
                                 let watched = watch(
                                     lever,
@@ -1150,6 +1174,7 @@ pub(crate) fn repl(
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };
+                                answer = Answer::new();
                                 last = ended;
                                 eprint!("> ");
                             }
@@ -1283,6 +1308,30 @@ mod tests {
             queued: Vec::new(),
             cut: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_resumed_answer_keeps_steering_offsets_and_finishes_a_streaming_thread_link() {
+        let mut turn = stub_turn(3, TurnState::Working);
+        let first = "\x1b[First](crowbar-thread://t-1)";
+        let steering = "[Keep this message](crowbar-thread://t-2)";
+        turn.answer = format!("{first}See [Next](crowbar-th");
+        turn.steered.push(
+            serde_json::from_value(serde_json::json!({
+                "text": steering, "at": first.len()
+            }))
+            .unwrap(),
+        );
+        let original = turn.clone();
+        let mut answer = Answer::new();
+        write_answer(&mut answer, &turn).unwrap();
+        answer.text("read://t-3)").unwrap();
+        answer.end().unwrap();
+        assert_eq!(
+            String::from_utf8(answer.transcript).unwrap(),
+            format!("␛First (t-1)\n> {steering}\nSee Next (t-3)\n")
+        );
+        assert_eq!(turn, original);
     }
 
     #[test]

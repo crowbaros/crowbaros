@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 use std::borrow::Cow;
 
-use super::super::selection::{BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
+use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
+use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -290,6 +291,24 @@ struct StyledLineSpec<'a> {
     join_markdown: Cow<'static, str>,
 }
 
+fn thread_status(row: &ThreadSummary, p: Palette) -> (&'static str, u32) {
+    if row.waiting {
+        return ("Waiting for you", p.warning());
+    }
+    if row.working {
+        return ("Working", p.focus);
+    }
+    match row.state {
+        ThreadState::Working => ("Working", p.focus),
+        ThreadState::Failed => ("Failed", p.danger()),
+        ThreadState::Interrupted => ("Interrupted", p.danger()),
+        ThreadState::Stopped => ("Stopped", p.muted),
+        ThreadState::Done => ("Done", p.success()),
+        ThreadState::Idle => ("Idle", p.muted),
+        ThreadState::Other(_) => ("Unknown", p.muted),
+    }
+}
+
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
     let StyledLineSpec {
         scope,
@@ -350,7 +369,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
     let mut display = String::with_capacity(line.text.len());
     let mut runs = Vec::new();
     let mut display_spans = Vec::new();
-    let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut links = Vec::new();
     let mut at = 0;
     for span in &line.spans {
         if span.range.start > at {
@@ -360,6 +379,51 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
         }
         let start_in_display = display.len();
         let chunk = &line.text[span.range.clone()];
+        if let Some(url) = &span.look.link
+            && let target = LinkTarget::parse(url)
+            && target != LinkTarget::Other
+        {
+            let row = match target {
+                LinkTarget::Thread(id) => sel.linked_thread(id),
+                _ => None,
+            };
+            let title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
+            let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
+            let ink = if row.is_some() { evidence::link_ink(p) } else { p.muted };
+            let chip = |len, weight, color| TextRun {
+                len,
+                font: plain(weight),
+                color: rgb(color).into(),
+                background_color: row.map(|_| rgb(style::block_fill(p)).into()),
+                underline: None,
+                strikethrough: None,
+            };
+            display.push_str(title);
+            runs.push(chip(title.len(), FontWeight::SEMIBOLD, ink));
+            let label_end = display.len();
+            let mark = " ● ";
+            display.push_str(mark);
+            runs.push(chip(mark.len(), weight, dot));
+            display.push_str(status);
+            runs.push(chip(status.len(), weight, p.muted));
+            let range = start_in_display..display.len();
+            if let Some(row) = row {
+                links.push((
+                    range.clone(),
+                    Link::Thread {
+                        id: row.thread.clone(),
+                        name: format!("Open thread {title}, {status}"),
+                    },
+                ));
+            }
+            display_spans.push(DisplaySpan {
+                range,
+                look: span.look.clone(),
+                label_end: Some(label_end),
+            });
+            at = span.range.end;
+            continue;
+        }
         display.push_str(chunk);
         runs.push(run(chunk.len(), Some(&span.look)));
         let label_end = display.len();
@@ -376,7 +440,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
                     strikethrough: None,
                 });
             }
-            links.push((start_in_display..display.len(), url.clone()));
+            links.push((start_in_display..display.len(), Link::Copy(url.clone())));
             display_spans.push(DisplaySpan {
                 range: start_in_display..display.len(),
                 look: span.look.clone(),

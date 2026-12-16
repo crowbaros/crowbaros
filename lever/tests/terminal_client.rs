@@ -412,6 +412,54 @@ fn one_request_streams_answer_acts_and_unknown_updates_cleanly() {
 }
 
 #[test]
+fn thread_links_read_the_same_as_they_stream_and_when_the_thread_reopens() {
+    let lab = Lab::with_script(json!({
+        "turns": [{"steps": [
+            {"kind":"text", "text":"See [Chapt"},
+            {"kind":"text", "text":"er two](crowbar-th"},
+            {"kind":"text", "text":"read://t-123) and [the guide](https://example.org).\n``"},
+            {"kind":"text", "text":"`md\n[Example](crowbar-thread://t-123)\n```\n"},
+            {"kind":"text", "text":"[Invalid](crowbar-thread://t-123/extra)"}
+        ]}]
+    }));
+    let message = "Describe [the plan](crowbar-thread://t-abc)";
+    let expected = "See Chapter two (t-123) and [the guide](https://example.org).\n```md\n[Example](crowbar-thread://t-123)\n```\n[Invalid](crowbar-thread://t-123/extra)\n";
+    let live = lab.run(&[message], "");
+    assert_eq!((live.status, live.out.as_str()), (0, expected), "{live:?}");
+    let saved = lab.run(&["--resume", &only_thread(&lab)], "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert_eq!(saved.out, format!("> {message}\n{expected}"));
+}
+
+#[test]
+fn thread_links_that_arrive_while_the_prompt_waits_stay_together_until_the_turn_ends() {
+    use std::os::unix::net::UnixListener;
+
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let mut client = Running::start(lab.agent(&["--resume", "t-1"]));
+    let (mut stream, _) = listener.accept().unwrap();
+    assert_eq!(read_framed(&mut stream), json!({"version":1}));
+    write_framed(&mut stream, &json!({"version":1}));
+    assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
+    write_framed(&mut stream, &json!({"reply":"resumed","thread":"t-1","turns":[]}));
+    for piece in ["See [Fig", "ures](crowbar-th", "read://t-2) and [unfinished"] {
+        write_framed(
+            &mut stream,
+            &json!({"event":"text","thread":"t-1","turn":1,"text":piece}),
+        );
+        write_framed(&mut stream, &json!({"event":"done","thread":"t-2","turn":1}));
+    }
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    client.wait_for_out("[unfinished\n");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    assert_eq!(*client.out.lock().unwrap(), "See Figures (t-2) and [unfinished\n");
+}
+
+#[test]
 fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_line_on_a_terminal() {
     let lab = Lab::with_script(json!({
         "turns": [

@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crowbar_protocol::lever::LinkTarget;
+
+fn has_thread_link(text: &str) -> bool {
+    text.split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')'))
+        .any(|(destination, _)| LinkTarget::parse(destination) != LinkTarget::Other)
+}
 
 fn message(text: String, p: Palette) -> Div {
     div().w_full().flex().justify_end().child(
@@ -64,6 +72,7 @@ impl AgentSurface {
             reading,
             sidebar,
         } = pane;
+        let sel = self.selection_render_ctx(&controller.state, &reading.handle, p, cx);
         let column = reading.width().min(px(style::COLUMN_MAX));
         let mut body = div()
             .w(column)
@@ -131,8 +140,15 @@ impl AgentSurface {
             if let Some((label, tone)) = activity {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
             }
-            for part in turn.answer_parts() {
+            for (index, part) in turn.answer_parts().into_iter().enumerate() {
                 record = record.child(match part {
+                    agent::AnswerPart::Text(text) if has_thread_link(text) => markdown_view::answer_blocks(
+                        &format!("parent-md-{}-{index}", turn.turn),
+                        text,
+                        p,
+                        &self.code_view(cx),
+                        &sel,
+                    ),
                     agent::AnswerPart::Text(text) => answer(text, p),
                     agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
                 });
