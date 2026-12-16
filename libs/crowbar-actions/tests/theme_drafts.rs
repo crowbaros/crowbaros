@@ -415,7 +415,7 @@ fn a_draft_distinguishes_unreadable_missing_and_damaged_manifests() {
     save_draft(&paths, &draft).unwrap();
     let dir = paths.config_dir().join("theme-drafts/reef");
     let file = dir.join("draft.json");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::File::open(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
         assert_eq!(error(), ErrorKind::PermissionDenied);
     }
