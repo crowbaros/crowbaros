@@ -121,6 +121,32 @@ fn ignoring_ends_with_the_edit_and_cancelling_keeps_the_original_label(cx: &mut 
     assert!(offers(&mut win, "installation"));
     win.simulate_keystrokes("enter");
     check_edit(&mut win, "installation", 1);
+    win.simulate_keystrokes("ctrl-a");
+    let field = win.debug_bounds("Label field").unwrap();
+    right(&mut win, point(field.left() + px(28.), field.center().y));
+    let scale = win.update(|w, _| w.scale_factor());
+    let position = crowbar_ui::assert_window_tree(&mut win)
+        .find(Role::MenuItem, "Cut")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    assert!(!field.contains(&position));
+    win.simulate_click(position, Default::default());
+    check_edit(&mut win, "", 1);
+    win.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    check_edit(&mut win, "", 1);
     right(&mut win, point(px(40.), px(100.)));
     view.read_with(cx, |v, _| {
         let Screen::Edit(e) = &v.screen else {

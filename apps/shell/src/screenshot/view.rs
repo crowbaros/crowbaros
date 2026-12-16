@@ -86,6 +86,8 @@ impl Render for Overlay {
                 .and_then(|label| crowbar_ui::TextInput::editing_overlay(&label.input, w, cx)),
             _ => None,
         };
+        let showing_popup = showing_sheet || editing.is_some();
+        self.require_fresh_press |= showing_popup;
         let content = match &self.screen {
             Screen::Pick(picker, frozen) => self.picker(picker, frozen, p, size, cx),
             Screen::Edit(editor) => self.editor(editor, p, size, cx),
@@ -105,11 +107,12 @@ impl Render for Overlay {
             .key_context("Screenshot")
             .on_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(cx.listener(move |s, event: &MouseDownEvent, _, cx| {
-                if s.sheet.is_some() != showing_sheet || (!showing_sheet && s.pressed_on_sheet && event.click_count > 1)
+                if s.sheet.is_some() != showing_sheet
+                    || (!showing_popup && s.require_fresh_press && event.click_count > 1)
                 {
                     cx.stop_propagation();
-                } else if !showing_sheet {
-                    s.pressed_on_sheet = false;
+                } else if !showing_popup {
+                    s.require_fresh_press = false;
                 }
             }))
             .on_any_mouse_down(cx.listener(Self::down))
