@@ -148,8 +148,12 @@ pub(crate) fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirL
 }
 
 fn read_subdirectories(cur: PathBuf) -> Result<DirListing, ProjectError> {
-    let read =
-        std::fs::read_dir(&cur).map_err(|e| ProjectError::Filesystem(format!("Cannot read {}: {e}", cur.display())))?;
+    let read = std::fs::read_dir(&cur).map_err(|_| {
+        ProjectError::Filesystem(format!(
+            "Could not read {}. Check the folder and its permissions.",
+            cur.display()
+        ))
+    })?;
     let mut entries: Vec<(String, PathBuf)> = read
         .flatten()
         .filter_map(|entry| {

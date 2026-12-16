@@ -300,6 +300,31 @@ fn a_make_project_refusal_cannot_be_mistaken_for_a_browse_error() {
 }
 
 #[test]
+fn interrupted_first_listing_offers_a_retry_with_no_folder_selected() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    ctrl.handle_event(AgentEvent::Disconnected);
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(ctrl.project().browse_failed);
+    assert!(ctrl.project().browse_dir.is_none());
+    let retry = act(&mut ctrl, ThreadAction::BrowseProjectDir("~".into()));
+    assert!(has_command(
+        &retry,
+        |cmd| matches!(cmd, AgentCommand::ListDirs {path, exact:true} if path.as_deref() == Some("~"))
+    ));
+    ctrl.handle_event(listing("/home/person", None));
+    assert!(!ctrl.project().browse_failed);
+    assert!(!ctrl.project().can_use_folder());
+}
+
+#[test]
 fn interrupted_navigation_cannot_confirm_the_previous_folder_after_reconnecting() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

@@ -17213,6 +17213,9 @@ fn project_browsing_only_uses_an_ancestor_as_an_initial_suggestion() {
         let reply = browse(&mut svc, &mut log, json!({"op":"list-dirs","path":path,"exact":true}));
         assert_eq!(reply["code"], "project-error", "{reply}");
         assert!(reply.get("path").is_none());
+        let message = reply["message"].as_str().unwrap();
+        assert!(!message.contains("os error"), "{message}");
+        assert!(message.contains("Check the folder"), "{message}");
     }
     assert!(!missing.exists());
 }

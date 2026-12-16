@@ -129,9 +129,12 @@ fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, Pr
     let listing = if exact {
         let mut target = expand_tilde_candidate(path.unwrap_or_default(), home, "Folder")?;
         if target.components().any(|part| part == Component::ParentDir) {
-            target = target
-                .canonicalize()
-                .map_err(|err| ProjectError::Filesystem(format!("Could not open {}. {err}", target.display())))?;
+            target = target.canonicalize().map_err(|_| {
+                ProjectError::Filesystem(format!(
+                    "Could not open {}. Check the folder and try again.",
+                    target.display()
+                ))
+            })?;
         }
         super::read_subdirectories(target)?
     } else {

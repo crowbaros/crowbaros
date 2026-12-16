@@ -678,7 +678,7 @@ impl AgentSurface {
                     && !proj.browse_loading
                     && let Some((name, _, path)) = folder_rows(proj, &query).into_iter().next()
                 {
-                    card = card.child(self.folder_row(
+                    card = card.child(div().w_full().px(px(6.)).py(px(6.)).child(self.folder_row(
                         FolderRowSpec {
                             id: "retry-project-folder".into(),
                             name,
@@ -688,7 +688,7 @@ impl AgentSurface {
                         },
                         p,
                         cx,
-                    ));
+                    )));
                 } else {
                     card = card.child(
                         div()
