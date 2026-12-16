@@ -169,6 +169,7 @@ impl Editor {
                         tab.buffer.update(cx, |input, cx| {
                             input.set_highlighter(document::language(Some(target.path())), cx);
                         });
+                        let new_format = document::prose(tab.path()) != document::prose(Some(target.path()));
                         tab.target = Some(target);
                         s.message.clear();
                         s.saved_notice = Some(if tab.dirty(cx) {
@@ -176,6 +177,9 @@ impl Editor {
                         } else {
                             format!("Saved {}", tab.name())
                         });
+                        if new_format && s.tab().buffer.entity_id() == owner {
+                            s.start_spelling(cx);
+                        }
                     }
                     Err(e) => s.message = format!("Could not save · {e} Choose Save as to try another name."),
                 }

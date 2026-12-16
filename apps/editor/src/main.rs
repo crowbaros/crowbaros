@@ -45,6 +45,9 @@ struct Tab {
     buffer: Entity<EditorState>,
     saved: Rope,
     preview: bool,
+    ignored: crowbar_spelling::IgnoredWords,
+    marks: Option<gpui_component::input::TextDecorationCollection>,
+    idle: Option<(usize, spelling::Worker)>,
     _events: Subscription,
 }
 
@@ -99,6 +102,7 @@ struct Editor {
     palette: UiPalette,
     numbers: bool,
     wrap: bool,
+    writing: Option<spelling::Writing>,
 }
 
 impl Editor {
@@ -107,6 +111,7 @@ impl Editor {
         let palette = watch_user_palette(cx, |this, palette, cx| {
             this.palette = palette;
             appearance::apply(palette, cx);
+            this.paint_spelling(cx);
             cx.notify();
         });
         appearance::apply(palette, cx);
@@ -123,7 +128,9 @@ impl Editor {
             palette,
             numbers: true,
             wrap: true,
+            writing: None,
         };
+        crowbar_ui::spelling::Dictionary::observe(cx, Editor::start_spelling);
         this.add(None, String::new(), w, cx);
         if !paths.is_empty() {
             this.load(paths, w, cx);
@@ -170,7 +177,15 @@ impl Editor {
         });
         let saved = buffer.read(cx).text().clone();
         let events = cx.subscribe(&buffer, |s, changed, event, cx| {
+            if matches!(event, InputEvent::Blur) && s.tab().buffer == changed {
+                s.leave_word(cx);
+            }
             if matches!(event, InputEvent::Change) {
+                if changed != s.tab().buffer
+                    && let Some(tab) = s.tabs.iter_mut().find(|t| t.buffer == changed)
+                {
+                    tab.idle = None;
+                }
                 if s.working.is_none() && s.tab().buffer == changed {
                     s.saved_notice = None;
                 }
@@ -182,6 +197,9 @@ impl Editor {
             buffer,
             saved,
             preview: false,
+            ignored: crowbar_spelling::IgnoredWords::default(),
+            marks: None,
+            idle: None,
             _events: events,
         });
         self.select(self.tabs.len() - 1, w, cx);
@@ -193,10 +211,12 @@ impl Editor {
             self.message.clear();
         }
         self.prompt = None;
+        self.start_spelling(cx);
         self.focus_buffer(w, cx);
         cx.notify();
     }
     fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_word(cx);
         if prompt.confirmation() {
             self.focus.focus(w, cx);
         } else {
@@ -220,7 +240,9 @@ impl Editor {
             self.tab().dirty(cx).then_some(self.active)
         };
         if let Some(i) = dirty {
-            self.active = i;
+            if self.active != i {
+                self.select(i, w, cx);
+            }
             self.ask(Prompt::Discard { quit }, w, cx);
         } else if quit {
             w.remove_window();
@@ -253,7 +275,10 @@ impl Editor {
             Prompt::Line => {
                 let count = self.tab().buffer.read(cx).text().lines_len();
                 if let Some(line) = value.parse::<u32>().ok().filter(|&n| n > 0 && n as usize <= count) {
-                    self.tabs[self.active].preview = false;
+                    if self.tab().preview {
+                        self.tabs[self.active].preview = false;
+                        self.start_spelling(cx);
+                    }
                     self.tab().buffer.update(cx, |input, cx| {
                         input.set_cursor_position(Position::new(line - 1, 0), w, cx);
                     });
@@ -337,6 +362,7 @@ impl Render for Editor {
             .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Line, w, cx)))
             .on_action(cx.listener(|s, _: &Preview, w, cx| {
                 s.tabs[s.active].preview = !s.tab().preview;
+                s.start_spelling(cx);
                 s.focus_buffer(w, cx);
                 cx.notify();
             }))
@@ -444,6 +470,7 @@ impl Render for Editor {
         } else {
             // Combines with the outer 12px padding for a 24px left band inset.
             gpui_component::input::Editor::new(&t.buffer)
+                .aria_label(t.name())
                 .h_full()
                 .font(p.mono.font())
                 .line_height(gpui::phi())
@@ -465,32 +492,34 @@ impl Render for Editor {
                 |p| p.display().to_string(),
             )
         };
-        view.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .p_3()
-                .child(body)
-                .when(self.prompt.is_some(), |d| d.child(div().absolute().inset_0().occlude())),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .px_4()
-                .py_1()
-                .bg(rgb(p.surface))
-                .text_color(rgb(p.muted))
-                .text_size(p.interface.px(12.))
-                .child(status),
-        )
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p_3()
+            .child(body)
+            .when(self.prompt.is_some(), |d| d.child(div().absolute().inset_0().occlude()));
+        view.child(self.spelling_area(body, cx))
+            .children(self.spelling_overlay(w, cx))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_1()
+                    .bg(rgb(p.surface))
+                    .text_color(rgb(p.muted))
+                    .text_size(p.interface.px(12.))
+                    .child(status),
+            )
     }
 }
 
 fn init(cx: &mut App) {
     bootstrap_component_app(cx);
     cx.bind_keys([
+        KeyBinding::new("shift-f10", spelling::OpenCorrections, Some("WritingDocument > Input")),
+        KeyBinding::new("menu", spelling::OpenCorrections, Some("WritingDocument > Input")),
         KeyBinding::new("ctrl-n", New, Some("Editor")),
         KeyBinding::new("ctrl-o", Open, Some("Editor")),
         KeyBinding::new("ctrl-s", Save, Some("Editor")),

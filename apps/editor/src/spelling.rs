@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+mod field;
+mod scan;
+mod worker;
+
+pub(super) use field::{OpenCorrections, Writing};
+pub(super) use worker::Worker;
+
 use crowbar_actions::{
     spelling::{self, SpellingPaths, SpellingWordArgs},
     watch::SpellingWatcher,

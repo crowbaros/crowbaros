@@ -72,7 +72,9 @@ closer or the end of its list or quote.
 Keep one `Lines` value per document and format. The caller owns the
 document and any marks, stored relative to their lines. `Lines` records
 only changes of context, so a run of ordinary prose needs at most one
-entry. The line API takes eligible text. Structured exclusions belong to
+entry. Each block of at most 512 transitions uses relative row positions.
+An edit that adds or removes lines shifts whole blocks after the edit.
+The line API takes eligible text. Structured exclusions belong to
 the short-field API above.
 
 1. Start with `Lines::default()`. Use `replace(0..0, line_count, scan)`
@@ -90,6 +92,12 @@ the short-field API above.
    visited range or `None` for an invalid edit. Reset on a missed edit or
    format change. `before(row)` provides the context for a later scan of
    a known row. Never apply results to a different document revision.
+
+For bounded work, call `invalidate(old, inserted)` for each edit and
+`scan_pending` on a worker. Return `None` before reading the next line
+when a batch reaches its budget. New edits can interrupt a batch.
+`pending()` gives the first row still to scan. Only contexts through
+that boundary are ready to use. Resume until no work remains.
 
 Run `cargo test --locked -p crowbar-spelling` for synthetic range and
 incremental checks.

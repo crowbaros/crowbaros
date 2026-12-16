@@ -158,6 +158,15 @@ impl EditMenu {
         }
     }
 
+    /// Hold the default choice until the field knows whether the menu has spelling actions.
+    pub fn set_word_pending(&mut self, pending: bool) {
+        if pending {
+            self.selected = None;
+        } else if self.selected.is_none() {
+            self.selected = self.items.iter().position(|item| item.enabled);
+        }
+    }
+
     /// Locate the word on a worker, then rank only replacements that fit the field's limit.
     pub fn lookup<T: MenuHost>(
         &mut self,
@@ -197,7 +206,7 @@ impl EditMenu {
             })
         });
         let id = self.identity.clone();
-        self.selected = None;
+        self.set_word_pending(true);
         self.lookup = Some(cx.spawn(async move |this, cx| {
             let options = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -210,9 +219,7 @@ impl EditMenu {
                     menu.selected = menu.selected.map(|index| index + options.items.len());
                     menu.items.splice(0..0, options.items);
                 }
-                menu.selected = menu
-                    .selected
-                    .or_else(|| menu.items.iter().position(|item| item.enabled));
+                menu.set_word_pending(false);
                 if let Some(index) = menu.selected {
                     menu.scroll.scroll_to_item(index);
                 }
@@ -317,15 +324,17 @@ impl Global for Bound {}
 fn bind(cx: &mut App) {
     if !cx.has_global::<Bound>() {
         cx.set_global(Bound);
-        cx.bind_keys([
-            KeyBinding::new("up", Previous, Some("WritingMenu")),
-            KeyBinding::new("down", Next, Some("WritingMenu")),
-            KeyBinding::new("enter", Choose, Some("WritingMenu")),
-            KeyBinding::new("shift-enter", Choose, Some("WritingMenu")),
-            KeyBinding::new("ctrl-enter", Choose, Some("WritingMenu")),
-            KeyBinding::new("escape", Dismiss, Some("WritingMenu")),
-            KeyBinding::new("tab", Dismiss, Some("WritingMenu")),
-        ]);
+        cx.bind_keys(["WritingMenu", "WritingMenu > Input"].into_iter().flat_map(|context| {
+            [
+                KeyBinding::new("up", Previous, Some(context)),
+                KeyBinding::new("down", Next, Some(context)),
+                KeyBinding::new("enter", Choose, Some(context)),
+                KeyBinding::new("shift-enter", Choose, Some(context)),
+                KeyBinding::new("ctrl-enter", Choose, Some(context)),
+                KeyBinding::new("escape", Dismiss, Some(context)),
+                KeyBinding::new("tab", Dismiss, Some(context)),
+            ]
+        }));
     }
 }
 

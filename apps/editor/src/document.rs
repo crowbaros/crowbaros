@@ -5,6 +5,10 @@ use std::path::Path;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+pub(crate) fn remaining_bytes(len: usize) -> usize {
+    (MAX_BYTES as usize).saturating_sub(len)
+}
+
 pub(crate) fn read(path: &Path) -> io::Result<String> {
     let bytes = crowbar_fs::read_regular_bounded(path, MAX_BYTES).map_err(|err| match err {
         crowbar_fs::ReadError::NotRegularFile => io::Error::other("Choose a regular file"),
@@ -35,6 +39,21 @@ pub(crate) fn save(target: &FileTarget, text: &str) -> io::Result<FileTarget> {
 
 pub(crate) fn cli_paths(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::path::PathBuf> {
     args.map(std::path::PathBuf::from).collect()
+}
+
+pub(crate) fn prose(path: Option<&Path>) -> Option<crowbar_spelling::prose::Prose> {
+    use crowbar_spelling::prose::Prose;
+
+    let Some(path) = path else { return Some(Prose::Plain) };
+    match path.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("txt") => Some(Prose::Plain),
+        Some(ext) if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") => Some(Prose::Markdown),
+        None => match path.file_name()?.to_str()?.to_ascii_lowercase().as_str() {
+            "readme" | "changelog" | "contributing" | "authors" | "news" | "license" => Some(Prose::Markdown),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub(crate) fn language(path: Option<&Path>) -> &'static str {
@@ -68,6 +87,50 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     use std::io::Read;
+
+    #[test]
+    fn suggestions_cannot_grow_a_document_past_the_save_limit() {
+        assert_eq!(remaining_bytes(32 * 1024 * 1024 - 1), 1);
+        assert_eq!(remaining_bytes(32 * 1024 * 1024), 0);
+        assert_eq!(remaining_bytes(32 * 1024 * 1024 + 1), 0);
+    }
+
+    #[test]
+    fn spelling_requires_a_known_prose_name_even_when_highlighting_falls_back_to_text() {
+        use crowbar_spelling::prose::Prose;
+        assert_eq!(prose(None), Some(Prose::Plain));
+        for name in ["notes.txt", "letters.TXT"] {
+            assert_eq!(prose(Some(Path::new(name))), Some(Prose::Plain));
+        }
+        for name in [
+            "Notes.md",
+            "FILE.MARKDOWN",
+            "README",
+            "readme",
+            "CONTRIBUTING",
+            "ChangeLog",
+            "Authors",
+            "NEWS",
+            "LICENSE",
+        ] {
+            assert_eq!(prose(Some(Path::new(name))), Some(Prose::Markdown));
+        }
+        for name in [
+            "README.rs",
+            "unknown",
+            ".env",
+            "file.txt.bak",
+            "settings.ini",
+            "Cargo.toml",
+            "lock.json",
+            "build.sh",
+            "Makefile",
+            "notes.yaml",
+            "README.md.orig",
+        ] {
+            assert_eq!(prose(Some(Path::new(name))), None, "{name}");
+        }
+    }
 
     #[test]
     fn replacement_leaves_old_open_descriptor_intact() {
