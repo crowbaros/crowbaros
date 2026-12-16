@@ -71,16 +71,67 @@ def choose_studio_pictures(session, first, second):
         active = session.snapshot()['active']
         return active.get('class') == 'com.crowbaros.ThemeStudio' and active.get('title') == title
 
-    for keys, picture, label in [
-        (('ctrl', 'o'), first, '1 wallpaper'),
-        (('ctrl', 'shift', 'o'), second, '2 wallpapers'),
-    ]:
+    def pick(keys, picture, label):
         session.key(*keys)
         session.wait('Theme Studio opens Files', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Files')
         session.key('ctrl', 'l')
         session.type(picture)
         session.key('ret')
-        session.wait('Theme Studio shows ' + label, lambda title=label: ready(title + ' — Theme Studio'))
+        session.wait('Theme Studio shows ' + label, lambda: ready(label + ' — Theme Studio'))
+
+    pick(('ctrl', 'o'), first, 'Untitled')
+    session.type('Native Palette')
+    pick(('ctrl', 'shift', 'o'), second, 'Native Palette')
+
+
+def save_studio_palette(session, appearance, before):
+    person, home = session.person()
+    prefix = f'chpst -u {person} env HOME={home} '
+
+    def native_palette(rows):
+        return next((row for row in rows if row['id'] == 'native-palette'), None)
+
+    def draft():
+        return native_palette(json.loads(session.run(prefix + 'crowbar theme drafts --json'))['drafts'])
+
+    def personal_theme():
+        return native_palette(json.loads(session.run(prefix + 'crowbaros-theme-studio --list-themes')))
+
+    def applied():
+        state = session.published_theme()
+        return state if state['theme_id'] == 'native-palette' else None
+
+    if appearance == 'light':
+        session.key('ctrl', 'l')
+    session.capture(f'themes-{appearance}-extracted')
+    session.key('ctrl', 'q')
+    session.capture(f'themes-{appearance}-close-protection')
+    session.check('closing an unsaved palette preserves its window',
+                  session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
+    session.key('esc')
+    session.key('ctrl', 's')
+    saved = session.wait('Theme Studio saves the private draft', draft)
+    session.check('the draft keeps both pictures, the selection and the chosen tone',
+                  saved['revision'] == 1 and saved['pictures'] == 2
+                  and saved['selected'] == 1 and saved['variant'] == appearance)
+    session.check('Save draft leaves the catalog and desktop unchanged',
+                  personal_theme() is None and session.published_theme() == before)
+    session.capture(f'themes-{appearance}-draft')
+    session.key('ctrl', 'shift', 's')
+    session.key('ret')
+    theme = session.wait('Theme Studio saves a personal theme', personal_theme)
+    session.check('the personal theme leads with the selected picture',
+                  theme['backgrounds'] == ['nightwatch.png', 'wallpaper.png'] and theme['appearance'] == appearance)
+    session.check('Save as new theme leaves the desktop unchanged', session.published_theme() == before)
+    session.capture(f'themes-{appearance}-saved')
+    session.key('tab')
+    session.key('tab')
+    session.key('ret')
+    current = session.wait('Apply selects the personal theme', applied)
+    session.check('Apply publishes the palette and selected picture in a new revision',
+                  current['revision'] > before['revision'] and current['colors'] == theme['colors']
+                  and current['background'] == 'nightwatch.png')
+    session.capture(f'themes-{appearance}-applied')
 
 
 def theme_studio_check(session, appearance):
@@ -114,6 +165,7 @@ def theme_studio_check(session, appearance):
         first = '/usr/share/crowbaros-shell/wallpaper.png'
         second = '/usr/share/crowbaros-shell/nightwatch.png'
         session.run(prefix + f'--extract {first} "Lab Palette" {appearance} {second}')
+        offset = len(session.shell_log())
         session.run(prefix + '--apply-theme lab-palette')
         first_state = session.published_theme()
         session.run(prefix + '--cycle-background')
@@ -122,10 +174,11 @@ def theme_studio_check(session, appearance):
                       first_state['colors'] == next_state['colors']
                       and first_state['background'] != next_state['background'])
         session.wait('the shell receives extracted palette colors',
-                     lambda: 'SHELL theme=lab-palette' in session.shell_log())
+                     lambda: 'SHELL theme=lab-palette' in session.shell_log()[offset:])
         time.sleep(2)
+        offset = len(session.shell_log())
         session.click(1208, 12)
-        session.wait('Quick Theme Switcher opens', lambda: 'SHELL theme-switcher open=true' in session.shell_log())
+        session.wait('Quick Theme Switcher opens', lambda: 'SHELL theme-switcher open=true' in session.shell_log()[offset:])
         session.capture(f'themes-{appearance}-switcher')
         session.key('shift', 'tab')
         session.key('ret')
@@ -134,26 +187,7 @@ def theme_studio_check(session, appearance):
         time.sleep(1)
         session.capture(f'themes-{appearance}-studio')
         choose_studio_pictures(session, first, second)
-        if appearance == 'light':
-            session.key('ctrl', 'l')
-        session.capture(f'themes-{appearance}-extracted')
-        session.key('ctrl', 'q')
-        session.capture(f'themes-{appearance}-close-protection')
-        session.check('closing an unsaved palette preserves its window',
-                      session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
-        session.key('esc')
-        session.key('ctrl', 's')
-        session.type('Native Palette')
-        session.key('ctrl', 's')
-        session.wait(
-            'Theme Studio saves and applies a named palette',
-            lambda: session.published_theme()['theme_id'] == 'native-palette',
-        )
-        saved = json.loads(session.run(prefix + '--list-themes'))
-        session.check('the native creation flow leads with the selected picture',
-                      any(t['id'] == 'native-palette' and t['backgrounds'] == ['nightwatch.png', 'wallpaper.png']
-                          for t in saved) and session.published_theme()['background'] == 'nightwatch.png')
-        session.capture(f'themes-{appearance}-saved')
+        save_studio_palette(session, appearance, next_state)
         session.key('ctrl', 'q')
         session.wait('Theme Studio closes',
                      lambda: not any(c['class'] == 'com.crowbaros.ThemeStudio' for c in session.snapshot()['clients']))
