@@ -3,6 +3,7 @@ mod cards;
 mod editing;
 mod preview;
 mod selection;
+mod spelling;
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
