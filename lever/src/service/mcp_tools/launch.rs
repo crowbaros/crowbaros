@@ -405,12 +405,19 @@ impl Service {
             });
         }
         let copy = launch.workspace.copy();
-        if let Some(copy) = copy
-            && self.recorded().copy_in_use(copy).map_err(request::project_error)?
-        {
-            return Err(refused(
-                "Another thread already uses this copy. Return to that thread or choose another copy.",
-            ));
+        if let Some(copy) = copy {
+            let Some(checked) = &result.other_working_folders else {
+                return Err(refused(
+                    "Another thread already uses this copy. Return to that thread or choose another copy.",
+                ));
+            };
+            let current = self
+                .recorded()
+                .other_working_folders(copy)
+                .map_err(request::project_error)?;
+            if !current.is_some_and(|paths| paths.is_subset(checked)) {
+                return Err(refused(CHANGED));
+            }
         }
         if matches!(launch.stage, Stage::Opening) {
             launch.selection = Some(LaunchSelection::new(allowed, checked.to_vec()));

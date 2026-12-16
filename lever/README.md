@@ -3291,9 +3291,9 @@ locally fetched default branch of `origin`. Choose only one of `start`,
 `base_ref` and `start_from_origin`. Lever never fetches or runs setup
 scripts. Only one thread can own a copy at a time. Before claiming an
 existing copy, Lever also checks for threads started directly in its
-folder or a subfolder. An archived thread keeps its copy. Moving or
-deleting the thread leaves the files, edits and commits intact. Use
-`project-copies` to find retained copies.
+folder or a subfolder, including through a symbolic link. An archived
+thread keeps its copy. Moving or deleting the thread leaves the files,
+edits and commits intact. Use `project-copies` to find retained copies.
 
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,

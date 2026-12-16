@@ -259,13 +259,15 @@ fn an_existing_copy_with_a_direct_thread_becomes_available_only_after_the_thread
     let move_to_root = |thread: &str| json!({"op":"make-project","thread":thread,"path":root});
     let nested = path.join("Notes");
     fs::create_dir(&nested).unwrap();
-    for cwd in [path, &nested] {
+    let alias = dir.0.join("Reader");
+    symlink(path, &alias).unwrap();
+    for cwd in [path, &nested, &alias, &alias.join("Notes")] {
         let direct = send_in_mode(&mut peer, cwd, "read-only", "Read draft");
         let denied = call(&mut peer, launch.clone());
         assert_eq!(denied["reply"], "error", "{denied}");
         assert_eq!(call(&mut peer, move_to_root(&direct))["reply"], "project-made");
     }
-    assert_eq!(list(&mut peer).len(), 2);
+    assert_eq!(list(&mut peer).len(), 4);
     let accepted = call(&mut peer, launch.clone());
     assert_eq!(accepted["copy_id"], copy["id"], "{accepted}");
     let id = accepted["thread_id"].as_str().unwrap();
@@ -305,7 +307,14 @@ fn answer(peer: &mut UnixStream, parent: &str, card: &Value, choice: &str) -> Va
 
 #[test]
 fn a_limited_caller_needs_permission_to_prepare_and_to_start_in_the_actual_copy() {
-    for action in ["decline-preparation", "decline-launch", "replace", "stop", "approve"] {
+    for action in [
+        "decline-preparation",
+        "decline-launch",
+        "replace",
+        "occupy",
+        "stop",
+        "approve",
+    ] {
         let dir = TempDir::new();
         let root = dir.0.join("Book");
         repo(&root);
@@ -375,6 +384,11 @@ fn a_limited_caller_needs_permission_to_prepare_and_to_start_in_the_actual_copy(
                     &[path.to_str().unwrap(), "Read page one"],
                 );
             }
+            "occupy" => {
+                let alias = dir.0.join("Reader");
+                symlink(path, &alias).unwrap();
+                send_in_mode(&mut person, &alias, "read-only", "Check this copy");
+            }
             "replace" => {
                 fs::rename(path, dir.0.join("saved")).unwrap();
                 fs::create_dir(path).unwrap();
@@ -392,7 +406,11 @@ fn a_limited_caller_needs_permission_to_prepare_and_to_start_in_the_actual_copy(
         assert_eq!(answer(&mut person, &parent, &card, "once")["reply"], "ok");
         let replies = tool_results(&mut peer, &parent, n);
         let receipt = &replies["replies"][0];
-        if action == "replace" {
+        if action == "occupy" {
+            assert!(receipt["error"].is_string(), "{replies}");
+            assert_eq!(list(&mut person).len(), 2);
+            assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
+        } else if action == "replace" {
             assert!(receipt["error"].is_string(), "{replies}");
             assert_eq!(list(&mut person).len(), 1);
             assert_eq!(fs::read(dir.0.join("saved/unique")).unwrap(), b"keep");

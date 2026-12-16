@@ -12,6 +12,7 @@ use crate::project::{
 };
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ClientRequest, DirectoryIdentity, ErrorCode, ProjectCopy, ProjectDelegation};
+use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -455,6 +456,7 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     pub(in super::super) source: Vec<Folder>,
+    pub(in super::super) other_working_folders: Option<BTreeSet<String>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
 }
@@ -790,6 +792,13 @@ impl Service {
             }
             _ => None,
         };
+        let other_working_folders = match &check {
+            ProjectCheck::Launch { copy: Some(copy), .. } => match self.recorded().other_working_folders(copy) {
+                Ok(paths) => paths,
+                Err(error) => return error_outcome(error.code(), error.message()),
+            },
+            _ => None,
+        };
         let (source, copy) = match &mut check {
             ProjectCheck::Launch { source, copy, .. } => (source.take(), copy.take()),
             ProjectCheck::LaunchPrompt { thread, .. } => match self.recorded().thread_copy(thread) {
@@ -824,6 +833,10 @@ impl Service {
                 } else {
                     resolve(cwd, &folders, require_real, process_cwd)
                 };
+                let other_working_folders = other_working_folders.filter(|paths| {
+                    copy.as_ref()
+                        .is_some_and(|copy| !crate::project::copies::used_through_alias(copy, paths))
+                });
                 let destination = match &launch_roots {
                     Some(roots) => resolved
                         .as_mut()
@@ -849,6 +862,7 @@ impl Service {
                     destination,
                     prepared,
                     source,
+                    other_working_folders,
                     scope,
                     resolved,
                     observation,

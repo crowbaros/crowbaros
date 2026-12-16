@@ -153,6 +153,14 @@ pub(crate) fn inspect(copy: ProjectCopy) -> ProjectCopyStatus {
     }
 }
 
+pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -> bool {
+    paths.iter().any(|path| {
+        Path::new(path)
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with(&copy.working.path))
+    })
+}
+
 pub(crate) fn verify_launch(copy: &ProjectCopy) -> Result<()> {
     verify(&copy.source)?;
     verify(&copy.working)?;
