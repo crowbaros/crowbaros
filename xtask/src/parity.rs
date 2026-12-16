@@ -673,6 +673,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "ThemeEdit",
             "ThemeSave",
             "ThemeExport",
+            "ThemeSuggest",
             "ThemePreview",
             "ThemeCancel",
         ],
@@ -697,6 +698,9 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "apps/theme-studio/src/ui/work.rs",
                 &[
                     "crowbar_actions::appearance::drafts::open_draft",
+                    "crowbar_actions::appearance::drafts::suggest",
+                    "crowbar_actions::appearance::drafts::cancel_suggestions",
+                    "crowbar_actions::appearance::apply_saved_draft",
                     "crowbar_actions::appearance::drafts::save_draft",
                     "crowbar_actions::appearance::drafts::save_as_theme",
                 ],

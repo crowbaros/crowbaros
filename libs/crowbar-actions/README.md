@@ -32,9 +32,11 @@ conventions:
        `needs_root: false`) adds or removes a catalog favorite.
      - [`theme preview` and `theme cancel`](#desktop-previews)
        (`mutates: true`, `needs_root: false`) start and end a desktop trial.
+     - [`theme suggest`](#warmer-suggestions) (`mutates: true`, `needs_root: false`)
+       prepares three private drafts or dismisses a set.
      - `theme apply`, `wallpaper set` and `wallpaper next`
-       (`mutates: true`, `needs_root: false`) choose a catalog design or
-       one of its backgrounds.
+       (`mutates: true`, `needs_root: false`) apply a catalog design,
+       [add and apply a chosen draft](#apply-a-draft) or choose a background.
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
@@ -1162,6 +1164,67 @@ newer version untouched. Check `theme drafts` before retrying. These
 numbers belong to each draft and are independent of `appearance get`.
 A draft recreated under the same ID can start over at revision 1.
 
+#### Warmer suggestions
+
+For “Give me three warmer versions of Nord and keep my font”, use
+`theme suggest` from `crowbar describe`. These two forms make the same
+request. Each invocation creates its own set.
+
+```sh
+crowbar theme suggest --from nord --json
+crowbar theme suggest --input '{"from":"nord"}' --json
+```
+
+Omit `--from` or pass `{}` for the saved design. The action reads the
+catalog and personal settings locally. It accepts no window, file or
+picture input. It starts no trial and leaves appearance history alone.
+
+The reply names the source and tone in `from` and `variant`. It includes
+`appearance_revision`, both fonts in `typography`, `locked_accent`,
+`wallpaper_pinned`, `studio` and `high_contrast`. Each of the three
+`choices` has a draft ID, name, revision and `changes`. Each changed
+role maps to two hex colors in source and proposal order. These are
+readable colors with the personal accent lock applied, before Studio
+Mode or high contrast. Contrast correction can change the visible
+accent while preserving the lock. Compare the designs themselves with
+[`theme drafts --colors ID`](#inspect-and-edit-the-palette).
+
+Open [Drafts in Theme Studio](../../apps/theme-studio/README.md#compare-warmer-versions)
+to explore the set. Each suggestion starts at revision 1 with no pictures.
+The draft summary's `suggestion` is the reply's `request` ID. An edit
+through `theme edit` or **Keep draft** in Studio saves an independent
+draft with the same ID and a new revision. Its summary omits `suggestion`.
+
+To dismiss the remaining temporary drafts, pass the request ID alone
+with `crowbar theme suggest --cancel REQUEST` or JSON `{"cancel":"REQUEST"}`.
+The reply gives the request ID and `dismissed` count. Saved edits and
+personal themes survive. To stop a live trial, use [`theme cancel`](#desktop-previews)
+with its own trial ID.
+
+#### Apply a draft
+
+Wait for the person to choose a draft. End any preview, then check
+the saved draft revision and the desktop revision from `theme suggest`
+or `appearance get`. For example, to apply revision 2 of Sea Glass
+after reviewing desktop revision 7, use either form.
+
+```sh
+crowbar theme apply --draft sea-glass --expected-revision 2 --expected-appearance 7
+crowbar theme apply --input '{"id":"sea-glass","draft":{"expected_revision":2,"expected_appearance":7}}' --json
+```
+
+This adds the saved tone as a new personal theme and selects it in
+one appearance change. Use an unused theme name. A pin takes priority
+over the selected wallpaper. Fonts, icons, cursor, personal locks and
+accessibility settings carry over. Choose the tone and wallpaper in
+the draft before saving it. Omit `background` and `trial_id`.
+
+If either revision changed, review the current versions before
+choosing again. To undo the desktop change, pass the returned
+`revision` to [`crowbar theme undo`](#history-and-undo). The new theme
+stays in the library. To publish a theme without selecting it, use
+`theme save`.
+
 #### Generate a wallpaper
 
 ```sh
@@ -1386,8 +1449,8 @@ The owner's receipt includes `draft` with `id`, `revision` and `variant`.
 Its `theme_id` identifies a temporary overlay. The same client can
 replace the trial or run `crowbar theme cancel TRIAL_ID`. It expires
 within 30 seconds. Applying a draft trial is refused, even if a catalog
-theme has the same ID. To keep the design, save the desired tone in the
-draft, publish it with `theme save` and apply the new catalog entry.
+theme has the same ID. To keep the design, end the trial, save the
+desired tone and [apply the draft](#apply-a-draft).
 
 [Theme Studio](../../apps/theme-studio/README.md#compare-drafts) calls
 `connect_draft_trial` with the saved summary and tone it displayed.

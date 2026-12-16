@@ -70,8 +70,8 @@ impl Studio {
         }
         let prompt = if self.draft.confirming_close {
             Some((Control::KeepEditing, Control::DiscardClose))
-        } else if self.confirm_delete.is_some() {
-            Some((Control::CancelDelete, Control::ConfirmDelete))
+        } else if self.decision.is_some() {
+            Some((Control::CancelDecision, Control::ConfirmDecision))
         } else {
             None
         };
@@ -97,18 +97,25 @@ impl Studio {
 
     fn choose_source(&mut self, empty: bool, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let title = if empty { "Choose image…" } else { "Change image…" };
+        let gallery = self.design.is_none() && self.show_suggestions(w);
         self.control(
-            ControlSpec::new("extract-colors", Control::Extract, title, Action::Choose(Pick::Study)).primary(empty),
+            ControlSpec::new("extract-colors", Control::Extract, title, Action::Choose(Pick::Study))
+                .primary(empty && !gallery),
             w,
             cx,
         )
         .tooltip(|w, cx| Tooltip::new("Choose a picture and extract its colors · Ctrl+O").build(w, cx))
     }
 
+    fn show_suggestions(&self, w: &Window) -> bool {
+        w.viewport_size().height >= px(320.) && self.library.sidebar && self.library.request().is_some()
+    }
+
     fn start(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let width = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
         let short = w.viewport_size().height < px(320.);
+        let suggestions = self.show_suggestions(w);
         div()
             .min_h_full()
             .w_full()
@@ -119,10 +126,11 @@ impl Studio {
             .justify_center()
             .items_center()
             .gap_3()
-            .when(!short, |d| {
+            .when(suggestions, |d| d.child(self.suggestions(width, w, cx)))
+            .when(!short && !suggestions, |d| {
                 d.child(div().mb_2().child(desktop_scene(None, p, 252_f32.min(width - 24.))))
             })
-            .when(!short, |d| {
+            .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_size(p.interface.px(23.))
@@ -130,7 +138,7 @@ impl Studio {
                         .child("Create a theme"),
                 )
             })
-            .when(!short, |d| {
+            .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))
@@ -159,7 +167,7 @@ impl Studio {
                         .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
                     ),
             )
-            .when(!short, |d| {
+            .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))
@@ -632,7 +640,7 @@ impl Studio {
         };
         let panel_width = if stacked { width } else { width - scene_width - 20. };
         let palette = self.preview_palette();
-        let notice = palette.contrast.notice().or(self.studio_mode.then_some("Studio Mode"));
+        let notice = self.samples.notice(palette.contrast);
         let scene = desktop_scene(
             draft.selected().and_then(|i| self.previews.get(i)).cloned(),
             palette,
@@ -793,7 +801,7 @@ impl Studio {
                 d.child(view)
             })
             .when(
-                self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme,
+                self.draft.confirming_close || self.decision.is_some() || self.naming_theme,
                 |d| d.child(div().absolute().inset_0().occlude()),
             );
         div()
@@ -818,14 +826,15 @@ impl Render for Studio {
         let sidebar = width >= px(if p.interface.px(12.) > px(12.) { 824. } else { 764. });
         if sidebar != self.library.sidebar {
             self.library.sidebar = sidebar;
-            self.library.open = self.library_focus.contains_focused(w, cx) || self.confirm_delete.is_some();
+            self.library.open = self.library_focus.contains_focused(w, cx)
+                || self.decision.as_ref().is_some_and(super::Decision::in_library);
             if self.controls.get(&Control::Library).is_some_and(|h| h.is_focused(w)) {
                 self.focus_editor(w, cx);
             }
         }
         let reviewing = self.review.is_some();
         let comparing = self.comparison.is_some();
-        let prompting = self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme;
+        let prompting = self.draft.confirming_close || self.decision.is_some() || self.naming_theme;
         if self.colors.open() {
             self.with_colors(|e| e.color_layout(w));
         }
@@ -900,7 +909,7 @@ impl Render for Studio {
         } else if let Some(view) = &self.comparison {
             Some((
                 "Compare drafts",
-                view.view(&mut self.controls, self.palette, self.studio_mode, w, cx),
+                view.view(&mut self.controls, self.palette, self.samples, w, cx),
             ))
         } else if generating {
             self.art
@@ -956,7 +965,10 @@ impl Render for Studio {
         } else if let Some((title, panel)) = workspace_panel {
             (title.into(), panel.into_any_element())
         } else if let Some(sheet) = &self.review {
-            (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
+            (
+                sheet.title(),
+                sheet.content(w, p, self.samples.studio).into_any_element(),
+            )
         } else {
             ("Theme Studio".into(), self.editor(w, cx).into_any_element())
         };
@@ -1018,6 +1030,8 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &BrowseDrafts, w, cx| s.execute(Action::Browse(Section::Drafts), w, cx)))
             .on_action(cx.listener(|s, _: &BrowseThemes, w, cx| s.execute(Action::Browse(Section::Themes), w, cx)))
             .on_action(cx.listener(|s, _: &Duplicate, w, cx| s.duplicate_selected(w, cx)))
+            .on_action(cx.listener(|s, _: &super::Suggest, w, cx| s.execute(Action::Suggest, w, cx)))
+            .on_action(cx.listener(|s, _: &super::ApplyDraft, w, cx| s.execute(Action::ReviewDraft, w, cx)))
             .on_action(cx.listener(|s, _: &Natural, w, cx| s.number_key(Study::Natural, ColorFormat::Hex, w, cx)))
             .on_action(cx.listener(|s, _: &Muted, w, cx| s.number_key(Study::Muted, ColorFormat::Rgb, w, cx)))
             .on_action(cx.listener(|s, _: &Vivid, w, cx| s.number_key(Study::Vivid, ColorFormat::Hsl, w, cx)))
@@ -1039,8 +1053,8 @@ impl Render for Studio {
                     s.execute(Action::KeepEditing, w, cx);
                 } else if s.naming_theme {
                     s.execute(Action::CancelTheme, w, cx);
-                } else if s.confirm_delete.is_some() {
-                    s.execute(Action::CancelDelete, w, cx);
+                } else if s.decision.is_some() {
+                    s.execute(Action::CancelDecision, w, cx);
                 } else if s.export.is_some() {
                     s.execute(Action::Export(ExportCommand::Back), w, cx);
                 } else if s.art.open() {
@@ -1057,6 +1071,13 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
+                if s.decision.is_some() && !Self::single_row_only(w) {
+                    if scroll::read(&s.decision_scroll, event) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if let Some(view) = &s.export {
                     if !s.busy && !Self::single_row_only(w) && view.scroll(event, w, cx) {
                         s.browsing = true;

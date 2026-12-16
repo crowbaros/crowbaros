@@ -56,6 +56,26 @@ impl Library {
         }
     }
 
+    pub(super) fn request(&self) -> Option<&str> {
+        if self.section != Section::Drafts {
+            return None;
+        }
+        self.drafts.get(self.index)?.info.suggestion.as_deref()
+    }
+
+    pub(super) fn suggestions(&self, index: usize) -> std::ops::Range<usize> {
+        let Some(request) = self.drafts.get(index).and_then(|row| row.info.suggestion.as_ref()) else {
+            return 0..0;
+        };
+        let same = |i: usize| self.drafts[i].info.suggestion.as_ref() == Some(request);
+        let start = (0..index).rev().take_while(|&i| same(i)).last().unwrap_or(index);
+        let count = self.drafts[index..]
+            .iter()
+            .take_while(|row| row.info.suggestion.as_ref() == Some(request))
+            .count();
+        start..index + count
+    }
+
     pub(super) fn current(&self) -> Control {
         self.row_id(self.index)
             .map(|id| Control::Row(self.section, id.to_owned()))
@@ -64,6 +84,8 @@ impl Library {
 
     pub(super) fn contains(&self, key: &Control) -> bool {
         match key {
+            Control::Dismiss => self.request().is_some(),
+            Control::Suggestion(slot) => self.request().is_some() && *slot < self.suggestions(self.index).len(),
             Control::Row(Section::Themes, id) => self.themes.iter().any(|t| t.id == *id),
             Control::Row(Section::Drafts, id) => self.drafts.iter().any(|d| d.info.id == *id),
             _ => true,
@@ -73,7 +95,7 @@ impl Library {
     pub(super) fn reveal(&mut self, section: Section, id: Option<&str>) {
         self.section = section;
         self.index = (0..self.row_count()).find(|&i| self.row_id(i) == id).unwrap_or(0);
-        self.scroll.scroll_to_top_of_item(self.index.saturating_sub(2));
+        self.scroll.scroll_to_top_of_item(self.index);
     }
 
     pub(super) fn refresh(
@@ -87,7 +109,11 @@ impl Library {
         self.themes = themes;
         self.drafts_available = drafts.is_ok();
         let warning = match drafts {
-            Ok(list) => {
+            Ok(mut list) => {
+                list.sort_by_cached_key(|row| match &row.info.suggestion {
+                    Some(_) => (false, row.info.id.clone()),
+                    None => (true, String::new()),
+                });
                 self.drafts = list.into_iter().map(Arc::new).collect();
                 None
             }

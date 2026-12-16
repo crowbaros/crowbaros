@@ -2049,3 +2049,38 @@ fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals()
         assert_eq!(serde_json::to_value(reply).unwrap(), value);
     }
 }
+
+#[test]
+fn project_copy_choices_default_to_current_work_and_refuse_ambiguous_requests() {
+    let mut frame = json!({"op":"create-project-copy","project":"p-book","key":"draft"});
+    let request = serde_json::from_value::<ClientRequest>(frame.clone()).unwrap();
+    let ClientRequest::CreateProjectCopy(choice) = request else {
+        panic!("expected a copy request");
+    };
+    assert_eq!(choice.start, CopyStart::Current);
+    assert!(choice.folder.is_none() && choice.branch.is_none() && choice.exclude.is_empty());
+    for start in [
+        json!("current"),
+        json!({"branch":"next"}),
+        json!({"revision":"HEAD"}),
+        json!("remote-default"),
+    ] {
+        frame["start"] = start;
+        let read = serde_json::from_value::<ClientRequest>(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), frame);
+    }
+    for start in [
+        json!({"branch":"next","revision":"HEAD"}),
+        json!("unknown"),
+        json!(null),
+    ] {
+        frame["start"] = start;
+        assert!(serde_json::from_value::<ClientRequest>(frame.clone()).is_err());
+    }
+    frame["start"] = json!("current");
+    for key in ["cwd", "destination", "run", "setup", "thread"] {
+        frame[key] = json!("unused");
+        assert!(serde_json::from_value::<ClientRequest>(frame.clone()).is_err());
+        frame.as_object_mut().unwrap().remove(key);
+    }
+}

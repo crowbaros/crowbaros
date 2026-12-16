@@ -12,6 +12,7 @@ use super::wire::{
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
+use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
@@ -19,6 +20,7 @@ use crate::store::{
     SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
     ThreadSummary, TitleBy, WaitRecord,
 };
+use crowbar_protocol::lever::{CreateProjectCopy, ProjectCopies, ProjectCopy};
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
     TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
@@ -61,6 +63,18 @@ impl<'a> Recorded<'a> {
         folders: &[Folder],
     ) -> Result<crate::store::ThreadProject, ProjectError> {
         self.store.starting_project(requested, folders)
+    }
+
+    pub(super) fn copy_plan(&self, request: &CreateProjectCopy) -> Result<CopyPlan, ProjectError> {
+        self.store.copy_plan(request)
+    }
+
+    pub(super) fn project_copies(
+        &self,
+        query: &ProjectCopies,
+        pending: Option<&str>,
+    ) -> Result<CopyPage, ProjectError> {
+        self.store.project_copies(query, pending)
     }
 
     pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
@@ -670,6 +684,14 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
+        self.store.save_copy(request, copy)
+    }
+
+    pub(super) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {
+        self.store.forget_unpublished_copy(id)
+    }
+
     pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         self.store.open_project(folder, project)
     }

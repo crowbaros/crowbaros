@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     ActionError,
-    appearance::pictures::{PictureFile, read_background},
+    appearance::{
+        SaveResult,
+        pictures::{PictureFile, read_background},
+    },
 };
 use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, artwork, images};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -59,30 +62,23 @@ pub fn save_custom_theme(
     sources: &[PathBuf],
     apply: bool,
 ) -> Result<Theme, AppearanceError> {
-    PersonalDesign::prepare(paths, name, colors, mode, sources, None, apply)?.commit(paths, |_| Ok(()))
+    let design = PersonalDesign::prepare(paths, name, colors, mode, sources, None, apply)?;
+    let (theme, saved) = design.commit(paths, None, |_| Ok(()))?;
+    if let Some(result) = saved {
+        applied(result)?;
+    }
+    Ok(theme)
 }
 
-pub(in crate::appearance) fn save_reviewed_design(
-    paths: &AppearancePaths,
-    name: &str,
-    colors: ThemeColors,
-    mode: Appearance,
-    sources: &[PathBuf],
-    credits: Option<&str>,
-    verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
-) -> Result<Theme, AppearanceError> {
-    PersonalDesign::prepare(paths, name, colors, mode, sources, credits, false)?.commit(paths, verify)
-}
-
-struct PersonalDesign {
+pub(in crate::appearance) struct PersonalDesign {
     staging: TempDir,
     theme: Theme,
-    other_images: Vec<(PathBuf, [u8; 32])>,
+    images: Vec<(PathBuf, [u8; 32])>,
     selection: Option<(super::AppearanceRevision, Option<Background>)>,
 }
 
 impl PersonalDesign {
-    fn prepare(
+    pub(in crate::appearance) fn prepare(
         paths: &AppearancePaths,
         name: &str,
         colors: ThemeColors,
@@ -101,10 +97,11 @@ impl PersonalDesign {
         let source = scratch.user_themes_dir().join(&theme.id);
         let target = store.user_themes_dir().join(&theme.id);
         let mut background = None;
-        let mut other_images = Vec::new();
+        let mut images = Vec::new();
         for (index, image) in theme.backgrounds.iter().enumerate() {
             if index == 0 && start.as_ref().is_some_and(|rev| !rev.choice().wallpaper_pinned()) {
                 let mut first = Background::stage(&scratch, &theme, image.clone())?;
+                images.push((first.source.clone(), first.digest));
                 first.source = target.join("backgrounds").join(image);
                 background = Some(first);
             } else {
@@ -115,40 +112,41 @@ impl PersonalDesign {
                 } else {
                     images::validate(&bytes).map_err(ActionError::invalid_input)?;
                 }
-                other_images.push((path, Sha256::digest(&bytes).into()));
+                images.push((path, Sha256::digest(&bytes).into()));
             }
         }
 
         Ok(Self {
             staging,
             theme,
-            other_images,
+            images,
             selection: start.map(|expected| (expected, background)),
         })
     }
 
-    fn commit(
+    pub(in crate::appearance) fn commit(
         self,
         paths: &AppearancePaths,
+        apply_at: Option<u64>,
         verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
-    ) -> Result<Theme, AppearanceError> {
+    ) -> Result<(Theme, Option<SaveResult>), AppearanceError> {
         let Self {
             staging,
             mut theme,
-            other_images,
+            images,
             selection,
         } = self;
         let store = paths.theme_store();
         let scratch = ThemeStore::new(staging.path().to_owned(), store.system_dir().to_owned());
         let source = scratch.user_themes_dir().join(&theme.id);
         let target = store.user_themes_dir().join(&theme.id);
-        let mut lock = revision::lock(paths)?;
-        verify(&other_images)?;
+        let mut lock = revision::lock_at(paths, apply_at)?;
+        verify(&images)?;
         if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
             return Err(ActionError::conflict("Name already used.").into());
         }
         if scratch.get_theme(&theme.id).as_ref() != Some(&theme)
-            || !other_images.iter().all(|(path, digest)| {
+            || !images.iter().all(|(path, digest)| {
                 read_background(path).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == *digest)
             })
         {
@@ -157,6 +155,15 @@ impl PersonalDesign {
         theme.root_dir = Some(target.clone());
         if let Some((expected, background)) = selection {
             let (current, before) = revision::read_locked(paths, &lock);
+            if apply_at.is_some() {
+                let saved = current.choice();
+                let mut edits = saved.personalization().draft();
+                edits.values.set_typography(&theme, saved.typography());
+                edits.values.set_icons(&theme, saved.icons());
+                edits.values.set_cursor(&theme, saved.cursor());
+                edits.values.set_accent(&theme, None);
+                current.stage_edits(&mut lock, &current, Some(&edits))?;
+            }
             let choice = PreparedTheme {
                 selection: if expected.choice().wallpaper_pinned() {
                     super::Selection::KeepPhoto
@@ -170,11 +177,10 @@ impl PersonalDesign {
             move_folder(staging, &source, &target, || {
                 choice.commit_locked(paths, &current, &mut lock)
             })?;
-            applied(finish(paths, lock, &before))?;
-        } else {
-            move_folder(staging, &source, &target, || Ok(()))?;
+            return Ok((theme, Some(finish(paths, lock, &before))));
         }
-        Ok(theme)
+        move_folder(staging, &source, &target, || Ok(()))?;
+        Ok((theme, None))
     }
 }
 
@@ -323,7 +329,7 @@ mod tests {
             )
             .unwrap();
             fs::write(design.theme.root_dir.as_ref().unwrap().join(file), b"damaged").unwrap();
-            let error = design.commit(&paths, |_| Ok(())).unwrap_err();
+            let error = design.commit(&paths, None, |_| Ok(())).unwrap_err();
             assert_eq!(error.kind(), crate::ErrorKind::Conflict, "{file}");
             assert!(!paths.theme_store().user_themes_dir().join("study").exists());
             assert!(!paths.theme_store().active_path().exists());

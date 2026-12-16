@@ -260,6 +260,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
         WireReply::TitleModel { .. }
+        | WireReply::ProjectCopy { .. }
+        | WireReply::ProjectCopies { .. }
         | WireReply::Tasks(_)
         | WireReply::ReviewAccepted(_)
         | WireReply::ResearchAccepted(_)
@@ -648,6 +650,12 @@ mod tests {
         );
         let bad = b"{\"event\":\"future-thing\",\"text\":\"\xff\"}";
         assert!(decode_agent_event(bad).is_err());
+    }
+
+    #[test]
+    fn listing_copies_does_not_replace_the_project_list() {
+        let page = br#"{"reply":"project-copies","copies":[],"before":"c-first"}"#;
+        assert!(decode_agent_event(page).unwrap().is_none());
     }
 
     #[test]

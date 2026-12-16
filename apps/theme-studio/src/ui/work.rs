@@ -1,15 +1,84 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Draft, PathBuf, Pick, artwork::Artwork};
+use super::{Draft, PathBuf, Pick, StudioControl as Control, artwork::Artwork};
 use crowbar_actions::{
     ActionError, ErrorKind,
-    appearance::{self, AppearancePaths, drafts},
+    appearance::{self, Appearance, AppearancePaths, ThemeRemoval, drafts},
 };
-use crowbar_theme::ThemeStore;
+use crowbar_theme::personalization::Source;
+
+pub(super) struct Decision {
+    pub(super) question: String,
+    pub(super) detail: String,
+    pub(super) label: &'static str,
+    pub(super) job: Job,
+    pub(super) back: Control,
+}
+
+impl Decision {
+    pub(super) fn in_library(&self) -> bool {
+        self.back != Control::ApplyDraft
+    }
+
+    fn delete(review: Box<ThemeRemoval>) -> Self {
+        let name = review.name();
+        let question = if let Some(replacement) = review.replacement_name() {
+            format!("Delete “{name}” and its wallpapers? The desktop will use {replacement}.")
+        } else {
+            format!("Delete “{name}” and its copied wallpapers?")
+        };
+        Self {
+            question,
+            detail: String::new(),
+            label: "Delete theme",
+            job: Job::Delete(review),
+            back: Control::Delete,
+        }
+    }
+
+    fn apply(draft: &Draft, desktop: &Appearance) -> Self {
+        let mut details = vec![format!(
+            "Keep {} and {}.",
+            desktop.typography.interface.choice.family.name(),
+            desktop.typography.monospace.choice.family.name()
+        )];
+        if desktop.accent.choice_source == Source::Locked {
+            details.push(format!("Keep the locked accent {}.", desktop.accent.choice));
+        }
+        details.push(
+            if desktop.wallpaper_pinned {
+                "Keep your pinned picture."
+            } else if draft.selected().is_some() {
+                "Use the selected wallpaper."
+            } else {
+                "Use the built-in wallpaper."
+            }
+            .to_owned(),
+        );
+        if desktop.studio {
+            details.push("Studio Mode stays on.".into());
+        }
+        if desktop.high_contrast {
+            details.push("High contrast stays on.".into());
+        }
+        details.push("Undo restores the desktop and keeps the theme.".into());
+        Self {
+            question: format!("Add “{}” to Themes and apply it?", draft.name),
+            detail: details.join(" "),
+            label: "Apply draft",
+            job: Job::ApplyDraft(desktop.revision),
+            back: Control::ApplyDraft,
+        }
+    }
+}
 
 pub(super) enum Job {
     Refresh,
     Duplicate(String),
+    Suggest(String),
+    Dismiss(String),
+    ReviewDraft,
+    ApplyDraft(u64),
     Open(String),
     Picture(PathBuf, Pick),
     Save(u64),
@@ -21,7 +90,10 @@ pub(super) enum Job {
 
 pub(super) enum Outcome {
     Message(String),
-    Removal(Box<appearance::ThemeRemoval>),
+    Suggested(String),
+    Decision(Decision),
+    Dismissed(String),
+    Applied(String, String),
     Opened(Artwork),
     Picture(Artwork, Pick),
     Saved(Draft, u64),
@@ -55,39 +127,71 @@ impl From<ActionError> for Failure {
 }
 
 impl Job {
-    pub(super) fn perform(self, store: &ThemeStore, current: Option<Draft>) -> Result<Outcome, Failure> {
-        let paths = AppearancePaths::from(store);
+    pub(super) fn perform(self, paths: &AppearancePaths, current: Option<Draft>) -> Result<Outcome, Failure> {
         let missing = || "Choose or create a draft first.".to_owned();
         Ok(match self {
             Self::Refresh => {
                 if let Some(draft) = current {
-                    draft.check_saved(&paths)?;
+                    draft.check_saved(paths)?;
                 }
                 Outcome::Message(String::new())
             }
-            Self::Duplicate(id) => Outcome::Opened(Artwork::prepare(Draft::duplicate(&paths, &id)?)?),
-            Self::Open(id) => Outcome::Opened(Artwork::prepare(drafts::open_draft(&paths, &id)?)?),
+            Self::Suggest(id) => {
+                let suggestions = drafts::suggest(paths, Some(&id))?;
+                let [first, ..] = suggestions.choices;
+                Outcome::Suggested(first.id)
+            }
+            Self::Dismiss(request) => {
+                drafts::cancel_suggestions(paths, &request)?;
+                Outcome::Dismissed(request)
+            }
+            Self::ReviewDraft => {
+                let draft = current.ok_or_else(missing)?;
+                draft.check_saved(paths)?;
+                Outcome::Decision(Decision::apply(&draft, &appearance::get(paths)?))
+            }
+            Self::ApplyDraft(revision) => {
+                let draft = current.ok_or_else(missing)?;
+                let applied = appearance::apply_saved_draft(paths, &draft, revision).map_err(|error| {
+                    if error.kind == ErrorKind::Conflict
+                        && appearance::get(paths).is_ok_and(|current| current.revision != revision)
+                    {
+                        Failure {
+                            message: "The appearance changed. Review the draft again.".into(),
+                            brief: Some("Desktop changed."),
+                        }
+                    } else {
+                        error.into()
+                    }
+                })?;
+                let message = if let Some(warning) = applied.applications.warning() {
+                    format!("Theme applied. {warning}")
+                } else {
+                    format!("Applied “{}”. Undo in Appearance history.", draft.name)
+                };
+                Outcome::Applied(applied.appearance.theme_id, message)
+            }
+            Self::Duplicate(id) => Outcome::Opened(Artwork::prepare(Draft::duplicate(paths, &id)?)?),
+            Self::Open(id) => Outcome::Opened(Artwork::prepare(drafts::open_draft(paths, &id)?)?),
             Self::Picture(path, kind) => {
                 let mut draft = current.unwrap_or_else(Draft::blank);
                 draft.picture(&path, kind)?;
                 Outcome::Picture(Artwork::prepare(draft)?, kind)
             }
             Self::Save(revision) => {
-                let draft = drafts::save_draft(&paths, &current.ok_or_else(missing)?)?;
+                let draft = drafts::save_draft(paths, &current.ok_or_else(missing)?)?;
                 Outcome::Saved(draft, revision)
             }
-            Self::Create(name) => {
-                Outcome::Created(drafts::save_as_theme(&paths, &current.ok_or_else(missing)?, &name)?)
-            }
+            Self::Create(name) => Outcome::Created(drafts::save_as_theme(paths, &current.ok_or_else(missing)?, &name)?),
             Self::Apply(id) => Outcome::Message(crowbaros_theme_studio::saved_message(
-                crowbaros_theme_studio::apply_theme(store, &id, None),
+                crowbaros_theme_studio::apply_theme(&paths.theme_store(), &id, None),
                 |active| format!("Applied {}", active.theme_name),
             )?),
             Self::ReviewDelete(id) => {
-                let review = appearance::review_theme_removal(&paths, &id).map_err(|e| e.to_string())?;
-                Outcome::Removal(Box::new(review))
+                let review = appearance::review_theme_removal(paths, &id).map_err(|e| e.to_string())?;
+                Outcome::Decision(Decision::delete(Box::new(review)))
             }
-            Self::Delete(review) => match appearance::delete_reviewed_theme(&paths, *review) {
+            Self::Delete(review) => match appearance::delete_reviewed_theme(paths, *review) {
                 Err(appearance::AppearanceError::Conflict { .. }) => {
                     return Err("Nothing deleted. Review the theme again.".to_owned().into());
                 }

@@ -32,7 +32,14 @@ Use `theme drafts --wallpapers ID --json` to inspect the saved settings.
 Use [`crowbar theme preview --draft ID --expected-revision N`](../README.md#preview-a-saved-draft)
 to try it on the desktop for up to 30 seconds. Add `--variant light` to
 try another tone. Cancel in the same terminal with the trial ID from
-the receipt. Only a published catalog theme can be applied.
+the receipt.
+
+[`crowbar theme suggest --from nord --json`](../README.md#warmer-suggestions)
+prepares three editable designs and reports the colors that differ.
+Omit `--from nord` for the current design. Use `theme suggest --cancel REQUEST`
+to dismiss the temporary choices. After choosing one, end any preview and
+use [`theme apply --draft ID --expected-revision N --expected-appearance M`](../README.md#apply-a-draft)
+to add and select it in one reversible desktop change.
 
 ## Build and test
 

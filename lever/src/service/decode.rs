@@ -183,6 +183,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
         | ClientRequest::Projects { .. }
+        | ClientRequest::CreateProjectCopy(_)
+        | ClientRequest::ProjectCopies(_)
+        | ClientRequest::CancelProjectCopy(_)
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
         | ClientRequest::ChooseProject { .. }
@@ -561,6 +564,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 thread: thread.to_string(),
                 id: id.to_string(),
             }
+        }
+        "create-project-copy" | "project-copies" | "cancel-project-copy" => {
+            let Ok(request) = serde_json::from_value(value.clone()) else {
+                return refused("Check the project, key and copy choices.");
+            };
+            request
         }
         "projects" | "open-project" | "add-project-folder" | "choose-project" => {
             if op == "choose-project" && value.get("project").is_none() {
@@ -1244,6 +1253,23 @@ mod tests {
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
             ClientRequest::Projects { watch: true },
+            ClientRequest::CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy {
+                project: "p-book".into(),
+                key: "draft".into(),
+                folder: some("/work/art"),
+                start: crowbar_protocol::lever::CopyStart::Branch("main".into()),
+                branch: some("draft"),
+                exclude: vec!["notes".into()],
+            }),
+            ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
+                project: "p-book".into(),
+                before: some("c-one"),
+                id: None,
+            }),
+            ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
+                project: "p-book".into(),
+                key: "draft".into(),
+            }),
             ClientRequest::OpenProject {
                 path: "~/book".into(),
                 create: true,

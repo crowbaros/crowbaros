@@ -33,18 +33,10 @@ impl super::Editor<'_> {
             return bar;
         }
         if !self.colors.role_list(w) {
-            let contrast = crate::ui::draft_display(draft, self.palette, self.studio_mode).contrast;
-            if let Some(label) = contrast.notice().or(self.studio_mode.then_some("Studio Mode")) {
+            let contrast = self.samples.draft(self.palette, draft).contrast;
+            if let Some(label) = self.samples.notice(contrast) {
                 let tiny = w.viewport_size().width < px(340.);
-                let short = if tiny {
-                    match label {
-                        "Contrast adjusted" => "Safer\ncolors",
-                        "High contrast" => "High\ncontrast",
-                        _ => "Studio\nMode",
-                    }
-                } else {
-                    label
-                };
+                let short = crate::ui::Samples::short_notice(label, tiny);
                 let p = self.palette;
                 bar = bar.child(
                     div()

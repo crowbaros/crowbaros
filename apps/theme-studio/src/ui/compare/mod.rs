@@ -124,6 +124,7 @@ impl Comparison {
         if let Some(opened) = work.saved() {
             designs.push(Design::Saved(Arc::new(opened.clone())));
         }
+        let start = designs.len();
         designs.extend(
             library
                 .iter()
@@ -131,6 +132,12 @@ impl Comparison {
                 .cloned()
                 .map(Design::Saved),
         );
+        if let Some(request) = work.saved().and_then(|row| row.info.suggestion.as_ref()) {
+            designs[start..].sort_by_key(|d| {
+                d.saved()
+                    .is_none_or(|row| row.info.suggestion.as_ref() != Some(request))
+            });
+        }
         let other = designs
             .iter()
             .enumerate()

@@ -98,12 +98,16 @@ fn image() -> Value {
     json!({"type":"string","pattern":"^/","description":"Absolute path to a local picture, at most 64 MiB and 40 megapixels."})
 }
 
+fn request() -> Value {
+    json!({"type":"string","pattern":"^[0-9a-f]{24}$"})
+}
+
 fn info() -> Value {
     json!({
         "type":"object","additionalProperties":false,
         "required":["id","name","revision","study","variant","accent","samples","pictures","selected"],
         "properties":{
-            "id":draft_id(),"name":name(),"revision":revision(),"study":study(),"variant":variant(),"accent":accent(),
+            "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"study":study(),"variant":variant(),"accent":accent(),
             "samples":{"type":"array","minItems":1,"maxItems":8,"items":accent()},
             "pictures":{"type":"integer","minimum":0,"maximum":PICTURE_LIMIT},
             "selected":{"type":["integer","null"],"minimum":0,"maximum":PICTURE_LIMIT-1,"description":"Index of the first wallpaper, counting from zero. Null for no pictures."}
@@ -139,6 +143,33 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
         json!({"type":"object","additionalProperties":false,"required":["drafts","next_offset"],
             "properties":{"colors":color_report(),"wallpapers":wallpapers(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
             "next_offset":{"type":["integer","null"],"minimum":0,"maximum":usize::MAX}}}),
+    )
+}
+
+pub(super) fn suggest(id: ActionId) -> ActionDescriptor {
+    let choice = json!({
+        "type":"object","additionalProperties":false,"required":["id","name","revision","changes"],
+        "properties":{"id":draft_id(),"name":name(),"revision":revision(),
+            "changes":{"type":"object","propertyNames":{"enum":Role::ALL},
+                "additionalProperties":{"type":"array","minItems":2,"maxItems":2,"items":accent()}}}
+    });
+    action(
+        id,
+        "Compare three warmer versions of a theme in Theme Studio.",
+        "Use the current design or pass a catalog ID in from. Keep the fonts and locks. Return three private editable drafts with changed roles as [source, proposal] before Studio Mode or high contrast. No desktop change, photos or window access. To dismiss only unsaved suggestions, pass cancel with the request ID alone. Save edits with theme edit. Only apply a design the person has chosen.",
+        json!({"type":"object","additionalProperties":false,"maxProperties":1,
+            "properties":{"from":super::theme_id_schema(),"cancel":request()}}),
+        json!({"type":"object","additionalProperties":false,"required":["request"],
+        "oneOf":[{"required":["dismissed"]},
+            {"required":["from","variant","appearance_revision","typography","locked_accent","wallpaper_pinned","studio","high_contrast","choices"]}],
+        "properties":{
+            "request":request(),"dismissed":{"type":"integer","minimum":0,"maximum":3},
+            "from":super::theme_id_schema(),"variant":variant(),
+            "appearance_revision":{"type":"integer","minimum":0,"maximum":u64::MAX},
+            "typography":super::typography::choices(),"locked_accent":{"oneOf":[accent(),{"type":"null"}]},
+            "wallpaper_pinned":{"type":"boolean"},"studio":{"type":"boolean"},"high_contrast":{"type":"boolean"},
+            "choices":{"type":"array","minItems":3,"maxItems":3,"items":choice}
+        }}),
     )
 }
 

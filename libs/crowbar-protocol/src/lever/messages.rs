@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::copies::{CancelProjectCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus};
 use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
@@ -248,6 +249,9 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "is_false")]
         watch: bool,
     },
+    CreateProjectCopy(CreateProjectCopy),
+    ProjectCopies(ProjectCopies),
+    CancelProjectCopy(CancelProjectCopy),
     OpenProject {
         path: String,
         #[serde(default, skip_serializing_if = "is_false")]
@@ -497,6 +501,14 @@ pub enum Reply {
         #[serde(default)]
         home: Option<String>,
         projects: Vec<ProjectSummary>,
+    },
+    ProjectCopy {
+        copy: Box<ProjectCopy>,
+    },
+    ProjectCopies {
+        copies: Vec<ProjectCopyStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
     },
     ProjectSaved {
         project: Option<String>,

@@ -178,6 +178,13 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
+        if matches!(
+            request,
+            ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
+        ) && (from_thread || self.peers.request_peer().is_none())
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the person can manage project copies.");
+        }
         if from_thread
             && matches!(
                 request,
@@ -283,6 +290,9 @@ impl Service {
                 path,
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
+            ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request),
+            ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
+            ClientRequest::CancelProjectCopy(request) => self.cancel_project_copy(&request),
             ClientRequest::OpenProject { path, create } => self.handle_open_project(peer_id, path, create, None),
             ClientRequest::AddProjectFolder { project, path } => {
                 self.handle_open_project(peer_id, path, false, Some(project))
