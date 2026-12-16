@@ -4,7 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import desktop_check
 from scenarios import project_history as history
@@ -12,8 +12,30 @@ import stub_model
 
 
 class ProjectHistory(unittest.TestCase):
+    def test_the_short_route_checks_the_build_and_runs_only_the_scripted_history_scenario(self):
+        session = Mock()
+        built = Mock()
+        session.snapshot.return_value = {'active': {'class': 'foot'}}
+        state = {'connected': True, 'models': [{'id': 'stub/stub-1'}]}
+        session.agent_view.return_value = {'drawer_up': True, 'state': state}
+        session.wait.side_effect = lambda _, probe: self.assertTrue(probe())
+        with (patch.object(desktop_check, 'unlock_desktop') as unlock,
+              patch.object(desktop_check, 'check_programs') as check,
+              patch.object(history, 'StubModelSession') as factory,
+              patch.object(history, 'seed') as seed,
+              patch.object(history, 'exercise') as exercise):
+            stub = factory.return_value.__enter__.return_value
+            seed.return_value = ('repo', 'project', 'book')
+            desktop_check.ONLY['project-history'](session, built)
+        unlock.assert_called_once_with(session)
+        self.assertEqual(check.call_args.args[:2], (session, built))
+        self.assertIn('crowbar-lever', check.call_args.args[2])
+        factory.assert_called_once_with(session, seed_clipboard=False, rules=history.rules(), forbidden=history.PRIVATE)
+        stub.write_opencode_cfg.assert_called_once_with(include_spare=False)
+        stub.refresh_lever_models.assert_called_once_with()
+        exercise.assert_called_once_with(stub, *seed.return_value)
+
     def test_the_disposable_fixture_keeps_the_selected_line_between_two_private_sentences(self):
-        self.assertIs(desktop_check.ONLY['project-history'], desktop_check.run_project_history)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Mock(home=tmp, person='person', tmp=tmp)
             stub.session.wait.side_effect = lambda _, probe: self.assertTrue(probe())
