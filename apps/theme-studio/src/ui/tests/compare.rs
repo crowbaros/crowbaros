@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, init, window};
+use super::{ThemeStore, click, init, window};
 use crowbar_actions::appearance::{
     AppearancePaths,
     drafts::{ColorChange, Draft, open_draft, save_draft, summaries},
@@ -247,11 +247,11 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
     }
 }
 
-fn compact_pair(cx: &mut TestAppContext) -> (tempfile::TempDir, &mut VisualTestContext) {
+fn compact_pair(cx: &mut TestAppContext, seed: fn(&AppearancePaths)) -> (tempfile::TempDir, &mut VisualTestContext) {
     use crowbar_theme::typography::{Size, Weight};
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    pair(&AppearancePaths::from(&store));
+    seed(&AppearancePaths::from(&store));
     cx.update(init);
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
@@ -271,7 +271,7 @@ fn compact_pair(cx: &mut TestAppContext) -> (tempfile::TempDir, &mut VisualTestC
 
 #[gpui::test]
 fn compact_tones_fit_the_active_selector_and_reselecting_a_draft_preserves_its_tone(cx: &mut TestAppContext) {
-    let (_dir, cx) = compact_pair(cx);
+    let (_dir, cx) = compact_pair(cx, pair);
     keys(cx, "right ctrl-l ctrl-l");
     let label = "B · River · Warm Paper";
     selected(cx, label);
@@ -289,7 +289,7 @@ fn compact_tones_fit_the_active_selector_and_reselecting_a_draft_preserves_its_t
 
 #[gpui::test]
 fn compact_navigation_reveals_the_changed_control_and_respects_manual_scrolling(cx: &mut TestAppContext) {
-    let (_dir, cx) = compact_pair(cx);
+    let (_dir, cx) = compact_pair(cx, pair);
     for (key, role) in [("n", "Bright yellow"), ("p", "Keyword"), ("n", "Bright yellow")] {
         keys(cx, key);
         status(cx, role);
@@ -308,7 +308,7 @@ fn compact_navigation_reveals_the_changed_control_and_respects_manual_scrolling(
 
 #[gpui::test]
 fn compact_comparison_names_the_display_override_and_keeps_offline_help_in_view(cx: &mut TestAppContext) {
-    let (_dir, cx) = compact_pair(cx);
+    let (_dir, cx) = compact_pair(cx, pair);
     status(cx, "High contrast");
     keys(cx, "ctrl-t");
     status(cx, "launcher");
@@ -360,4 +360,151 @@ fn the_picker_keeps_its_keyboard_row_inside_the_list_after_resizing(cx: &mut Tes
     assert!(row.height() >= 50. * scale && row.y1 <= 133. * scale, "{row:?}");
     keys(cx, "enter");
     selected(cx, "B · Tide 17 · Dark");
+}
+
+#[gpui::test]
+fn pointer_comparison_keeps_the_scene_rows_aligned_as_the_reader_pages(cx: &mut TestAppContext) {
+    use crowbar_theme::review::SCENES;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    pair(&paths);
+    cx.update(init);
+    let (_studio, cx) = window(cx, store, None);
+    keys(cx, "ctrl-b home enter");
+    click(cx, "Compare drafts");
+    click(cx, "B · River · Dark");
+    click(cx, "Next color difference");
+    status(cx, "11 · Bright yellow · Terminal");
+    click(cx, "Change tone for B");
+    selected(cx, "B · River · Light");
+    keys(cx, "home");
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..SCENES.len() {
+        let tree = assert_window_tree(cx);
+        for scene in SCENES {
+            let rect = |side| {
+                tree.find(Role::Group, &format!("{side} · {}", scene.title))
+                    .and_then(|group| group.bounds)
+            };
+            match (rect('A'), rect('B')) {
+                (None, None) => {}
+                (Some(a), Some(b)) => {
+                    assert!(
+                        a.x1 < b.x0 && (a.y0 - b.y0).abs() < 0.5 && (a.y1 - b.y1).abs() < 0.5,
+                        "{} {a:?} {b:?}",
+                        scene.title
+                    );
+                    seen.insert(scene.title);
+                }
+                _ => panic!("unpaired {}", scene.title),
+            }
+        }
+        if seen.len() == SCENES.len() {
+            break;
+        }
+        keys(cx, "pagedown");
+    }
+    assert_eq!(seen.len(), SCENES.len(), "{seen:?}");
+    click(cx, "Choose draft B");
+    click(cx, "Brook · Dark · Revision 1");
+    status(cx, "Same colors");
+    click(cx, "Back to draft");
+    assert!(assert_window_tree(cx).find(Role::Button, "Edit colors").is_some());
+}
+
+#[gpui::test]
+fn comparing_the_first_unsaved_design_preserves_companion_and_undo(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-n b a y ctrl-e ctrl-l escape ctrl-shift-c");
+    selected(cx, "A · bay · Light · Unsaved");
+    keys(cx, "b ctrl-t");
+    selected(cx, "B · bay · Dark · Unsaved");
+    status(cx, "Save draft");
+    keys(cx, "ctrl-l ctrl-l escape ctrl-e ctrl-z");
+    let check = |cx: &mut VisualTestContext, tone, partner| {
+        cx.update(|_, cx| {
+            let work = studio.read(cx).design.as_ref().unwrap();
+            assert_eq!(work.variant, tone);
+            assert_eq!(work.plan.partner(tone), partner);
+        });
+    };
+    check(cx, Appearance::Dark, None);
+    keys(cx, "ctrl-y");
+    check(cx, Appearance::Light, Some(Appearance::Dark));
+    assert!(summaries(&paths).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn every_changed_role_reveals_its_example_in_a_compact_window(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, |paths| {
+        let mut work = Draft::blank();
+        let colors = work.colors();
+        work.name = "Brook".into();
+        save_draft(paths, &work).unwrap();
+        work.name = "River".into();
+        for &role in Ink::ALL {
+            work.change_color(ColorChange::Set {
+                role,
+                value: Rgb::from_color(role.rgb(&colors) ^ 0xffffff),
+            })
+            .unwrap();
+        }
+        save_draft(paths, &work).unwrap();
+    });
+    for (i, role) in Ink::ALL.iter().enumerate() {
+        status(cx, &format!("{} / 36 · {} · ", i + 1, role.label()));
+        let view = cx.debug_bounds("Comparison viewport").unwrap();
+        let ink = cx
+            .debug_bounds("Compared sample")
+            .unwrap_or_else(|| panic!("{role:?} hidden"));
+        assert!(view.contains(&ink.center()), "{role:?} {ink:?} in {view:?}");
+        keys(cx, "n");
+    }
+    status(cx, "1 / 36 · Canvas");
+}
+
+#[gpui::test]
+fn comparison_controls_fit_at_each_layout_transition_with_large_bold_text(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, pair);
+    keys(cx, "right n");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let mut offscreen = Vec::new();
+    for width in [213., 280., 340., 460., 540., 680., 720., 760., 824., 960.] {
+        cx.simulate_resize(size(px(width), px(215.)));
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        for row in [
+            [
+                "Back to draft",
+                "Change tone for B",
+                "Try B on desktop",
+                "Exit full screen",
+            ]
+            .as_slice(),
+            &[
+                "A · Brook · Dark",
+                "Choose draft A",
+                "B · River · Dark",
+                "Choose draft B",
+            ],
+            &["Previous color difference", "Next color difference"],
+        ] {
+            let mut left = 0.;
+            for label in row {
+                let b = tree.find(Role::Button, label).unwrap().bounds.unwrap();
+                if b.x0 < left || b.x1 > f64::from(width) * scale || b.width() < 21. * scale {
+                    offscreen.push((width, *label, b));
+                }
+                left = b.x1;
+            }
+        }
+    }
+    assert!(offscreen.is_empty(), "{offscreen:?}");
 }

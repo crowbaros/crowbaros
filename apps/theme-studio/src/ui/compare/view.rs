@@ -104,7 +104,8 @@ impl View<'_> {
         let c = self.comparison;
         let compact = w.viewport_size().width < px(680.);
         let side = c.active.label();
-        let mut bar = div().flex().gap_1().items_center();
+        let tiny = w.viewport_size().width < px(340.);
+        let mut bar = div().flex().gap_1().when(tiny, |d| d.gap(px(1.))).items_center();
         if c.trial.is_none() {
             let back = if c.picker.is_some() {
                 "Back to comparison"
@@ -152,6 +153,7 @@ impl View<'_> {
             self.button(Command::Try, if compact { short } else { name.clone() }, w, cx)
                 .aria_label(name)
                 .aria_keyshortcuts("Control+T")
+                .when(tiny, Styled::px_1)
                 .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx)),
         )
     }

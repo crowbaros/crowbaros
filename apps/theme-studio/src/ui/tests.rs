@@ -443,6 +443,21 @@ fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying
     assert_eq!(open_draft(&paths, "sail").unwrap().revision(), 1);
 }
 
+fn click(cx: &mut gpui::VisualTestContext, name: &str) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Modifiers, Role};
+
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    let button = tree
+        .find(Role::Button, name)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let scale = cx.update(|w, _| w.scale_factor());
+    let p = button.center_logical(scale).unwrap_or_else(|| panic!("hidden {name}"));
+    cx.simulate_click(p, Modifiers::none());
+    cx.run_until_parked();
+}
+
 fn window(
     cx: &mut TestAppContext,
     store: ThemeStore,

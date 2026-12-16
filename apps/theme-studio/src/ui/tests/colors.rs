@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{ThemeStore, init, window};
+use super::{ThemeStore, click, init, window};
 use crowbar_actions::appearance::{AppearancePaths, drafts::open_draft};
 use crowbar_theme::{
     Appearance,
@@ -7,18 +7,6 @@ use crowbar_theme::{
 };
 use crowbar_ui::assert_window_tree;
 use gpui::{Modifiers, Role, TestAppContext, VisualTestContext, point, px};
-
-fn click(cx: &mut VisualTestContext, name: &str) {
-    cx.run_until_parked();
-    let tree = assert_window_tree(cx);
-    let button = tree
-        .find(Role::Button, name)
-        .unwrap_or_else(|| panic!("missing {name}"));
-    let scale = cx.update(|w, _| w.scale_factor());
-    let p = button.center_logical(scale).unwrap_or_else(|| panic!("hidden {name}"));
-    cx.simulate_click(p, Modifiers::none());
-    cx.run_until_parked();
-}
 
 #[gpui::test]
 fn colors_accept_four_formats_and_restore_links_through_locks_and_companions(cx: &mut TestAppContext) {

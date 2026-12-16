@@ -195,7 +195,11 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
             .gap_2()
             .when(narrow, |d| d.flex_col().items_start().gap_1())
             .child(div().min_w_0().when(!narrow, Styled::flex_1).child(label))
-            .child(note(state).flex_shrink_0())
+            .child(
+                note(state)
+                    .flex_shrink_0()
+                    .when(mark.is_some(), |d| target(d.underline())),
+            )
     };
     let element = match row {
         Sample::Text(text) => div().child(text),
@@ -313,7 +317,12 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
         mark.is_some()
             && !matches!(
                 row,
-                Sample::Code(_) | Sample::ActiveCode(_) | Sample::Ansi | Sample::Primary(_)
+                Sample::Code(_)
+                    | Sample::ActiveCode(_)
+                    | Sample::Ansi
+                    | Sample::Primary(_)
+                    | Sample::Selected(_)
+                    | Sample::Focused(_)
             ),
         |d| target(d.underline()),
     )
