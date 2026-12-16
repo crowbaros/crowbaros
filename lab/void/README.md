@@ -16,7 +16,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Sixteen `drawer-*.png` frames, projects, keyboard focus, draft and thread checks |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 25 `drawer-*.png` frames, projects, keyboard focus, drafts, first turns and terminal starts |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -162,8 +162,9 @@ The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter
 and gives it a purple background to distinguish it from the drawer.
 Before setting up a Model it opens a repository and ordinary folders,
 reopens one through a symbolic link, and restarts Lever. Then it configures
-OpenCode in the guest to use a local scripted Model. Lever and OpenCode run
-for real. No sign-in is needed.
+OpenCode in the guest to use a local scripted Model. Only the repository
+offers a second Model, Spare One. Lever, OpenCode and the terminal client
+run for real. No sign-in is needed.
 Open `drawer-*.png` in order in the printed run directory.
 
 | Input | Frames | What to look for |
@@ -178,11 +179,19 @@ Open `drawer-*.png` in order in the printed run directory.
 | Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
 | Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
 | Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
+| Super+Space, Ctrl+L, click **+** beside CrowbarOS | 10 → 11 | The folded heading keeps its button. Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
+| Ctrl+Shift+P, search by path, Enter, try to send | 12 → 13 | One Manuscript lacks Spare One. The other folder is temporarily missing. Each refusal explains the problem and keeps the message. |
+| Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
+| Ctrl+L, Down to the **+**, Enter, then repeat by pointer twice | 15 | Three more threads have finished while the first is still working. Each runs `pwd` as its first task. |
+| Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
+| Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks the fixture files and saved project
-IDs, and verifies that the one message reached the stub in a thread at
-home with no project.
+IDs, and verifies the home thread, four independent first messages and
+the actual working directories reported by `pwd`. It runs `crowbar-agent`
+as the person both at home and in the repository's `src/ui` folder, checks
+the replies and compares Lever's working directories and project IDs.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
 Use the full desktop check for requests, locking, two displays and recovery.
