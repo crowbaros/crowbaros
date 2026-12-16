@@ -36,8 +36,8 @@ impl UiPalette {
             FolderColor::Violet => pair(0x7142bf, 0xc4a0ff),
             FolderColor::Neutral => self.text,
         };
-        let surfaces =
-            [self.canvas, self.surface, self.surface_elevated].map(|bg| [bg, selection_background(bg, self.focus)]);
+        let surfaces = [self.canvas, self.surface, self.surface_elevated]
+            .map(|bg| [bg, selection_background(bg, self.inks.selection)]);
         let surfaces = surfaces.as_flattened();
         let corrected = surfaces.iter().fold(ink, |fg, &bg| ensure_contrast(fg, bg, 3.25));
         if surfaces.iter().all(|&bg| contrast_ratio(corrected, bg) >= 3.) {

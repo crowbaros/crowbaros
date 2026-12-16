@@ -573,6 +573,39 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
+    fn syntax_can_depart_from_shared_status_and_focus_colors(cx: &mut TestAppContext) {
+        use crowbar_ui::crowbar_theme::{builtin, color::Rgb};
+        use gpui_component::Theme;
+
+        cx.update(init);
+        cx.update(|cx| {
+            let mut theme = builtin::nullkeel_dark();
+            let d = &mut theme.colors.details;
+            d.keyword = Some(Rgb::from_color(0xfeddaa));
+            d.string = Some(Rgb::from_color(0xaafedd));
+            d.number = Some(Rgb::from_color(0xddf0aa));
+            d.comment = Some(Rgb::from_color(0xbbccdd));
+            d.punctuation = Some(Rgb::from_color(0xfefefe));
+            let p = UiPalette::from_theme(&theme);
+            appearance::apply(p, cx);
+            let style = &Theme::global(cx).highlight_theme.style;
+            let syntax = &style.syntax;
+            for (token, expected) in [
+                (syntax.keyword, 0xfeddaa),
+                (syntax.function, 0xfeddaa),
+                (syntax.string, 0xaafedd),
+                (syntax.number, 0xddf0aa),
+                (syntax.comment, 0xbbccdd),
+                (syntax.punctuation, 0xfefefe),
+            ] {
+                let styled: gpui::HighlightStyle = token.unwrap().into();
+                assert_eq!(styled.color, Some(rgb(expected).into()));
+            }
+            assert_eq!(style.editor_active_line_number, Some(rgb(p.focus).into()));
+        });
+    }
+
+    #[gpui::test]
     fn code_and_interface_sizes_follow_their_own_choices(cx: &mut TestAppContext) {
         use crowbar_ui::crowbar_theme::typography::Size;
         use gpui_component::Theme;
