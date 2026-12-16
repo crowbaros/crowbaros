@@ -1019,7 +1019,12 @@ historical behavior evidence, not a current Fedora workflow.
   the fields for another attempt. On success the drawer opens the saved
   project at its primary folder. If Git finished before cancellation,
   the folder stays on disk and **Open project** is optional. If Lever
-  could not open the checkout, **Open project** retries that step alone.
+  could not open the checkout, **Open project** or Enter retries that
+  step without running Git again. If Lever disconnected, wait for the
+  button to become available. If the checkout moved or another folder
+  took its place, Lever leaves both alone.
+  Restore the checkout to the destination and retry, or press Escape
+  and choose **Open folder** to open it elsewhere.
 - Opening a project leaves the current thread and its draft in place.
   A question in a new thread still starts at home. When Lever finds more
   than one possible project for a thread, **Choose project** or

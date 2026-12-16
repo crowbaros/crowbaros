@@ -85,11 +85,15 @@ impl ProjectFormState {
         }
     }
 
+    pub(crate) fn clone_available(&self, state: &AgentState) -> bool {
+        state.connected() && state.configured() && !state.loading() && !self.saving
+    }
+
     pub(in crate::agent::controller) fn confirm_clone(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
         let ProjectPanel::Clone(CloneStep::Review(args)) = &self.panel else {
             return;
         };
-        if !state.connected() || !state.configured() || self.saving || self.browse_loading {
+        if !self.clone_available(state) || self.browse_loading {
             return;
         }
         if let Err(why) = self.check_destination(args) {
@@ -150,11 +154,10 @@ impl ProjectFormState {
         let ProjectPanel::Clone(CloneStep::Cloned(checkout)) = &self.panel else {
             return;
         };
-        if self.saving {
-            return;
-        }
-        if !state.connected() || !state.configured() {
-            self.error = Some("Lever disconnected. Open the cloned folder when it reconnects.".into());
+        if !self.clone_available(state) {
+            if !state.connected() || !state.configured() {
+                self.error = Some("Lever disconnected. Open the cloned folder when it reconnects.".into());
+            }
             return;
         }
         self.saving = true;

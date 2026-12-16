@@ -746,6 +746,7 @@ impl AgentSurface {
                 ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],
                 ProjectPanel::Clone(CloneStep::Review(_)) => &["Ctrl+Enter clone", "Esc edit"],
                 ProjectPanel::Clone(CloneStep::Running(_)) => &["Esc cancel"],
+                ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],
             },
             ProjectStep::Name => &["Enter confirm", "Esc back"],
@@ -753,6 +754,9 @@ impl AgentSurface {
         };
         card = card.child(
             div()
+                .id("project-shortcuts")
+                .role(Role::Label)
+                .aria_label(shortcuts.join(" · "))
                 .w_full()
                 .px(px(14.))
                 .py(px(8.))

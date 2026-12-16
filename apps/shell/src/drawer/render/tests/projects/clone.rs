@@ -25,6 +25,21 @@ fn bare_repository(source: &std::path::Path) {
     );
 }
 
+fn launcher(
+    model: &Entity<crate::model::Model>,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> (UnixListener, events::Receiver) {
+    let (tx, rx) = events::channel();
+    let socket = dir.join("shell.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    model.update(cx, |m, _| {
+        m.launcher_client = LauncherClient::with_socket(socket);
+        m.tx = tx;
+    });
+    (listener, rx)
+}
+
 fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) -> UnixStream {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
@@ -57,6 +72,10 @@ fn finish_worker(view: &Entity<AgentSurface>, win: &mut VisualTestContext, rx: &
         std::thread::sleep(Duration::from_millis(5));
     };
     assert!(matches!(event, AgentEvent::CloneFinished(..)));
+    apply_event(view, win, event);
+}
+
+fn apply_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: AgentEvent) {
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));
@@ -173,13 +192,7 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
     let source = dir.path().join("Book.git");
     let target = dir.path().join("Book");
     let model = new_thread_before_inventory(cx);
-    let (tx, rx) = events::channel();
-    let socket = dir.path().join("shell.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    model.update(cx, |m, _| {
-        m.launcher_client = LauncherClient::with_socket(socket);
-        m.tx = tx;
-    });
+    let (listener, rx) = launcher(&model, dir.path(), cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., true, cx));
     win.simulate_resize(size(px(1080.), px(720.)));
@@ -218,6 +231,20 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
         &m.agent.project().panel,
         ProjectPanel::Clone(CloneStep::Cloned(checkout)) if Path::new(&checkout.destination) == target && checkout.identity.0 == "2:8:42"
     ) && m.agent.project().saving));
+    let message = "The cloned folder moved or was replaced.";
+    deliver(
+        &view,
+        win,
+        json!({"reply":"error","code":"project-error","message":message}),
+    );
+    assert!(has(win, Role::Alert, message));
+    assert!(has(win, Role::Button, "Open project"));
+    assert!(has(win, Role::Label, "Enter open · Esc back"));
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(win, |m, _| m.agent.project().saving));
+    assert!(has(win, Role::Button, "Opening project…"));
+    assert!(has(win, Role::Label, "Esc back"));
+    assert!(!has(win, Role::Label, "Enter open · Esc back"));
     deliver(&view, win, json!({"reply":"project-saved","project":"clone"}));
     deliver(
         &view,
@@ -240,6 +267,51 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_cloned_folder_offers_enter_only_when_lever_can_open_it(cx: &mut TestAppContext) {
+    bind(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Book.git");
+    let target = dir.path().join("Book");
+    let model = before_first_model(cx);
+    let (listener, rx) = launcher(&model, dir.path(), cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(&view, win, json!({"reply":"projects","home":dir.path(),"projects":[]}));
+    win.simulate_keystrokes("ctrl-p down down enter");
+    win.simulate_input(source.to_str().unwrap());
+    win.simulate_keystrokes("enter ctrl-enter");
+    let mut socket = launcher_request(&listener, &source, &target);
+    apply_event(&view, win, AgentEvent::Disconnected);
+    write_json_line(&mut socket, &json!({"ok":true,"identity":"2:8:42"})).unwrap();
+    finish_worker(&view, win, &rx);
+    let check = |win: &mut VisualTestContext, enabled: bool| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let node = |name: &str| &tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap().1;
+        let button = node("Open project");
+        assert_eq!(button.is_disabled(), !enabled);
+        assert_eq!(button.keyboard_shortcut(), enabled.then_some("Enter"));
+        let footer = node(if enabled { "Enter open · Esc back" } else { "Esc back" });
+        assert!(footer.bounds().unwrap().y0 >= button.bounds().unwrap().y1);
+        assert!(!tree.nodes.iter().any(|(_, n)| {
+            [n.label(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains("2:8:42"))
+        }));
+    };
+    check(win, false);
+    win.simulate_keystrokes("enter");
+    assert!(!model.read_with(win, |m, _| m.agent.project().saving));
+    apply_event(&view, win, connected_before_first_model());
+    check(win, true);
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(win, |m, _| m.agent.project().panel == ProjectPanel::Add));
+    assert!(rx.is_empty());
+}
+
+#[gpui::test]
 fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_alone(cx: &mut TestAppContext) {
     use std::fs;
 
@@ -250,13 +322,7 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     fs::create_dir(&occupied).unwrap();
     fs::write(occupied.join("keep"), "Original").unwrap();
     let model = before_first_model(cx);
-    let (tx, rx) = events::channel();
-    let socket = dir.path().join("shell.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    model.update(cx, |m, _| {
-        m.launcher_client = LauncherClient::with_socket(socket);
-        m.tx = tx;
-    });
+    let (listener, rx) = launcher(&model, dir.path(), cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));

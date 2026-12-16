@@ -42,26 +42,30 @@ fn projects() -> Value {
     ]})
 }
 
+fn connected_before_first_model() -> AgentEvent {
+    AgentEvent::Connected {
+        status: StatusInfo {
+            lever_version: "test".into(),
+            harness_started: false,
+            harnesses: Vec::new(),
+            harness_ids: Vec::new(),
+            free_hosted_models: false,
+            models_chosen: false,
+            default_mode: None,
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
+        },
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    }
+}
+
 fn before_first_model(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
     let model = drawer_test_model(cx);
     model.update(cx, |m, _| {
-        m.agent.handle_event(AgentEvent::Connected {
-            status: StatusInfo {
-                lever_version: "test".into(),
-                harness_started: false,
-                harnesses: Vec::new(),
-                harness_ids: Vec::new(),
-                free_hosted_models: false,
-                models_chosen: false,
-                default_mode: None,
-                new_thread: Default::default(),
-                last_pick: Default::default(),
-                settings_error: None,
-            },
-            resumed: None,
-            preserved_thread: None,
-            resume_error: None,
-        });
+        m.agent.handle_event(connected_before_first_model());
         m.agent.handle_intent(AgentIntent::DrawerOpened);
     });
     model

@@ -11,8 +11,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Div) {
         let proj = &controller.project;
-        let state = &controller.state;
-        let available = state.connected() && state.configured() && !state.loading() && !proj.saving;
+        let available = proj.clone_available(&controller.state);
         let label = |text| project_label(text, p);
         let field = |input, control| project_field(&self.frame, input, control, None, p, window, cx).flex_none();
         let mut body = div()
@@ -157,18 +156,21 @@ impl AgentSurface {
                     "Cloned folder",
                     &checkout.destination,
                 ));
-                actions = actions.child(self.primary_button(
-                    "clone-open",
-                    if proj.saving {
-                        "Opening project…"
-                    } else {
-                        "Open project"
-                    },
-                    ThreadAction::OpenClone,
-                    available,
-                    p,
-                    cx,
-                ));
+                actions = actions.child(
+                    self.primary_button(
+                        "clone-open",
+                        if proj.saving {
+                            "Opening project…"
+                        } else {
+                            "Open project"
+                        },
+                        ThreadAction::OpenClone,
+                        available,
+                        p,
+                        cx,
+                    )
+                    .when(available, |button| button.aria_keyshortcuts("Enter")),
+                );
             }
         }
         (body, actions)
