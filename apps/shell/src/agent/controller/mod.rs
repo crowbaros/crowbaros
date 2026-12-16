@@ -323,7 +323,7 @@ impl AgentController {
         }
         if let Some(project) = self.state.draft_project().and_then(|p| self.project.destination(p)) {
             return (
-                QuoteTarget::NewInProject(Box::new(project.clone())),
+                QuoteTarget::new_in_project(project),
                 format!("New thread in {}", project.name),
             );
         }

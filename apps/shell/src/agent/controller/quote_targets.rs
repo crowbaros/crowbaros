@@ -1,5 +1,15 @@
 use super::{AgentController, QuoteChoice, QuoteTarget, display_folder_path};
+use crowbar_protocol::lever::ProjectSummary;
 use std::collections::HashMap;
+
+impl QuoteTarget {
+    pub(super) fn new_in_project(project: &ProjectSummary) -> Self {
+        Self::NewInProject(Box::new(ProjectSummary {
+            start: Default::default(),
+            ..project.clone()
+        }))
+    }
+}
 
 impl AgentController {
     pub(crate) fn quote_target_options(&self) -> Vec<QuoteChoice> {
@@ -11,7 +21,7 @@ impl AgentController {
             project: None,
         }];
         choices.extend(self.project().saved.iter().map(|project| QuoteChoice {
-            target: QuoteTarget::NewInProject(Box::new(project.clone())),
+            target: QuoteTarget::new_in_project(project),
             title: format!("New thread in {}", project.name),
             detail: display_folder_path(&project.primary, home),
             project: Some(project.id.clone()),
