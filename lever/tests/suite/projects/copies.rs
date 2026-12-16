@@ -1071,3 +1071,37 @@ fn an_ignored_directory_replacing_a_tracked_file_stays_out() {
     assert_eq!(git(working(&copy), &["show", ":text"]), "original");
     assert_eq!(excluded(&copy, "ignored"), 1);
 }
+
+#[test]
+fn current_work_refuses_ambiguous_ignore_classes_without_publishing_any_files() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    for (rules, pattern, file, ignored) in [
+        (".gitignore", r"note[\]{}].txt", "note}.txt", true),
+        (".git/info/exclude", r"line[\]].txt", "line].txt", true),
+        (".gitignore", "draft[1{a,b}", "draft[1a", false),
+        (".gitignore", "[[:a]{x,y}", "a{x,y}", true),
+        (".gitignore", "[[:unknown:]]{1,2}", "z1", false),
+    ] {
+        fs::write(source.join(rules), pattern).unwrap();
+        fs::write(source.join(file), "draft").unwrap();
+        assert_eq!(
+            git_output(&source, &["check-ignore", "-q", file]).status.success(),
+            ignored,
+            "{pattern}"
+        );
+        let reply = ask_lever(
+            &mut peer,
+            json!({"op":"create-project-copy","project":project,"key":"book"}),
+        );
+        assert_eq!(reply["code"], "project-error", "{pattern}: {reply}");
+        assert!(listed(&mut peer, &project).is_empty());
+        assert_eq!(fs::read_dir(lever.state.join("copies")).unwrap().count(), 0);
+        assert_eq!(fs::read(source.join(file)).unwrap(), b"draft");
+        fs::remove_file(source.join(rules)).unwrap();
+    }
+}

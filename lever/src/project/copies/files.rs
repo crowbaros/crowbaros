@@ -15,12 +15,54 @@ const READ_FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK);
 
-fn git_pattern(line: &str) -> std::borrow::Cow<'_, str> {
-    if !line.contains(['{', '}']) {
-        return line.into();
+fn character_class(chars: &mut std::str::Chars<'_>) -> Option<()> {
+    if chars.as_str().starts_with(['!', '^']) {
+        chars.next();
+    }
+    if chars.as_str().starts_with(']') {
+        chars.next();
+    }
+    let mut previous = None;
+    while let Some(member) = chars.next() {
+        match member {
+            ']' => return Some(()),
+            '\\' => return None,
+            '[' if chars.as_str().starts_with(':') => {
+                let (name, tail) = chars.as_str()[1..].split_once(":]")?;
+                if previous == Some('-')
+                    || !matches!(
+                        name,
+                        "alnum"
+                            | "alpha"
+                            | "blank"
+                            | "cntrl"
+                            | "digit"
+                            | "graph"
+                            | "lower"
+                            | "print"
+                            | "punct"
+                            | "space"
+                            | "upper"
+                            | "xdigit"
+                    )
+                {
+                    return None;
+                }
+                *chars = tail.chars();
+            }
+            _ => {}
+        }
+        previous = Some(member);
+    }
+    None
+}
+
+fn git_pattern(line: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if line.starts_with('#') || !line.contains(['[', '{', '}']) {
+        return Some(line.into());
     }
     let mut pattern = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
+    let mut chars = line.chars();
     while let Some(c) = chars.next() {
         match c {
             '\\' => {
@@ -29,22 +71,9 @@ fn git_pattern(line: &str) -> std::borrow::Cow<'_, str> {
             }
             '[' => {
                 pattern.push(c);
-                pattern.extend(chars.next_if(|c| matches!(c, '!' | '^')));
-                pattern.extend(chars.next_if_eq(&']'));
-                while let Some(member) = chars.next() {
-                    pattern.push(member);
-                    if member == ']' {
-                        break;
-                    }
-                    if member == '[' && chars.peek() == Some(&':') {
-                        for part in chars.by_ref() {
-                            pattern.push(part);
-                            if part == ']' {
-                                break;
-                            }
-                        }
-                    }
-                }
+                let rest = chars.as_str();
+                character_class(&mut chars)?;
+                pattern.push_str(&rest[..rest.len() - chars.as_str().len()]);
             }
             '{' | '}' => {
                 pattern.push('\\');
@@ -53,11 +82,12 @@ fn git_pattern(line: &str) -> std::borrow::Cow<'_, str> {
             _ => pattern.push(c),
         }
     }
-    pattern.into()
+    Some(pattern.into())
 }
 
 pub(super) fn add_ignores(progress: &mut Progress<'_>, root: &Path, rules: &str) -> Result<()> {
     let mut builder = GitignoreBuilder::new(root);
+    builder.allow_unclosed_class(false);
     let bad = || failure("Could not check this folder's ignore rules. Review them before copying.");
     progress.ignore_bytes += rules.len();
     if rules.len() > IGNORE_BYTES as usize || progress.ignore_bytes > 1024 * 1024 || rules.lines().count() > 2048 {
@@ -67,7 +97,9 @@ pub(super) fn add_ignores(progress: &mut Progress<'_>, root: &Path, rules: &str)
         if line.len() > super::MAX_PATH {
             return Err(bad());
         }
-        builder.add_line(None, &git_pattern(line)).map_err(|_| bad())?;
+        builder
+            .add_line(None, &git_pattern(line).ok_or_else(bad)?)
+            .map_err(|_| bad())?;
     }
     progress.ignores.push(builder.build().map_err(|_| bad())?);
     Ok(())
