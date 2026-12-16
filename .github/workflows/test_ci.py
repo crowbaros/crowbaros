@@ -933,10 +933,39 @@ class Changes(unittest.TestCase):
         self.assertTrue(named['root'].endswith(f'-{named["week"]}'))
         with chdir(REPO_ROOT):
             self.assertEqual(named['desktop'], desktop_key('HEAD'))
-        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}\n",
+        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-installed-${{ hashFiles('base/config.json') }}\n",
                       text)
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
         self.assertEqual(text.count('base-packages-'), 3)
+
+    def test_the_void_package_cache_keeps_installed_tools_and_standalone_downloads(self):
+        job = WORKFLOW.read_text().split('  boot:\n', 1)[1].split('  prune:\n', 1)[0]
+        step = 'Set aside download archives for installed tools'
+        self.assertLess(job.index('Build, boot, and check Base'), job.index(step))
+        self.assertLess(job.index(step), job.index('Save the Void packages'))
+        self.assertIn(f"- name: {step}\n        if: steps.packages.outputs.cache-hit != 'true'\n", job)
+        self.assertEqual(job.count('path: ~/.cache/crowbaros/void\n'), 2)
+        cache = Path(self.env['HOME']) / '.cache/crowbaros/void'
+        cache.mkdir(parents=True)
+        staging = self.repo / 'temp'
+        staging.mkdir()
+        config = json.loads((REPO_ROOT / 'base/config.json').read_text())
+
+        def download(tool):
+            return config[tool + '_sha256'] + '-' + config[tool + '_url'].rsplit('/', 1)[1]
+
+        archives = {download(tool) for tool in ('rust', 'opencode', 'xbps_static')}
+        kept = {download('appimage_runtime'), download('opencode_license'), 'pin-en_US.dic', 'unrelated.tar.xz',
+                'packages/test.xbps', 'rust-pin-toolchain/bin/rustc', 'opencode-pin/opencode',
+                'xbps-static-pin/usr/bin/xbps-install.static'}
+        for name in archives | kept:
+            (cache / name).parent.mkdir(parents=True, exist_ok=True)
+            (cache / name).touch()
+        for _ in range(2):
+            subprocess.run(['bash', '-e', '-c', step_script(step)], cwd=REPO_ROOT, check=True,
+                           env=dict(self.env, RUNNER_TEMP=str(staging)))
+            self.assertEqual({p.name for p in staging.iterdir()}, archives)
+            self.assertEqual({str(p.relative_to(cache)) for p in cache.rglob('*') if p.is_file()}, kept)
 
     def run_prune(self, caches, env):
         env = dict(env)
