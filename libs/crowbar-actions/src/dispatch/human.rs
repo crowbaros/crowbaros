@@ -34,6 +34,9 @@ fn draft(info: &DraftInfo) -> String {
         info.accent,
         info.pictures
     );
+    if info.artwork {
+        text.push_str(" · artwork for review");
+    }
     if let Some(request) = &info.suggestion {
         text.push_str(" · suggestion ");
         text.push_str(request);

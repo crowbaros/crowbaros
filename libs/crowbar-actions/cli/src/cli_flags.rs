@@ -43,7 +43,6 @@ pub(crate) fn split_flag(arg: &str) -> (&str, Option<&str>) {
 pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     match id {
         ActionId::AppearanceGet
-        | ActionId::ThemeArtwork
         | ActionId::AppearanceSync
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
@@ -94,7 +93,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 "Usage: crowbar theme favorite <id> [--remove]",
             )),
         },
-        ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave => parse_draft_flags(id, flags),
+        ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave | ActionId::ThemeArtwork => {
+            parse_draft_flags(id, flags)
+        }
         ActionId::ThemeList | ActionId::ThemeDrafts => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
             if id == ActionId::ThemeDrafts {
@@ -679,6 +680,9 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
             ),
             (ActionId::ThemePreview, "--variant") => ("variant", Value::from(value()?)),
+            (ActionId::ThemeArtwork, "--keep" | "--cancel" | "--image" | "--offer") => {
+                (&flag[2..], Value::from(value()?))
+            }
             (ActionId::ThemeCreate, "--from") => ("from", Value::from(value()?)),
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--image") | (ActionId::ThemeEdit, "--add") => {
                 let path = std::path::absolute(value()?).map_err(|_| usage())?;
@@ -733,6 +737,14 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
         if target.insert(key.to_owned(), argument).is_some() {
             return Err(usage());
         }
+    }
+    if id == ActionId::ThemeArtwork {
+        return match args.len() {
+            0 => Ok(json!({})),
+            1 if args.contains_key("keep") || args.contains_key("cancel") => Ok(Value::Object(args)),
+            2 if args.contains_key("offer") && args.contains_key("image") => Ok(json!({"returned":args})),
+            _ => Err(usage()),
+        };
     }
     if !generation.is_empty() {
         if !generation.contains_key("generator") || !generation.contains_key("seed") {

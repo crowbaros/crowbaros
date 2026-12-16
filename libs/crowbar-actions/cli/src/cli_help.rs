@@ -86,7 +86,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
                 desc.description
             )
         }
-        ActionId::ThemeArtwork => format!("Usage: crowbar theme artwork [--json]\n\n{}\n", desc.description),
+        ActionId::ThemeArtwork => format!(
+            "Usage: crowbar theme artwork [--offer <offer> --image <absolute-path> | --keep <id> | --cancel <id>] [--json]\n       crowbar theme artwork --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeSuggest => format!(
             "Usage: crowbar theme suggest [--from <theme-id> | --cancel <request>] [--json]\n       crowbar theme suggest --input <json|-> [--json]\n\n{}\n",
             desc.description

@@ -17,7 +17,7 @@ pub use actions::{
     DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
     list, save, save_as_theme,
 };
-pub use artwork::{ArtworkResult, ThemeArtworkArgs, artwork_offer};
+pub use artwork::{ArtworkResult, ThemeArtworkArgs, artwork_offer, discard_artwork, keep_artwork};
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};
@@ -34,6 +34,8 @@ pub struct DraftInfo {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub artwork: bool,
     pub name: String,
     pub variant: Appearance,
     pub study: Study,
@@ -41,6 +43,15 @@ pub struct DraftInfo {
     pub samples: Vec<Accent>,
     pub pictures: usize,
     pub selected: Option<usize>,
+}
+
+impl DraftInfo {
+    pub(in crate::appearance) fn require_kept(&self) -> Result<(), ActionError> {
+        if self.artwork {
+            return Err(ActionError::conflict("Review the artwork and keep the draft first."));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

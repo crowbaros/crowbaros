@@ -1,17 +1,150 @@
 // SPDX-License-Identifier: MIT
 
-use crate::root_helper::thread_id_from_env;
+use super::{Draft, DraftSummary, storage};
+use crate::{
+    ActionError,
+    appearance::{self, AppearancePaths, ThemeCancelArgs},
+    root_helper::thread_id_from_env,
+};
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
 use crowbar_protocol::lever::{
     ClientRequest, CommandKind, InstanceState, Reply, ThreadState, default_person_socket_path, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ThemeArtworkArgs {}
+pub struct ThemeArtworkArgs {
+    #[serde(default, deserialize_with = "returned", skip_serializing_if = "Option::is_none")]
+    returned: Option<Returned>,
+    #[serde(
+        default,
+        deserialize_with = "crate::settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    keep: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cancel: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Returned {
+    offer: String,
+    image: PathBuf,
+}
+
+fn returned<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Returned>, D::Error> {
+    let fields = serde_json::Map::<String, serde_json::Value>::deserialize(decoder)?;
+    Returned::deserialize(serde_json::Value::Object(fields))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+impl ThemeArtworkArgs {
+    pub fn run(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
+        match (self.returned, self.keep, self.cancel) {
+            (None, None, None) => Ok(artwork_offer()),
+            (Some(result), None, None) => result.stage(paths),
+            (None, Some(id), None) if valid_id(&id) => {
+                let draft = super::open_draft(paths, &id)?;
+                let kept = keep_artwork(paths, &draft)?;
+                Ok(ArtworkResult::Kept {
+                    id,
+                    revision: kept.revision(),
+                })
+            }
+            (None, None, Some(id)) if valid_id(&id) => {
+                discard_artwork(paths, &storage::summary(paths, &id)?)?;
+                Ok(ArtworkResult::Discarded { id })
+            }
+            _ => Err(ActionError::invalid_input(
+                "Return one image with its offer or choose one artwork ID to keep or discard.",
+            )),
+        }
+    }
+}
+
+fn hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    id.strip_prefix("art-").is_some_and(|v| hex(v, 24))
+}
+
+impl Returned {
+    fn check(&self) -> Result<(), ActionError> {
+        if matches!(artwork_offer(), ArtworkResult::Offered{offer} if offer == self.offer) {
+            Ok(())
+        } else {
+            Err(ActionError::conflict(
+                "This artwork offer is no longer active. Check the Agent thread again.",
+            ))
+        }
+    }
+
+    fn stage(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
+        if !self.image.is_absolute() || !hex(&self.offer, 64) {
+            return Err(ActionError::invalid_input(
+                "Use the current offer and the absolute path of the returned picture.",
+            ));
+        }
+        self.check()?;
+        let draft = Draft::returned_artwork(&self.image)?;
+        self.check()?;
+        let info = storage::stage_artwork(paths, &draft)?;
+        Ok(ArtworkResult::Review {
+            id: info.id,
+            name: info.name,
+            revision: info.revision,
+        })
+    }
+}
+
+fn pending(row: &DraftSummary) -> Result<(), ActionError> {
+    if !row.info.artwork {
+        return Err(ActionError::conflict("This draft is not awaiting artwork review."));
+    }
+    Ok(())
+}
+
+/// Keep the reviewed artwork and any explicit edits as an ordinary private draft.
+pub fn keep_artwork(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
+    pending(
+        draft
+            .saved()
+            .ok_or_else(|| ActionError::invalid_input("Choose the artwork to keep."))?,
+    )?;
+    storage::save_kept(paths, draft)
+}
+
+/// End this caller's matching preview and discard only the reviewed temporary draft.
+pub fn discard_artwork(paths: &AppearancePaths, expected: &DraftSummary) -> Result<(), ActionError> {
+    pending(expected)?;
+    storage::check_current(paths, expected)?;
+    if let Some(trial) = appearance::current_trial(paths)?
+        && trial
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.id == expected.info.id && d.revision == expected.info.revision)
+    {
+        appearance::cancel_trial(
+            paths,
+            &ThemeCancelArgs {
+                trial_id: trial.trial_id,
+            },
+        )?;
+    }
+    storage::discard(paths, expected)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
@@ -22,6 +155,9 @@ pub enum ArtworkResult {
     Unknown,
     Unsupported,
     Offered { offer: String },
+    Review { id: String, name: String, revision: u64 },
+    Kept { id: String, revision: u64 },
+    Discarded { id: String },
 }
 
 impl ArtworkResult {
@@ -33,6 +169,13 @@ impl ArtworkResult {
             Self::Unknown => "The Agent could not confirm image generation. Try again.",
             Self::Unsupported => "This thread does not advertise image generation.",
             Self::Offered { offer } => return format!("Check the image generator in this turn. Offer {offer}"),
+            Self::Review { id, name, revision } => {
+                return format!(
+                    "Review “{name}” in Theme Studio · {id} · revision {revision}. Desktop unchanged.\nKeep with crowbar theme artwork --keep {id} or discard with crowbar theme artwork --cancel {id}."
+                );
+            }
+            Self::Kept { id, revision } => return format!("Kept draft {id} · revision {revision}. Desktop unchanged."),
+            Self::Discarded { id } => return format!("Discarded artwork {id}. Desktop unchanged."),
         };
         format!("{reason} Use Generate for local wallpapers.")
     }

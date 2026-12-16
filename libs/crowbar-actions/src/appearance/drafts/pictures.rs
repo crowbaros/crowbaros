@@ -81,13 +81,20 @@ impl WallpaperStudy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Asset {
-    name: String,
+    pub(super) name: String,
     digest: [u8; 32],
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) generated_here: bool,
 }
 
 impl Asset {
+    pub(super) fn is_returned(&self) -> bool {
+        !self.generated_here
+            && self.name.starts_with("artwork.")
+            && validate_filename(&self.name).is_ok()
+            && !artwork::is_recipe(Path::new(&self.name))
+    }
+
     pub(super) fn matches(&self, picture: &Picture) -> bool {
         self.name == picture.name
             && self.digest == picture.preview.digest
@@ -116,7 +123,7 @@ impl Asset {
         pictures::bundled_pixels(Path::new(&self.name), self.verified_bytes(dir, index)?)
     }
 
-    fn verified_bytes(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
+    pub(super) fn verified_bytes(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
         let bytes = self.file(dir, index)?.read().map_err(|_| changed())?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.digest {
             return Err(ActionError::corrupt_state("A saved draft picture changed."));
@@ -254,6 +261,15 @@ fn changed() -> ActionError {
 }
 
 impl Draft {
+    pub(super) fn returned_artwork(path: &Path) -> Result<Self, ActionError> {
+        let mut draft = Self::blank();
+        draft.picture(path, PictureUse::Study)?;
+        let picture = &mut draft.pictures[0];
+        let (_, extension) = picture.name.rsplit_once('.').ok_or_else(changed)?;
+        picture.name = format!("artwork.{extension}");
+        Ok(draft)
+    }
+
     pub fn pictures(&self) -> &[Picture] {
         &self.pictures
     }

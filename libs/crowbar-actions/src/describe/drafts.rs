@@ -107,7 +107,7 @@ fn info() -> Value {
         "type":"object","additionalProperties":false,
         "required":["id","name","revision","study","variant","accent","samples","pictures","selected"],
         "properties":{
-            "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"study":study(),"variant":variant(),"accent":accent(),
+            "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"artwork":{"const":true},"study":study(),"variant":variant(),"accent":accent(),
             "samples":{"type":"array","minItems":1,"maxItems":8,"items":accent()},
             "pictures":{"type":"integer","minimum":0,"maximum":PICTURE_LIMIT},
             "selected":{"type":["integer","null"],"minimum":0,"maximum":PICTURE_LIMIT-1,"description":"Index of the first wallpaper, counting from zero. Null for no pictures."}
@@ -147,15 +147,27 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
 }
 
 pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
+    let trial = json!({"type":"string","pattern":"^art-[0-9a-f]{24}$"});
+    let offer = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     action(
         id,
-        "Check this thread for an advertised image generator before requesting original artwork.",
-        "Call without arguments. Confirm the native generator is available before sharing only the person's chosen brief or attached image. Use local Generate otherwise.",
-        json!({"type":"object","additionalProperties":false,"properties":{}}),
-        json!({"type":"object","additionalProperties":false,"required":["status"],"properties":{
-            "status":{"enum":["unavailable","no-model","ask-agent","unknown","unsupported","offered"]},
-            "offer":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+        "Check this thread with {}. Only on request with an offer and a working native image generator, use the chosen brief or shared image. Return one result for review. Ask before keeping.",
+        "Check first. An offer names an advertised command, not proof of access. Use local Generate when unavailable. Pass the returned image and offer in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Keeping saves a private draft. Applying it is a separate decision.",
+        json!({"type":"object","additionalProperties":false,"maxProperties":1,"properties":{
+            "returned":{"type":"object","required":["image","offer"],"additionalProperties":false,
+                "properties":{"image":image(),"offer":offer}},
+            "keep":trial, "cancel":trial
         }}),
+        json!({"type":"object","additionalProperties":false,"required":["status"],
+            "properties":{"status":{"type":"string"},"offer":offer,"id":trial,"name":name(),"revision":revision()},
+            "oneOf":[
+                {"properties":{"status":{"enum":["unavailable","no-model","ask-agent","unknown","unsupported"]}},"maxProperties":1},
+                {"properties":{"status":{"const":"offered"}},"required":["offer"],"maxProperties":2},
+                {"properties":{"status":{"const":"review"}},"required":["id","revision","name"],"maxProperties":4},
+                {"properties":{"status":{"const":"kept"}},"required":["id","revision"],"maxProperties":3},
+                {"properties":{"status":{"const":"discarded"}},"required":["id"],"maxProperties":2}
+            ]
+        }),
     )
 }
 

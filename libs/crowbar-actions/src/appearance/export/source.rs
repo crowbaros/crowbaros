@@ -42,6 +42,7 @@ impl ExportSource {
                 if saved.info.revision != *expected_revision || opened.is_some_and(|expected| expected != &saved) {
                     return Err(ActionError::conflict("This draft changed. Reopen it before exporting."));
                 }
+                saved.info.require_kept()?;
                 if let Some(error) = name_error(&saved.info.name) {
                     return Err(ActionError::invalid_input(error));
                 }
