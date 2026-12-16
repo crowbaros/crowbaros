@@ -90,7 +90,7 @@ impl ThreadPermit {
         if meta.latest_turn.is_some()
             || meta.harness_session_id.is_some()
             || meta.harness_instance.as_deref() != Some(&self.instance.id)
-            || meta.mode != self.target_mode
+            || !within(&self.target_mode, &meta.mode)
         {
             return None;
         }
@@ -98,10 +98,12 @@ impl ThreadPermit {
             .pending_launch_folder(&self.target, &meta.cwd, &self.instance.id, &meta.mode)
             .ok()??;
         folder.access_matches.then(|| {
-            if folder.configured_access {
-                crowbar_protocol::lever::CONFIGURED_ACCESS.to_owned()
+            if let Some(baseline) = folder.project_baseline {
+                format!("{baseline}/{}", self.target_mode)
+            } else if folder.configured_access {
+                format!("{}/{}", meta.mode, self.target_mode)
             } else {
-                format!("choose:{}", meta.mode)
+                format!("choose:{}", self.target_mode)
             }
         })
     }

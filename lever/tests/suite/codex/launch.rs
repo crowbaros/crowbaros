@@ -213,6 +213,8 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     finished(&mut peer, other);
     let read = |id| json!({"name":"read_thread","arguments":{"thread_id":id}});
     let wait = |id| json!({"name":"wait_thread","arguments":{"thread_id":id,"timeout_ms":0}});
+    let send = |id| json!({"name":"send_thread","arguments":{"thread_id":id,"message":"Another question"}});
+    let stop = |id| json!({"name":"stop_thread","arguments":{"thread_id":id}});
     let list_threads = json!({"name":"list_threads","arguments":{}});
     let n = send_calls(
         &dir.0,
@@ -226,7 +228,11 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
             wait(other),
             read("t-absent"),
             shared,
-            plain
+            plain,
+            send(other),
+            stop(other),
+            send("t-absent"),
+            stop("t-absent")
         ]),
     );
     let answers = tool_results(&mut peer, &parent, n);
@@ -251,6 +257,12 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     assert_eq!(replies[6]["thread_id"], notes);
     assert_eq!(replies[6]["state"], "done");
     assert_eq!(replies[7], receipts["replies"][1]);
+    for index in [8, 9] {
+        assert!(replies[index]["error"].is_string());
+        assert_eq!(replies[index], replies[index + 2]);
+        assert!(!replies[index].to_string().contains(other));
+    }
+    assert_eq!(resume(&mut peer, other)["turns"].as_array().unwrap().len(), 1);
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute(
         "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
@@ -261,13 +273,15 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
         &dir.0,
         &mut peer,
         &parent,
-        json!([list_threads, read(notes), wait(notes), shared]),
+        json!([list_threads, read(notes), wait(notes), shared, send(notes), stop(notes)]),
     );
     let hidden = tool_results(&mut peer, &parent, n);
     assert_eq!(hidden["replies"][0]["total"], 1);
     assert_eq!(hidden["replies"][1], replies[5]);
     assert_eq!(hidden["replies"][2], replies[5]);
     assert!(hidden["replies"][3]["error"].is_string(), "{hidden}");
+    assert_eq!(hidden["replies"][4], replies[10]);
+    assert_eq!(hidden["replies"][5], replies[11]);
     assert!(!hidden.to_string().contains(notes));
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |row| row.get::<_, i64>(0))
@@ -1557,6 +1571,20 @@ fn a_live_main_session_can_send_wait_and_stop_after_an_independent_idle_launch()
         assert_eq!(record[field], receipt[field], "{field}: {record}");
     }
     assert_eq!(list(&mut peer).len(), 2);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([launch(json!({"project":project,"title":"Second"}))]),
+    );
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    let second = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(receipt["mode"], "unrestricted");
+    let send = json!({"name":"send_thread","arguments":{"thread_id":second,"mode":"read-only","message":"Read this chapter."}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send]));
+    let reply = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(reply["delivered"], "started", "{reply}");
+    assert_eq!(finished(&mut peer, second)["mode"], "read-only");
 }
 
 #[test]
@@ -1588,4 +1616,64 @@ fn repeating_the_launch_mode_in_a_send_cannot_override_tighter_folder_access() {
     let record = resume(&mut peer, child);
     assert_eq!(record["turns"][0]["state"], "failed", "{record}");
     assert!(!other.join("parent-prompts").exists());
+}
+
+#[test]
+fn tightening_an_idle_projects_mode_cannot_override_a_stricter_live_folder_after_reset() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    let other = dir.0.join("other");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("full"), "").unwrap();
+    fs::write(other.join("record-parent"), "").unwrap();
+    fs::write(other.join("workspace"), "other").unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![codex_instance("other", "Other", &other)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let modes = call(&mut peer, json!({"op":"models","instance":"other","cwd":book}));
+    assert_eq!(modes["modes"][0]["id"], "unrestricted", "{modes}");
+    let choices = json!({"instance":"other","model":"fixture","effort":"high","mode":"unrestricted"});
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":{},"start":choices}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let start = |key| launch(json!({"project":project,"request_id":key}));
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([start("write"), start("read")]));
+    let receipts = tool_results(&mut peer, &parent, n);
+    for receipt in receipts["replies"].as_array().unwrap() {
+        assert_eq!(receipt["state"], "idle", "{receipt}");
+        for field in ["instance", "model", "effort", "mode"] {
+            assert_eq!(receipt[field], choices[field], "{field}: {receipt}");
+        }
+    }
+    let reset = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":choices,"start":{}}),
+    );
+    assert_eq!(reset["reply"], "project-saved", "{reset}");
+    fs::remove_file(other.join("full")).unwrap();
+    let write = receipts["replies"][0]["thread_id"].as_str().unwrap();
+    let read = receipts["replies"][1]["thread_id"].as_str().unwrap();
+    let send = |thread, mode| json!({"name":"send_thread","arguments":{"thread_id":thread,"mode":mode,"message":"Check the draft."}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send(write, "workspace-write")]));
+    let refused = tool_results(&mut peer, &parent, n);
+    assert!(refused["replies"][0]["error"].is_string(), "{refused}");
+    assert_eq!(resume(&mut peer, write)["turns"][0]["state"], "failed");
+    assert!(!other.join("parent-prompts").exists());
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send(read, "read-only")]));
+    let accepted = tool_results(&mut peer, &parent, n);
+    assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
+    let record = finished(&mut peer, read);
+    assert_eq!(record["mode"], "read-only", "{record}");
+    assert_eq!(record["effort"], "high", "{record}");
+    assert_eq!(fs::read_to_string(other.join("access")).unwrap(), "readOnly/on-request");
+    assert_eq!(
+        fs::read_to_string(other.join("parent-prompts")).unwrap(),
+        "[\"Check the draft.\"]\n"
+    );
 }
