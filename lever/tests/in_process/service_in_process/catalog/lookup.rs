@@ -647,6 +647,52 @@ fn a_harness_search_cannot_follow_a_project_alias_to_another_folder() {
     assert!(handle.take_calls().is_empty());
 }
 
+fn offer_neon(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, caller: &Caller) {
+    handle.push_event(HarnessEvent::CatalogUpdated {
+        thread_id: caller.thread.clone(),
+        catalog: Some(neon()),
+        current_model: None,
+        current_mode: None,
+        effort_changed: false,
+    });
+    svc.on_harness_readable(log);
+}
+
+#[test]
+fn a_harness_search_cannot_follow_an_alias_out_of_both_unresolved_projects() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = book.0.join("Chapter");
+    std::fs::create_dir(&chapter).unwrap();
+    let alias = TempDir(dir.0.join("Reading"));
+    std::os::unix::fs::symlink(&chapter, &alias.0).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    for folder in [&book.0, &chapter] {
+        let open = json!({"op":"open-project", "path":folder});
+        assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
+        assert!(project_reply(&mut svc, &mut log, 1)["project"].is_string());
+    }
+    let caller = Caller::start(&mut svc, &handle, &mut log, &alias);
+    let list = svc
+        .handle_request(2, true, false, &json!({"op":"list"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(list["threads"][0]["project_choices"].as_array().unwrap().len(), 2);
+    offer_neon(&mut svc, &handle, &mut log, &caller);
+    caller.begin(&mut svc, &mut log, 4, json!({}));
+    assert_eq!(
+        payload(&received(&mut svc, &mut log, 4))["instances"][0]["default_model"],
+        "org/neon-8"
+    );
+    std::fs::remove_file(&alias.0).unwrap();
+    std::os::unix::fs::symlink(&dir.0, &alias.0).unwrap();
+    caller.begin(&mut svc, &mut log, 5, json!({}));
+    let refused = received(&mut svc, &mut log, 5);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("folder"));
+    assert_eq!(handle.spawns(), 1);
+}
+
 #[test]
 fn a_harness_search_rechecks_the_folder_before_returning_choices_or_probing_efforts() {
     for search in ["", "org/neon-8"] {
