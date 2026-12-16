@@ -277,7 +277,6 @@ It follows a successful reply with the 32-byte wallpaper header and straight
 RGBA pixels, then closes the connection. A refusal ends at the newline.
 The shell checks the header against the snapshot before allocating pixels.
 It never opens or decodes a source image. No request can supply a path.
-The older `wallpaper_data` request still returns base64 on one JSON line.
 
 On a bundled data transfer, the launcher checks the active revision and
 the selected file in the installed original collection. Only a matching

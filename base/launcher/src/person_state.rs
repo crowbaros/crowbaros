@@ -5,7 +5,6 @@ mod browse;
 pub(super) use browse::{browse_themes, favorite_theme, theme_thumbnail};
 
 use crate::sys::Account;
-use base64::Engine;
 use crowbar_actions::{
     ErrorKind,
     appearance::{AppearanceError, AppearancePaths, SaveResult, ThemeTrial},
@@ -15,7 +14,7 @@ use crowbar_fs::{
 };
 use crowbar_protocol::launcher::{
     AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply, ThemeApplied, Themes,
-    WallpaperData, is_dock_pin_id,
+    WallpaperPixels, is_dock_pin_id,
 };
 use crowbar_protocol::lever::{DrawerColumns, DrawerPlace};
 use crowbar_theme::{
@@ -186,7 +185,7 @@ pub(super) fn desktop_picture<T>(
     uid: u32,
     revision: &str,
     trial: Option<Overlay>,
-    send: impl FnOnce(&wallpaper::Info, Option<OriginalArtwork>, &[u8]) -> T,
+    send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
     let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo()) else {
         return wallpaper_data_in(
@@ -217,7 +216,7 @@ fn wallpaper_data_in<T>(
     uid: u32,
     revision: &str,
     system: &Path,
-    send: impl FnOnce(&wallpaper::Info, Option<OriginalArtwork>, &[u8]) -> T,
+    send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
@@ -240,7 +239,7 @@ fn picture<T>(
     active: ActiveTheme,
     info: &wallpaper::Info,
     bytes: &[u8],
-    send: impl FnOnce(&wallpaper::Info, Option<OriginalArtwork>, &[u8]) -> T,
+    send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
     let original = if info.origin == wallpaper::Origin::Bundled {
         let (_, rgba) = wallpaper::decode(bytes)?;
@@ -254,16 +253,13 @@ fn picture<T>(
     } else {
         None
     };
-    Ok(send(info, original, bytes))
-}
-
-pub(super) fn encode_wallpaper(info: &wallpaper::Info, original: Option<OriginalArtwork>, bytes: &[u8]) -> Value {
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Reply::Accepted(WallpaperData {
-        original,
-        ..WallpaperData::of(info.clone(), data)
-    })
-    .to_value()
+    Ok(send(
+        WallpaperPixels {
+            bytes: bytes.len(),
+            original,
+        },
+        bytes,
+    ))
 }
 
 pub(crate) fn appearance_paths(person: &Account) -> AppearancePaths {
@@ -427,8 +423,8 @@ pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
-        desktop_picture(home, uid, revision, None, encode_wallpaper)
+    fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<WallpaperPixels, String> {
+        desktop_picture(home, uid, revision, None, |header, _| header)
     }
 
     use super::*;
@@ -543,7 +539,7 @@ mod tests {
         let uid = crate::sys::uid();
         let revision = active.background_revision.unwrap();
         let original = |revision: &str| {
-            wallpaper_data_in(home.path(), uid, revision, &system, encode_wallpaper).unwrap()["original"].clone()
+            wallpaper_data_in(home.path(), uid, revision, &system, |header, _| json!(header.original)).unwrap()
         };
         assert_eq!(
             original(&revision),
@@ -734,13 +730,14 @@ mod tests {
         let bytes = wallpaper::encode(2048, 2048, [0; 16], &vec![0; wallpaper::MAX_PIXELS as usize * 4]).unwrap();
         home.commit_wallpaper(WallpaperEdit::Replace(&bytes));
         let mut reply = wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).unwrap();
-        reply["original"] = json!(OriginalArtwork {
+        reply.original = Some(OriginalArtwork {
             family: "f".repeat(64),
             theme_id: "t".repeat(64),
             file: "a".repeat(255),
         });
-        assert_eq!(reply["data"].as_str().unwrap().len(), wallpaper::MAX_BASE64_BYTES);
-        assert!(reply.to_string().len() + 1 < wallpaper::MAX_DATA_REPLY_BYTES);
+        assert_eq!(reply.bytes, wallpaper::MAX_FILE_BYTES);
+        let line = serde_json::to_vec(&Reply::Accepted(reply)).unwrap();
+        assert!(line.len() < crowbar_protocol::launcher::MAX_WALLPAPER_HEADER_BYTES);
     }
 
     #[test]
