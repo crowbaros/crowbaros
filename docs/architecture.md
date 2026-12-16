@@ -1464,14 +1464,15 @@ the programs a crate starts is
 - **Runtime names.** A runtime path under `/run/crowbar` or an environment
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
-  in (`active.json`, `appearance.lock`, `input.json`, `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
+  in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
+  `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
   `lever.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
   `crowbar-fs`), the system's themes folder and the shell's assets folder
-  (named by `crowbar-theme`), the shipped recipes' folder (named by
-  `crowbar-actions`) and the spelling dictionary folder (named by
+  (named by `crowbar-theme`), the shipped recipes and private `theme-drafts`
+  folders (named by `crowbar-actions`) and the spelling dictionary folder (named by
   `crowbar-spelling`) are held the same way.
 - **Words that carry a meaning between programs**: the words the root helper
   reports a no at Fulcrum's ask with, which only `crowbar-ipc` writes and

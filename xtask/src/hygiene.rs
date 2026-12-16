@@ -103,6 +103,8 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
 const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("active.json", "libs/crowbar-theme"),
     ("appearance.lock", "libs/crowbar-theme"),
+    ("theme-drafts", "libs/crowbar-actions"),
+    ("draft.json", "libs/crowbar-actions"),
     ("input.json", "libs/crowbar-actions"),
     ("spelling.json", "libs/crowbar-actions"),
     ("spelling.lock", "libs/crowbar-actions"),
@@ -1158,6 +1160,24 @@ mod tests {
         assert!(names_as_path_segments("{root}/usr/share/crowbaros/recipes", rooted));
         assert!(!names_as_path_segments("/usr/share/crowbaros/recipes.d", rooted));
         assert!(!names_as_path_segments("/usr/share/crowbaros", rooted));
+    }
+
+    #[test]
+    fn only_the_actions_crate_names_private_draft_storage() {
+        let source = r#"const MANIFEST: &str = "theme-drafts/{id}/draft.json";"#;
+        let files = [
+            ("libs/crowbar-actions/src/store.rs".to_owned(), source.to_owned()),
+            ("libs/crowbar-theme/src/store.rs".to_owned(), source.to_owned()),
+        ];
+        let errors = settings_file_name_errors(&files, SETTINGS_FILE_OWNERS);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        for name in ["theme-drafts", "draft.json"] {
+            let expected = format!(
+                "libs/crowbar-theme/src/store.rs: {}",
+                named_by(name, "libs/crowbar-actions")
+            );
+            assert!(errors.iter().any(|error| error.starts_with(&expected)), "{errors:?}");
+        }
     }
 
     #[test]
