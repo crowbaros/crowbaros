@@ -36,6 +36,7 @@ Choose the shortest route that reaches the changed behavior. Run one
 check at a time from the repository root.
 
 - [Studio Settings appearance](lab/void/README.md#review-an-appearance-change) — `lab/void/desktop_check.py --only appearance`
+- [Agent drawer](lab/void/README.md#review-a-drawer-change) — `lab/void/desktop_check.py --only drawer`
 
 Graphical checks run locally and are optional unless asked for. Open the
 numbered captures in the printed run directory in order. Check focus,
