@@ -126,6 +126,25 @@ pub fn public_label(text: &str) -> bool {
             .any(|part| part.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok())
 }
 
+fn public_credit(line: &str) -> bool {
+    if public_label(line) {
+        return true;
+    }
+    let Some((id, rest)) = line.split_once('@') else {
+        return false;
+    };
+    let Some((version, rest)) = rest.split_once(" (") else {
+        return false;
+    };
+    let Some((variant, credit)) = rest.split_once(") — ") else {
+        return false;
+    };
+    crate::validate_slug(id).is_ok()
+        && semver::Version::parse(version).is_ok()
+        && crate::validate_slug(variant).is_ok()
+        && public_label(credit)
+}
+
 impl Attribution {
     fn refusal(&self, notices: &Notices) -> Option<&'static str> {
         if !self.complete() {
@@ -139,7 +158,7 @@ impl Attribution {
             || self
                 .credits
                 .iter()
-                .any(|s| !public_label(s) && !public_label(&notices.outside_collection(s)))
+                .any(|s| !public_label(s) && !notices.outside_collection(s).split(" · ").all(public_credit))
         {
             Some("Use public credits without paths or addresses")
         } else {

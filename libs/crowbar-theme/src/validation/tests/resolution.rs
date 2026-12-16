@@ -439,6 +439,8 @@ fn a_portable_copy_reopens_with_reviewed_pixels_credits_and_fallbacks() {
     assert_eq!(copy.excluded.len(), 5);
     let credits = copy.manifest["credits"].as_str().unwrap();
     assert!(credits.contains("Bay") && credits.contains("Tide"));
+    assert!(credits.contains("harbor@1.0.0 (dark) — Bay"));
+    assert!(credits.contains("tide@1.0.0 (dark) — Tide"));
     assert!(!copy.manifest.to_string().contains("local-name"));
     assert!(!copy.manifest.to_string().contains("/home/"));
     assert!(!copy.wallpapers["sea.png"].windows(7).any(|bytes| bytes == b"private"));
@@ -552,6 +554,16 @@ fn a_portable_design_needs_public_credits_and_matching_terms_across_the_chain() 
         assert_eq!(prepare().unwrap_err().path(), "theme");
     }
     child["author"] = json!("Artist");
+    for credit in [
+        "artist@example.org (dark) — Bay",
+        "bay@1.0.0 (dark) — artist@example.org",
+        "bay@1.0.0 (dark) — /home/artist",
+    ] {
+        child["credits"] = json!(credit);
+        write(&leaf, &child);
+        assert_eq!(prepare().unwrap_err().path(), "theme");
+    }
+    child.as_object_mut().unwrap().remove("credits");
     child["license"] = json!("Personal use only");
     write(&leaf, &child);
     assert_eq!(prepare().unwrap_err().path(), "theme");

@@ -80,13 +80,7 @@ impl ResolvedBundle {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             if !details.is_empty() {
-                credits.push(format!(
-                    "{} {} ({}) — {}",
-                    pin.id,
-                    pin.version,
-                    pin.variant,
-                    details.join(", ")
-                ));
+                credits.push(format!("{pin} — {}", details.join(", ")));
             }
         }
         if !credits.is_empty() {
