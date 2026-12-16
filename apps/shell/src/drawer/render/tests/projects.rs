@@ -899,6 +899,58 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
 }
 
 #[gpui::test]
+fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_unsent_message(cx: &mut TestAppContext) {
+    bind(cx);
+    let turns: Vec<_> = (1..=12)
+        .map(|turn| {
+            json!({"turn":turn,"message":format!("Question {turn}"),
+            "state":"done","answer":"A paragraph of text that wraps across several lines. ".repeat(6)})
+        })
+        .collect();
+    let history = json!({"reply":"resumed","thread":"parent","turns":turns});
+    for width in [360., 760.] {
+        let model = super::review_drawer(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(720.)));
+        deliver(&view, win, history.clone());
+        deliver(&view, win, projects());
+        deliver(&view, win, waiting_threads(true, true));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Next paragraph");
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.scroll.active.handle.max_offset().y > px(700.));
+            v.scroll.active.handle.set_offset(gpui::point(px(0.), px(-431.)));
+            w.focus(&v.focus.clone(), cx);
+            w.refresh();
+        });
+        win.run_until_parked();
+        if width < 700. {
+            win.simulate_keystrokes("ctrl-l");
+        }
+        click_drawer_control(&view, win, "waiting");
+        win.simulate_keystrokes("down enter");
+        deliver(&view, win, request_source("second"));
+        click_drawer_control(&view, win, "request-back");
+        deliver(&view, win, history.clone());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &model.read(cx).agent;
+            assert_eq!(agent.state().thread(), Some("parent"));
+            assert_eq!(agent.current_draft(), "Next paragraph");
+            assert!(
+                (v.scroll.active.handle.offset().y + px(431.)).abs() <= px(1.),
+                "{width}"
+            );
+            assert!(v.focus.is_focused(w), "{width}");
+        });
+    }
+}
+
+#[gpui::test]
 fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_theme(cx: &mut TestAppContext) {
     use crate::theme::Theme;
     bind(cx);
