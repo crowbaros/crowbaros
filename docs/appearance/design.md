@@ -125,9 +125,10 @@ controls at 4.5:1 or better. Require 3:1 for focus indicators and meaningful
 control boundaries against adjacent backgrounds. Check transparency after
 compositing. Use text or shape alongside color. Keep the selected state
 distinct from keyboard focus. On pale surfaces use a dedicated focus color.
-Underline the selected range in single-line text fields with a solid edge
-at 3:1 against the tinted background. Editor uses the focus color for
-the active line number, which needs 4.5:1 against its line.
+Native `TextInput` fields underline the selected range with a solid edge
+at 3:1 against the tinted background. GPUI component inputs share the
+selection tint. Editor uses the focus color for the active line number,
+which needs 4.5:1 against its line.
 
 Show failing pairs, their measured ratios, color vision simulations and a
 one-step repair preview. Allow private low-contrast experiments with a

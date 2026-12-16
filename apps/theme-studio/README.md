@@ -99,8 +99,9 @@ The swatches and measurements use your design.
 
 **Contrast** checks 80 pairs. Each row shows the measured ratio first
 and its target second. You see the selected role and every pair below
-target. **Selection** sets the tint and the solid edge under selected
-text. If that edge blends into the tint, the display uses **Focus**.
+target. **Selection** sets the tint. The Files save picker also uses
+it to underline the selected part of a filename. If that edge blends
+into the tint, the display uses **Focus**.
 Editor also uses **Focus** for the active line number, so it needs text
 contrast on **Surface**.
 
