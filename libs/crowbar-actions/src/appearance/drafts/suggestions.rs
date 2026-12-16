@@ -16,6 +16,43 @@ use crowbar_theme::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeSuggestArgs {
+    #[serde(
+        default,
+        deserialize_with = "crate::settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub from: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cancel: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SuggestionResult {
+    Prepared(Box<Suggestions>),
+    Canceled { request: String, dismissed: usize },
+}
+
+impl ThemeSuggestArgs {
+    pub fn run(self, paths: &AppearancePaths) -> Result<SuggestionResult, ActionError> {
+        match (self.from, self.cancel) {
+            (from, None) => Ok(SuggestionResult::Prepared(Box::new(suggest(paths, from.as_deref())?))),
+            (None, Some(request)) => Ok(SuggestionResult::Canceled {
+                dismissed: super::cancel_suggestions(paths, &request)?,
+                request,
+            }),
+            (Some(_), Some(_)) => Err(ActionError::invalid_input("Choose a theme or cancel one request.")),
+        }
+    }
+}
+
 /// A private, editable alternative and the source and proposed colors of each changed role.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suggestion {

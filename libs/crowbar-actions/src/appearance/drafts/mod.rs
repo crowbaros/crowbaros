@@ -18,7 +18,7 @@ pub use actions::{
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};
-pub use suggestions::{Suggestion, Suggestions, suggest};
+pub use suggestions::{Suggestion, SuggestionResult, Suggestions, ThemeSuggestArgs, suggest};
 
 use crate::{ActionError, appearance::AppearancePaths};
 use crowbar_theme::{Appearance, ThemeColors, editing::ColorPlan, extract::Study, personalization::Accent, slugify};

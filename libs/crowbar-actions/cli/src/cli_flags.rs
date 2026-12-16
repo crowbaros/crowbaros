@@ -73,6 +73,19 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::ThemeUndo => parse_history_flags(id, flags),
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
         ActionId::ThemeExport => parse_theme_export_flags(flags),
+        ActionId::ThemeSuggest => {
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            let (flag, value) = match flags {
+                [] => return Ok(json!({})),
+                [flag, value] => (flag.as_str(), value.as_str()),
+                [flag] => flag.split_once('=').ok_or_else(usage)?,
+                _ => return Err(usage()),
+            };
+            match flag {
+                "--from" | "--cancel" => Ok(json!({(&flag[2..]):value})),
+                _ => Err(usage()),
+            }
+        }
         ActionId::ThemeFavorite => match flags {
             [id] if !id.starts_with('-') => Ok(json!({"id": id})),
             [id, remove] if !id.starts_with('-') && remove == "--remove" => Ok(json!({"id": id, "remove": true})),

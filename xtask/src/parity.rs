@@ -673,6 +673,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "ThemeEdit",
             "ThemeSave",
             "ThemeExport",
+            "ThemeSuggest",
             "ThemePreview",
             "ThemeCancel",
         ],
