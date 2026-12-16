@@ -5,10 +5,11 @@ mod download;
 mod family;
 mod package;
 mod publish;
+mod review;
 
 use super::{AppearancePaths, revision};
 use crate::ActionError;
-pub use archive::{MAX_ARCHIVE_BYTES, ThemeArchive, ThemePackagesPort};
+pub use archive::{MAX_ARCHIVE_BYTES, ThemeArchive};
 use crowbar_theme::{
     SCHEMA_VERSION, Theme, ThemeStore,
     store::releases::{INDEX, Release, Remote, choice_id},
@@ -17,8 +18,19 @@ use crowbar_theme::{
 pub use download::{DownloadReport, ThemeDownloadArgs, download};
 use package::Package;
 use publish::Staging;
+pub use review::{LocalReview, install_reviewed, review_local};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+/// Only installers link the archive reader. No entry is extracted to a filesystem path.
+pub trait ThemePackagesPort {
+    fn fetch(&self, origin: &ThemeDownloadArgs) -> Result<Box<dyn Read>, ActionError>;
+    fn read_archive(&self, bytes: &[u8], into: &mut ThemeArchive<'_>) -> Result<(), ActionError>;
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +109,24 @@ pub fn install(
     port: Option<&dyn ThemePackagesPort>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<InstallReport, ActionError> {
+    let prepared = prepare(paths, args, port, cancelled)?;
+    prepared.finish(paths, args.review, cancelled)
+}
+
+struct Prepared {
+    id: String,
+    name: String,
+    release: Release,
+    staged: BTreeMap<PathBuf, Vec<u8>>,
+    warnings: usize,
+}
+
+fn prepare(
+    paths: &AppearancePaths,
+    args: &ThemeInstallArgs,
+    port: Option<&dyn ThemePackagesPort>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Prepared, ActionError> {
     if args.sha256.as_ref().is_some_and(|pin| !super::hex(pin, 64)) {
         return Err(ActionError::invalid_input(
             "Use a SHA-256 digest of 64 lowercase hex digits.",
@@ -111,12 +141,11 @@ pub fn install(
     let (package, sha256) = if super::hex(&args.source, 64) {
         let (pin, archive) = download::cached(paths, &args.source)?;
         verify_digest(args.sha256.as_deref(), &pin.sha256)?;
-        let unpacked = archive::unpack(&archive, Some(&pin.sha256), Some(&pin), port, cancelled)?;
         remote = Some(Remote {
             repository: pin.repository,
             revision: pin.revision,
         });
-        unpacked
+        archive::unpack(&archive, Some(&pin.sha256), remote.as_ref(), port, cancelled)?
     } else if !path.is_absolute() || args.source.contains('\0') {
         return Err(ActionError::invalid_input(
             "Choose an absolute local theme path or a download ID.",
@@ -191,35 +220,58 @@ pub fn install(
         default_variant: report.default_variant,
         variants,
     };
-    let index = release.index(&id).ok_or_else(|| {
-        ActionError::invalid_input("Allow 64 characters for each catalog ID and 128 bytes for each variant name.")
-    })?;
-    check_ids(&store, &release)?;
-    if !args.review {
-        staged.extend(
-            package
-                .files
-                .into_iter()
-                .chain(package.notices)
-                .map(|(name, bytes)| (Path::new("source").join(name), bytes)),
-        );
-        staged.insert(INDEX.into(), index);
-        let staging = Staging::prepare(&store.releases_dir(), staged)?;
-        let _writer = revision::lock(paths)?;
-        check_ids(&store, &release)?;
-        staging.publish(&id, cancelled)?;
-    }
-    Ok(InstallReport {
+    staged.extend(
+        package
+            .files
+            .into_iter()
+            .chain(package.notices)
+            .map(|(name, bytes)| (Path::new("source").join(name), bytes)),
+    );
+    Ok(Prepared {
         id,
         name: resolved.name,
-        version: release.version,
-        sha256: release.sha256,
-        variants: release
-            .variants
-            .into_iter()
-            .map(|(key, theme)| (key, theme.id))
-            .collect(),
+        release,
+        staged,
         warnings: report.warnings.len(),
-        installed: !args.review,
     })
+}
+
+impl Prepared {
+    fn index(&self) -> Result<Vec<u8>, ActionError> {
+        self.release.index(&self.id).ok_or_else(|| {
+            ActionError::invalid_input("Allow 64 characters for each catalog ID and 128 bytes for each variant name.")
+        })
+    }
+
+    fn finish(
+        mut self,
+        paths: &AppearancePaths,
+        review: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<InstallReport, ActionError> {
+        let index = self.index()?;
+        let store = paths.theme_store();
+        check_ids(&store, &self.release)?;
+        if !review {
+            self.staged.insert(INDEX.into(), index);
+            let staging = Staging::prepare(&store.releases_dir(), self.staged)?;
+            let _writer = revision::lock(paths)?;
+            check_ids(&store, &self.release)?;
+            staging.publish(&self.id, cancelled)?;
+        }
+        Ok(InstallReport {
+            id: self.id,
+            name: self.name,
+            version: self.release.version,
+            sha256: self.release.sha256,
+            variants: self
+                .release
+                .variants
+                .into_iter()
+                .map(|(key, theme)| (key, theme.id))
+                .collect(),
+            warnings: self.warnings,
+            installed: !review,
+        })
+    }
 }

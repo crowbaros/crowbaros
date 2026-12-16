@@ -1046,6 +1046,7 @@ impl Render for Studio {
                 cx.notify();
             }))
             .track_focus(&self.focus)
+            .on_action(cx.listener(|s, _: &super::InstallTheme, w, cx| s.execute(Action::Install, w, cx)))
             .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Study), w, cx)))
             .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Add), w, cx)))
             .on_action(cx.listener(|s, _: &SaveDraft, w, cx| s.execute(Action::Save, w, cx)))

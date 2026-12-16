@@ -3,6 +3,7 @@ mod artwork;
 mod colors;
 mod compare;
 mod export;
+mod install;
 mod suggestions;
 mod wallpapers;
 use super::{Root, Studio, init};

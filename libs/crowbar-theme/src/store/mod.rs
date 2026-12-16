@@ -148,6 +148,40 @@ impl ThemeStore {
         self.config_dir.join("themes")
     }
 
+    /// Author releases are installed separately from editable personal themes.
+    pub fn releases_dir(&self) -> PathBuf {
+        self.config_dir.join(releases::DIRECTORY)
+    }
+
+    /// Find the original installed source for a canonical family ID.
+    pub fn release_source(&self, id: &str) -> Option<(PathBuf, Option<releases::Release>)> {
+        validate_slug(id).ok()?;
+        let shipped = self.system_dir().join(collection::DIRECTORY).join(id);
+        if shipped.is_dir() {
+            return Some((shipped, None));
+        }
+        let root = self.releases_dir().join(id);
+        let release = releases::Release::read(&root)?;
+        (release.family == id).then(|| (root.join("source"), Some(release)))
+    }
+
+    /// Read the small catalog indexes without decoding artwork or opening author files.
+    pub fn installed_releases(&self) -> BTreeMap<PathBuf, releases::Release> {
+        let dir = self.releases_dir();
+        if crowbar_fs::refuse_symlink_ancestors(&dir).is_err() {
+            return BTreeMap::new();
+        }
+        dir.read_dir()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let root = entry.path();
+                Some((root.clone(), releases::Release::read(&root)?))
+            })
+            .collect()
+    }
+
     fn installed(&self) -> BTreeMap<String, Theme> {
         let mut by_id: BTreeMap<String, Theme> = BTreeMap::new();
 

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: MIT
 
-use super::package::{self, Package};
+use super::{
+    ThemePackagesPort,
+    package::{self, Package},
+};
 use crate::ActionError;
 use crowbar_theme::validate_filename;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Read, os::unix::fs::MetadataExt, path::Path};
 
 pub const MAX_ARCHIVE_BYTES: u64 = 136 * 1024 * 1024;
-
-/// Only installers link the archive reader. No entry is extracted to a filesystem path.
-pub trait ThemePackagesPort {
-    fn fetch(&self, origin: &super::ThemeDownloadArgs) -> Result<Box<dyn Read>, ActionError>;
-    fn read_archive(&self, bytes: &[u8], into: &mut ThemeArchive<'_>) -> Result<(), ActionError>;
-}
 
 pub struct ThemeArchive<'a> {
     package: Package,
@@ -95,7 +92,7 @@ pub(super) fn read_archive(path: &Path) -> Result<Vec<u8>, ActionError> {
 pub(super) fn unpack(
     bytes: &[u8],
     expected: Option<&str>,
-    remote: Option<&super::ThemeDownloadArgs>,
+    remote: Option<&super::Remote>,
     port: Option<&dyn ThemePackagesPort>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Package, String), ActionError> {

@@ -398,6 +398,29 @@ impl Studio {
                 .tooltip(move |w, cx| Tooltip::new(help).build(w, cx)),
             );
         }
+        tabs = tabs.child(div().flex_1());
+        if self.library.section == Section::Themes {
+            let install = self
+                .control(
+                    ControlSpec::new(
+                        "install-theme",
+                        Control::Install,
+                        if small {
+                            ButtonLabel::icon(Icon::FolderPlus, "Install theme…")
+                        } else {
+                            ButtonLabel::leading(Icon::FolderPlus, "Install theme…")
+                        },
+                        Action::Install,
+                    ),
+                    w,
+                    cx,
+                )
+                .when(small, |d| d.w(px(28.)).px_0())
+                .aria_keyshortcuts("Control+I")
+                .aria_description("Choose theme.json in a local folder for review.")
+                .tooltip(|w, cx| Tooltip::new("Install theme… · Choose theme.json · Ctrl+I").build(w, cx));
+            tabs = tabs.child(install);
+        }
         let refresh = self
             .control(
                 ControlSpec::new(
@@ -441,7 +464,7 @@ impl Studio {
             .bg(rgb(p.surface))
             .when(short, |d| d.px_1().gap(px(2.)))
             .when(!short, |d| d.p_3().gap_2())
-            .child(tabs.child(div().flex_1()).child(refresh))
+            .child(tabs.child(refresh))
             .child(list)
             .when(self.library.section == Section::Themes, |d| {
                 d.child(self.theme_actions(w, cx))

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{MAX_JSON_BYTES, ThemeStore, read_bundle_file};
+use super::{MAX_JSON_BYTES, read_bundle_file};
 use crate::{SCHEMA_VERSION, Theme, validate_filename, validate_label, validate_slug};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 
 pub const INDEX: &str = "release.json";
+pub(super) const DIRECTORY: &str = "theme-releases";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,48 +126,12 @@ impl Release {
         (bytes.len() as u64 <= MAX_JSON_BYTES).then_some(bytes)
     }
 
-    fn read(root: &Path) -> Option<Self> {
+    pub(super) fn read(root: &Path) -> Option<Self> {
         let id = root.file_name()?.to_str()?;
         validate_slug(id).ok()?;
         let bytes = read_bundle_file(root, Path::new(INDEX), MAX_JSON_BYTES).ok()?;
         let release: Self = serde_json::from_slice(&bytes).ok()?;
         release.valid_for(id).then_some(release)
-    }
-}
-
-impl ThemeStore {
-    /// Author releases are installed separately from editable personal themes.
-    pub fn releases_dir(&self) -> PathBuf {
-        self.config_dir().join("theme-releases")
-    }
-
-    /// Find the original installed source for a canonical family ID.
-    pub fn release_source(&self, id: &str) -> Option<(PathBuf, Option<Release>)> {
-        validate_slug(id).ok()?;
-        let shipped = self.system_dir().join(super::collection::DIRECTORY).join(id);
-        if shipped.is_dir() {
-            return Some((shipped, None));
-        }
-        let root = self.releases_dir().join(id);
-        let release = Release::read(&root)?;
-        (release.family == id).then(|| (root.join("source"), Some(release)))
-    }
-
-    /// Read the small catalog indexes without decoding artwork or opening author files.
-    pub fn installed_releases(&self) -> BTreeMap<PathBuf, Release> {
-        let dir = self.releases_dir();
-        if crowbar_fs::refuse_symlink_ancestors(&dir).is_err() {
-            return BTreeMap::new();
-        }
-        dir.read_dir()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let root = entry.path();
-                Some((root.clone(), Release::read(&root)?))
-            })
-            .collect()
     }
 }
 

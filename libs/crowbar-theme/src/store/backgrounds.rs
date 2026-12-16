@@ -75,7 +75,7 @@ impl ThemeStore {
         }
 
         if let Some(root) = &theme.root_dir {
-            if theme.builtin && root.parent() == Some(&self.releases_dir()) {
+            if theme.builtin && root.parent() == Some(&self.config_dir.join(super::releases::DIRECTORY)) {
                 let file = theme.backgrounds.iter().find(|name| *name == filename)?;
                 return super::releases::picture(root, file);
             }
