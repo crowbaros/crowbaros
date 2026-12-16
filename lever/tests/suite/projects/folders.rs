@@ -272,3 +272,23 @@ fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
     assert_eq!(fs::read_to_string(home.join("file")).unwrap(), "original");
     assert_eq!(ask_lever(&mut peer, json!({"op":"projects"}))["projects"], json!([]));
 }
+
+#[test]
+fn a_first_explicit_creation_prepares_the_drawers_default_location() {
+    let dir = TempDir::new();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.surface);
+    let projects = dir.0.join("lever-home/Projects");
+    let path = "~/Projects/Manuscript";
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"open-project","path":path}))["code"],
+        "project-error"
+    );
+    assert!(!projects.exists());
+    let created = ask_lever(&mut peer, json!({"op":"open-project","path":path,"create":true}));
+    assert_eq!(created["reply"], "project-saved", "{created}");
+    assert!(projects.join("Manuscript").is_dir());
+    assert_eq!(fs::read_dir(&projects).unwrap().count(), 1);
+    assert_eq!(open(&mut peer, &projects.join("Manuscript")), created["project"]);
+    assert!(threads(&mut peer).is_empty());
+}

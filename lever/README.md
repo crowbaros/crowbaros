@@ -2733,7 +2733,8 @@ the ID when selecting one and show the path to tell them apart.
   and an optional `folders` array of additional paths.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
-  folder under an existing parent. Creation refuses an occupied name.
+  folder under an existing parent. The drawer offers `~/Projects` and
+  prepares it on the first confirmed creation. Creation refuses an occupied name.
   Reopening a known folder checks its identity. A missing or replaced
   folder needs attention before it can be used.
 - `{"op":"add-project-folder","project":"p-book","path":"~/Artwork"}`

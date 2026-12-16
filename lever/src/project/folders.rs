@@ -1,4 +1,4 @@
-use super::{ProjectError, expand_tilde_candidate, list_subdirectories};
+use super::{DEFAULT_PROJECTS_DIR, ProjectError, expand_tilde_candidate, list_subdirectories};
 use crowbar_protocol::lever::{DirEntry, DirListing};
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,20 +45,41 @@ impl Folder {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
-        let parent = parent.canonicalize().map_err(|err| {
-            ProjectError::Filesystem(format!(
-                "Could not open {}. Check the parent folder. {err}",
-                parent.display()
-            ))
-        })?;
+        let check = |target: &Path| {
+            let path = checked_text(target)?;
+            if reserved.iter().any(|saved| saved == path) {
+                return Err(ProjectError::Filesystem(
+                    "A project already uses this folder. Check its location before creating another.".into(),
+                ));
+            }
+            Ok(())
+        };
+        let create = |target: &Path| {
+            fs::create_dir(target)
+                .map_err(|err| ProjectError::Filesystem(format!("Could not create {}. {err}", target.display())))
+        };
+        let parent = match parent.canonicalize() {
+            Ok(real) => real,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent == home.join(DEFAULT_PROJECTS_DIR) => {
+                let real = home
+                    .canonicalize()
+                    .map_err(|err| ProjectError::Filesystem(format!("Could not open the home folder. {err}")))?
+                    .join(DEFAULT_PROJECTS_DIR);
+                check(&real)?;
+                check(&real.join(name))?;
+                create(&real)?;
+                real
+            }
+            Err(err) => {
+                return Err(ProjectError::Filesystem(format!(
+                    "Could not open {}. Check the parent folder. {err}",
+                    parent.display()
+                )));
+            }
+        };
         let target = parent.join(name);
-        let path = checked_text(&target)?;
-        if reserved.iter().any(|saved| saved == path) {
-            return Err(ProjectError::Filesystem(
-                "A project already uses this folder. Check its location before creating another.".into(),
-            ));
-        }
-        fs::create_dir(&target).map_err(|err| ProjectError::Filesystem(format!("Could not create {path}. {err}")))?;
+        check(&target)?;
+        create(&target)?;
         Self::inspect(&target)
     }
 
