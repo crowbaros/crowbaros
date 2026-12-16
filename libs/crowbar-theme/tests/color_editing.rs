@@ -353,3 +353,34 @@ fn a_companion_derives_its_terminal_and_editor_inks_after_inheriting_status_role
     plan.relink(Light, Role::Ansi3).unwrap();
     assert_eq!(palette(&plan).ansi[3], shadow);
 }
+
+#[test]
+fn correcting_other_inks_keeps_readable_labels_on_a_locked_accent() {
+    use crowbar_theme::{
+        Appearance::Dark,
+        color::Rgb,
+        editing::{ColorPlan, Link, Role, measurements},
+        extract::Study,
+    };
+    let source = Study::Natural.palette(0x49d7e8, Dark);
+    let resolve = |plan: &ColorPlan| plan.resolve(Dark, source.clone());
+    let mut plan = ColorPlan::default();
+    plan.set(Dark, Role::Accent, Rgb::from_color(0)).unwrap();
+    plan.lock(Role::Accent, &resolve(&plan));
+    plan.set(Dark, Role::Text, Rgb::from_color(source.canvas)).unwrap();
+    let before = resolve(&plan);
+    let correction = plan.correction(Dark, resolve).unwrap();
+    let after = resolve(&correction);
+    assert_eq!(after.accent, 0);
+    assert_ne!(after.text, before.text);
+    for (old, new) in measurements(&before).into_iter().zip(measurements(&after)) {
+        assert!(
+            !old.contrast.passes() || new.contrast.passes(),
+            "{} became {}",
+            old.contrast,
+            new.contrast
+        );
+    }
+    assert_eq!(correction.link(Dark, Role::OnAccent), Link::Linked);
+    assert!(correction.correction(Dark, resolve).is_none());
+}

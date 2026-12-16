@@ -87,26 +87,53 @@ pub fn measurements(colors: &ThemeColors) -> Vec<Measurement> {
     pairs
 }
 
+fn failing(colors: &ThemeColors) -> std::collections::BTreeSet<(Role, Role, bool)> {
+    measurements(colors)
+        .into_iter()
+        .filter(|m| !m.contrast.passes())
+        .map(|m| (m.ink, m.ground, m.selected))
+        .collect()
+}
+
 impl ColorPlan {
-    /// Propose a single edit using the same readable mapping as the desktop, with locks intact.
+    /// Propose one edit that keeps every lock and every passing pair intact.
     pub fn correction(&self, tone: Appearance, resolve: impl Fn(&Self) -> ThemeColors) -> Option<Self> {
         let colors = resolve(self);
-        let failures = |c: &ThemeColors| measurements(c).iter().filter(|m| !m.contrast.passes()).count();
-        let before = failures(&colors);
-        if before == 0 {
+        let before = failing(&colors);
+        if before.is_empty() {
             return None;
         }
         let safe = AppearancePreferences::default()
             .display_colors(tone, &colors, Default::default())
             .colors;
-        let mut next = self.clone();
-        for &role in Role::ALL {
-            let value = role.rgb(&safe);
-            if self.link(tone, role) != Link::Locked && value != role.rgb(&colors) && value != role.rgb(&resolve(&next))
-            {
-                next.set(tone, role, Rgb::from_color(value)).ok()?;
+        let choices = || {
+            Role::ALL.iter().copied().filter_map(|role| {
+                let value = role.rgb(&safe);
+                (self.link(tone, role) != Link::Locked && value != role.rgb(&colors))
+                    .then_some((role, Rgb::from_color(value)))
+            })
+        };
+        let mut all = self.clone();
+        for (role, value) in choices() {
+            if role.rgb(&resolve(&all)) != value.rgb() {
+                all.set(tone, role, value).ok()?;
             }
         }
-        (failures(&resolve(&next)) < before).then_some(next)
+        let after = failing(&resolve(&all));
+        if after.is_subset(&before) {
+            return (after.len() < before.len()).then_some(all);
+        }
+        let mut partial = self.clone();
+        let mut remaining = before.clone();
+        for (role, value) in choices() {
+            let mut trial = partial.clone();
+            trial.set(tone, role, value).ok()?;
+            let failed = failing(&resolve(&trial));
+            if failed.len() < remaining.len() && failed.is_subset(&remaining) {
+                partial = trial;
+                remaining = failed;
+            }
+        }
+        (remaining.len() < before.len()).then_some(partial)
     }
 }
