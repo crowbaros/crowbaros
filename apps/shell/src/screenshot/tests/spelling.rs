@@ -202,6 +202,7 @@ fn check_output(
 ) {
     use crate::screenshot::{document::Mark, lettering::text_extent};
 
+    let previous = cx.read_from_clipboard();
     let view = editing(&mut win);
     let mut picture = view.read_with(cx, |v, _| {
         let Screen::Edit(e) = &v.screen else {
@@ -236,6 +237,7 @@ fn check_output(
         assert_eq!(e.picture().layers, picture.layers);
         picture.render().unwrap()
     });
+    assert!(cx.read_from_clipboard() == previous);
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     let bytes = clipboard(cx);
