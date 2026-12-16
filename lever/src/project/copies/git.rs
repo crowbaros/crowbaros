@@ -187,7 +187,11 @@ impl Snapshot<'_> {
             }
             let path = Path::new(OsStr::from_bytes(&item.path));
             progress.visit(path)?;
-            if !progress.excluded(path) {
+            let mut prefix = std::path::PathBuf::new();
+            if !path.components().any(|part| {
+                prefix.push(part);
+                progress.excluded(&prefix)
+            }) {
                 self.file(progress, path, item.id, item.mode, None)?;
                 progress.tracked.insert(path.to_owned());
             }

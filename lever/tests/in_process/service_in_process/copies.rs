@@ -152,3 +152,67 @@ fn listing_a_project_during_a_copy_returns_the_previously_published_work() {
     assert_eq!(done["copies"].as_array().unwrap().len(), 2);
     assert_eq!(handle.spawns(), 0);
 }
+
+fn wait_for_copy_step(svc: &Service) {
+    let mut worker = [libc::pollfd {
+        fd: *svc.wait_poll_fds().last().unwrap(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(crowbar_lever::sys::poll(&mut worker, 3000).unwrap(), 1);
+    assert_ne!(worker[0].revents & (libc::POLLIN | libc::POLLHUP), 0);
+}
+
+#[test]
+fn an_accepted_cancellation_wins_over_a_preparation_error_waiting_for_the_loop() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&state, full_capabilities(), None);
+    let project = open(&mut svc, &mut log, &root);
+    let start = json!({"op":"create-project-copy","project":project,"key":"first","start":"remote-default"});
+    assert!(request(&mut svc, &mut log, 1, &start).is_none());
+    wait_for_copy_step(&svc);
+    let cancel = json!({"op":"cancel-project-copy","project":project,"key":"first"});
+    assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["reply"], "ok");
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["code"], "cancelled");
+    assert_eq!(fs::read_dir(state.0.join("copies")).unwrap().count(), 0);
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn failed_publication_releases_the_saved_key_and_preserves_the_occupied_destination() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+    let project = open(&mut svc, &mut log, &root);
+    fs::write(root.0.join("text"), "original").unwrap();
+    let start = json!({"op":"create-project-copy","project":project,"key":"first"});
+    assert!(request(&mut svc, &mut log, 1, &start).is_none());
+    wait_for_copy_step(&svc);
+    let copies = state.0.join("copies");
+    let staging = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().file_name();
+    let id = staging.to_str().unwrap().strip_prefix(".preparing-").unwrap();
+    let occupied = copies.join(id);
+    fs::write(&occupied, "other").unwrap();
+    assert!(svc.on_wake(&mut log).replies.is_empty());
+    let db = rusqlite::Connection::open(path).unwrap();
+    let recorded = || {
+        db.query_row("SELECT count(*) FROM project_copies", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(recorded(), 1);
+    let cancel = json!({"op":"cancel-project-copy","project":project,"key":"first"});
+    assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["code"], "refused");
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["code"], "project-error");
+    assert_eq!(recorded(), 0);
+    assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    assert_eq!(fs::read(&occupied).unwrap(), b"other");
+    assert!(request(&mut svc, &mut log, 1, &start).is_none());
+    let reply = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(reply["reply"], "project-copy", "{reply}");
+    assert_ne!(reply["copy"]["id"], id);
+    assert_eq!(recorded(), 1);
+    assert_eq!(fs::read(&occupied).unwrap(), b"other");
+    assert_eq!(fs::read(root.0.join("text")).unwrap(), b"original");
+    assert_eq!(handle.spawns(), 0);
+}

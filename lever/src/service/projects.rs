@@ -30,6 +30,11 @@ impl Service {
     }
 
     pub(super) fn list_project_copies(&mut self, peer: u64, request: ProjectCopies) -> RequestOutcome {
+        if !copies::valid_id(&request.project)
+            || request.id.iter().chain(&request.before).any(|id| !copies::valid_id(id))
+        {
+            return error_outcome(ErrorCode::InvalidRequest, "Check the project and copy IDs.");
+        }
         let pending = self.pending_copy_key(&request.project);
         match self.recorded().project_copies(&request, pending) {
             Ok(page) => self.check_folders(peer, FolderJob::InspectCopies(page)),
@@ -38,6 +43,9 @@ impl Service {
     }
 
     pub(super) fn cancel_project_copy(&self, request: &CancelProjectCopy) -> RequestOutcome {
+        if !copies::valid_id(&request.project) || !copies::valid_id(&request.key) {
+            return error_outcome(ErrorCode::InvalidRequest, "Check the project ID and copy request key.");
+        }
         if self.cancel_copy(&request.project, &request.key) {
             answer(Reply::Ok)
         } else {

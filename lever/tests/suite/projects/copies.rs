@@ -306,18 +306,29 @@ fn wrong_choices_and_failed_recording_publish_no_partial_copy() {
     let request = json!({"op":"create-project-copy","project":project,"key":"draft"});
     for (field, value) in [
         ("key", json!("")),
+        ("key", json!("k".repeat(129))),
         ("start", json!("remote-default")),
         ("start", json!({"revision":"HEAD"})),
         ("branch", json!("new")),
         ("exclude", json!(["../escape"])),
         ("exclude", json!(["/absolute"])),
         ("exclude", json!(["a/./b"])),
+        ("exclude", json!(vec!["private"; 33])),
+        ("exclude", json!(["p".repeat(4097)])),
         ("destination", json!(source)),
         ("setup", json!("exit 1")),
     ] {
         let mut bad = request.clone();
         bad[field] = value;
         assert_eq!(ask_lever(&mut peer, bad.clone())["code"], "invalid-request", "{bad}");
+    }
+    for bad in [
+        json!({"op":"cancel-project-copy","project":project,"key":""}),
+        json!({"op":"cancel-project-copy","project":project,"key":"k".repeat(129)}),
+        json!({"op":"project-copies","project":project,"id":"i".repeat(129)}),
+        json!({"op":"project-copies","project":project,"before":"\n"}),
+    ] {
+        assert_eq!(ask_lever(&mut peer, bad)["code"], "invalid-request");
     }
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "INSERT ON project_copies");
@@ -453,7 +464,8 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
     let original = repo(&main);
     git(&main, &["worktree", "add", "-b", "next", source.to_str().unwrap()]);
     fs::create_dir(source.join("target")).unwrap();
-    for name in [".env", "target/cache", "private", "keep", "extra"] {
+    fs::create_dir(source.join("private")).unwrap();
+    for name in [".env", "target/cache", "private/.env", "private/draft", "keep", "extra"] {
         fs::write(source.join(name), name).unwrap();
     }
     symlink("../Book/text", source.join("link")).unwrap();
@@ -470,8 +482,8 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
     );
     git(&source, &["commit", "-m", "tracked exclusions"]);
     let revision = git(&source, &["rev-parse", "HEAD"]);
-    let objects =
-        [".env", "target/cache", "private", "link"].map(|name| git(&source, &["rev-parse", &format!("HEAD:{name}")]));
+    let objects = [".env", "target/cache", "private/.env", "private/draft", "link"]
+        .map(|name| git(&source, &["rev-parse", &format!("HEAD:{name}")]));
     fs::create_dir_all(source.join("vendor")).unwrap();
     fs::write(source.join("vendor/extra"), "from submodule").unwrap();
     fs::write(source.join("keep"), "manual edit").unwrap();
@@ -504,6 +516,7 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
         for reason in ["sensitive", "generated", "requested", "link", "submodule"] {
             assert_eq!(excluded(&copy, reason), 1);
         }
+        assert!(!copy["exclusions"].to_string().contains("private/"));
         for name in [".env", "target", "private", "link", "vendor", "local", "note.bak"] {
             assert!(path.join(name).symlink_metadata().is_err(), "{name}");
         }
@@ -736,4 +749,32 @@ fn tracked_files_below_ignored_directories_survive_and_an_index_lock_stops_only_
     assert_eq!(fs::read(working(&copy).join("old/figures/one")).unwrap(), b"edited");
     assert!(!working(&copy).join("old/figures/two").exists());
     assert_eq!(excluded(&copy, "ignored"), 1);
+}
+
+#[test]
+fn upgrading_a_project_record_keeps_its_identity_and_allows_the_first_copy() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("text"), "draft").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch("DROP TABLE project_copies; UPDATE meta SET value = '27' WHERE key = 'schema_version';")
+        .unwrap();
+    drop(db);
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&restarted.person);
+    assert_eq!(open(&mut peer, &source), project);
+    assert!(listed(&mut peer, &project).is_empty());
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"draft"}),
+    );
+    assert_eq!(copy["project"], project);
+    assert_eq!(fs::read(working(&copy).join("text")).unwrap(), b"draft");
+    assert_eq!(listed(&mut peer, &project)[0]["copy"], copy);
 }

@@ -151,14 +151,19 @@ impl Service {
             if job.deadline <= Instant::now()
                 && let Some(peer_id) = job.peer.take()
             {
-                let message = if job.cancel() {
-                    copies::TIMEOUT
+                let error = if job.cancel.load(Ordering::Relaxed) {
+                    ProjectError::Cancelled
+                } else if job.cancel() {
+                    ProjectError::Filesystem(copies::TIMEOUT.into())
                 } else {
-                    "The copy is taking longer than expected to save. Check the project's copies before retrying."
+                    ProjectError::Filesystem(
+                        "The copy is taking longer than expected to save. Check the project's copies before retrying."
+                            .into(),
+                    )
                 };
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(ErrorCode::ProjectError, message),
+                    message: error_reply(error.code(), error.message()),
                     subscribe: None,
                 });
             }
@@ -190,6 +195,11 @@ impl Service {
                 }
             };
             if let Some(peer_id) = job.peer {
+                let result = if job.cancel.load(Ordering::Relaxed) {
+                    Err(ProjectError::Cancelled)
+                } else {
+                    result
+                };
                 let message = match (result, job.saved.take()) {
                     (Ok(()), Some(copy)) => Reply::ProjectCopy { copy }.into(),
                     (Ok(()), None) => error_reply(ErrorCode::StorageError, "Could not find the saved copy."),

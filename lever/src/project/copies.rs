@@ -67,9 +67,13 @@ fn relative(path: &str) -> bool {
     text(path, MAX_PATH) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+pub(crate) fn valid_id(value: &str) -> bool {
+    text(value, 128)
+}
+
 pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
-    if !text(&request.project, 128)
-        || !text(&request.key, 128)
+    if !valid_id(&request.project)
+        || !valid_id(&request.key)
         || request
             .folder
             .as_deref()
@@ -262,11 +266,9 @@ impl<'a> Progress<'a> {
     }
 
     fn excluded(&mut self, path: &Path) -> bool {
-        for part in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
-            if let Some(reason) = self.reason(part) {
-                self.skip(part, reason);
-                return true;
-            }
+        if let Some(reason) = self.reason(path) {
+            self.skip(path, reason);
+            return true;
         }
         false
     }
