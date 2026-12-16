@@ -92,21 +92,36 @@ impl Service {
         peer: u64,
         caller: Option<&str>,
         args: &LaunchThread,
-        project: &str,
+        project: Option<&str>,
         folder: &str,
-    ) -> Option<Box<CreateProjectCopy>> {
-        args.request_id.as_ref()?;
-        let job = self.instances.copies.iter_mut().find(|job| {
-            job.request.project == project
-                && job.request.folder.as_deref() == Some(folder)
-                && !job.peers.is_empty()
-                && job
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| launch.caller.as_deref() == caller && launch.request == *args)
-        })?;
-        job.peers.push(peer);
-        Some(Box::new(job.request.clone()))
+    ) -> Result<Option<Box<CreateProjectCopy>>, RequestOutcome> {
+        let Some(key) = args.request_id.as_deref() else {
+            return Ok(None);
+        };
+        for job in &mut self.instances.copies {
+            let Some(launch) = &job.launch else { continue };
+            if launch.caller.as_deref() != caller || launch.request.request_id.as_deref() != Some(key) {
+                continue;
+            }
+            if launch.request != *args
+                || Some(job.request.project.as_str()) != project
+                || job.request.folder.as_deref() != Some(folder)
+            {
+                return Err(error_outcome(
+                    ErrorCode::InvalidRequest,
+                    "This request ID already names a different launch. Use a new ID for new work.",
+                ));
+            }
+            if job.peers.is_empty() {
+                return Err(error_outcome(
+                    ErrorCode::Working,
+                    "The copy is still being saved or cancelled. Try again shortly.",
+                ));
+            }
+            job.peers.push(peer);
+            return Ok(Some(Box::new(job.request.clone())));
+        }
+        Ok(None)
     }
 
     pub(in crate::service) fn cancel_copy(&self, project: &str, key: &str) -> bool {

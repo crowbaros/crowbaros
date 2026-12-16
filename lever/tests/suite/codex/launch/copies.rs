@@ -227,6 +227,13 @@ fn existing_copy_requires_the_project_exact_path_both_identities_and_no_other_ow
     assert_eq!(idle["reply"], "thread-launched", "{idle}");
     assert_eq!(idle["copy_id"], *id);
     assert_eq!(idle, call(&mut peer, launch.clone()));
+    let archive = |archived: bool| json!({"op":"archive","thread":idle["thread_id"],"archived":archived});
+    assert_eq!(call(&mut peer, archive(true))["reply"], "archived");
+    assert_eq!(call(&mut peer, launch.clone())["reply"], "error");
+    let second = request(json!({"project":project,"workspace":{"type":"existing_copy","id":id}}));
+    assert_eq!(call(&mut peer, second)["reply"], "error");
+    assert_eq!(call(&mut peer, archive(false))["reply"], "archived");
+    assert_eq!(idle, call(&mut peer, launch.clone()));
     fs::rename(path, dir.0.join("old")).unwrap();
     fs::create_dir(path).unwrap();
     assert_eq!(call(&mut peer, launch)["reply"], "error");

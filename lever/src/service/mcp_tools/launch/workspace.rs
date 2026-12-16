@@ -1,5 +1,5 @@
 use super::request::{label, project_error};
-use super::{CHANGED, Destination, LaunchThread, RequestOutcome, Service, Source, invalid, refused};
+use super::{CHANGED, Destination, LaunchThread, RequestOutcome, Service, invalid, refused};
 use crate::project::copies;
 use crowbar_protocol::lever::{CopyStart, CreateProjectCopy, LaunchCopy, LaunchWorkspace, ProjectCopy};
 use std::path::Path;
@@ -31,14 +31,10 @@ impl Workspace {
     pub(super) fn choose(
         service: &Service,
         args: &LaunchThread,
-        source: Option<&Source>,
         destination: &Destination,
+        saved: Option<&LaunchWorkspace>,
     ) -> Result<Self, RequestOutcome> {
-        let recorded = service.recorded();
-        let saved = recorded
-            .saved_workspace(source.map(|s| s.thread.as_str()), args)
-            .map_err(project_error)?;
-        let selected = saved.as_ref().or(args.workspace.as_ref());
+        let selected = saved.or(args.workspace.as_ref());
         let project = destination.project.as_ref();
         if matches!(selected, Some(LaunchWorkspace::Root {}))
             || (selected.is_none() && project.is_none_or(|p| p.workspace == "root"))
@@ -48,7 +44,10 @@ impl Workspace {
         let project = project.ok_or_else(|| invalid("Choose a registered project folder for a separate copy."))?;
         if let Some(LaunchWorkspace::ExistingCopy { id, path }) = selected {
             let id = copy_id(id.as_deref(), path.as_deref())?;
-            let copy = recorded.managed_copy(&project.id, id).map_err(project_error)?;
+            let copy = service
+                .recorded()
+                .managed_copy(&project.id, id)
+                .map_err(project_error)?;
             if path.as_ref().is_some_and(|path| *path != copy.working.path)
                 || (saved.is_none() && service.pending_copy_key(&project.id) == Some(copy.key.as_str()))
             {

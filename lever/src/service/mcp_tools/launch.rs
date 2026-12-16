@@ -10,7 +10,7 @@ use super::{
 };
 use crate::project::FolderFingerprint;
 use crate::store::{CopyLaunch, LaunchProject, LaunchRecord, NewRequest};
-use crowbar_protocol::lever::{AccessMode, LaunchThread, ProjectCopy, WriteScope};
+use crowbar_protocol::lever::{AccessMode, LaunchThread, ProjectCopy, ThreadCopy, WriteScope};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use workspace::Workspace;
@@ -118,20 +118,21 @@ pub(super) struct PendingLaunch {
 }
 
 impl PendingLaunch {
-    fn join_copy(&mut self, service: &mut Service, peer: u64) -> bool {
-        if matches!(self.workspace, Workspace::Root) || !matches!(self.stage, Stage::Opening | Stage::PrepareApproved) {
-            return false;
-        }
-        let Some(project) = self.destination.project_id() else {
-            return false;
-        };
+    fn join_copy(&mut self, service: &mut Service, peer: u64) -> Result<bool, RequestOutcome> {
         let caller = self.source.as_ref().map(|s| s.thread.as_str());
-        let Some(request) = service.join_launch_copy(peer, caller, &self.args, project, &self.destination.cwd) else {
-            return false;
+        let Some(request) = service.join_launch_copy(
+            peer,
+            caller,
+            &self.args,
+            self.destination.project_id(),
+            &self.destination.cwd,
+        )?
+        else {
+            return Ok(false);
         };
         self.stage = Stage::Copying;
         self.workspace = Workspace::Create(request);
-        true
+        Ok(true)
     }
 
     fn approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
@@ -245,7 +246,12 @@ impl Service {
             }
             request::validate(&args)?;
             let destination = Destination::resolve(self, &args, source.as_ref())?;
-            let workspace = Workspace::choose(self, &args, source.as_ref(), &destination)?;
+            let caller = source.as_ref().map(|s| s.thread.as_str());
+            let saved = self
+                .recorded()
+                .saved_workspace(caller, &args)
+                .map_err(request::project_error)?;
+            let workspace = Workspace::choose(self, &args, &destination, saved.as_ref())?;
             let destination = workspace.destination(self, &args, destination)?;
             let revision = self.review_folders(destination.cwd.clone()).revision;
             let launch = PendingLaunch {
@@ -270,9 +276,13 @@ impl Service {
         {
             return refused("Other launches are still being checked. Try again shortly.");
         }
-        if launch.join_copy(self, peer) {
-            self.mcp.launches.insert(peer, launch);
-            return RequestOutcome::default();
+        match launch.join_copy(self, peer) {
+            Err(outcome) => return outcome,
+            Ok(true) => {
+                self.mcp.launches.insert(peer, launch);
+                return RequestOutcome::default();
+            }
+            Ok(false) => {}
         }
         let folders = self.review_folders(launch.workspace.cwd(&launch.destination).into());
         let source = if let Some(s) = &launch.source {
@@ -323,6 +333,7 @@ impl Service {
                 if matches!(launch.stage, Stage::Copying) && request.project == copy.project && request.key == copy.key) =>
             {
                 launch.workspace = Workspace::Managed(copy);
+                launch.selection = None;
                 launch.stage = Stage::Opening;
                 self.check_launch(peer, launch)
             }
@@ -359,28 +370,11 @@ impl Service {
     ) -> Result<RequestOutcome, RequestOutcome> {
         let approval = launch.approval(self)?;
         launch.verify(self, folders, result)?;
-        if let Workspace::Create(_) = &launch.workspace {
-            if launch.join_copy(self, peer) {
-                self.mcp.launches.insert(peer, launch);
-                return Ok(RequestOutcome::default());
-            }
-            let caller = launch.source.as_ref().map(|s| s.thread.as_str());
-            if self
-                .recorded()
-                .saved_workspace(caller, &launch.args)
-                .map_err(request::project_error)?
-                .is_some()
-            {
-                launch.workspace = Workspace::choose(self, &launch.args, launch.source.as_ref(), &launch.destination)?;
-                if !matches!(launch.workspace, Workspace::Managed(_)) {
-                    return Err(refused(CHANGED));
-                }
-                launch.stage = Stage::Opening;
-                return Ok(self.check_launch(peer, launch));
-            }
+        if launch.join_copy(self, peer)? {
+            self.mcp.launches.insert(peer, launch);
+            return Ok(RequestOutcome::default());
         }
-        let folder = result.folder().ok_or_else(|| refused(CHANGED))?;
-        let destination = &launch.destination;
+        let allowed = folders.launch_instances(result.matches().ok_or_else(|| refused(CHANGED))?);
         let checked = result.launch_folders().ok_or_else(|| refused(CHANGED))?;
         if launch
             .selection
@@ -389,6 +383,12 @@ impl Service {
         {
             return Err(refused(CHANGED));
         }
+        if matches!(launch.workspace, Workspace::Create(_)) {
+            launch.selection = Some(LaunchSelection::new(allowed, checked.to_vec()));
+            return self.prepare_launch_copy(peer, launch, approval, log);
+        }
+        let folder = result.folder().ok_or_else(|| refused(CHANGED))?;
+        let destination = &launch.destination;
         let source = launch.source.as_ref().map(|s| (s.thread.as_str(), s.caller.turn));
         let args = &launch.args;
         if let Some(prior) = self
@@ -396,28 +396,13 @@ impl Service {
             .prior_launch(source.map(|(id, _)| id), args, destination.project_id(), checked)
             .map_err(request::project_error)?
         {
+            if prior.copy.as_deref() != launch.workspace.copy().map(ThreadCopy::from).as_ref() {
+                return Err(refused(CHANGED));
+            }
             return Ok(RequestOutcome {
                 reply: Some(WireReply::ThreadLaunched(prior).into()),
                 ..Default::default()
             });
-        }
-        let allowed = folders.launch_instances(result.matches().ok_or_else(|| refused(CHANGED))?);
-        if let Workspace::Create(request) = &launch.workspace {
-            LaunchSelection::new(allowed, checked.to_vec()).check_copy_source(self, args, &destination.defaults())?;
-            if approval && !matches!(launch.stage, Stage::PrepareApproved) {
-                let detail = destination.prepare_detail(args, request)?;
-                return self.ask_launch(peer, launch, detail, log);
-            }
-            let intent = CopyLaunch {
-                caller: source.map(|(id, _)| id.to_string()),
-                request: args.clone(),
-            };
-            let outcome = self.create_project_copy(peer, request.as_ref().clone(), Some(intent));
-            if outcome.reply.is_none() {
-                launch.stage = Stage::Copying;
-                self.mcp.launches.insert(peer, launch);
-            }
-            return Ok(outcome);
         }
         let copy = launch.workspace.copy();
         if let Some(copy) = copy
@@ -457,6 +442,53 @@ impl Service {
             receipt: &receipt,
         };
         Ok(self.start_independent_thread(record, folders.revision, log))
+    }
+
+    fn prepare_launch_copy(
+        &mut self,
+        peer: u64,
+        mut launch: PendingLaunch,
+        approval: bool,
+        log: &mut Log,
+    ) -> Result<RequestOutcome, RequestOutcome> {
+        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
+        let args = &launch.args;
+        let destination = &launch.destination;
+        if let Some(saved) = self
+            .recorded()
+            .saved_workspace(caller, args)
+            .map_err(request::project_error)?
+        {
+            launch.workspace = Workspace::choose(self, args, destination, Some(&saved))?;
+            launch.selection = None;
+            if !matches!(launch.workspace, Workspace::Managed(_)) {
+                return Err(refused(CHANGED));
+            }
+            launch.stage = Stage::Opening;
+            return Ok(self.check_launch(peer, launch));
+        }
+        let Workspace::Create(request) = &launch.workspace else {
+            return Err(refused(CHANGED));
+        };
+        launch
+            .selection
+            .as_ref()
+            .ok_or_else(|| refused(CHANGED))?
+            .check_copy_source(self, args, &destination.defaults())?;
+        if approval && !matches!(launch.stage, Stage::PrepareApproved) {
+            let detail = destination.prepare_detail(args, request)?;
+            return self.ask_launch(peer, launch, detail, log);
+        }
+        let intent = CopyLaunch {
+            caller: caller.map(str::to_owned),
+            request: args.clone(),
+        };
+        let outcome = self.create_project_copy(peer, request.as_ref().clone(), Some(intent));
+        if outcome.reply.is_none() {
+            launch.stage = Stage::Copying;
+            self.mcp.launches.insert(peer, launch);
+        }
+        Ok(outcome)
     }
 
     fn ask_launch(
