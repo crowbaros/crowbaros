@@ -1141,6 +1141,27 @@ fn compact_history_wraps_the_time_offset_and_agent_source(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_pin_notice_appears_once_while_reviewing_an_agent_edit(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = agent_edit(&root, true);
+    let cx = open(paths, backends, cx);
+    super::compact::resize(cx, 1080., 800.);
+    keypress(cx, "p");
+    status(cx, "Pinned revision 2.");
+    keypress(cx, "e");
+    for (width, height) in [(1080., 800.), (320., 240.)] {
+        super::compact::resize(cx, width, height);
+        status(cx, "Undo Agent edit 2?");
+        let count = assert_window_tree(cx)
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Status && c.name == "Pinned revision 2.")
+            .count();
+        assert_eq!(count, 1, "width {width}");
+    }
+}
+
+#[gpui::test]
 fn compact_agent_review_shows_both_choices_and_replaces_only_the_named_edit(cx: &mut TestAppContext) {
     use crowbar_theme::style::{Corners, Density, Style};
     let root = tempfile::tempdir().unwrap();

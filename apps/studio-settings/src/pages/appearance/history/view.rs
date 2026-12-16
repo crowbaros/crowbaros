@@ -557,7 +557,7 @@ impl Browser {
                                     .track_scroll(&self.question_scroll)
                                     .min_h_0()
                                     .pr(px(16.))
-                                    .child(with_note(div().flex().flex_col().gap_2().child(message))),
+                                    .child(div().flex().flex_col().gap_2().child(message).when(compact, with_note)),
                             )
                             .child(crate::scroll::bar(&self.question_scroll, p)),
                     )
