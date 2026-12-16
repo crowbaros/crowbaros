@@ -128,7 +128,7 @@ Open `viewer-*.png` in order and compare them with `results.json`.
 | Ctrl+I, Right | 03 | The panel closes. A blue portrait replaces the gradient and the title names `sibling.png`. |
 | Open `sample.pdf`, Ctrl+F, type `CrowbarOS`, Enter | 04 → 05 | The first page and thumbnails load. The page fits beside the text panel and the counter reads 1 / 24. |
 | Esc, F3 | 06 | The surrounding text changes to the second match on page one. |
-| Ctrl+G, type `12`, Enter, Ctrl+Shift+C | 07 | The selected thumbnail, page heading, text panel and copied page text all identify page 12. |
+| Ctrl+G, type `12`, Enter, Ctrl+Shift+C | 07 | Thumbnails 9 through 12 all show page images with no “Loading…” placeholders. The selection, page heading, text panel and copied text agree on page 12. |
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
