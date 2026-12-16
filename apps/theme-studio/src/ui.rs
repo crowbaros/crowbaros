@@ -51,6 +51,7 @@ actions!(
         CancelClose,
         FullScreen,
         ChooseImage,
+        ImportPalette,
         AddImage,
         MakeWallpaper,
         CheckArtwork,
@@ -90,6 +91,7 @@ enum Section {
 #[derive(Clone)]
 enum Start {
     Blank,
+    Import,
     Duplicate(String),
     Open(String),
 }
@@ -136,6 +138,7 @@ enum Action {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum StudioControl {
     Extract,
+    Import,
     AddBackground,
     Mode(Appearance),
     Study(Study),
@@ -504,6 +507,7 @@ impl Studio {
         self.brief_notice = None;
         self.message = match job {
             Job::Picture(..) => "Reading picture…",
+            Job::Import(_) => "Reading palette and wallpapers…",
             Job::ReviewInstall(_) => "Checking theme…",
             Job::Install(_) => "Installing theme…",
             Job::Versions(_) | Job::ReviewUpdate(..) => "Checking release…",
@@ -633,11 +637,11 @@ impl Studio {
                 self.message = message;
             }
             Outcome::Opened(artwork) => {
-                let duplicate = artwork.draft.id().is_none();
-                self.set_design(artwork, duplicate, w, cx);
+                let unsaved = artwork.draft.id().is_none();
+                self.set_design(artwork, unsaved, w, cx);
                 if self.reviewing_artwork() && w.viewport_size().height < px(320.) {
                     self.controls.handle(StudioControl::Wallpaper(0), cx).focus(w, cx);
-                } else if duplicate {
+                } else if unsaved {
                     self.name.update(cx, |field, cx| field.select_all(w, cx));
                 }
             }
@@ -849,6 +853,7 @@ impl Studio {
         match start {
             Start::Blank => self.set_design(Artwork::blank(), false, w, cx),
             Start::Duplicate(id) => self.run_job(Job::Duplicate(id), w, cx),
+            Start::Import => self.pick_file("Import colors.toml", StudioControl::Import, Job::Import, w, cx),
             Start::Open(id) => self.run_job(Job::Open(id), w, cx),
         }
     }
@@ -1246,6 +1251,7 @@ impl Studio {
         let scroll = matches!(
             spec.key,
             StudioControl::Extract
+                | StudioControl::Import
                 | StudioControl::AddBackground
                 | StudioControl::CheckArtwork
                 | StudioControl::Artwork(ArtCommand::Open)
@@ -1367,6 +1373,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("f11", FullScreen, Some("ThemeStudio")),
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-p", ImportPalette, Some("ThemeStudio")),
         KeyBinding::new("ctrl-i", InstallTheme, Some("ThemeStudio")),
         KeyBinding::new("ctrl-u", ThemeVersions, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),

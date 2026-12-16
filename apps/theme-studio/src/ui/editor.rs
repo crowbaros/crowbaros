@@ -3,11 +3,11 @@ mod footer;
 mod library;
 use super::{
     Action, AddImage, Appearance, ArtCommand, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose,
-    ChooseImage, ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, ExportCommand, Job,
-    Monochrome, Muted, Natural, Pick, Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank,
-    Studio, StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, swatches, toggled,
+    ChooseImage, ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, ExportCommand, ImportPalette,
+    Job, Monochrome, Muted, Natural, Pick, Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start,
+    StartBlank, Studio, StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, swatches, toggled,
 };
-use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
+use crowbar_actions::appearance::drafts::{ImportReport, PICTURE_LIMIT};
 use crowbar_theme::editing::{ColorFormat, Link, Role as Ink};
 use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
 use gpui::{prelude::*, *};
@@ -19,6 +19,42 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
         .text_size(p.interface.px(15.))
         .font_weight(p.interface.emphasis())
         .child(text.into())
+}
+
+fn import_details(report: &ImportReport, p: UiPalette, width: f32) -> Stateful<Div> {
+    let stacked = width < 415.;
+    div()
+        .id("import-details")
+        .role(Role::Group)
+        .aria_label("Import details")
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(10.))
+        .bg(rgb(p.surface))
+        .children(report.rows().into_iter().map(|(label, detail)| {
+            div()
+                .id(label)
+                .role(Role::Status)
+                .aria_label(format!("{label} · {detail}"))
+                .flex()
+                .flex_none()
+                .w_full()
+                .text_size(p.interface.px(13.))
+                .line_height(px(21.))
+                .when(stacked, Styled::flex_col)
+                .child(
+                    div()
+                        .flex_none()
+                        .when(!stacked, |d| d.w(px(92.)))
+                        .font_weight(p.interface.emphasis())
+                        .child(label),
+                )
+                .child(div().min_w_0().when(!stacked, Styled::flex_1).child(detail.to_owned()))
+        }))
 }
 
 impl Studio {
@@ -113,6 +149,22 @@ impl Studio {
         .tooltip(|w, cx| Tooltip::new("Choose a picture and extract its colors · Ctrl+O").build(w, cx))
     }
 
+    fn import_palette(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.control(
+            ControlSpec::new(
+                "import-palette",
+                Control::Import,
+                "Import Omarchy…",
+                Action::Start(Start::Import),
+            ),
+            w,
+            cx,
+        )
+        .aria_keyshortcuts("Control+P")
+        .aria_description("Choose a local colors.toml to preview the palette and wallpapers in a new draft.")
+        .tooltip(|w, cx| Tooltip::new("Import an Omarchy colors.toml · Ctrl+P").build(w, cx))
+    }
+
     fn check_artwork(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         self.control(
             ControlSpec::new(
@@ -188,13 +240,21 @@ impl Studio {
                         .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
                     ),
             )
-            .child(self.check_artwork(w, cx))
+            .child(
+                div()
+                    .flex()
+                    .when(width < 380., Styled::flex_col)
+                    .gap_2()
+                    .items_center()
+                    .child(self.import_palette(w, cx))
+                    .child(self.check_artwork(w, cx)),
+            )
             .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
-                        .child("PNG, JPEG, WebP, GIF, BMP or TIFF"),
+                        .child("PNG, JPEG, WebP, GIF, BMP, TIFF or Omarchy colors.toml"),
                 )
             })
     }
@@ -702,7 +762,8 @@ impl Studio {
                     .justify_between()
                     .child(self.choose_source(self.previews.is_empty(), w, cx))
                     .child(self.compare_button(scene_width, w, cx)),
-            );
+            )
+            .child(self.import_palette(w,cx));
         let controls = self.palette_editor(draft, panel_width, w, cx);
         div().w_full().flex().flex_col().items_center().py_4().child(
             div()
@@ -718,6 +779,9 @@ impl Studio {
                         .child(sample)
                         .child(controls),
                 )
+                .when_some(draft.import_report(), |d, report| {
+                    d.child(import_details(report, self.palette, width))
+                })
                 .child(self.studies(draft, width, w, cx))
                 .child(self.wallpapers(draft, width, w, cx)),
         )
@@ -1058,6 +1122,7 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &super::ThemeVersions, w, cx| {
                 s.execute(Action::Version(super::versions::Command::Open), w, cx);
             }))
+            .on_action(cx.listener(|s, _: &ImportPalette, w, cx| s.execute(Action::Start(Start::Import), w, cx)))
             .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Study), w, cx)))
             .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Add), w, cx)))
             .on_action(cx.listener(|s, _: &SaveDraft, w, cx| s.execute(Action::Save, w, cx)))
