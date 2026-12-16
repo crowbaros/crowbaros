@@ -314,6 +314,14 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbar-theme', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
+    def test_ci_checkout_keeps_sources_and_the_artwork_and_documents_they_read(self):
+        index = subprocess.check_output(['git', 'ls-files', '-t', '-z'], cwd=REPO_ROOT)
+        skipped = {entry[2:] for entry in index.split(b'\0') if entry.startswith(b'S ')}
+        required = set(classify.DOCS_TESTS_READ) | set(classify.EMBEDDED_READERS)
+        directories = (*classify.TEST_READ_PREFIXES, b'docs/branding/crowbaros-brand-kit/wallpapers/')
+        self.assertEqual(skipped & required, set())
+        self.assertEqual({path for path in skipped if not classify.is_doc(path) or path.startswith(directories)}, set())
+
     def test_a_desktop_icon_checks_the_shared_artwork(self):
         head = self.commit({'base/desktop/icons/com.crowbaros.Files.svg': 'icon'})
         needs = self.needs(base=self.first, head=head)
