@@ -126,6 +126,47 @@ fn a_click_stages_only_on_the_named_existing_thread_in_the_chosen_project(cx: &m
 }
 
 #[gpui::test]
+fn reviewing_a_quote_focuses_the_message_box_even_when_the_thread_was_left_reading(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    let place = crate::agent::ReadingPlace {
+        offset: -200,
+        turn: 1,
+        distance: -8,
+        height: 50,
+        at_bottom: false,
+        composer: false,
+    };
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("b".into())));
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"b","cwd":"/work/Notes","turns":[]})).unwrap(),
+        );
+        m.agent.handle_intent(AgentIntent::RememberPlace {
+            thread: "b".into(),
+            place,
+        });
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::New));
+    });
+    let (model, mut win) = open_quote(model, cx);
+    win.simulate_keystrokes("ctrl-p end enter ctrl-enter");
+    win.run_until_parked();
+    let handle = model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("b"));
+        assert_eq!(m.agent.staged_quotes_for_key("b"), 1);
+        assert_eq!(m.agent.render_snapshot().place, Some(place));
+        m.agent_window.unwrap()
+    });
+    let mut drawer = VisualTestContext::from_window(handle, cx);
+    drawer.simulate_input("Check this");
+    drawer.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Check this");
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
 fn a_changed_thread_cannot_redirect_a_quote_and_escape_keeps_the_comment(cx: &mut TestAppContext) {
     let (model, mut win) = opened(cx);
     win.simulate_input("Keep my comment");

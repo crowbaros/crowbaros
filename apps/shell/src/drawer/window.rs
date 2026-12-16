@@ -412,10 +412,15 @@ pub(crate) fn open_to_target(
                 None
             }
         };
-        if let Some(action) = action
-            && let Some(w) = agent_window(model.read(cx))
-        {
-            let _ = w.update(cx, |surface, window, cx| surface.action(action, window, cx));
+        if let Some(w) = agent_window(model.read(cx)) {
+            let _ = w.update(cx, |surface, window, cx| {
+                if let Some(action) = action {
+                    surface.action(action, window, cx);
+                }
+                if model.read(cx).agent.has_staged_quotes() {
+                    surface.focus_composer(window, cx);
+                }
+            });
         }
     }
     cx.refresh_windows();
