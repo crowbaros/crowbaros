@@ -595,7 +595,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/crowbaros/void
-          key: base-packages-${{ steps.name.outputs.week }}-installed-${{ hashFiles('base/config.json') }}
+          key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json', '.github/workflows/void_cache.py') }}
           restore-keys: base-packages-${{ steps.name.outputs.week }}-
 
       - name: Restore the desktop's build
@@ -660,16 +660,10 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
-      - name: Set aside download archives for installed tools
+      - name: Prepare the Void package cache
         if: steps.packages.outputs.cache-hit != 'true'
         run: |
-          cache="$HOME/.cache/crowbaros/void"
-          for tool in rust opencode xbps_static; do
-            archive=$(jq -er --arg tool "$tool" '
-              .[$tool + "_sha256"] + "-" + (.[$tool + "_url"] | split("/")[-1])
-            ' base/config.json)
-            if [[ -f "$cache/$archive" ]]; then mv "$cache/$archive" "$RUNNER_TEMP/"; fi
-          done
+          python3 .github/workflows/void_cache.py .lab/base ~/.cache/crowbaros/void "$RUNNER_TEMP"
 
       - name: Save the Void packages
         if: steps.packages.outputs.cache-hit != 'true'
