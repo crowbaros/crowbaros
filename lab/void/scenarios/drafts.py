@@ -37,6 +37,7 @@ def on_disk(session, text):
 
 
 def open_drawer(session):
+    session.ready()
     if not session.agent_view()['drawer_up']:
         session.key('meta_l', 'spc')
     session.wait('the drawer takes the keyboard', lambda: session.agent_view()['drawer_up']

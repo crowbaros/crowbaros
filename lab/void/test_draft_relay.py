@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop_check
 from scenarios import draft_relay, drafts
@@ -106,6 +106,20 @@ class DraftRelay(unittest.TestCase):
 
 
 class DraftJourney(unittest.TestCase):
+    def test_a_restarted_shell_must_reach_the_compositor_before_the_drawer_shortcut(self):
+        session = Mock()
+        session.agent_view.side_effect = [
+            {'drawer_up': False, 'state': {'connected': False}},
+            {'drawer_up': False},
+            {'drawer_up': True},
+        ]
+        session.run.side_effect = ['10', '', '11']
+        session.wait.side_effect = lambda name, probe: self.assertTrue(probe(), name)
+        session.key.side_effect = lambda *keys: session.ready.assert_called_once_with()
+        session.snapshot.return_value = {'active': {'address': ''}}
+        drafts.restart_shell(session, connected=False)
+        session.key.assert_called_once_with('meta_l', 'spc')
+
     def test_only_drafts_uses_the_drawer_build_and_the_recovery_scenario(self):
         with patch.object(desktop_check, 'run_drawer') as run:
             desktop_check.ONLY['drafts']('session', 'build')
