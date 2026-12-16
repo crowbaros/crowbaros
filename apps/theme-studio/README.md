@@ -35,6 +35,48 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
 
+## Agent artwork
+
+Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below
+**Wallpapers**. The check sends no prompt or picture. When you open
+Studio from the launcher, it tells you if the Agent is unavailable or
+there is [no Model](docs/assets/agent-artwork-no-model.webp). With a
+Model ready, it directs you to [ask the Agent in a thread](docs/assets/agent-artwork-desktop.webp).
+
+Try “Draw a sunset over a bay for my desktop.” If the Agent opens
+Studio in its own workspace and just one harness is enabled, Studio
+can show whether [an image generator is listed](docs/assets/agent-artwork-offered.webp)
+or [none is listed](docs/assets/agent-artwork-unsupported.webp). With
+several harnesses, ask in the thread. The Agent
+[checks access](../../libs/crowbar-actions/README.md#agent-artwork)
+before drawing. Share only the words and pictures you want it to use.
+Opening a local picture in Studio keeps it on this computer.
+
+You can always use [**Generate**](#generate-a-wallpaper) to draw a
+wallpaper locally and [save your design](docs/assets/agent-artwork-local.webp)
+offline without checking first.
+
+![A sample sunset in Drafts with Review artwork selected, four color studies and the choices Discard and Keep draft.](docs/assets/agent-artwork-review.webp)
+
+1. Open **Drafts** (Ctrl+B). Press Ctrl+R if Studio was already open.
+   Choose the name the Agent gave you, marked **Review artwork**.
+2. Inspect the picture, try the color studies or [preview the wallpaper](docs/assets/agent-artwork-preview.webp).
+   **Keep draft** (Ctrl+S) saves this private draft with your edits.
+   [**Discard…**](docs/assets/agent-artwork-discard.webp) asks before
+   removing the trial, including unsaved edits. **Cancel** returns to
+   the review. In a small window, use **Keep** or the trash button.
+3. To change the desktop, [review and apply](#apply-a-draft) the kept
+   draft in a [separate step](docs/assets/agent-artwork-apply.webp).
+   A pinned picture stays in place.
+
+![In a small window at 300% scale, the selected sunset appears above the trash button and Keep.](docs/assets/agent-artwork-compact.webp)
+
+The trial stays in **Drafts** if you close Studio. Both choices work
+offline and leave the original file alone. If another window already
+made a choice, use [**Edit a copy**](docs/assets/agent-artwork-copy.webp)
+to keep your changes independently. Imported artwork stays private
+when you [export a theme](#export-a-theme).
+
 ## Compare warmer versions
 
 In **Themes** (Ctrl+Shift+B), select Nord and choose **Warmer**

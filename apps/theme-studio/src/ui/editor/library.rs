@@ -85,7 +85,11 @@ impl Studio {
                                 .truncate()
                                 .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
-                                .child(format!("{} · {}", info.study.label(), info.variant.label())),
+                                .child(if info.artwork {
+                                    "Review artwork".into()
+                                } else {
+                                    format!("{} · {}", info.study.label(), info.variant.label())
+                                }),
                         )
                 };
                 (
@@ -112,7 +116,9 @@ impl Studio {
                 let row = &self.library.drafts[i];
                 d.aria_value(format!(
                     "{} · {} · {}",
-                    if row.info.suggestion.is_some() {
+                    if row.info.artwork {
+                        "Review artwork"
+                    } else if row.info.suggestion.is_some() {
                         "Suggestion"
                     } else {
                         row.info.study.label()

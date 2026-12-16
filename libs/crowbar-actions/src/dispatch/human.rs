@@ -34,6 +34,9 @@ fn draft(info: &DraftInfo) -> String {
         info.accent,
         info.pictures
     );
+    if info.artwork {
+        text.push_str(" · artwork for review");
+    }
     if let Some(request) = &info.suggestion {
         text.push_str(" · suggestion ");
         text.push_str(request);
@@ -230,6 +233,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             |_| output.to_string(),
             |info| format!("Saved draft {}. Desktop unchanged.", draft(&info)),
         ),
+        ActionId::ThemeArtwork => serde_json::from_value::<crate::appearance::drafts::ArtworkResult>(output.clone())
+            .map_or_else(|_| output.to_string(), |result| result.message()),
         ActionId::ThemeSuggest => {
             serde_json::from_value::<SuggestionResult>(output.clone()).map_or_else(|_| output.to_string(), suggestions)
         }

@@ -46,6 +46,12 @@ impl Record {
         self.schema_version == VERSION
             && info.id == id
             && info.revision > 0
+            && (!info.artwork
+                || (super::artwork_id(id)
+                    && info.revision == 1
+                    && info.suggestion.is_none()
+                    && info.pictures == 1
+                    && self.assets.iter().all(Asset::is_returned)))
             && name_id(&info.name).is_ok()
             && (1..=8).contains(&info.samples.len())
             && info.pictures == self.assets.len()
@@ -80,6 +86,7 @@ impl DraftInfo {
             id,
             revision,
             suggestion,
+            artwork: false,
             name: draft.name.trim().into(),
             variant: draft.variant,
             study: draft.study,
@@ -226,6 +233,13 @@ pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<
 
 /// Save a complete private copy. The caller keeps the working draft if saving fails.
 pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
+    if let Some(row) = draft.saved() {
+        row.info.require_kept()?;
+    }
+    save_kept(paths, draft)
+}
+
+pub(super) fn save_kept(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
     let name = draft.name.trim();
     let slug = name_id(name)?;
     let next = draft
@@ -233,13 +247,41 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         .checked_add(1)
         .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?;
     let info = DraftInfo::new(draft, draft.id().unwrap_or(&slug).to_owned(), next, None);
+    write(paths, draft, info, || Ok(()))
+}
+
+pub(super) fn stage_artwork(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    confirm_offer: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<DraftInfo, ActionError> {
+    let mut info = DraftInfo::new(draft, String::new(), 1, None);
+    info.artwork = true;
+    write(paths, draft, info, confirm_offer)?
+        .saved
+        .map(|row| row.info)
+        .ok_or_else(|| ActionError::internal("Missing draft identity."))
+}
+
+fn write(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    mut info: DraftInfo,
+    before_publish: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<Draft, ActionError> {
     let root = directory(paths)?;
     crowbar_fs::ensure_dir(&root, 0o700).map_err(revision::store_error)?;
     let staging = tempfile::Builder::new()
         .prefix(".draft-")
+        .rand_bytes(24)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&root)
         .map_err(revision::store_error)?;
+    if info.artwork {
+        use sha2::{Digest, Sha256};
+        let random = staging.path().file_name().unwrap_or_default().as_encoded_bytes();
+        info.id = format!("art-{}", &format!("{:x}", Sha256::digest(random))[..24]);
+    }
     let target = root.join(&info.id);
     let mut saved = draft.clone();
     let assets = saved
@@ -248,6 +290,15 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         .enumerate()
         .map(|(i, picture)| picture.stage(staging.path(), &target, i))
         .collect::<Result<_, _>>()?;
+    let _lock = revision::lock(paths)?;
+    draft.check_saved(paths)?;
+    if let Some(expected) = draft.saved().filter(|row| row.info.artwork) {
+        verify_artwork(&target, expected)?;
+    }
+    if info.artwork {
+        info.name = artwork_name(paths, &root)?;
+    }
+    check_name(paths, &root, draft, &slugify(&info.name))?;
     let record = Record::new(&saved, info, assets);
     let bytes = serde_json::to_vec_pretty(&record).map_err(|_| ActionError::internal("Could not encode the draft."))?;
     if bytes.len() > MAX_MANIFEST {
@@ -256,15 +307,13 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         ));
     }
     crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
-    let _lock = revision::lock(paths)?;
-    draft.check_saved(paths)?;
     let replace = draft.saved().is_some_and(|row| row.info.suggestion.is_none());
     let flags = if replace {
         RenameFlags::EXCHANGE
     } else {
         RenameFlags::NOREPLACE
     };
-    check_name(paths, &root, draft, &slug)?;
+    before_publish()?;
     renameat_with(CWD, staging.path(), CWD, &target, flags).map_err(|e| {
         if e == rustix::io::Errno::EXIST {
             ActionError::conflict("Name already used.")
@@ -281,6 +330,61 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         saved: Some(Box::new(record.summary())),
         ..saved
     })
+}
+
+fn artwork_name(paths: &AppearancePaths, root: &Path) -> Result<String, ActionError> {
+    let mut taken: std::collections::BTreeSet<_> =
+        paths.theme_store().list_themes().into_iter().map(|t| t.id).collect();
+    for row in entries(root)? {
+        taken.insert(row.design.id);
+        taken.insert(slugify(&row.design.name));
+    }
+    (1..=taken.len() + 1)
+        .map(|i| {
+            if i == 1 {
+                "Agent artwork".to_owned()
+            } else {
+                format!("Agent artwork {i}")
+            }
+        })
+        .find(|name| !taken.contains(&slugify(name)))
+        .ok_or_else(|| ActionError::conflict("Choose another draft name."))
+}
+
+fn verify_artwork(target: &Path, expected: &DraftSummary) -> Result<(), ActionError> {
+    let [asset] = expected.assets.as_slice() else {
+        return Err(ActionError::conflict("Choose a single artwork trial."));
+    };
+    asset.verified_bytes(target, 0)?;
+    let only = |dir: &Path, names: &[&str]| -> Result<(), ActionError> {
+        for file in fs::read_dir(dir).map_err(revision::store_error)? {
+            let name = file.map_err(revision::store_error)?.file_name();
+            if !names.iter().any(|n| name == *n) {
+                return Err(ActionError::conflict("The artwork folder contains other files."));
+            }
+        }
+        Ok(())
+    };
+    only(target, &[MANIFEST, "0"])?;
+    only(&target.join("0"), &[asset.name.as_str()])
+}
+
+pub(super) fn discard(paths: &AppearancePaths, expected: &DraftSummary) -> Result<(), ActionError> {
+    let root = directory(paths)?;
+    let target = root.join(&expected.info.id);
+    let staging = tempfile::Builder::new()
+        .prefix(".discard-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&root)
+        .map_err(revision::store_error)?;
+    {
+        let _lock = revision::lock(paths)?;
+        check_current(paths, expected)?;
+        verify_artwork(&target, expected)?;
+        fs::rename(&target, staging.path().join("artwork")).map_err(revision::store_error)?;
+        let _ = crowbar_fs::sync_parent_dir(&target);
+    }
+    staging.close().map_err(revision::store_error)
 }
 
 #[cfg(test)]

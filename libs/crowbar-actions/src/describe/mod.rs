@@ -101,11 +101,12 @@ pub enum ActionId {
     ThemeExport,
     ThemeSuggest,
     GitClone,
+    ThemeArtwork,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 66;
+    pub const COUNT: usize = 67;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -175,6 +176,7 @@ impl ActionId {
         Self::ThemeExport,
         Self::ThemeSuggest,
         Self::GitClone,
+        Self::ThemeArtwork,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -246,6 +248,7 @@ impl ActionId {
             Self::ThemeExport => 63,
             Self::ThemeSuggest => 64,
             Self::GitClone => 65,
+            Self::ThemeArtwork => 66,
         }
     }
 
@@ -301,6 +304,7 @@ impl ActionId {
             | Self::ThemeSave
             | Self::ThemeExport
             | Self::ThemeSuggest
+            | Self::ThemeArtwork
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
         }
@@ -325,6 +329,7 @@ impl ActionId {
             Self::ThemeDrafts => "drafts",
             Self::ThemeExport => "export",
             Self::ThemeSuggest => "suggest",
+            Self::ThemeArtwork => "artwork",
             Self::ThemeEdit => "edit",
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
@@ -455,6 +460,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ThemeSave => drafts::save(id),
         ActionId::ThemeExport => export::describe(id),
         ActionId::ThemeSuggest => drafts::suggest(id),
+        ActionId::ThemeArtwork => drafts::artwork(id),
         ActionId::ThemeFavorite => theme::favorite(id),
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Integration tests running the real `crowbar` command against isolated XDG folders.
 
+mod artwork;
 mod git;
 mod history;
 mod spelling;

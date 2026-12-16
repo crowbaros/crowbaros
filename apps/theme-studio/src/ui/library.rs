@@ -56,6 +56,10 @@ impl Library {
         }
     }
 
+    pub(super) fn has_artwork(&self) -> bool {
+        self.section == Section::Drafts && self.drafts.get(self.index).is_some_and(|row| row.info.artwork)
+    }
+
     pub(super) fn request(&self) -> Option<&str> {
         if self.section != Section::Drafts {
             return None;
@@ -111,8 +115,9 @@ impl Library {
         let warning = match drafts {
             Ok(mut list) => {
                 list.sort_by_cached_key(|row| match &row.info.suggestion {
-                    Some(_) => (false, row.info.id.clone()),
-                    None => (true, String::new()),
+                    _ if row.info.artwork => (0, String::new()),
+                    Some(_) => (1, row.info.id.clone()),
+                    None => (2, String::new()),
                 });
                 self.drafts = list.into_iter().map(Arc::new).collect();
                 None

@@ -269,6 +269,9 @@ pub fn create(paths: &AppearancePaths, args: &ThemeCreateArgs) -> Result<DraftIn
 /// Edit only the requested parts of a reviewed draft.
 pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, ActionError> {
     let mut draft = reviewed(paths, &args.id, args.expected_revision)?;
+    if let Some(saved) = draft.saved() {
+        saved.info.require_kept()?;
+    }
     match (&args.image, &args.add, args.select, args.remove, args.generate) {
         (Some(path), None, None, None, None) => picture(&mut draft, path, PictureUse::Study)?,
         (None, Some(path), None, None, None) => picture(&mut draft, path, PictureUse::Add)?,
@@ -323,6 +326,10 @@ pub(in crate::appearance) fn add_to_catalog(
     name: &str,
     apply_at: Option<u64>,
 ) -> Result<(SavedTheme, Option<SaveResult>), ActionError> {
+    let expected = draft
+        .saved()
+        .ok_or_else(|| ActionError::internal("Missing draft identity."))?;
+    expected.info.require_kept()?;
     let slug = storage::name_id(name)?;
     if paths.theme_store().get_theme(&slug).is_some() {
         return Err(ActionError::conflict("Name already used."));
@@ -332,10 +339,6 @@ pub(in crate::appearance) fn add_to_catalog(
         pictures[..=index].rotate_right(1);
     }
     let sources = pictures.iter().map(|p| p.saved_path()).collect::<Result<Vec<_>, _>>()?;
-    let expected = draft
-        .saved
-        .as_ref()
-        .ok_or_else(|| ActionError::internal("Missing draft identity."))?;
     let design = themes::PersonalDesign::prepare(
         paths,
         name,

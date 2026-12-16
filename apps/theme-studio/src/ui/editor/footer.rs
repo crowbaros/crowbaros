@@ -39,7 +39,7 @@ impl Studio {
         let p = self.palette;
         let narrow = w.viewport_size().width < px(620.);
         let short = w.viewport_size().height < px(260.);
-        let apply = !decision.in_library();
+        let apply = matches!(decision.back, Control::ApplyDraft | Control::CheckArtwork);
         let title = decision.question.clone();
         let detail = decision.detail.clone();
         let label = decision.label;
@@ -212,11 +212,14 @@ impl Studio {
             let compact_warning = has_draft && small && warning && w.viewport_size().height < px(180.);
             let status_line = if compact_warning { 17. } else { 18. };
             let stacked = small && warning && !compact_warning;
-            let hide_status = small && has_draft && clean && !warning;
+            let compact_artwork = has_draft && self.reviewing_artwork() && !stale && width < 300.;
+            let hide_status = small && has_draft && clean && !warning && !compact_artwork;
             let message = if !self.message.is_empty() {
                 self.message.clone()
             } else if stale {
                 "Draft changed elsewhere.".into()
+            } else if self.reviewing_artwork() && clean {
+                "Review artwork · Keep saves a private draft.".into()
             } else if suggestion {
                 "Temporary suggestion".into()
             } else if clean {
@@ -259,6 +262,7 @@ impl Studio {
                         .when(!small || !has_draft || warning, |d| {
                             d.child(div().debug_selector(|| "Draft message".into()).child(visible))
                         })
+                        .when(compact_artwork && clean && !warning, |d| d.child("Trial"))
                         .when(small && has_draft && !clean && !warning, |d| {
                             d.child(if self.draft.is_dirty() { "Unsaved" } else { "New" })
                         }),
@@ -278,6 +282,47 @@ impl Studio {
                                     "Keep your edits in a new draft or reopen the saved draft from the library.",
                                 )
                                 .build(w, cx)
+                            }),
+                        )
+                    } else if self.reviewing_artwork() {
+                        d.child(
+                            self.control(
+                                ControlSpec::new(
+                                    "discard-artwork",
+                                    Control::DiscardArtwork,
+                                    if compact_artwork {
+                                        ButtonLabel::icon(Icon::Trash, "Discard artwork…")
+                                    } else {
+                                        "Discard…".into()
+                                    },
+                                    Action::DiscardArtwork,
+                                ),
+                                w,
+                                cx,
+                            )
+                            .aria_label("Discard artwork…")
+                            .when(small, Styled::px_1)
+                            .when(compact_artwork, |b| b.px_0().w(px(32.)))
+                            .tooltip(|w, cx| Tooltip::new("Discard artwork after review").build(w, cx)),
+                        )
+                        .child(
+                            self.control(
+                                ControlSpec::new(
+                                    "keep-artwork",
+                                    Control::DraftAction,
+                                    if compact_artwork { "Keep" } else { "Keep draft" },
+                                    Action::Save,
+                                )
+                                .primary(true),
+                                w,
+                                cx,
+                            )
+                            .aria_label("Keep draft")
+                            .aria_keyshortcuts("Control+S")
+                            .when(small, Styled::px_1)
+                            .when(compact_artwork, |b| b.w(px(62.)))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Save this private draft and your edits · Ctrl+S").build(w, cx)
                             }),
                         )
                     } else if clean {

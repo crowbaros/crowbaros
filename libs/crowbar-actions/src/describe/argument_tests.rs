@@ -1,5 +1,7 @@
 use super::*;
-use crate::appearance::drafts::{ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs};
+use crate::appearance::drafts::{
+    ThemeArtworkArgs, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs,
+};
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
@@ -97,6 +99,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeSave => args_type::<ThemeSaveArgs>(),
         ActionId::ThemeExport => args_type::<ThemeExportArgs>(),
         ActionId::ThemeSuggest => args_type::<ThemeSuggestArgs>(),
+        ActionId::ThemeArtwork => args_type::<ThemeArtworkArgs>(),
         ActionId::ThemeFavorite => args_type::<ThemeFavoriteArgs>(),
         ActionId::ThemeApply => args_type::<ThemeApplyArgs>(),
         ActionId::ThemePreview => args_type::<ThemePreviewArgs>(),
@@ -230,7 +233,7 @@ fn shortest_match(pattern: &str, at: &str) -> String {
             c
         };
         assert!(
-            one.is_ascii_alphanumeric() || matches!(one, '/' | '#'),
+            one.is_ascii_alphanumeric() || matches!(one, '/' | '#' | '-'),
             "{at}: this test cannot write a string for `{one}` in the pattern {pattern:?}"
         );
         let least = match chars.peek().copied() {
@@ -693,6 +696,7 @@ fn a_recipes_checksum_schema_allows_file_and_field_beside_every_source_and_decod
 fn the_string_written_for_a_pattern_is_its_shortest_match() {
     for (pattern, shortest) in [
         ("^/", "/"),
+        ("^art-[0-9a-f]{3}$", "art-000"),
         ("^[a-z0-9_-]+$", "a"),
         ("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", "a"),
         ("^[A-Za-z0-9][A-Za-z0-9._+~-]*$", "A"),

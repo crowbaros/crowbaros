@@ -107,7 +107,7 @@ fn info() -> Value {
         "type":"object","additionalProperties":false,
         "required":["id","name","revision","study","variant","accent","samples","pictures","selected"],
         "properties":{
-            "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"study":study(),"variant":variant(),"accent":accent(),
+            "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"artwork":{"const":true},"study":study(),"variant":variant(),"accent":accent(),
             "samples":{"type":"array","minItems":1,"maxItems":8,"items":accent()},
             "pictures":{"type":"integer","minimum":0,"maximum":PICTURE_LIMIT},
             "selected":{"type":["integer","null"],"minimum":0,"maximum":PICTURE_LIMIT-1,"description":"Index of the first wallpaper, counting from zero. Null for no pictures."}
@@ -138,11 +138,39 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "List private Theme Studio drafts.",
-        "Read saved choices and revisions. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Neither report renders artwork.",
+        "Read saved choices and revisions. Artwork marked true awaits review. Use theme artwork to keep or discard it. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Neither report renders artwork.",
         json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX},"colors":draft_id(),"wallpapers":draft_id()}}),
         json!({"type":"object","additionalProperties":false,"required":["drafts","next_offset"],
             "properties":{"colors":color_report(),"wallpapers":wallpapers(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
             "next_offset":{"type":["integer","null"],"minimum":0,"maximum":usize::MAX}}}),
+    )
+}
+
+pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
+    let trial = json!({"type":"string","pattern":"^art-[0-9a-f]{24}$"});
+    let offer = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let harness = json!({"type":"string","enum":crowbar_protocol::lever::HarnessKind::ALL,
+        "description":"Your current harness kind only. Use the same value on return. Do not guess or try another."});
+    action(
+        id,
+        "Pass your own harness kind if known, otherwise {}. Only on request with an offer and a working native generator in this turn, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
+        "Check for a listed generator. Pass your own harness kind if you know it. Confirm access in this turn or offer local Generate. Return the image and offer with the same harness in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Applying a kept draft is a separate decision.",
+        json!({"type":"object","additionalProperties":false,"maxProperties":1,"properties":{
+            "harness":harness,
+            "returned":{"type":"object","required":["image","offer"],"additionalProperties":false,
+                "properties":{"image":image(),"offer":offer,"harness":harness}},
+            "keep":trial, "cancel":trial
+        }}),
+        json!({"type":"object","additionalProperties":false,"required":["status"],
+            "properties":{"status":{"type":"string"},"offer":offer,"id":trial,"name":name(),"revision":revision()},
+            "oneOf":[
+                {"properties":{"status":{"enum":["unavailable","no-model","ask-agent","unknown","unsupported"]}},"maxProperties":1},
+                {"properties":{"status":{"const":"offered"}},"required":["offer"],"maxProperties":2},
+                {"properties":{"status":{"const":"review"}},"required":["id","revision","name"],"maxProperties":4},
+                {"properties":{"status":{"const":"kept"}},"required":["id","revision"],"maxProperties":3},
+                {"properties":{"status":{"const":"discarded"}},"required":["id"],"maxProperties":2}
+            ]
+        }),
     )
 }
 

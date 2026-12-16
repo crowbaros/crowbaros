@@ -7,17 +7,22 @@ use crowbar_actions::{
 };
 use crowbar_theme::personalization::Source;
 
+pub(super) enum Proceed {
+    Run(Job),
+    Generate,
+}
+
 pub(super) struct Decision {
     pub(super) question: String,
     pub(super) detail: String,
     pub(super) label: &'static str,
-    pub(super) job: Job,
+    pub(super) proceed: Proceed,
     pub(super) back: Control,
 }
 
 impl Decision {
     pub(super) fn in_library(&self) -> bool {
-        self.back != Control::ApplyDraft
+        matches!(self.back, Control::Delete | Control::Dismiss)
     }
 
     fn delete(review: Box<ThemeRemoval>) -> Self {
@@ -31,7 +36,7 @@ impl Decision {
             question,
             detail: String::new(),
             label: "Delete theme",
-            job: Job::Delete(review),
+            proceed: Proceed::Run(Job::Delete(review)),
             back: Control::Delete,
         }
     }
@@ -66,7 +71,7 @@ impl Decision {
             question: format!("Add “{}” to Themes and apply it?", draft.name),
             detail: details.join(" "),
             label: "Apply draft",
-            job: Job::ApplyDraft(desktop.revision),
+            proceed: Proceed::Run(Job::ApplyDraft(desktop.revision)),
             back: Control::ApplyDraft,
         }
     }
@@ -77,6 +82,8 @@ pub(super) enum Job {
     Duplicate(String),
     Suggest(String),
     Dismiss(String),
+    CheckArtwork,
+    DiscardArtwork,
     ReviewDraft,
     ApplyDraft(u64),
     Open(String),
@@ -93,6 +100,7 @@ pub(super) enum Outcome {
     Suggested(String),
     Decision(Decision),
     Dismissed(String),
+    ArtworkDiscarded,
     Applied(String, String),
     Opened(Artwork),
     Picture(Artwork, Pick),
@@ -145,6 +153,30 @@ impl Job {
                 drafts::cancel_suggestions(paths, &request)?;
                 Outcome::Dismissed(request)
             }
+            Self::CheckArtwork => {
+                let status = drafts::artwork_offer(paths);
+                let detail = match status {
+                    drafts::ArtworkResult::AskAgent =>
+                        "Ask the Agent in a thread to check image generation. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
+                    drafts::ArtworkResult::Unknown =>
+                        "The Agent could not confirm image generation. Ask in a thread. Use Generate for local wallpapers.".to_owned(),
+                    drafts::ArtworkResult::Offered { .. } =>
+                        "An image generator is listed. Ask the Agent to check access. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
+                    reason => reason.message(),
+                };
+                Outcome::Decision(Decision {
+                    question: "Agent artwork".into(),
+                    detail,
+                    label: "Generate",
+                    proceed: Proceed::Generate,
+                    back: Control::CheckArtwork,
+                })
+            }
+            Self::DiscardArtwork => {
+                let draft = current.ok_or_else(missing)?;
+                drafts::discard_artwork(paths, draft.saved().ok_or_else(missing)?)?;
+                Outcome::ArtworkDiscarded
+            }
             Self::ReviewDraft => {
                 let draft = current.ok_or_else(missing)?;
                 draft.check_saved(paths)?;
@@ -179,7 +211,12 @@ impl Job {
                 Outcome::Picture(Artwork::prepare(draft)?, kind)
             }
             Self::Save(revision) => {
-                let draft = drafts::save_draft(paths, &current.ok_or_else(missing)?)?;
+                let current = current.ok_or_else(missing)?;
+                let draft = if current.saved().is_some_and(|row| row.info.artwork) {
+                    drafts::keep_artwork(paths, &current)?
+                } else {
+                    drafts::save_draft(paths, &current)?
+                };
                 Outcome::Saved(draft, revision)
             }
             Self::Create(name) => Outcome::Created(drafts::save_as_theme(paths, &current.ok_or_else(missing)?, &name)?),

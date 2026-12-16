@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod artwork;
 mod colors;
 mod compare;
 mod export;

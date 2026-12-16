@@ -107,6 +107,21 @@ impl Studio {
         .tooltip(|w, cx| Tooltip::new("Choose a picture and extract its colors · Ctrl+O").build(w, cx))
     }
 
+    fn check_artwork(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.control(
+            ControlSpec::new(
+                "check-artwork",
+                Control::CheckArtwork,
+                "Agent artwork…",
+                Action::CheckArtwork,
+            ),
+            w,
+            cx,
+        )
+        .aria_keyshortcuts("Control+Shift+I")
+        .tooltip(|w, cx| Tooltip::new("Check image generation without sharing anything · Ctrl+Shift+I").build(w, cx))
+    }
+
     fn show_suggestions(&self, w: &Window) -> bool {
         w.viewport_size().height >= px(320.) && self.library.sidebar && self.library.request().is_some()
     }
@@ -167,6 +182,7 @@ impl Studio {
                         .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
                     ),
             )
+            .child(self.check_artwork(w, cx))
             .when(!short && !suggestions, |d| {
                 d.child(
                     div()
@@ -498,7 +514,14 @@ impl Studio {
         } else {
             ((width - 24.) / 4.).clamp(112., 164.)
         };
-        let picture_width = if short { 56. } else { tile_width - 12. };
+        let review = self.reviewing_artwork();
+        let picture_width = if !short {
+            tile_width - 12.
+        } else if review && w.viewport_size().height >= px(130.) {
+            78.
+        } else {
+            56.
+        };
         for (i, item) in draft.pictures().iter().enumerate() {
             let handle = self.controls.handle(Control::Wallpaper(i), cx).tab_stop(enabled);
             let selected = draft.selected() == Some(i);
@@ -554,7 +577,7 @@ impl Studio {
                         .w(px(picture_width))
                         .h(px(picture_width * 9. / 16.))
                         .rounded(px(6.))
-                        .object_fit(ObjectFit::Cover),
+                        .object_fit(if review { ObjectFit::Contain } else { ObjectFit::Cover }),
                 )
                 .child(
                     div()
@@ -598,6 +621,9 @@ impl Studio {
                 )
             })
             .child(strip)
+            .when(count < PICTURE_LIMIT, |d| {
+                d.child(div().flex().child(self.check_artwork(w, cx)))
+            })
     }
 
     fn compare_button(&mut self, width: f32, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1004,6 +1030,7 @@ impl Render for Studio {
             .on_action(
                 cx.listener(|s, _: &super::UseWallpaper, w, cx| s.execute(Action::Artwork(ArtCommand::Use), w, cx)),
             )
+            .on_action(cx.listener(|s, _: &super::CheckArtwork, w, cx| s.execute(Action::CheckArtwork, w, cx)))
             .on_action(cx.listener(|s, _: &EditColors, w, cx| s.execute(Action::Color(ColorCommand::Open), w, cx)))
             .on_action(cx.listener(|s, _: &UndoColor, w, cx| s.execute(Action::Color(ColorCommand::Undo), w, cx)))
             .on_action(cx.listener(|s, _: &RedoColor, w, cx| s.execute(Action::Color(ColorCommand::Redo), w, cx)))

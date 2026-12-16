@@ -195,6 +195,12 @@ the result in the draft. **Edit wallpaper** reopens the saved settings
 and colors. Try the current draft colors, update the wallpaper or keep
 both with **Add as new**. Escape discards the preview.
 
+For an original picture, [**Agent artwork…**](../../apps/theme-studio/README.md#agent-artwork)
+checks availability. Ask in an Agent thread and choose what to share.
+Open the result in **Drafts**, try the colors and choose **Keep draft**
+or **Discard…**. Keeping the draft leaves the desktop alone.
+**Generate** works on this computer even without a Model.
+
 Open [**Edit colors**](../../apps/theme-studio/README.md#edit-colors)
 to choose a role and see its uses. Inspect the linked value, type a
 color, pick a tone or sample the draft picture. Lock colors to hold them
@@ -260,6 +266,7 @@ ask for a new choice.
 | “Make this warmer.” | Apply a reversible adjustment and identify what changed |
 | “Show me three warmer versions.” | Prepare three editable suggestions from the current theme without changing the desktop |
 | “Design a theme from this picture.” | Open an editable draft using the supplied image |
+| “Draw a sunset over a bay for my desktop.” | Check the harness for a listed generator, confirm access in this turn and return one picture for review, or offer local generation |
 | “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
 | “Undo the Agent's style change.” | Review the named edit and ask before replacing settings you changed later |
 

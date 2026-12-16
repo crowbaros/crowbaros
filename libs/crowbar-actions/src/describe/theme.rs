@@ -67,7 +67,7 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
 fn selection_id() -> Value {
     let mut selection = super::theme_id_schema();
     selection["description"] =
-        json!("Use an ID from theme list. With draft, use a draft ID from theme drafts or theme suggest.");
+        json!("Use an ID from theme list. With draft, use an ID from theme drafts, theme suggest or theme artwork.");
     selection
 }
 
@@ -112,7 +112,7 @@ pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Apply a catalog theme or add and apply a chosen draft.",
-        "For a catalog ID, keep this caller's matching preview or select a theme. Supply trial_id to refuse a stale or missing trial. An explicit background replaces a pinned picture. Otherwise keep a pin or recall the last picture or the first. For a draft ID, only after the person chooses it, end any preview and pass draft with its saved revision and the desktop revision from appearance get or theme suggest. Omit trial_id and background. Add a new personal theme using its selected picture and keep fonts, icons, cursor and locks. Studio Mode, high contrast and reduced motion stay as saved. Use theme undo with the returned revision to restore the desktop. The new theme stays in the library.",
+        "For a catalog ID, keep this caller's matching preview or select a theme. Supply trial_id to refuse a stale or missing trial. An explicit background replaces a pinned picture. Otherwise keep a pin or recall the last picture or the first. For a returned picture, keep the artwork after review before applying. For a draft ID, only after the person chooses it, end any preview and pass draft with its saved revision and the desktop revision from appearance get or theme suggest. Omit trial_id and background. Add a new personal theme using its selected picture and keep fonts, icons, cursor and locks. Studio Mode, high contrast and reduced motion stay as saved. Use theme undo with the returned revision to restore the desktop. The new theme stays in the library.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
             "properties": { "id": selection_id(), "background": background_schema(), "trial_id": settings::trial_id_schema(),

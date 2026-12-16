@@ -630,6 +630,60 @@ replacement for review. Under the lock it verifies the design, each
 personal wallpaper's digest or absence, and which theme is active before
 removing anything. Canceling keeps the library and desktop intact.
 
+### Agent artwork
+
+The [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
+checks on demand. It gives the same-user Lever connection two seconds
+for the handshake and requests. `status` reports whether a Model is set
+up, whether a harness has started and which instances are enabled. The
+action accepts a ready or signed-in instance. A signed-out instance
+qualifies only if the free hosted Model flag is on and just one enabled
+harness can use it.
+
+The launcher supplies no thread, so Studio directs the person to ask
+the Agent. In a thread the action uses `CROWBAR_THREAD_ID` locally.
+It sends neither a thread ID nor a history request to Lever. It needs
+one enabled instance, or exactly one of the kind the Agent identifies
+as its own with `harness`. It never chooses a default or a recent Model.
+The [instance commands](../../lever/README.md#commands) reply must
+identify that instance, omit the thread and report a known list
+containing the skill or slash command `imagegen` or `generate-image`.
+Lever may start its usual discovery when commands are unknown.
+
+Only the harness knows which tools work in the current turn. The
+[shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
+requires the Agent to confirm a working native generator and limit its
+input to the chosen brief and expressly shared images. The harness
+owns generation, stopping it and ignoring late results. The action
+sends no prompt or picture.
+
+The offer is a digest of the calling thread hint, instance ID, harness
+kind and advertised generator. It grants no access and cannot identify
+a turn or a Model change. Before each command lookup on return, the
+action computes the possible digests locally for the thread hint and
+the instance reported by Lever. Two generator names and two command
+types give four possibilities. If none matches, the action stops, since
+a lookup could start discovery on a different harness. If one matches,
+the action checks that the same command name and type still appear
+in the listing, in any order.
+
+A return checks the offer before and after the same bounded picture
+import as a local study. The draft store copies the bytes under a generic
+name, checks the digest and prepares revision 1 under a random ID. After
+acquiring the writer lock and staging the manifest, it checks the offer
+again immediately before publication. This last check has a 250 ms
+deadline. A lost offer or timeout discards the staged copy.
+The `artwork` marker distinguishes this trial from a saved draft. Like
+other imported pictures it stays out of [portable export](#portable-export).
+
+Keep and Discard work without a harness. Both check the saved record,
+picture digest and file list under the appearance writer lock. Keep
+publishes an ordinary draft with the reviewed edits at revision 2.
+Discard ends a matching preview for this caller and removes just
+the temporary draft. Another client's Keep or Discard invalidates an
+open decision. Studio can save the open edits as a separate copy.
+Applying the kept draft uses the same review as any saved design.
+
 ### Warmer suggestions
 
 The [shared action](../../libs/crowbar-actions/src/appearance/drafts/suggestions.rs)
@@ -750,6 +804,7 @@ drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
 `theme preview --draft ID --expected-revision N [--variant TONE]`
 tries a private draft with its selected picture. Only a catalog preview
 can be kept. `appearance get` includes the caller's trial when one is active.
+`theme artwork` checks for generation and handles an artwork trial.
 `theme suggest [--from ID]` prepares three editable drafts.
 `theme suggest --cancel REQUEST` dismisses the remaining temporary drafts.
 `theme apply --draft ID --expected-revision N --expected-appearance M`
@@ -777,6 +832,7 @@ Update the command, generated catalog and readers together.
 | `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
+| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | Optional harness kind for the check and return, offer and picture on return, or trial ID to keep or cancel | Availability, a private draft for review, or the result of the decision |
 | [`theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions) | Optional catalog ID, or a request ID to dismiss | Three private draft choices with changed colors, fonts, locks and desktop revision, or a dismissal count |
 | `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |

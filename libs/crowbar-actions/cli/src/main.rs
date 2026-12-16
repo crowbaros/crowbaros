@@ -207,6 +207,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeSave
         | ActionId::ThemeExport
         | ActionId::ThemeSuggest
+        | ActionId::ThemeArtwork
         | ActionId::ThemeList
         | ActionId::ThemeFavorite
         | ActionId::ThemeApply
