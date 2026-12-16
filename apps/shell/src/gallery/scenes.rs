@@ -531,7 +531,11 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "project-list" => Scene {
             events: project_list(),
-            then: vec![action(ThreadAction::List)],
+            then: vec![
+                action(ThreadAction::NewInProject("book".into())),
+                Then::Intent(AgentIntent::DraftChanged("Check the closing paragraph".into())),
+                action(ThreadAction::List),
+            ],
         },
         "list-menu" => Scene {
             events: with(chrome_thread()),

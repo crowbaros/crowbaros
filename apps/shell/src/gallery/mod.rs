@@ -591,6 +591,10 @@ mod tests {
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
                 "project-list" => {
                     assert!(state.list_view());
+                    let drafts = controller.render_snapshot().unsent_threads;
+                    assert_eq!(drafts.len(), 1);
+                    assert_eq!(drafts[0].project.as_ref().unwrap().id, "book");
+                    assert_eq!(drafts[0].text, "Check the closing paragraph");
                     let activity = crate::drawer::rows::Activity::all(state.threads());
                     assert_eq!((activity.waiting, activity.working), (2, 1));
                     let [first, second] = activity.links.as_slice() else {

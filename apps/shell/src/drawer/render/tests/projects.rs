@@ -540,6 +540,82 @@ fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn restored_drafts_keep_their_place_and_keyboard_after_a_request_without_a_harness(cx: &mut TestAppContext) {
+    use crate::agent::{AgentController, AgentEffect, ThreadAction, controller::DraftArchive};
+
+    bind(cx);
+    let mut agent = AgentController::restore(DraftArchive::default(), 1);
+    agent.handle_event(connected_before_first_model());
+    agent.handle_event(parse_agent_event(&projects()).unwrap());
+    agent.handle_intent(AgentIntent::DrawerOpened);
+    for text in ["Chapter outline", "Review notes"] {
+        agent.handle_intent(AgentIntent::Action(ThreadAction::NewInProject("one".into())));
+        agent.handle_intent(AgentIntent::DraftChanged(text.into()));
+    }
+    agent.handle_intent(AgentIntent::Action(ThreadAction::New));
+    agent.handle_intent(AgentIntent::DraftChanged("Home question".into()));
+    let saved = agent
+        .handle_intent(AgentIntent::Action(ThreadAction::List))
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SaveDrafts(archive) => Some(archive),
+            _ => None,
+        })
+        .unwrap();
+    assert!(saved.valid() && saved.listed);
+    let [home, second, first] = saved.drafts.as_slice() else {
+        panic!("expected two project drafts and one home draft");
+    };
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        m.agent = AgentController::restore((*saved).clone(), 2);
+        m.agent.handle_event(connected_before_first_model());
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(&view, win, projects());
+    assert!(control_bounds(&view, win, &home.id).is_some());
+    assert!(control_bounds(&view, win, &first.id).is_none());
+    assert!(control_bounds(&view, win, &second.id).is_none());
+    win.simulate_keystrokes("ctrl-l right");
+    assert!(control_bounds(&view, win, &first.id).is_some());
+    assert!(control_bounds(&view, win, &second.id).is_some());
+    win.simulate_keystrokes("down down down enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("!");
+    deliver(&view, win, waiting_threads(false, true));
+    win.simulate_keystrokes("ctrl-l ctrl-shift-l");
+    deliver(&view, win, request_source("second"));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+        "second"
+    );
+    win.simulate_keystrokes("alt-left");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("x");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
+        assert_eq!(m.agent.current_draft(), "Review notes!x");
+        assert_eq!(m.agent.render_snapshot().active_unsent.as_ref(), Some(&second.id));
+        assert!(!m.agent.state().harness_started());
+    });
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, &first.id);
+    win.simulate_input("?");
+    model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Chapter outline?"));
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, &home.id);
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), None);
+        assert_eq!(m.agent.current_draft(), "Home question");
+        assert_eq!(m.agent.render_snapshot().unsent_threads.len(), 3);
+    });
+}
+
+#[gpui::test]
 fn keyboard_navigation_keeps_a_folded_projects_plus_visible_below_the_first_screen(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);

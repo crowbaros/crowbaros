@@ -286,9 +286,11 @@ headless Sway display and prints the capture directory. The `project-list`
 scene uses fixed records, including two requests with the same ID in
 different threads. It runs without a guest, Lever or a Model.
 
-Read the numbered images in order. Each group of four shows the folded
-list, Ctrl+L then Right on a heading, Right on the working thread and
-Ctrl+Shift+L. Check that **+**, the waiting count and Stop stay distinct,
+Read the numbered images in order. Each group of five shows the folded
+list, Ctrl+L then Right on a heading, Right on the working thread,
+Ctrl+Shift+L and a return to the draft with the keyboard. Check that the
+first keystroke adds a period to “Check the closing paragraph” in the
+Manuscript draft. Check that **+**, the waiting count and Stop stay distinct,
 that the two Manuscript folders have different labels and that the full
 title and request sources wrap. Look for the focus outline on the
 heading, the row and the first choice. The driver repeats those steps

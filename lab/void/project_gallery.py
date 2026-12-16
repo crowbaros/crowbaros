@@ -124,10 +124,13 @@ def exercise(binary, theme, place, width, env, log, directory, start):
         run('swaymsg', 'seat', 'seat0', 'cursor', 'release', 'button1')
         run('wtype', '-s', '200', '-M', 'ctrl', '-s', '80', '-k', 'l', '-m', 'ctrl', '-s', '250', '-k', 'Right')
         capture(1, 'expanded')
-        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 4), '-k', 'Right')
+        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 6), '-k', 'Right')
         capture(2, 'details')
         run('wtype', '-s', '200', '-M', 'ctrl', '-M', 'shift', '-s', '80', '-k', 'l', '-m', 'shift', '-m', 'ctrl')
         capture(3, 'chooser')
+        run('wtype', '-s', '200', '-k', 'Escape', '-s', '200', '-M', 'ctrl', '-s', '80', '-k', 'l', '-m', 'ctrl',
+            '-s', '250', *(['-k', 'Down', '-s', '80'] * 4), '-k', 'Return', '-s', '200', '.')
+        capture(4, 'draft')
 
 
 def main():
@@ -143,7 +146,7 @@ def main():
         for theme in THEMES:
             for place, width in LAYOUTS:
                 exercise(binary, theme, place, width, env, log, directory, start)
-                start += 4
+                start += 5
 
 
 if __name__ == '__main__':
