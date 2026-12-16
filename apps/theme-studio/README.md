@@ -44,6 +44,8 @@ Studio Settings updates the preview without editing your draft. **Review
 scenes** measures the original palette even while an access preference
 changes the controls around it.
 
+![The original dark swatches keep their colors beside a light preview in high contrast.](docs/assets/contrast-preview.webp)
+
 Bundles live in `/usr/share/crowbaros/themes/` or
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`). Applying
 commits the palette, background and bounded wallpaper pixels as one

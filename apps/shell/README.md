@@ -1305,7 +1305,8 @@ In the full strip, the line beneath the cards explains the desktop's
 adjustment or lock and any effect of contrast or Studio Mode. Searching
 leaves this line with the desktop until you try a result.
 **See theme defaults** lets you look past Studio Mode on the cards.
-**Contrast adjusted** identifies a design that needs more legible ink.
+[**Contrast adjusted**](docs/assets/contrast-adjusted.webp) identifies
+a design that needs more legible ink.
 Cancel returns to the latest saved desktop, including access preferences
 changed during the trial.
 
@@ -1363,6 +1364,9 @@ in both the mode and tool menus. The capture and crop edges carry a
 second stroke to stay visible over matching picture colors. The strokes
 stay out of the saved image.
 
+[Keyboard focus in the mode menu](docs/assets/capture-mode-focus.webp) ·
+[Large text at 300%](docs/assets/capture-compact.webp)
+
 - Click the ratio or press `Tab` or `Shift+Tab` to cycle through free, square,
   3:4 and 16:9. The keys also work during a drag. The dimensions count
   native image pixels.
@@ -1385,7 +1389,8 @@ stay out of the saved image.
 Click the current tool or press `M` to see the drawing tools, **Fit** and
 **Shortcuts**. On a small screen, point at a tool or move to it with the
 arrow keys to see its name and shortcut. A filled tile marks the tool in
-use. A dashed outline shows where Enter or Space will act.
+use. A [dashed outline](docs/assets/capture-tool-focus.webp) shows
+where Enter or Space will act.
 
 Click the color dot or press `P` to choose a color and size. Use `+` and
 `-` in this menu to adjust the size. While typing a label, click the dot

@@ -159,6 +159,8 @@ off, the Settings frame keeps its saved contrast until you save. Undo
 drops the preview. The theme, personal accent, locks and style remain
 available underneath the switch.
 
+![High contrast has focus. Checks mark the selected theme and wallpaper.](docs/assets/contrast.webp)
+
 A private palette can make its own labels disappear. **Contrast adjusted**
 means the desktop repaired the ink or chose readable colors for the same
 tone. In a compact preview look for **Safer colors** beside Undo and Save.
@@ -170,6 +172,9 @@ Theme Studio still shows the original swatches.
 and save to allow it. Switching high contrast on or off leaves the
 reduced motion setting alone. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 keeps both preferences.
+
+[High contrast at 300%](docs/assets/contrast-compact.webp) ·
+[Safer colors with large bold text](docs/assets/safer-colors.webp)
 
 ### Desktop style and density
 
@@ -359,6 +364,8 @@ neutral accent. You can still edit an individual theme under the lock.
 Turn the lock off to reveal that theme's choice. **Default**
 removes its local adjustment and leaves any lock alone.
 
+[Compare the locked green accent with the displayed teal](docs/assets/contrast-lock.webp)
+
 Save changes to recall your choices next time. A personal copy has
 its own accent even when the installed theme has the same ID. If
 another app changes an accent in your draft, review the saved and
@@ -383,7 +390,7 @@ use the same custom style settings, they appear once below the samples.
 Restore brings back those settings from the selected revision.
 Shared font choices, Studio Mode, high contrast and reduced motion also
 appear there. Restore and Undo name any changes to the two access
-switches before you confirm.
+switches [before you confirm](docs/assets/contrast-restore.webp).
 When a font differs, each card shows its own choice and source.
 The comparison updates when the saved appearance changes.
 Press **F5** in the comparison to check again. **Refresh** appears when a
