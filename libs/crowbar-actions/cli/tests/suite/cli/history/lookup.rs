@@ -313,6 +313,36 @@ fn agent_overlaps_show_current_and_proposed_values_and_keep_both_decisions_guard
 }
 
 #[test]
+fn reviewing_an_agent_edit_explains_choices_already_restored_by_the_person() {
+    let home = TempHome::new("restored-choices");
+    save_at(
+        &home,
+        1_730_606_400,
+        true,
+        &["--interface-family=inter", "--cursor-size=40", "--folder-color=rose"],
+    );
+    save_at(
+        &home,
+        1_730_615_459,
+        false,
+        &["--reset-fonts=interface", "--reset-cursor=size", "--reset-icons=folder"],
+    );
+    let before = result(&home, &["appearance", "history"]);
+    let question = run(
+        &home,
+        &["theme", "undo", "1", "--agent", "--review", "--expected-revision=2"],
+        None,
+    );
+    for group in ["Fonts", "Cursor", "Icons"] {
+        assert!(
+            question.contains(&format!("{group} for installed nullkeel-dark · already restored")),
+            "{question}"
+        );
+    }
+    assert_eq!(result(&home, &["appearance", "history"]), before);
+}
+
+#[test]
 fn a_decision_must_name_keep_or_replace_as_a_string() {
     let home = TempHome::new("history-decision");
     two_edits(&home);
