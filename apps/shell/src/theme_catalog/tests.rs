@@ -1031,10 +1031,10 @@ fn appearance_journey_shell() {
         let active = state.catalog.active;
         let icons = active.icons.resolve(active.studio).treatment.value;
         let cursor = active.cursor.selection();
-        let current = (active.colors.clone(), active.visuals, icons, cursor);
+        let current = (active.colors.clone(), active.contrast, active.visuals, icons, cursor);
         if last.as_ref() != Some(&current) {
             let colors = &active.colors;
-            let frame = active.visuals.resolve(false);
+            let frame = active.contrast.surface_style(active.visuals, false);
             assert_eq!(
                 delivered.recv_timeout(TIMEOUT).unwrap(),
                 json!({

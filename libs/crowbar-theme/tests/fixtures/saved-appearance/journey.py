@@ -231,6 +231,8 @@ class Account:
             }
         assert current["reduced_motion"] == desktop["motion"] == (revision <= 1)
         assert current["studio"] == active["studio"] == (revision == 3)
+        assert current["high_contrast"] == (active["contrast"] == "high") == (revision == 7)
+        assert not current["contrast_adjusted"] and active["contrast"] != "adjusted"
         assert current["background"] == active["background"]
         assert current["background_revision"] == active.get("background_revision")
         assert not active["background_path"]
@@ -239,7 +241,12 @@ class Account:
             assert current["personal_theme"] and current["selected_background"] == "harbor-west.png"
             assert current["wallpaper_revision"] == current["background_revision"]
             assert desktop["pixels"] == self.west
-            assert (colors == self.colors) == (not current["studio"])
+            if current["high_contrast"]:
+                assert colors["canvas"] == "#000000" and colors["text"] == "#ffffff"
+                assert current["accent"]["choice"] == self.colors["accent"]
+                assert current["accent"]["source"] == "accessibility"
+            else:
+                assert (colors == self.colors) == (not current["studio"])
         with self.peer("viewer") as viewer:
             view = json.loads(viewer.readline())
             assert view == {
@@ -273,7 +280,7 @@ class Account:
                     receipt = json.loads(editor.readline())
                     deadline = started + receipt["expires_in_seconds"] - 1
                     self.assert_preview(shell, committed, None)
-            assert self.saved(shell, 4, "harbor", before=deadline) == committed
+            assert self.saved(shell, committed["revision"], "harbor", before=deadline) == committed
             assert self.cli("appearance", "history") == history
             assert inventory(self.home) == self.before_preview
         print("Cancel and editor SIGKILL restored Harbor before expiry without changing account files or history.")
@@ -283,6 +290,10 @@ class Account:
         assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light"
         assert preview["revision"] == committed["revision"]
         assert preview["active"]["visuals"] == committed["visuals"]
+        assert (preview["active"]["contrast"] == "high") == committed["high_contrast"]
+        if committed["high_contrast"]:
+            colors = preview["active"]["colors"]
+            assert colors["canvas"] == "#ffffff" and colors["text"] == "#000000"
         assert preview["active"]["typography"] == typography("nullkeel-light")
         assert preview["active"]["icons"] == icons("nullkeel-light")
         assert preview["active"]["cursor"] == cursor("nullkeel-light")
@@ -348,9 +359,15 @@ class Account:
         with self.desktop() as shell:
             assert self.saved(shell, 6, "harbor") == restored
             assert palette.read_bytes() == expected
+            high = self.cli("appearance", "set", "--high-contrast", "true")
+            report = high.pop("applications")
+            assert report["revision"] == 7 and report["foot"] == "restart-required"
+            assert self.saved(shell, 7, "harbor") == high
+            self.previews(shell, high)
+            print("High contrast followed both Light trials and returned to dark Harbor on cancellation.")
         reset = self.cli("appearance", "reset")
-        assert reset["revision"] == 7 and reset["theme_id"] == "nullkeel-dark"
-        assert reset["automation_paused"] and not reset["reduced_motion"]
+        assert reset["revision"] == 8 and reset["theme_id"] == "nullkeel-dark"
+        assert reset["automation_paused"] and reset["high_contrast"] and not reset["reduced_motion"]
         assert reset["visuals"] == self.defaults
         assert reset["typography"] == self.default_fonts
         assert reset["icons"] == initial["icons"]
@@ -358,7 +375,7 @@ class Account:
         print("The 40 px lock followed trials and theme switches. Solid stayed with Harbor. Reset restored Outline at 24 px.")
         print("The icon lock followed trials, switches and Undo. Studio Mode kept Gold under neutral folders. Reset cleared the lock.")
         print("The interface lock followed previews and switches. Harbor kept its own monospace. Reset cleared both.")
-        print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")
+        print("Restart restored the missing Foot palette. Offline recovery retained high contrast and the motion preference.")
         assert self.connected == PEERS.keys(), f"Missing peers: {sorted(PEERS.keys() - self.connected)}"
         print(f"Revision {reset['revision']} reached with peers {', '.join(sorted(self.connected))}.")
 

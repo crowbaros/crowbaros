@@ -90,9 +90,11 @@ without the driver.
    `--json --input -` convention to read Nord and undo its revision.
 5. Remove a managed palette to simulate incomplete application updates.
    Restart the launcher and shell peers. Check the repaired palette,
-   Harbor's second picture and the motion choice. Stop both peers and
-   run recovery from the terminal. Verify the original desktop style,
-   density, overrides and both bundled fonts return.
+   Harbor's second picture and the motion choice. Enable high contrast.
+   Repeat both previews. Verify that the frame, palette and apps follow
+   the light and dark high contrast choices. Stop both peers and run
+   recovery from the terminal. Verify both access preferences survive
+   while the original style, density, overrides and bundled fonts return.
 
 The check uses GPUI test windows, the launcher's request handlers and
 a synthetic Agent thread hint. A live conversation, a real Fulcrum
