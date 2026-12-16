@@ -248,6 +248,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     )
                 },
             ),
+        ActionId::ThemeUpdate => serde_json::from_value::<crate::appearance::install::UpdateReport>(output.clone())
+            .map_or_else(|_| output.to_string(), |report| report.message()),
         ActionId::ThemeInstall => serde_json::from_value::<crate::appearance::install::InstallReport>(output.clone())
             .map_or_else(|_| output.to_string(), |report| report.message()),
         ActionId::ThemeExport => serde_json::from_value::<crate::appearance::export::ExportReport>(output.clone())

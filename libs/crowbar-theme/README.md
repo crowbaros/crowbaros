@@ -93,14 +93,24 @@ shares the v1 and v2 resolver with [local validation](#theme-bundles)
 and requires all referenced files in the package. A v1 background
 cannot be filled in from the shell's assets during installation.
 
-`ThemeStore::installed_releases` reads `theme-releases/ID/release.json`
-in the account's CrowbarOS configuration directory. Each index carries
+`ThemeStore::installation` reads the selected index for an installed
+family. Without a [selection](src/store/releases/selection.rs) this is
+`theme-releases/ID/release.json` in the account's CrowbarOS configuration
+directory. `ThemeStore::installed_releases` keys the selected indexes by
+their immutable roots, including `versions/DIGEST`. Each index carries
 all the variants. Discovery reads no pictures and skips a family if a
 variant would shadow a system choice. Personal overrides keep their
 existing priority. Installed choices use the installed origin in the
 appearance store, so saving a personal copy leaves the author files
-intact. The catalog watcher follows publication, index replacement
-and changes in the release's artwork folders.
+intact. The catalog watcher follows publication, selection, index
+replacement and changes in the chosen release's artwork folders.
+
+[Review and rollback](../crowbar-actions/README.md#review-theme-updates)
+keep the previous release available. A catalog entry already held by
+a reader continues to resolve its own artwork. A saved appearance
+keeps the exact displayed pixels and omits the installed release's
+source path. The selected edition may have different bytes under the
+same filename.
 
 `ThemeStore::release_source` looks up a parent by its original family
 ID in the shipped collection or a canonical installation. The resolver

@@ -102,6 +102,22 @@ impl Content {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Damage {
+    Whole,
+    Surface(Vec<Rect>),
+    Buffer(Vec<Rect>),
+}
+
+impl Damage {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Whole => false,
+            Self::Surface(rects) | Self::Buffer(rects) => rects.is_empty(),
+        }
+    }
+}
+
 /// The state the compositor shows.
 #[derive(Debug)]
 pub(crate) struct Current {
@@ -123,10 +139,7 @@ pub(crate) struct Current {
     /// Counts the times `content` was replaced, so a renderer knows when
     /// what it uploaded is stale.
     pub(crate) content_serial: u64,
-    /// What the last few commits that damaged something damaged, in surface
-    /// coordinates, each with the count of commits it made: None for all of
-    /// the surface.
-    pub(crate) damage_log: VecDeque<(u64, Option<Vec<Rect>>)>,
+    pub(crate) damage_log: VecDeque<(u64, Damage)>,
     /// The log holds every commit after this count that damaged something.
     pub(crate) damage_logged_after: u64,
 }
@@ -279,26 +292,35 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
-    /// The same, in the buffer's pixels: None under a viewport too, whose
-    /// crop and scale the damage does not follow.
     pub(crate) fn buffer_damage_since(&self, commits: u64) -> Option<Vec<Rect>> {
-        if self.current.source.is_some() || self.current.destination.is_some() {
-            return None;
+        let mut damage = Vec::new();
+        let mut remaining = self.current.content.as_ref()?.image()?.pixels.len() / 2;
+        for entry in self.damage_since(commits)? {
+            match entry {
+                Damage::Whole => return None,
+                Damage::Buffer(rects) => {
+                    for rect in rects {
+                        remaining = remaining.checked_sub(rect.width as usize * rect.height as usize)?;
+                        damage.push(*rect);
+                    }
+                }
+                Damage::Surface(rects) => {
+                    if self.current.source.is_some() || self.current.destination.is_some() {
+                        return None;
+                    }
+                    let scale = self.current.scale.max(1);
+                    damage.extend(rects.iter().map(|rect| {
+                        Rect::new(
+                            rect.x.saturating_mul(scale),
+                            rect.y.saturating_mul(scale),
+                            rect.width.saturating_mul(scale),
+                            rect.height.saturating_mul(scale),
+                        )
+                    }));
+                }
+            }
         }
-        let scale = self.current.scale.max(1);
-        Some(
-            self.damage_since(commits)?
-                .into_iter()
-                .map(|rect| {
-                    Rect::new(
-                        rect.x.saturating_mul(scale),
-                        rect.y.saturating_mul(scale),
-                        rect.width.saturating_mul(scale),
-                        rect.height.saturating_mul(scale),
-                    )
-                })
-                .collect(),
-        )
+        Some(damage)
     }
 
     /// Whether its last commit changed what it shows.
@@ -311,21 +333,18 @@ impl Surface {
             || self.current.damage_log.back().is_some_and(|(made, _)| *made > commits)
     }
 
-    /// What its commits after the first `commits` damaged, in surface
-    /// coordinates. None for all of it: when a commit damaged all of it, or
-    /// when the log does not reach back that far.
-    pub(crate) fn damage_since(&self, commits: u64) -> Option<Vec<Rect>> {
-        if !self.has_damage_since(commits) {
-            return Some(Vec::new());
-        }
+    pub(crate) fn damage_since(&self, commits: u64) -> Option<impl Iterator<Item = &Damage>> {
         if commits < self.current.damage_logged_after {
             return None;
         }
-        let mut damage = Vec::new();
-        for (_, rects) in self.current.damage_log.iter().filter(|(made, _)| *made > commits) {
-            damage.extend(rects.as_ref()?.iter().copied());
-        }
-        Some(damage)
+        Some(
+            self.current
+                .damage_log
+                .iter()
+                .rev()
+                .take_while(move |(made, _)| *made > commits)
+                .map(|(_, damage)| damage),
+        )
     }
 }
 

@@ -153,6 +153,22 @@ impl ThemeStore {
         self.config_dir.join(releases::DIRECTORY)
     }
 
+    /// The installed family ID for a visible variant, including aliases.
+    pub fn release_id<'a>(&self, theme: &'a crate::Theme) -> Option<&'a str> {
+        if !theme.builtin {
+            return None;
+        }
+        let root = theme.root_dir.as_ref()?.strip_prefix(self.releases_dir()).ok()?;
+        let id = root.iter().next()?.to_str()?;
+        validate_slug(id).ok()?;
+        Some(id)
+    }
+
+    /// Read the selected release or the original before the first catalog change.
+    pub fn installation(&self, id: &str) -> Option<releases::Installation> {
+        releases::Installation::open(self, id)
+    }
+
     /// Find the original installed source for a canonical family ID.
     pub fn release_source(&self, id: &str) -> Option<(PathBuf, Option<releases::Release>)> {
         validate_slug(id).ok()?;
@@ -160,25 +176,14 @@ impl ThemeStore {
         if shipped.is_dir() {
             return Some((shipped, None));
         }
-        let root = self.releases_dir().join(id);
-        let release = releases::Release::read(&root)?;
-        (release.family == id).then(|| (root.join("source"), Some(release)))
+        let installed = self.installation(id)?;
+        (installed.release.family == id).then(|| (installed.root.join("source"), Some(installed.release)))
     }
 
     /// Read the small catalog indexes without decoding artwork or opening author files.
     pub fn installed_releases(&self) -> BTreeMap<PathBuf, releases::Release> {
-        let dir = self.releases_dir();
-        if crowbar_fs::refuse_symlink_ancestors(&dir).is_err() {
-            return BTreeMap::new();
-        }
-        dir.read_dir()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let root = entry.path();
-                Some((root.clone(), releases::Release::read(&root)?))
-            })
+        releases::Installation::all(self)
+            .map(|item| (item.root, item.release))
             .collect()
     }
 
@@ -196,10 +201,20 @@ impl ThemeStore {
             theme.builtin = true;
             by_id.insert(theme.id.clone(), theme);
         }
-        for (root, release) in self.installed_releases() {
-            if release.variants.values().all(|entry| !by_id.contains_key(&entry.id)) {
-                for mut theme in release.variants.into_values() {
-                    theme.root_dir = Some(root.clone());
+        for item in releases::Installation::all(self) {
+            if item
+                .release
+                .variants
+                .values()
+                .all(|entry| !by_id.contains_key(&entry.id))
+            {
+                for mut theme in item.release.variants.into_values() {
+                    if let Some(name) = item.selection.backgrounds.get(&theme.id)
+                        && let Some(index) = theme.backgrounds.iter().position(|file| file == name)
+                    {
+                        theme.backgrounds.rotate_left(index);
+                    }
+                    theme.root_dir = Some(item.root.clone());
                     theme.builtin = true;
                     by_id.insert(theme.id.clone(), theme);
                 }

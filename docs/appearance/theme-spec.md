@@ -235,11 +235,15 @@ required. Reject duplicate or unknown keys and unsupported versions.
   and show which assets must be omitted. A repository URL selects a reviewed
   revision for download. Verify contents against the pinned digest before
   installing. Local packages use the same validation.
-- An ID collision requires a new ID. Reviewed updates from the same
-  source are planned separately. Keep author releases immutable,
-  personal adjustments separate and updates opt-in. Show the
-  differences, incompatible overrides and missing assets.
-  Keep the previous release usable for Undo. A pinned release stays put.
+- An ID collision at installation requires a new ID. A
+  [reviewed update](architecture.md#release-updates) keeps the installed
+  ID, original family and default variant. Use the same repository for
+  a download or the same declared author for a local package. Compare
+  versions, sources, digests, differences, incompatible choices and
+  missing assets before accepting. Author releases stay immutable.
+  Personal choices stay separate. A pin holds the selected release
+  until unpinned. Rollback restores the previous catalog selection.
+  Apply and desktop Undo remain separate.
   Flattening must resolve references and copy permitted assets without local
   paths, personal photos, private settings or history. Show excluded items
   before export and verify the result in an empty catalog.

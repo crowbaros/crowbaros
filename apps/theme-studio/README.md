@@ -69,6 +69,46 @@ and digest, use [the command](../../libs/crowbar-actions/README.md#install-a-the
 Download once, then review and install offline. Refresh with Ctrl+R
 if Studio was already open.
 
+## Review theme updates
+
+In **Themes**, select any variant of an installed release. Choose the
+[clock](docs/assets/update-clock.webp) or press Ctrl+U. An update covers
+the whole family under its installed ID. You can keep a draft open
+while you compare.
+
+1. Select **Choose update…** (**Update…** in a small window). Open
+   the new folder’s `theme.json` in Files. Compare the versions,
+   authors, sources and color samples.
+   Scroll or use Page Down to see [missing wallpapers and variants](docs/assets/update-missing.webp),
+   conflicts and changes by variant. Press End to see
+   [which choices carry over](docs/assets/update-personal.webp)
+   and check both digests.
+   Home returns to the top.
+2. **Cancel** has focus. Escape leaves the library unchanged. To save
+   the release in your library, select **Accept update** (**Accept**
+   in a small window). If [the files or your settings change](docs/assets/update-changed.webp),
+   review again.
+3. Studio keeps your variant selected if it’s still available. Otherwise
+   it selects the family’s default. Choose [**Apply**](docs/assets/update-applied.webp)
+   to change the desktop.
+
+![Harbor’s current and proposed palettes, color changes by variant, and separate Cancel and Accept update buttons.](docs/assets/update-compare.webp)
+
+[**Pin version…**](docs/assets/update-pin.webp) holds the current release.
+You can still [compare while pinned](docs/assets/update-pinned.webp).
+Confirm **Unpin version…** before an update or rollback. To swap the
+[current and previous releases](docs/assets/update-previous.webp),
+choose [**Roll back…**](docs/assets/update-rollback.webp) and confirm.
+This works without the source folder. Apply the restored release
+separately. To reverse a desktop change, use
+[Undo](../../docs/appearance/experience.md#take-it-back).
+
+![Both versions and their swatches above Cancel and Accept at 300% scale with high contrast.](docs/assets/update-compact.webp)
+
+For archives and downloaded releases, use
+[the command](../../libs/crowbar-actions/README.md#review-theme-updates)
+and refresh with Ctrl+R.
+
 ## Agent artwork
 
 Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below

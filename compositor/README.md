@@ -450,8 +450,15 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   buffers. Both draw the same scene: what each output shows, back to front.
   The GPU draws only what changed: each frame's scene beside the last one
   gives its damage. Fulcrum compares the elements in order and checks each
-  surface's commits for damage. A change of viewport or copied pixel format
-  refreshes the whole surface, even if its size stays the same.
+  surface's commits for damage. When a viewport only scales a copied buffer
+  and its destination stays the same, Fulcrum can copy and upload just the
+  pixels the client marks with `damage_buffer`. It includes one neighbouring
+  pixel on each side before scaling the redraw area, since linear filtering
+  blends adjacent pixels. Large updates can still use a full copy or upload.
+  Crops, transforms, imported textures and mixed buffer and surface damage
+  keep the whole-surface redraw for buffer damage under a viewport. A change
+  of viewport, buffer dimensions or copied pixel format refreshes the whole
+  surface, even if its displayed size stays the same.
   When elements move, appear, or go away, it
   counts matching elements between the first and last differences and checks
   their drawing order. A buffer is brought up to date with the damage of

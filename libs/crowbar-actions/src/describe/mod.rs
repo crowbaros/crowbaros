@@ -104,12 +104,13 @@ pub enum ActionId {
     ThemeArtwork,
     ThemeInstall,
     ThemeDownload,
+    ThemeUpdate,
     AppsOpenFolder,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 70;
+    pub const COUNT: usize = 71;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -182,6 +183,7 @@ impl ActionId {
         Self::ThemeArtwork,
         Self::ThemeInstall,
         Self::ThemeDownload,
+        Self::ThemeUpdate,
         Self::AppsOpenFolder,
     ];
 
@@ -257,7 +259,8 @@ impl ActionId {
             Self::ThemeArtwork => 66,
             Self::ThemeInstall => 67,
             Self::ThemeDownload => 68,
-            Self::AppsOpenFolder => 69,
+            Self::ThemeUpdate => 69,
+            Self::AppsOpenFolder => 70,
         }
     }
 
@@ -316,6 +319,7 @@ impl ActionId {
             | Self::ThemeArtwork
             | Self::ThemeInstall
             | Self::ThemeDownload
+            | Self::ThemeUpdate
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
         }
@@ -344,6 +348,7 @@ impl ActionId {
             Self::ThemeArtwork => "artwork",
             Self::ThemeInstall => "install",
             Self::ThemeDownload => "download",
+            Self::ThemeUpdate => "update",
             Self::ThemeEdit => "edit",
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
@@ -478,6 +483,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ThemeArtwork => drafts::artwork(id),
         ActionId::ThemeInstall => theme::install(id),
         ActionId::ThemeDownload => theme::download(id),
+        ActionId::ThemeUpdate => theme::update(id),
         ActionId::ThemeFavorite => theme::favorite(id),
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),

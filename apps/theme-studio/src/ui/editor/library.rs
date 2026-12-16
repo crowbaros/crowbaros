@@ -45,7 +45,7 @@ impl Studio {
                     theme.id.clone(),
                     theme.name.clone(),
                     swatches(p, &theme.colors, 19., 9.),
-                    theme.id == self.active,
+                    self.is_active(theme),
                 )
             }
             Section::Drafts => {
@@ -278,6 +278,8 @@ impl Studio {
             return div();
         };
         let (id, personal) = (theme.id.clone(), !theme.builtin);
+        let active = self.is_active(theme);
+        let installed = self.paths.theme_store().release_id(theme).is_some();
         let small = w.viewport_size().width < px(340.) || self.library.sidebar;
         let duplicate = self
             .control(
@@ -309,8 +311,7 @@ impl Studio {
             .tooltip(|w, cx| Tooltip::new("Three warmer drafts · Ctrl+Shift+D").build(w, cx));
         let apply = self
             .control(
-                ControlSpec::new("apply-theme", Control::Apply, "Apply", Action::Apply(id.clone()))
-                    .enabled(self.active != id),
+                ControlSpec::new("apply-theme", Control::Apply, "Apply", Action::Apply(id.clone())).enabled(!active),
                 w,
                 cx,
             )
@@ -324,6 +325,28 @@ impl Studio {
             .child(duplicate)
             .child(apply)
             .child(warmer)
+            .when(installed, |d| {
+                let action = super::super::versions::Command::Open;
+                d.child(
+                    self.control(
+                        ControlSpec::new(
+                            "theme-versions",
+                            Control::Version(action),
+                            if small {
+                                ButtonLabel::icon(Icon::Clock, "Theme versions…")
+                            } else {
+                                ButtonLabel::leading(Icon::Clock, "Theme versions…")
+                            },
+                            Action::Version(action),
+                        ),
+                        w,
+                        cx,
+                    )
+                    .when(small, |b| b.w(px(28.)).px_0())
+                    .aria_keyshortcuts("Control+U")
+                    .tooltip(|w, cx| Tooltip::new("Review updates, pin or roll back · Ctrl+U").build(w, cx)),
+                )
+            })
             .when(personal, |d| {
                 d.child(
                     self.control(

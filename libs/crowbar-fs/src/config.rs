@@ -208,8 +208,12 @@ fn write_atomic_inner(
     }
     ensure_dir(parent, options.dir_mode)?;
 
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    staged_write(path, data, options, permissions, file_name, |temp_path, _| {
+    let prefix = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|name| name.len() <= 128)
+        .unwrap_or("file");
+    staged_write(path, data, options, permissions, prefix, |temp_path, _| {
         fs::rename(temp_path, path)
     })
 }
@@ -331,6 +335,18 @@ mod tests {
         assert_eq!(entries, vec!["state.json"]);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn atomic_writes_keep_the_full_destination_name_at_the_filesystem_limit() {
+        let root = temp_root("long-name");
+        let target = root.join("海".repeat(85));
+        assert_eq!(target.file_name().unwrap().len(), 255);
+        write_private_atomic(&target, b"first").unwrap();
+        write_atomic_preserving_mode(&target, b"second", WriteOptions::private()).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

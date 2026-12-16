@@ -624,12 +624,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Theme bundle validation",
-        actions: &["ThemeValidate", "ThemeInstall", "ThemeDownload"],
+        actions: &["ThemeValidate", "ThemeInstall", "ThemeDownload", "ThemeUpdate"],
         required_calls: &[(
             "apps/theme-studio/src/ui/work.rs",
             &[
                 "crowbar_actions::appearance::install::review_local",
                 "crowbar_actions::appearance::install::install_reviewed",
+                "crowbar_actions::appearance::install::update",
+                "crowbar_actions::appearance::apply_listed_theme",
             ],
         )],
         forbidden_writes: &[(

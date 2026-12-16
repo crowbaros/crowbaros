@@ -171,6 +171,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar theme undo --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemeUpdate => format!(
+            "Usage: crowbar theme update ID [PATH | --download ID | --rollback | --pin | --unpin] [--accept CODE] [--json]\n\
+             \x20      crowbar theme update --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeDownload => format!(
             "Usage: crowbar theme download REPOSITORY --revision COMMIT --sha256 DIGEST [--json]\n\
              \x20      crowbar theme download --input <json|-> [--json]\n\n{}\n",
