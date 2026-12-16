@@ -40,16 +40,17 @@ impl Scene {
 }
 
 impl Syntax {
-    /// The role to mark on an individual token.
-    pub fn role(self) -> Role {
-        match self {
+    /// Whether to underline this token as an example of the given role.
+    pub fn marks(self, text: &str, role: Role) -> bool {
+        let ink = match self {
             Self::Plain => Role::Text,
             Self::Keyword => Role::Keyword,
             Self::Comment => Role::Comment,
             Self::Literal => Role::String,
             Self::Number => Role::Number,
             Self::Punctuation => Role::Punctuation,
-        }
+        };
+        role == ink && !text.trim().is_empty()
     }
 }
 
@@ -69,7 +70,7 @@ impl Sample {
             ),
             Self::Code(tokens) | Self::ActiveCode(tokens) => {
                 matches!(self, Self::ActiveCode(_)) && role == Role::Surface
-                    || tokens.iter().any(|(syntax, _)| syntax.role() == role)
+                    || tokens.iter().any(|(syntax, text)| syntax.marks(text, role))
             }
             Self::Ansi => role.ansi_index().is_some(),
             Self::Meter(..) => matches!(role, Role::Line | Role::Focus),

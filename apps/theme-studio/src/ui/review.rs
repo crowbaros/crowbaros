@@ -244,17 +244,16 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
             for (syntax, text) in tokens {
                 let start = code.len();
                 code.push_str(text);
+                let underline = mark.is_some_and(|role| role == Ink::Surface || syntax.marks(text, role));
                 highlights.push((
                     start..code.len(),
                     HighlightStyle {
                         color: Some(rgb(syntax.ink(c).1).into()),
-                        underline: (mark == Some(syntax.role()) || mark == Some(Ink::Surface)).then_some(
-                            UnderlineStyle {
-                                thickness: px(1.5),
-                                color: None,
-                                wavy: false,
-                            },
-                        ),
+                        underline: underline.then_some(UnderlineStyle {
+                            thickness: px(1.5),
+                            color: None,
+                            wavy: false,
+                        }),
                         ..Default::default()
                     },
                 ));

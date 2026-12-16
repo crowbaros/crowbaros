@@ -78,23 +78,33 @@ fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
     );
 }
 
-#[test]
-fn marked_keywords_and_punctuation_exclude_surrounding_spaces() {
-    let tokens = SCENES
+fn marked_code(role: crate::editing::Role) -> Vec<&'static str> {
+    SCENES
         .iter()
         .flat_map(|scene| scene.rows)
         .filter_map(|row| match row {
             Sample::Code(tokens) | Sample::ActiveCode(tokens) => Some(*tokens),
             _ => None,
         })
-        .flatten();
-    for kind in [Syntax::Keyword, Syntax::Punctuation] {
-        let mut words = tokens.clone().filter(|(syntax, _)| *syntax == kind).peekable();
-        assert!(words.peek().is_some(), "{kind:?}");
-        for (_, text) in words {
-            assert_eq!(*text, text.trim(), "{kind:?}");
-        }
-    }
+        .flatten()
+        .filter_map(|(syntax, text)| syntax.marks(text, role).then_some(*text))
+        .collect()
+}
+
+#[test]
+fn marked_keywords_and_punctuation_exclude_surrounding_spaces() {
+    use crate::editing::Role;
+
+    assert_eq!(marked_code(Role::Keyword), ["let", "let"]);
+    assert_eq!(marked_code(Role::Punctuation), ["=", ";", "=", ";"]);
+}
+
+#[test]
+fn marking_plain_code_targets_identifiers_without_marking_spaces() {
+    use crate::editing::Role;
+
+    assert!(!Sample::Code(&[(Syntax::Plain, " ")]).marks(Role::Text));
+    assert_eq!(marked_code(Role::Text), ["station", "depth"]);
 }
 
 fn pair<'a>(checks: &'a [Contrast], role: &str, ground: &str) -> &'a Contrast {

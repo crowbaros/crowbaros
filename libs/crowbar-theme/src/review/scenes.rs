@@ -68,7 +68,9 @@ pub const SCENES: &[Scene] = &[
             Code(&[(Comment, "// First reading after sunrise")]),
             Code(&[
                 (Keyword, "let"),
-                (Plain, " station "),
+                (Plain, " "),
+                (Plain, "station"),
+                (Plain, " "),
                 (Punctuation, "="),
                 (Plain, " "),
                 (Literal, "\"North pier\""),
@@ -76,7 +78,9 @@ pub const SCENES: &[Scene] = &[
             ]),
             ActiveCode(&[
                 (Keyword, "let"),
-                (Plain, " depth "),
+                (Plain, " "),
+                (Plain, "depth"),
+                (Plain, " "),
                 (Punctuation, "="),
                 (Plain, " "),
                 (Number, "12.5"),
