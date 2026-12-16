@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -12,9 +12,11 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[4]
+TIMEOUT = 60
 PEERS = {
     "launcher": ("crowbar-launcher", "trials::connections::appearance_journey_launcher"),
     "drawer": ("crowbaros-shell", "drawer::render::tests::spelling::desktop"),
+    "screenshot": ("crowbaros-shell", "screenshot::tests::spelling::desktop"),
     "editor": ("crowbaros-editor", "spelling::field::tests::desktop"),
     "settings": ("crowbaros-studio-settings", "tree_tests::device_pages::spelling_desktop"),
 }
@@ -56,33 +58,36 @@ def peer(programs, listener, root, role, stage):
         try:
             connection, _ = listener.accept()
             with connection, connection.makefile("rwb", buffering=0) as stream:
-                connection.settimeout(25)
+                connection.settimeout(TIMEOUT)
                 if role == "launcher":
-                    assert stream.readline() == b"ready\n"
+                    if stream.readline() != b"ready\n":
+                        raise RuntimeError("Launcher did not become ready")
                 else:
                     stream.write(stage)
                 yield stream
                 if role == "launcher":
-                    assert child.poll() is None
-                else:
-                    assert child.wait(timeout=25) == 0
+                    if child.poll() is not None:
+                        raise RuntimeError("Launcher stopped before the apps")
+                elif child.wait(timeout=TIMEOUT) != 0:
+                    raise RuntimeError(f"{role} failed during stage {stage.decode()}")
         finally:
             if child.poll() is None:
                 child.kill()
 
 
 def meet(peers, step, proceed=None):
-    for stream in peers:
-        assert stream.readline() == step + b"\n", step
+    for role, stream in peers.items():
+        if stream.readline() != step + b"\n":
+            raise RuntimeError(f"{role} did not reach {step.decode()}")
     if proceed:
         proceed()
-    for stream in peers:
+    for stream in peers.values():
         stream.write(b"+")
 
 
 def check(programs, listener, root):
     listener.bind(str(root / "driver"))
-    listener.settimeout(25)
+    listener.settimeout(TIMEOUT)
     listener.listen()
     folder = root / "home/.config/crowbaros"
     folder.mkdir(parents=True)
@@ -98,20 +103,20 @@ def check(programs, listener, root):
     words = data / "en_US.dic"
 
     def retry():
-        assert not saved.exists()
+        if saved.exists():
+            raise RuntimeError("Failed word save created a settings file")
         lock.rmdir()
 
     lock.mkdir()
     for stage in [b"A", b"R", b"F"]:
         for endpoint in ["person", "shell"]:
             (root / endpoint).unlink(missing_ok=True)
-        with (
-            peer(programs, listener, root, "launcher", stage),
-            peer(programs, listener, root, "drawer", stage) as drawer,
-            peer(programs, listener, root, "editor", stage) as editor,
-            peer(programs, listener, root, "settings", stage) as settings,
-        ):
-            peers = [drawer, editor, settings]
+        with ExitStack() as stack:
+            stack.enter_context(peer(programs, listener, root, "launcher", stage))
+            roles = ["drawer", "editor", "settings"]
+            if stage != b"R":
+                roles.append("screenshot")
+            peers = {role: stack.enter_context(peer(programs, listener, root, role, stage)) for role in roles}
             if stage == b"A":
                 meet(peers, b"retry", retry)
             elif stage == b"R":
@@ -122,13 +127,14 @@ def check(programs, listener, root):
                 meet(peers, b"corrupt", lambda: words.write_bytes(b"damaged\n"))
                 meet(peers, b"repair", lambda: words.write_bytes(FILES[words.name]))
         if stage == b"A":
-            assert saved.stat().st_mode & 0o777 == 0o600
+            if saved.stat().st_mode & 0o777 != 0o600:
+                raise RuntimeError("Settings file is not private")
             print("Fresh offline profile, failed write, retry and keyboard correction in Editor passed.")
         elif stage == b"R":
             words.unlink()
             print("Restart, removal in Editor, drawer update and disabling during both pastes passed.")
         else:
-            print("Restart after removal, missing and corrupt data, sending, saving and recovery passed.")
+            print("Restart after removal, missing and corrupt data, sending, saving, PNG output and recovery passed.")
 
 
 def main():

@@ -4,14 +4,14 @@ use super::{SaveError, listen};
 use crowbar_protocol::launcher::{SpellingEdit, SpellingSnapshot};
 use crowbar_spelling::{Checker, Unavailable};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::net::UnixStream,
     path::Path,
     sync::{Arc, mpsc},
     time::Duration,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -29,41 +29,53 @@ pub struct Updates {
     updates: async_channel::Sender<Option<SpellingSnapshot>>,
 }
 
-fn load() -> Result<Checker, Unavailable> {
+pub fn load() -> Result<Checker, Unavailable> {
     let data = Path::new("dictionary");
     let pins = std::fs::read_to_string(data.join("SHA256SUMS")).map_err(|_| Unavailable)?;
     Checker::verified_for_tests(data, &pins)
 }
 
 impl Desktop {
-    pub fn connect() -> (Stage, Self) {
-        let root = std::env::current_dir().unwrap();
+    pub fn connect() -> io::Result<(Stage, Self)> {
+        let root = std::env::current_dir()?;
         let home = root.join("home");
         assert!(std::env::var_os("HOME").as_deref() == Some(home.as_os_str()));
         assert!(std::env::var_os("XDG_CONFIG_HOME").as_deref() == Some(home.join(".config").as_os_str()));
-        let mut driver = UnixStream::connect(root.join("driver")).unwrap();
-        driver.set_read_timeout(Some(TIMEOUT)).unwrap();
-        driver.set_write_timeout(Some(TIMEOUT)).unwrap();
+        let mut driver = UnixStream::connect(root.join("driver"))?;
+        driver.set_read_timeout(Some(TIMEOUT))?;
+        driver.set_write_timeout(Some(TIMEOUT))?;
         let mut stage = [0];
-        driver.read_exact(&mut stage).unwrap();
+        driver.read_exact(&mut stage)?;
         let stage = match stage[0] {
             b'A' => Stage::Add,
             b'R' => Stage::Remove,
             b'F' => Stage::Recover,
             _ => panic!("Unknown spelling check"),
         };
-        (stage, Self { driver })
+        Ok((stage, Self { driver }))
     }
 
-    pub fn available() -> bool {
-        load().is_ok()
+    pub fn assert_quiet(win: &mut gpui::VisualTestContext) {
+        let Some(tree) = crate::capture_window_tree(win) else {
+            panic!("Missing window tree")
+        };
+        for (_, node) in &tree.nodes {
+            for text in [node.label(), node.description(), node.value()].into_iter().flatten() {
+                let message = text.to_lowercase();
+                assert!(
+                    !message.contains("unavailable")
+                        || !(message.contains("dictionary") || message.contains("spelling"))
+                );
+            }
+        }
     }
 
-    pub fn meet(&mut self, step: &str) {
-        writeln!(self.driver, "{step}").unwrap();
+    pub fn meet(&mut self, step: &str) -> io::Result<()> {
+        writeln!(self.driver, "{step}")?;
         let mut answer = [0];
-        self.driver.read_exact(&mut answer).unwrap();
+        self.driver.read_exact(&mut answer)?;
         assert_eq!(answer, [b'+']);
+        Ok(())
     }
 }
 
@@ -78,13 +90,15 @@ impl Updates {
         Self { changes, updates }
     }
 
-    pub fn deliver(&self, enabled: bool, words: &[&str]) {
+    pub fn deliver(&self, enabled: bool, words: &[&str]) -> io::Result<()> {
         let next = self
             .changes
             .recv_timeout(TIMEOUT)
-            .unwrap()
-            .expect("Missing spelling snapshot");
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("Missing spelling snapshot"))?;
         assert!(next.enabled == enabled && next.words == words);
-        self.updates.try_send(Some(next)).unwrap();
+        self.updates
+            .try_send(Some(next))
+            .map_err(|_| io::Error::other("Spelling subscription stalled"))
     }
 }

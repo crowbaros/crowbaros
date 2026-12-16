@@ -1114,10 +1114,10 @@ fn spelling_desktop(cx: &mut TestAppContext) {
     use crowbar_ui::spelling::desktop::{Desktop, Stage};
     use gpui::Toggled;
 
-    let (stage, mut desktop) = Desktop::connect();
+    let (stage, mut desktop) = Desktop::connect().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (_, mut backends) = fake_backends(&dir);
-    backends.spelling_available = Desktop::available;
+    backends.spelling_available = || crowbar_ui::spelling::desktop::load().is_ok();
     let paths = AppearancePaths::for_user().unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -1140,25 +1140,25 @@ fn spelling_desktop(cx: &mut TestAppContext) {
     };
     check(cx, Toggled::True, stage != Stage::Recover);
     match stage {
-        Stage::Add => desktop.meet("retry"),
+        Stage::Add => desktop.meet("retry").unwrap(),
         Stage::Remove => {
-            desktop.meet("remove");
+            desktop.meet("remove").unwrap();
             resize(cx, 640., 240.);
             tab_to_natural_scrolling(cx);
             keypress(cx, "tab");
             focused(cx, Role::Switch, LABEL);
-            desktop.meet("paste");
+            desktop.meet("paste").unwrap();
             keypress(cx, "space");
             check(cx, Toggled::False, true);
-            desktop.meet("disabled");
+            desktop.meet("disabled").unwrap();
             keypress(cx, "enter");
             check(cx, Toggled::True, true);
         }
         Stage::Recover => {
-            desktop.meet("corrupt");
+            desktop.meet("corrupt").unwrap();
             click_control(cx, Role::Button, "Refresh");
             check(cx, Toggled::True, false);
-            desktop.meet("repair");
+            desktop.meet("repair").unwrap();
             click_control(cx, Role::Button, "Refresh");
             check(cx, Toggled::True, true);
         }

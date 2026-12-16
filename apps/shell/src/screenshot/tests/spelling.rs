@@ -166,7 +166,6 @@ fn ignoring_ends_with_the_edit_and_cancelling_keeps_the_original_label(cx: &mut 
 
 #[gpui::test]
 fn copied_and_saved_pixels_include_only_the_wrapped_label(cx: &mut TestAppContext) {
-    use crate::screenshot::{document::Mark, lettering::text_extent};
     let _updates = install(cx);
     let (_dir, path) = TempSocketDir::new("label-output");
     let peer = saves_one_png(UnixListener::bind(&path).unwrap());
@@ -191,6 +190,18 @@ fn copied_and_saved_pixels_include_only_the_wrapped_label(cx: &mut TestAppContex
             .any(|(_, node)| node.role() == Role::TextInput
                 && node.description().is_some_and(|s| s.contains("instalation")))
     );
+    assert!(cx.read_from_clipboard().is_none());
+    check_output(cx, win, peer, expected);
+}
+
+fn check_output(
+    cx: &mut TestAppContext,
+    mut win: VisualTestContext,
+    peer: std::thread::JoinHandle<Vec<u8>>,
+    expected: &str,
+) {
+    use crate::screenshot::{document::Mark, lettering::text_extent};
+
     let view = editing(&mut win);
     let mut picture = view.read_with(cx, |v, _| {
         let Screen::Edit(e) = &v.screen else {
@@ -225,10 +236,58 @@ fn copied_and_saved_pixels_include_only_the_wrapped_label(cx: &mut TestAppContex
         assert_eq!(e.picture().layers, picture.layers);
         picture.render().unwrap()
     });
-    assert!(cx.read_from_clipboard().is_none());
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     let bytes = clipboard(cx);
     assert_eq!(peer.join().unwrap(), bytes);
     assert_eq!(image::load_from_memory(&bytes).unwrap().into_rgba8(), *expected_pixels);
+}
+
+#[gpui::test]
+#[ignore = "peer for the spelling desktop check"]
+fn desktop(cx: &mut TestAppContext) {
+    use crate::launcher_client::spelling;
+    use crowbar_ui::spelling::{
+        desktop::{Desktop, Stage, load},
+        install_for_tests,
+    };
+
+    let (stage, mut desktop) = Desktop::connect().unwrap();
+    let client = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
+    let _updates = cx.update(|cx| install_for_tests(load, move |edit| spelling::change(&client, edit), cx));
+    let mut export = |text: &str| {
+        let (_dir, path) = TempSocketDir::new("label-output");
+        let peer = saves_one_png(UnixListener::bind(&path).unwrap());
+        let model = test_model(LauncherClient::with_socket(path), cx);
+        let mut win = edit_region(&model, cx);
+        start(&mut win, text);
+        win.simulate_keystrokes("menu");
+        assert!(offers(&mut win, "Select All"));
+        if stage == Stage::Add {
+            assert!(offers(&mut win, "installation"));
+            win.simulate_keystrokes("down down enter");
+            win.run_until_parked();
+            assert!(
+                crowbar_ui::assert_window_tree(&mut win)
+                    .find(Role::Status, "Could not save the word.")
+                    .is_some()
+            );
+        } else {
+            assert!(!offers(&mut win, "Ignore"));
+            Desktop::assert_quiet(&mut win);
+        }
+        win.simulate_keystrokes("escape");
+        check_edit(&mut win, text, 0);
+        check_output(cx, win, peer, text);
+    };
+    export("instalation notes instalation");
+    match stage {
+        Stage::Add => desktop.meet("retry").unwrap(),
+        Stage::Recover => {
+            desktop.meet("corrupt").unwrap();
+            export("instalation notes mistkae");
+            desktop.meet("repair").unwrap();
+        }
+        Stage::Remove => unreachable!(),
+    }
 }
