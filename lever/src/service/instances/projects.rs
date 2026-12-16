@@ -506,7 +506,8 @@ mod tests {
 
     #[test]
     fn a_slow_folder_has_a_deadline_and_cannot_block_unrelated_matches() {
-        let now = Instant::now();
+        let start = Instant::now();
+        let now = start + Duration::from_secs(5);
         let (tx, result) = mpsc::channel();
         let folders = FolderJob::Match(vec!["/work/slow".into(), "/work/local".into()].into());
         let pending = PendingProject {
@@ -519,7 +520,7 @@ mod tests {
         assert_eq!(pending.deadline(), Some(now));
         let mut jobs = [pending];
         let mut scheduled = false;
-        assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, now - Duration::from_millis(1)).is_none());
+        assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, start).is_none());
         assert_eq!(
             PendingProject::next_matches(&mut jobs, &mut scheduled, now),
             Some(vec!["/work/slow".into()])
