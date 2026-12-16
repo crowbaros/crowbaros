@@ -58,6 +58,8 @@ For UI/UX work, the [desktop feature map](lab/void/README.md#check-a-desktop-cha
 pairs each interaction with a command and the captures to inspect.
 To [measure launch performance](lab/void/README.md#measure-launch-performance),
 run `lab/void/launch_timing.py --only editor` with the app you are changing.
+For [typing, Preview clicks and scrolling](lab/void/README.md#measure-interaction-performance)
+in Editor, run `lab/void/interaction_timing.py`.
 
 ```sh
 python3 -m unittest discover -s base -p "test_*.py"

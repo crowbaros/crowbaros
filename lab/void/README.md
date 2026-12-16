@@ -25,6 +25,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
 | [Shell launcher opening](#measure-launch-performance) | `lab/void/launch_timing.py --only launcher` | Idle and stalled service timings in `launch-timing.json` |
+| [Typing, clicks and scrolling](#measure-interaction-performance) | `lab/void/interaction_timing.py` | Editor captures and input, sample and movement times in `interaction-timing.json` |
 | [Drawer requests and recovery, Editor plain text, Viewer panning and wallpaper, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
 
@@ -71,6 +72,48 @@ service, direct launch and cold launch with the guest page cache dropped.
 Compare each mode separately. Direct launch uses guest timestamps.
 Use clean builds for evidence. Comparison rejects `--no-build` reports
 and labels older reports without build information as unverified.
+
+### Measure interaction performance
+
+Run on the baseline, repeat it to estimate noise, then make one change
+and run on the candidate. Use the same quiet host, one guest at a time.
+
+```sh
+lab/void/interaction_timing.py --output .lab/before.json
+lab/void/interaction_timing.py --output .lab/baseline2.json
+lab/void/interaction_timing.py --output .lab/after.json
+lab/void/interaction_timing.py compare .lab/before.json .lab/after.json --repeat .lab/baseline2.json
+```
+
+The [scenario](scenarios/interactions.py) opens an 800-item Markdown list
+in Editor on the default 1280 × 960 Dark desktop. It runs eight trials
+of each action. Use the same `--runs` (1–10) on both sides.
+
+| Input | Measure | Cross-check |
+| --- | --- | --- |
+| Type `m` | Key to visible glyph | The clipboard must match the entire edited file. |
+| Click Preview | Click to rendered heading | Edit restores the source between trials. |
+| Scroll down 36 steps at a target of 60 per second | First motion, p95 gap between visible changes, gaps over 50 ms per burst | Check visible updates per burst, actual wheel intervals and numbered rows traversed. |
+
+Inspect `interaction-01-source.png` through `interaction-04-scrolled.png`
+in the printed run directory. Each trial in `trace` records milliseconds
+from input on one host clock. The last poll for a key or click saw the
+expected pixels. Scroll trials include actual sends, polls and changes.
+The check rejects a burst if the visible rows move between the last
+sample and the clipboard check of the final row.
+Sampling QEMU's display adds overhead and can miss intermediate frames.
+Physical display latency is outside this measurement.
+
+Add `--json` to `compare` for median, p95 and maximum deltas. Lower times
+are better. Check that update counts hold up and input pacing is similar.
+Comparison rejects reused images, mismatched workloads and scroll positions
+more than one row apart. The optional `--repeat` shows the absolute
+difference between two clean runs of the baseline revision for each
+statistic. Treat timing shifts within either the sampling p95 or the
+observed baseline spread as inconclusive. With eight samples the nearest-rank
+p95 is the worst sample. The first Preview appears separately and still
+counts toward the median and p95. Repeat promising results on clean builds and
+report both revisions, the spread and any regressions.
 
 ### Review an Appearance change
 
@@ -184,7 +227,8 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
+| `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |

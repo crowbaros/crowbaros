@@ -82,6 +82,8 @@ cargo test --locked
 From the repository root, run `lab/void/desktop_check.py --only editor`
 to [review seven captures](../../lab/void/README.md#review-an-editor-change)
 of a Markdown edit, a cancelled close, preview, Save and reopen.
+Run `lab/void/interaction_timing.py` to [measure input response and scroll
+smoothness](../../lab/void/README.md#measure-interaction-performance).
 
 The full `lab/void/desktop_check.py` builds Editor in Base’s
 Void build root, boots the image, and exercises file association, keyboard

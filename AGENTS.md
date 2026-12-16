@@ -40,11 +40,17 @@ check at a time from the repository root.
 - [Editor](lab/void/README.md#review-an-editor-change) — `lab/void/desktop_check.py --only editor`
 - [Viewer](lab/void/README.md#review-a-viewer-change) — `lab/void/desktop_check.py --only viewer`
 - [Launch performance](lab/void/README.md#measure-launch-performance) — `lab/void/launch_timing.py --only editor,viewer` or `--only launcher`
+- [Typing, clicks and scrolling in Editor](lab/void/README.md#measure-interaction-performance) — `lab/void/interaction_timing.py --output .lab/before.json`
 
 For launch speed, time the same apps in the same order on each revision.
 Run `lab/void/launch_timing.py compare BEFORE.json AFTER.json` and report
 the sample count, first launch, median change and range for each mode.
 Use `--repeat BASELINE2.json` to check changes against baseline variation.
+
+For interaction changes, repeat with `--output .lab/after.json` and run
+`lab/void/interaction_timing.py compare .lab/before.json .lab/after.json`.
+Use `--repeat BASELINE2.json` to compare medians and p95. Keep the same
+workload and verify the visible result before claiming an improvement.
 
 Graphical checks run locally and are optional unless asked for. Open the
 numbered captures in the printed run directory in order. Check focus,
