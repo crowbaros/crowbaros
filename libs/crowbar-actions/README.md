@@ -757,6 +757,7 @@ These fields identify the saved choice even under Studio Mode.
 | `accent` | Displayed hex color and its source, plus the requested color and its source. See [Personal accents](#personal-accents). |
 | `theme_accent` | The selected design's local accent, or null for inheritance. A lock can hide this on screen. |
 | `typography` | Requested [interface and monospace fonts](#typography), their sources and the selected design's adjustments. |
+| `icons` | Displayed [treatment and folder color](#icons), underlying choices, sources and local adjustments. |
 | `studio`, `reduced_motion` | Studio Mode and motion preferences. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
@@ -891,6 +892,36 @@ available to them. Studio Settings shows the actual fallback.
 History records `font_changes` and reports overlapping edits in
 `font_conflicts` when reviewing Undo.
 
+### Icons
+
+Use the [Icons panel](../../apps/studio-settings/README.md#icons) to
+preview the choices. These commands lock a pair, set a local folder
+color underneath it, then return this theme to its defaults.
+
+```sh
+crowbar appearance set --icon-treatment duotone --folder-color gold --lock-icons true
+crowbar appearance set --input '{"icons":{"folder":"teal"}}'
+crowbar appearance set --lock-icons false --reset-icons both
+```
+
+The `icons` object accepts `treatment` (`outline`, `solid`, `duotone`),
+`folder` (`accent`, `blue`, `teal`, `gold`, `rose`, `violet`, `neutral`),
+`lock` (a boolean) and `reset` (`treatment`, `folder` or `both`). Omit
+unused keys. Empty objects, unknown fields and null values are refused.
+
+An explicit value takes precedence over a reset in the same request.
+A lock applies last. Locking the pair again updates only the fields
+edited in that request. Without a lock flag, an edit leaves an existing
+lock intact and changes the local choice.
+
+In the response, `icons.treatment` and `icons.folder` each report
+`value` and `source` for the displayed setting and `choice` and
+`choice_source` for the underlying selection. Studio Mode displays
+neutral folders. The two local values in `icons.adjustment` are null
+when inherited. History records `icon_changes`. The Undo review lists
+overlaps in `icon_conflicts`. The CLI uses compact JSON for history,
+Restore and Undo when pretty printing would reach 256 KiB.
+
 ### Recover a readable desktop
 
 Run `crowbar appearance reset` from a terminal, including a text console
@@ -901,7 +932,7 @@ frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
-It clears style overrides, personal accents, font choices and their
+It clears style overrides, personal accents, fonts, icons and their
 locks, turns off Studio Mode, retains reduced motion and pauses
 appearance rules. The desktop uses
 its standard opaque surfaces, frame geometry, fonts, sizes, icons and

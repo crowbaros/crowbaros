@@ -212,6 +212,28 @@ defaults. Earlier readers reject font fields in saved settings and
 history. Upgrade readers and writers together and keep a copy of the
 store from before the first font edit if you need to roll back.
 
+### Icons
+
+[Icon settings](src/icons.rs) keep an optional treatment and folder
+color for each design and one lock for the pair. The [store](src/store/revisions/personalization/icons.rs)
+distinguishes personal and installed designs with the same ID. An
+empty map with no lock needs no entry in the saved settings. Without
+an adjustment, the bundled choice is Outline with Accent folders.
+Studio Mode resolves the folder color to Neutral without changing
+the requested pair.
+
+Editing one local field follows unrelated changes to the other.
+A competing edit to the same field or to a lock in the draft needs
+review. Undo tracks those changes separately. Restore brings back
+the selected design's settings and the lock. Other designs keep
+their own choices. A desktop trial takes the target design's values
+and follows the saved lock.
+
+Records without icon settings read as defaults. Earlier readers can
+reject icon fields in saved settings and history. Upgrade readers
+and writers together and keep a copy of the store from before the
+first icon edit for rollback.
+
 ### Pictures across themes
 
 A personal picture or an image with an unverified origin stays pinned
@@ -333,8 +355,8 @@ record before publishing embedded Nullkeel Dark. It leaves damaged objects
 in place. `last_reset` holds the latest reset revision, or zero. A later
 save, Restore or Undo keeps that number and the pause on automation.
 
-Recovery also clears font adjustments and locks. The interface uses
-Manrope and technical text uses IBM Plex Mono. Both are bundled.
+Recovery also clears font and icon adjustments and locks. It selects
+bundled Manrope, IBM Plex Mono and Outline icons with Accent folders.
 Displaying the reset revision needs no catalog lookup. The person can
 choose another wallpaper immediately. That edit checks that the catalog
 still lists the saved design and wallpaper. If a personal theme shadows

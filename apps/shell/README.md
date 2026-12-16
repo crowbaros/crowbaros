@@ -75,6 +75,13 @@ actions.
 
 [Window menu in One Light](docs/assets/dock-windows.webp) · [Minimized windows in One Dark](docs/assets/dock-overflow.webp)
 
+The [icon treatment](../studio-settings/README.md#icons) follows the
+same apps through the launcher, dock and titlebar.
+
+| Outline | Solid | Duotone |
+| --- | --- | --- |
+| ![Dock with Outline icons](docs/assets/icons-outline.webp) | ![Dock with Solid icons](docs/assets/icons-solid.webp) | ![Dock with Duotone icons](docs/assets/icons-duotone.webp) |
+
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
 which `third_party/gpui/packaging/prepare-gpui.py` makes in
 `third_party/gpui/gpui-source/` and every app of ours shares
@@ -128,10 +135,12 @@ historical behavior evidence, not a current Fedora workflow.
   to read.
   [Sharp and Compact at 300%](docs/assets/dock-sharp-compact.webp) ·
   [Soft and Spacious at 300%](docs/assets/dock-soft-spacious.webp)
-- [Icons](../studio-settings/README.md#icons) sets the treatment for
+- The [Icons panel](../studio-settings/README.md#icons) sets the treatment for
   native apps, the dock, launcher, Quick Settings, media key feedback
   and screenshot tools. Muted audio and disabled radios have separate
-  shapes. Fulcrum receives only the icon treatment when it supports
+  shapes. The bar uses a clock, pause bars and a check mark for the
+  running, paused and finished timer when there is room for a symbol.
+  Fulcrum receives only the icon treatment when it supports
   [window symbols](../../compositor/assets/README.md). The Agent mark,
   lock screen and launcher artwork from other apps keep their own shapes.
 - [Typography](../studio-settings/README.md#typography) applies to ordinary
@@ -145,10 +154,10 @@ historical behavior evidence, not a current Fedora workflow.
   Fulcrum. The lock screen and protected confirmation prompts keep
   their own text.
 - The dock shows Applications, then the person's pinned apps in pin order,
-  then the apps that run and are not pinned, in the order they started. Each
-  app keeps its slot while it stays, is drawn with its entry's icon, and
-  pulses after a start from the dock until its window comes, the start
-  fails, or 12 seconds pass. The pulse steps eight times a second, and the
+  then unpinned running apps in the order they started. Each app keeps its
+  slot while it stays. Built-in apps use the shared symbols. Other apps
+  use the icon from their launcher entry. After a start from the dock, the
+  icon pulses until the window opens, the start fails or 12 seconds pass. The pulse steps eight times a second, and the
   dock draws nothing for it while no app is starting. Only a window
   whose app has a launcher entry is shown in the main slots, and never a
   thread's window. An app whose windows are all minimized shows a 4 px hollow
@@ -1356,7 +1365,11 @@ or the same menu key closes a menu and leaves the picture open.
 
 ![A label and arrow on a screenshot](docs/assets/screenshot-editor.webp)
 
-![Choosing a drawing tool at 300% scale](docs/assets/screenshot-tools.webp)
+![Drawing tools with Duotone icons](docs/assets/icons-tools.webp)
+
+| Tools at 300% | Color and size at 300% |
+| --- | --- |
+| ![Choosing a drawing tool at 300% scale](docs/assets/screenshot-tools.webp) | ![Selected pen color and minus and plus controls for line width](docs/assets/icons-size.webp) |
 
 Escape deselects a mark first. With edits and nothing selected, Escape keeps
 a draft in memory without saving or copying. To abandon the current edits,

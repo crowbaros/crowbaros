@@ -67,6 +67,12 @@ hide shadows and use opaque surfaces without losing the selected style.
 
 ![Trying Glass with square corners, a bold frame and Full effects in Settings](assets/settings-preview.webp)
 
+Open [**Icons…**](../../apps/studio-settings/README.md#icons) to try
+Duotone with Gold folders. Save with **Lock icons** on, then choose
+another theme. Folders in Files keep their color. Set a local color
+while locked and unlock to use it. **Inherit** clears one row.
+**Reset theme** keeps the lock.
+
 The following sections describe the broader customization plan. The
 [Settings guide](../../apps/studio-settings/README.md#appearance) lists the
 controls available in this build.
