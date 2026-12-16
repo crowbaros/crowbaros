@@ -109,7 +109,7 @@ fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
     fs::write(target.join("text"), "original").unwrap();
     let identity = DirectoryIdentity::from(&target.symlink_metadata().unwrap());
     let request = json!({"op":"open-project","path":target,"expected_identity":identity});
-    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut drawer = handshake(&lever.surface);
     fs::rename(&target, &moved).unwrap();
     fs::create_dir(&target).unwrap();
@@ -137,12 +137,20 @@ fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
     let saved = ask_lever(&mut drawer, request.clone());
     assert_eq!(saved["reply"], "project-saved");
     assert!(!saved.to_string().contains(&identity.0));
-    assert_eq!(ask_lever(&mut drawer, request), saved);
+    assert_eq!(ask_lever(&mut drawer, request.clone()), saved);
     let projects = ask_lever(&mut drawer, json!({"op":"projects"}));
     assert_eq!(
         projects["projects"],
         json!([{"id":saved["project"],"name":"Book","primary":target}])
     );
+    assert!(threads(&mut drawer).is_empty());
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&restarted.surface);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), projects);
+    assert_eq!(ask_lever(&mut drawer, request), saved);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), projects);
     assert!(threads(&mut drawer).is_empty());
 }
 
