@@ -47,6 +47,20 @@ A private design can put text and its background too close together.
 Look for **Contrast adjusted** or **Safer colors** in a narrow preview.
 You can still cancel. The original colors stay available in Theme Studio.
 
+### Install a theme
+
+In [Theme Studio](../../apps/theme-studio/README.md#install-a-theme),
+open **Themes** and choose **Install theme…** (Ctrl+I). Pick the
+folder's `theme.json` in Files. Check the name, version, variant IDs
+and any readability warnings. If an ID is taken, Studio offers a
+separate copy. Escape cancels. **Install** adds the choices to your
+library and leaves your draft open. Select a variant and choose **Apply**
+when you want it on the desktop.
+
+For an archive or a [pinned GitHub release](../../libs/crowbar-actions/README.md#download-a-theme),
+use the command. Downloading saves a private copy. You can review
+and install it later without a connection.
+
 ## Customize
 
 **Studio Settings → Appearance** opens on a large desktop preview, the

@@ -16,10 +16,10 @@ The shape, in the terms the rest of this guide uses:
   links none of the desktop's other contracts, and on the desktop it acts only
   on Fulcrum's word.
 - **Ports at the edges, and nowhere else.** A port is an interface one crate
-  defines and another implements. There are three kinds: the vendor-app
-  installer behind a port `crowbar-actions` defines, Lever's harness adapters
-  behind one interface, and Fulcrum's backends. Everything else calls what it
-  needs directly.
+  defines and another implements. The vendor-app installer and theme
+  archive reader implement ports in `crowbar-actions`. Lever's harness
+  adapters share one interface. Fulcrum uses ports for its backends.
+  Everything else calls what it needs directly.
 - **One loop over one struct, inside Fulcrum and inside Lever.** Each of the
   two runs one event loop on one thread, over one struct that holds all it
   keeps. A part owns its own state, does its own work, and returns what should
@@ -429,10 +429,11 @@ model above decides whether it runs. What an action reaches outside its own
 process is a port in the dispatch's context (`DispatchContext`, in
 [`dispatch/`](../libs/crowbar-actions/src/dispatch/mod.rs)): Fulcrum's
 settings bridge (`FulcrumBridge`), Fulcrum's actions on windows
-(`WindowsPort`), and the vendor-app installer (`VendorAppsPort`). The
-installer's engine is `crowbar-vendor-apps`, a crate above the actions
-library, so a program that links the actions and installs nothing links no
-HTTP client and no archive reader.
+(`WindowsPort`), the vendor-app installer (`VendorAppsPort`) and the
+theme download and archive reader (`ThemePackagesPort`).
+`crowbar-vendor-apps` implements the last two above the actions library.
+The command supplies both. Theme Studio can install a local folder
+through the actions library without linking an HTTP client or archive reader.
 
 The catalog's types are `crowbar_protocol::describe`, which `crowbar-actions`
 writes and Lever reads. [The actions' README](../libs/crowbar-actions/README.md)
@@ -555,6 +556,14 @@ Studio gets the proposed name from Files. The CLI follows the same
 review and verification steps. Export leaves the appearance store and
 catalog alone.
 
+[Theme installation](appearance/architecture.md#installed-releases)
+keeps downloads, author releases and personal themes separate.
+`crowbar-actions` checks the package inventory, digests and catalog IDs
+and publishes a complete family under the appearance writer lock.
+`crowbar-theme` resolves local dependencies, verifies palettes and
+artwork, and reads the installed indexes. A separate Apply chooses a
+variant for the desktop.
+
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,
 catalog and wallpaper header together on a separate request. The launcher
@@ -664,7 +673,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | Layer | Crates | Allowed dependencies | Forbidden dependencies |
 | --- | --- | --- | --- |
 | **Foundation** | `crowbar-calc`, `crowbar-fs`, `crowbar-ipc`, `crowbar-protocol` | External crates only (`crowbar-calc` has zero dependencies). `crowbar-protocol`, the desktop's wire contracts, may also use `crowbar-ipc`, the transport they travel over | Any other workspace crate, `crowbar-ipc -> crowbar-protocol`, `fulcrum-*`, GPUI/UI crates |
-| **Domain** | `crowbar-spelling`, `crowbar-theme`, `crowbar-actions`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme`, `crowbar-spelling` for word validation and `fulcrum-wire`; `crowbar-vendor-apps`, the vendor-app installer's engine, may also use `crowbar-actions`, whose vendor-apps port it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
+| **Domain** | `crowbar-spelling`, `crowbar-theme`, `crowbar-actions`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme`, `crowbar-spelling` for word validation and `fulcrum-wire`; `crowbar-vendor-apps`, the installer engine, may also use `crowbar-actions`, whose vendor-app and theme package ports it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (10 workspace crates) | `libs/*` but for the `crowbar` command, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates: it hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
@@ -1148,8 +1157,8 @@ it. Where no check does, a reviewer holds it.
 9. **What only some programs may link goes behind a port.** Define the port
    in the crate everyone links, and implement it in a crate above, which only
    those programs depend on.
-   - Example: `VendorAppsPort` in `crowbar-actions`, implemented by
-     `crowbar-vendor-apps`.
+   - `crowbar-vendor-apps` implements `VendorAppsPort` and
+     `ThemePackagesPort` from `crowbar-actions`.
    - Held by: [layering and dependencies](#layering-and-dependencies).
 10. **A name is spelled in one crate.** A runtime path under `/run/crowbar`,
     an environment name that starts `CROWBAR_`, a settings file's name, and

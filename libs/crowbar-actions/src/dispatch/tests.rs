@@ -383,6 +383,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         power_paths: None,
         fulcrum: &fulcrum,
         windows: &windows,
+        theme_packages: None,
         vendor_apps: &port,
         root_helper_socket: &socket,
     };
@@ -473,6 +474,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         power_paths: None,
         fulcrum: &fulcrum,
         windows: &port,
+        theme_packages: None,
         vendor_apps: &NoVendorApps,
         root_helper_socket: &socket,
     };

@@ -3,7 +3,7 @@
 use super::{Draft, PathBuf, Pick, StudioControl as Control, artwork::Artwork};
 use crowbar_actions::{
     ActionError, ErrorKind,
-    appearance::{self, Appearance, AppearancePaths, ThemeRemoval, drafts},
+    appearance::{self, Appearance, AppearancePaths, ThemeRemoval, drafts, install},
 };
 use crowbar_theme::personalization::Source;
 
@@ -22,7 +22,51 @@ pub(super) struct Decision {
 
 impl Decision {
     pub(super) fn in_library(&self) -> bool {
-        matches!(self.back, Control::Delete | Control::Dismiss)
+        matches!(self.back, Control::Delete | Control::Dismiss | Control::Install)
+    }
+
+    fn install(review: install::LocalReview) -> Self {
+        let release = review.release();
+        let primary = &release.variants[&release.default_variant];
+        let version = release.version.as_deref().unwrap_or("v1");
+        let variants = release
+            .variants
+            .values()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let digest = release
+            .sha256
+            .as_bytes()
+            .chunks(8)
+            .map(String::from_utf8_lossy)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let wallpapers = primary.backgrounds.len();
+        let warnings = review.warnings();
+        let plural = |count| if count == 1 { "" } else { "s" };
+        let detail = format!(
+            "Desktop unchanged. {version} · Default {} · {wallpapers} wallpaper{} · {warnings} readability warning{}\nCatalog IDs · {variants}\nSHA-256 · {digest}",
+            primary.id,
+            plural(wallpapers),
+            plural(warnings)
+        );
+        let name = review.name();
+        let (question, detail) = if let Some(id) = review.collision() {
+            (
+                format!("Install “{name}” as “{}”?", primary.id),
+                format!("{id} is taken. Keep both themes. {detail}"),
+            )
+        } else {
+            (format!("Install “{name}”?"), detail)
+        };
+        Self {
+            question,
+            detail,
+            label: "Install",
+            proceed: Proceed::Run(Job::Install(Box::new(review))),
+            back: Control::Install,
+        }
     }
 
     fn delete(review: Box<ThemeRemoval>) -> Self {
@@ -91,6 +135,8 @@ pub(super) enum Job {
     Save(u64),
     Create(String),
     Apply(String),
+    ReviewInstall(PathBuf),
+    Install(Box<install::LocalReview>),
     ReviewDelete(String),
     Delete(Box<appearance::ThemeRemoval>),
 }
@@ -102,6 +148,7 @@ pub(super) enum Outcome {
     Dismissed(String),
     ArtworkDiscarded,
     Applied(String, String),
+    Installed(String, String),
     Opened(Artwork),
     Picture(Artwork, Pick),
     Saved(Draft, u64),
@@ -224,6 +271,13 @@ impl Job {
                 crowbaros_theme_studio::apply_theme(&paths.theme_store(), &id, None),
                 |active| format!("Applied {}", active.theme_name),
             )?),
+            Self::ReviewInstall(manifest) => {
+                Outcome::Decision(Decision::install(install::review_local(paths, &manifest)?))
+            }
+            Self::Install(review) => {
+                let report = install::install_reviewed(paths, *review)?;
+                Outcome::Installed(report.id, report.name)
+            }
             Self::ReviewDelete(id) => {
                 let review = appearance::review_theme_removal(paths, &id).map_err(|e| e.to_string())?;
                 Outcome::Decision(Decision::delete(Box::new(review)))

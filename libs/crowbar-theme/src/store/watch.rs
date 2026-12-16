@@ -69,12 +69,14 @@ impl ThemeWatcher {
         }
         let store = &self.store;
         let mut targets = catalog_targets(store);
-        for (root, art) in catalog_roots(store) {
-            for dir in bundles(&root, store) {
-                targets.push(target(&dir, &["theme.json", art]));
-                let artwork = dir.join(art);
-                if !artwork.is_symlink() {
-                    targets.push(target(&artwork, &[]));
+        for root in catalog_roots(store) {
+            for dir in bundles(&root.dir, store) {
+                targets.push(target(&dir, root.entries));
+                for folder in root.artwork {
+                    let artwork = dir.join(folder);
+                    if !artwork.ancestors().take_while(|p| *p != dir).any(Path::is_symlink) {
+                        targets.push(target(&artwork, &[]));
+                    }
                 }
             }
         }
@@ -144,17 +146,37 @@ fn revision_targets(store: &ThemeStore) -> Vec<Target> {
     ]
 }
 
-fn catalog_roots(store: &ThemeStore) -> [(PathBuf, &'static str); 3] {
+struct CatalogRoot {
+    dir: PathBuf,
+    entries: &'static [&'static str],
+    artwork: &'static [&'static str],
+}
+
+fn catalog_roots(store: &ThemeStore) -> [CatalogRoot; 4] {
+    let legacy = |dir| CatalogRoot {
+        dir,
+        entries: &["theme.json", "backgrounds"],
+        artwork: &["backgrounds"],
+    };
     [
-        (store.system_dir().to_owned(), "backgrounds"),
-        (store.user_themes_dir(), "backgrounds"),
-        (store.system_dir().join(collection::DIRECTORY), "wallpapers"),
+        legacy(store.system_dir().to_owned()),
+        legacy(store.user_themes_dir()),
+        CatalogRoot {
+            dir: store.releases_dir(),
+            entries: &[super::releases::INDEX, "source", "resolved"],
+            artwork: super::releases::ART_FOLDERS,
+        },
+        CatalogRoot {
+            dir: store.system_dir().join(collection::DIRECTORY),
+            entries: &["theme.json", "wallpapers"],
+            artwork: &["wallpapers"],
+        },
     ]
 }
 
 fn catalog_targets(store: &ThemeStore) -> Vec<Target> {
     let mut targets = revision_targets(store);
-    targets.extend(catalog_roots(store).map(|(root, _)| target(&root, &[])));
+    targets.extend(catalog_roots(store).map(|root| target(&root.dir, &[])));
     targets
 }
 

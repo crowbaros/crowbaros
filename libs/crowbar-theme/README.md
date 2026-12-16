@@ -10,7 +10,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **[Warmer palettes](src/editing/warmth.rs)** use OKLCH to tint surfaces and neutral inks toward Honey, Clay or Rosewood. A personal accent lock leaves the underlying accent out of the tint. The [suggestion action](../crowbar-actions/README.md#warmer-suggestions) compares readable colors in the original tone.
 - **[Semantic colors](src/editing/)** resolve the study, per-tone choices, shared locks and companion. The editor measures 80 foreground and background pairs, simulates three color vision deficiencies and previews a lock-aware correction. The [optional details](../../docs/appearance/theme-spec.md#optional-color-details) supply control fills, selection and Editor inks.
 - **[Review scenes](../../apps/theme-studio/README.md#review-scenes)** supply synthetic app and shell content, palette measurements and static accessibility and effect fallbacks for Theme Studio and its automated checks. [Draft comparison](src/editing/comparison.rs) pairs the same scenes and identifies a representative control for each changed role, including linked values, before display adjustments.
-- **Theme store** ([`src/store/`](src/store/)) discovers embedded, system (`/usr/share/crowbaros/themes`) and personal (`$XDG_CONFIG_HOME/crowbaros/themes`) bundles. It publishes one [saved revision](#saved-revisions) and tracks changes to its active reference.
+- **Theme store** ([`src/store/`](src/store/)) discovers embedded, system (`/usr/share/crowbaros/themes`) and [installed releases](#installed-releases) alongside personal (`$XDG_CONFIG_HOME/crowbaros/themes`) bundles. It publishes one [saved revision](#saved-revisions) and tracks changes to its active reference.
 - **Offline validation** ([`src/validation/`](src/validation/)): Check a local v1 or v2 theme, its palette and referenced files through [`crowbar theme validate`](../crowbar-actions/README.md#theme-validation).
 - **Built-in choices** ([`src/preferences.rs`](src/preferences.rs)) give Studio Settings and the command their theme, wallpaper, motion and Studio Mode values. The saved record also keeps the selected design and its unmasked palette.
 - **Appearance identity** (`ThemeStore::load_identity`) pairs the active catalog ID and theme background with the built-in wallpaper choice or the revision and origin of the displayed pixels. Studio Mode neutralizes colors and keeps the catalog selection. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
@@ -82,7 +82,30 @@ skips missing files and leaves an empty list if all the pictures are
 unavailable. It does no decoding. The [catalog test](tests/families/installed.rs)
 compares every palette, order and picture with the offline resolver.
 The launcher checks and decodes a selected image before publication.
-Personal folders still use v1. This path does not install arbitrary v2 bundles.
+Personal folders still use v1. Author releases have separate indexes.
+
+## Installed releases
+
+The [install action](../crowbar-actions/README.md#install-a-theme)
+passes bounded files to `validation::resolve_package`. Supply any exact
+parents nearest first, each as a separate `PackageFiles` map. The reader
+shares the v1 and v2 resolver with [local validation](#theme-bundles)
+and requires all referenced files in the package. A v1 background
+cannot be filled in from the shell's assets during installation.
+
+`ThemeStore::installed_releases` reads `theme-releases/ID/release.json`
+in the account's CrowbarOS configuration directory. Each index carries
+all the variants. Discovery reads no pictures and skips a family if a
+variant would shadow a system choice. Personal overrides keep their
+existing priority. Installed choices use the installed origin in the
+appearance store, so saving a personal copy leaves the author files
+intact. The catalog watcher follows publication, index replacement
+and changes in the release's artwork folders.
+
+`ThemeStore::release_source` looks up a parent by its original family
+ID in the shipped collection or a canonical installation. The resolver
+checks the requested version and variant. An installation retains the
+[exact parent pins and its own resolved art](../../docs/appearance/architecture.md#installed-releases).
 
 The [image helpers](src/images.rs) reduce catalog pictures to the
 desktop's dimensions and RGBA pixels before making thumbnails. Stored

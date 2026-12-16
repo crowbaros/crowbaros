@@ -35,6 +35,40 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
 
+## Install a theme
+
+Open **Themes** (Ctrl+Shift+B). Choose
+[**Install theme…**](docs/assets/install-button.webp), the folder with
+a plus sign, or press Ctrl+I. In Files, select the folder’s `theme.json`
+and choose **Review**. A [portable export](#export-a-theme) works too.
+
+![Harbor’s two catalog IDs, version and full digest below an open draft named Bay. Cancel has focus.](docs/assets/install-review.webp)
+
+1. Check the name, version, default choice, wallpaper count and any
+   readability warnings. Scroll or use Page Down to read the catalog
+   IDs and SHA-256. If an ID is taken, Studio offers a
+   [different ID](docs/assets/install-alias.webp) so you can keep both.
+2. **Cancel** has focus. Press Escape to go back or Tab and Enter to
+   [confirm installation](docs/assets/install-compact-confirm.webp).
+   If [the files change](docs/assets/install-changed.webp) or
+   [another install takes an ID](docs/assets/install-conflict.webp),
+   review the folder again.
+3. Studio [selects the new theme](docs/assets/install-installed.webp)
+   and keeps your draft open. To change the desktop, select the variant
+   you want and choose [**Apply**](docs/assets/install-applied.webp).
+   Undo leaves the theme in your library.
+
+In a small window, open [**Themes**](docs/assets/install-compact.webp)
+and use the same controls. The [review](docs/assets/install-compact-review.webp)
+scrolls above the buttons.
+
+![An installed copy called Harbor · harbor-2 selected above the separate Apply button at 300% scale.](docs/assets/install-compact-choice.webp)
+
+For tar and tar.gz archives, or a GitHub release pinned to a commit
+and digest, use [the command](../../libs/crowbar-actions/README.md#install-a-theme).
+Download once, then review and install offline. Refresh with Ctrl+R
+if Studio was already open.
+
 ## Agent artwork
 
 Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below

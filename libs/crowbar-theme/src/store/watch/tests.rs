@@ -122,25 +122,27 @@ fn catalog_watches_follow_manifests_and_art_including_new_and_replaced_bundles()
     let (_root, store) = temp_store();
     let mut watcher = ThemeWatcher::with_catalog(store.clone()).unwrap();
     assert!(!watcher.drain_changed().unwrap());
-    for (root, art) in catalog_roots(&store) {
-        let bundle = root.join("fixture");
-        let manifest = bundle.join("theme.json");
+    for root in catalog_roots(&store) {
+        let bundle = root.dir.join("fixture");
+        let manifest = bundle.join(root.entries[0]);
         fs::create_dir_all(&bundle).unwrap();
         assert!(watcher.drain_changed().unwrap());
         fs::write(&manifest, "first").unwrap();
         assert!(watcher.drain_changed().unwrap());
         fs::write(&manifest, "second").unwrap();
         assert!(watcher.drain_changed().unwrap());
-        let pictures = bundle.join(art);
-        fs::create_dir_all(&pictures).unwrap();
-        assert!(watcher.drain_changed().unwrap());
-        fs::write(pictures.join("one.png"), "pixels").unwrap();
-        assert!(watcher.drain_changed().unwrap());
-        let moved = root.join(".moved");
+        for art in root.artwork {
+            let pictures = bundle.join(art);
+            fs::create_dir_all(&pictures).unwrap();
+            assert!(watcher.drain_changed().unwrap());
+            fs::write(pictures.join("one.png"), "pixels").unwrap();
+            assert!(watcher.drain_changed().unwrap());
+        }
+        let moved = root.dir.join(".moved");
         fs::rename(&bundle, &moved).unwrap();
         fs::create_dir(&bundle).unwrap();
         assert!(watcher.drain_changed().unwrap());
-        fs::write(moved.join("theme.json"), "ignored").unwrap();
+        fs::write(moved.join(root.entries[0]), "ignored").unwrap();
         assert!(!watcher.drain_changed().unwrap());
         fs::write(&manifest, "replacement").unwrap();
         assert!(watcher.drain_changed().unwrap());
@@ -148,6 +150,35 @@ fn catalog_watches_follow_manifests_and_art_including_new_and_replaced_bundles()
         assert!(watcher.drain_changed().unwrap());
         assert!(!watcher.drain_changed().unwrap());
     }
+}
+
+#[test]
+fn a_release_follows_its_index_and_each_art_folder_through_source_replacement() {
+    let (_root, store) = temp_store();
+    let bundle = store.releases_dir().join("fixture");
+    let source = bundle.join("source");
+    for folder in ["source/wallpapers", "source/backgrounds", "resolved"] {
+        fs::create_dir_all(bundle.join(folder)).unwrap();
+    }
+    let mut watcher = ThemeWatcher::with_catalog(store).unwrap();
+    for path in [
+        "release.json",
+        "source/wallpapers/one.png",
+        "source/backgrounds/two.png",
+        "resolved/three.png",
+    ] {
+        fs::write(bundle.join(path), "first").unwrap();
+        assert!(watcher.drain_changed().unwrap(), "{path}");
+    }
+    let old = bundle.join("retired");
+    fs::rename(&source, &old).unwrap();
+    assert!(watcher.drain_changed().unwrap());
+    fs::write(old.join("wallpapers/one.png"), "ignored").unwrap();
+    assert!(!watcher.drain_changed().unwrap());
+    fs::create_dir_all(source.join("wallpapers")).unwrap();
+    assert!(watcher.drain_changed().unwrap());
+    fs::write(source.join("wallpapers/one.png"), "second").unwrap();
+    assert!(watcher.drain_changed().unwrap());
 }
 
 #[test]
