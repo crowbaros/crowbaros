@@ -68,7 +68,14 @@ impl Staging {
         let mut dirs = vec![PathBuf::new()];
         let mut buffer = [0; 16384];
         while let Some(dir) = dirs.pop() {
-            let Ok(list) = root.join(&dir).read_dir() else {
+            let directory = root.join(&dir);
+            if !directory
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_dir() && meta.mode() & 0o7777 == 0o700)
+            {
+                return false;
+            }
+            let Ok(list) = directory.read_dir() else {
                 return false;
             };
             for entry in list {
@@ -78,9 +85,6 @@ impl Staging {
                     return false;
                 }
                 let Some(expected) = self.files.get(&name) else {
-                    if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                        return false;
-                    }
                     dirs.push(name);
                     continue;
                 };
@@ -110,9 +114,12 @@ impl Staging {
         let changed = || ActionError::conflict("The staged files changed. Check the release again.");
         let dir = root.parent().ok_or_else(changed)?;
         let staged = root.file_name().ok_or_else(changed)?;
-        if !self.intact()
-            || crowbar_fs::refuse_symlink_ancestors(root).is_err()
-            || File::open(root).and_then(|f| identity(&f)).ok() != Some(self.identity)
+        if crowbar_fs::refuse_symlink_ancestors(root).is_err()
+            || !self.intact()
+            || crowbar_fs::open_dir_beneath_nofollow(dir, Path::new(staged))
+                .and_then(|f| identity(&f))
+                .ok()
+                != Some(self.identity)
             || File::open(dir).and_then(|f| identity(&f)).ok() != identity(&self.parent).ok()
         {
             return Err(changed());
