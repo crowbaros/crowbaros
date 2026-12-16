@@ -348,3 +348,65 @@ fn first_boot_foot_colors_match_the_generated_default() {
         assert!(foot.lines().any(|line| line == row), "{row}");
     }
 }
+
+#[test]
+fn every_authored_color_has_a_repeatable_example_in_the_desktop_scenes() {
+    use crate::{color::Rgb, editing::Role};
+
+    let a = builtin::nullkeel_dark().colors;
+    assert_eq!(differences(&a, &a).count(), 0);
+    for &role in Role::ALL {
+        let value = role.rgb(&a) ^ 0xffffff;
+        let mut plan = crate::editing::ColorPlan::default();
+        plan.set(Appearance::Dark, role, Rgb::from_color(value)).unwrap();
+        let b = plan.palette(
+            Appearance::Dark,
+            crate::extract::Study::Natural,
+            Rgb::from_color(a.accent),
+            Some((Appearance::Dark, &a)),
+        );
+        let change = differences(&a, &b).find(|d| d.role == role).unwrap();
+        assert_eq!((change.a, change.b), (role.rgb(&a), value));
+        let scene = &SCENES[change.scene];
+        assert!(
+            scene.marks_title(role) || scene.rows.iter().any(|row| row.marks(role)),
+            "{role:?}"
+        );
+        let expected = match role {
+            Role::Canvas | Role::Muted | Role::Focus | Role::Selection => "Files",
+            Role::Elevated | Role::Success | Role::Danger => "Notifications",
+            Role::Surface
+            | Role::Text
+            | Role::Warning
+            | Role::Keyword
+            | Role::String
+            | Role::Number
+            | Role::Comment
+            | Role::Punctuation => "Editor",
+            Role::OnAccent | Role::Accent | Role::Hover | Role::Pressed => "Studio Settings",
+            _ => "Terminal",
+        };
+        assert_eq!(scene.title, expected, "{role:?}");
+    }
+}
+
+#[test]
+fn changes_include_linked_uses_and_distinguish_tokens_and_button_states() {
+    use crate::{color::Rgb, editing::Role};
+
+    let a = builtin::nullkeel_dark().colors;
+    let mut b = a.clone();
+    b.focus ^= 0xffffff;
+    b.details.selection = Some(Rgb::from_color(a.selection_tint()));
+    b.ansi[11] ^= 0xffffff;
+    let changed: Vec<_> = differences(&a, &b).map(|d| d.role).collect();
+    assert_eq!(changed, [Role::Focus, Role::Keyword, Role::Ansi11]);
+    let keyword = Sample::Code(&[(Syntax::Keyword, "let")]);
+    assert!(keyword.marks(Role::Keyword));
+    assert!(!keyword.marks(Role::String));
+    assert!(Sample::Primary("Save").marks(Role::Pressed));
+    assert!(!Sample::Hover("File").marks(Role::Hover));
+    assert!(!Sample::Selected("File").marks(Role::Focus));
+    assert!(Sample::Focused("File").marks(Role::Focus));
+    assert!(Sample::Selected("File").marks(Role::Selection));
+}
