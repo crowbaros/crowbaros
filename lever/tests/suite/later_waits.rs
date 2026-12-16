@@ -149,7 +149,7 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     assert_eq!(shown["wait"]["wait"], wait_id.as_str());
     assert_eq!(shown["wait"]["thread"], tid.as_str());
 
-    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.wait_thread_told(&tid);
     fulcrum.open_window("0x2", "com.crowbaros.Editor", "notes.md", 1);
     assert!(a_turn_begins_within(&mut peer, &tid, 400).is_none());
 
@@ -396,7 +396,7 @@ fn a_thread_has_at_most_eight_waits_and_one_that_comes_too_often_is_held() {
     assert_eq!(list_waits(&lever.person).len(), 8);
     let repeat = tool_result(&events, "REPEAT=");
 
-    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.wait_thread_told(&tid);
     fulcrum.open_window("0x4", "foot", "one", 1);
     let message = next_wait_turn(&mut peer, &tid);
     assert_eq!(message["wait"], repeat["wait"]);
@@ -439,7 +439,7 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     let events = turn_events(&mut peer, &tid, turn1);
     let win = tool_result(&events, "WIN=");
     let soon = tool_result(&events, "SOON=");
-    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.wait_thread_told(&tid);
 
     write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
     assert_eq!(read_until(&mut peer, |f| f.get("reply").is_some())["reply"], "ok");
@@ -567,7 +567,7 @@ os.rename({answer:?} + ".part", {answer:?})
     let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
     let events = turn_events(&mut peer, &tid, turn1);
     let win = tool_result(&events, "WIN=");
-    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.wait_thread_told(&tid);
 
     write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
     read_until(&mut peer, |f| f.get("reply").is_some());
@@ -623,7 +623,7 @@ fn a_wait_that_came_while_its_thread_works_waits_for_the_turn_to_end_without_spi
     let mut peer = handshake(&lever.person);
     let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
     turn_events(&mut peer, &tid, turn1);
-    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.wait_thread_told(&tid);
 
     let (_, turn2) = send_in(&mut peer, Some(&tid), "long", "full-access");
     fulcrum.open_window("0x4", "foot", "while it works", 1);
@@ -732,7 +732,7 @@ fn a_stop_and_a_message_do_not_reset_how_often_a_wait_may_start_a_turn() {
     let mut peer = handshake(&lever.person);
     let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
     let win = tool_result(&turn_events(&mut peer, &tid, turn1), "WIN=");
-    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.wait_thread_told(&tid);
 
     fulcrum.open_window("0x4", "foot", "one", 1);
     let message = next_wait_turn(&mut peer, &tid);

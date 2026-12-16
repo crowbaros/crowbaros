@@ -75,9 +75,9 @@ fn wait_returns_on_window_opened_and_closed_in_ask_first_mode() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn1) = send(&mut peer, None, "wait-open");
-    fulcrum.wait_thread_watcher_bound(&tid);
+    wait_for_working_act(&mut peer, &tid, turn1);
     fulcrum.open_window("0x2", "com.crowbaros.Editor", "notes.md", 1);
-    std::thread::sleep(Duration::from_millis(60));
+    fulcrum.wait_thread_told(&tid);
     fulcrum.open_window("0x4", "foot", "cargo build", 2);
 
     let events1 = turn_events(&mut peer, &tid, turn1);
@@ -102,7 +102,7 @@ fn wait_returns_on_window_opened_and_closed_in_ask_first_mode() {
     assert_eq!(open_json["window"].as_object().unwrap().len(), 4);
 
     let (_, turn2) = send(&mut peer, Some(&tid), "wait-close");
-    std::thread::sleep(Duration::from_millis(80));
+    wait_for_working_act(&mut peer, &tid, turn2);
     fulcrum.close_window("0x4");
 
     let events2 = turn_events(&mut peer, &tid, turn2);
@@ -369,8 +369,8 @@ fn window_event_does_not_reach_thread_that_cannot_see_that_window() {
 
     let (tid_a, turn_a) = send(&mut peer_a, None, "wait-secret");
     let (tid_b, turn_b) = send(&mut peer_b, None, "wait-secret");
-    fulcrum.wait_thread_watcher_bound(&tid_a);
-    fulcrum.wait_thread_watcher_bound(&tid_b);
+    wait_for_working_act(&mut peer_a, &tid_a, turn_a);
+    wait_for_working_act(&mut peer_b, &tid_b, turn_b);
 
     fulcrum.open_window_for_threads("0x9", "private-app", "only-for-a", 3, &[&tid_a]);
 
@@ -397,6 +397,7 @@ fn window_event_does_not_reach_thread_that_cannot_see_that_window() {
 
 fn wait_for_working_act(peer: &mut std::os::unix::net::UnixStream, thread: &str, turn: u64) {
     read_until(peer, |e| {
+        assert_ne!(e["event"], "request", "a wait must not ask for permission: {e}");
         e["thread"] == thread
             && e["turn"] == turn
             && e["event"] == "act"
@@ -453,7 +454,6 @@ fn stop_ends_an_in_progress_wait_immediately() {
     let mut admin = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "long-wait");
-    fulcrum.wait_thread_watcher_bound(&tid);
     wait_for_working_act(&mut peer, &tid, turn);
 
     let waiting = resume(&mut admin, &tid);
@@ -623,7 +623,6 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
 
     peer.set_read_timeout(timeout).unwrap();
     let (_, turn3) = send(&mut peer, Some(&tid), "stop-all-wait");
-    fulcrum.wait_thread_watcher_bound(&tid);
     wait_for_working_act(&mut peer, &tid, turn3);
     let started = Instant::now();
     let stop_reply = ask_lever(&mut admin, json!({ "op": "stop-all" }));
@@ -748,6 +747,18 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
     lever.kill_and_wait();
 }
 
+fn before_first_wait(peer: &mut std::os::unix::net::UnixStream, thread: &str, change: impl FnOnce()) {
+    let request = read_until(peer, |e| {
+        e["thread"] == thread && e["event"] == "request" && e["state"] == "waiting"
+    });
+    change();
+    let reply = ask_lever(
+        peer,
+        json!({"op": "answer", "thread": thread, "request": request["request"], "answer": "once"}),
+    );
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
 #[test]
 fn watcher_failure_fails_closed_and_never_delivers_manager_only_window_event() {
     let dir = TempDir::new();
@@ -762,7 +773,7 @@ fn watcher_failure_fails_closed_and_never_delivers_manager_only_window_event() {
                 {
                     "match": "fail-closed",
                     "steps": [
-                        { "kind": "pause_ms", "ms": 80 },
+                        { "kind": "ask", "id": "launch", "title": "Open a window" },
                         {
                             "kind": "mcp_call",
                             "id": "call-fail-closed",
@@ -784,7 +795,10 @@ fn watcher_failure_fails_closed_and_never_delivers_manager_only_window_event() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "fail-closed");
-    fulcrum.open_window_for_threads("0x88", "private-app", "manager-only", 1, &[]);
+    before_first_wait(&mut peer, &tid, || {
+        fulcrum.open_window_for_threads("0x88", "private-app", "manager-only", 1, &[]);
+        fulcrum.wait_manager_told();
+    });
 
     let events = turn_events(&mut peer, &tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done");
@@ -813,7 +827,7 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
                 {
                     "match": "open-then-wait",
                     "steps": [
-                        { "kind": "pause_ms", "ms": 180 },
+                        { "kind": "ask", "id": "launch", "title": "Open a window" },
                         {
                             "kind": "mcp_call",
                             "id": "call-late-wait",
@@ -821,7 +835,7 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
                             "arguments": {
                                 "on": "window_opened",
                                 "id": "0x55",
-                                "timeout_ms": 500
+                                "timeout_ms": 0
                             },
                             "reply": "EARLY={mcp_result}"
                         }
@@ -835,8 +849,12 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "open-then-wait");
-    fulcrum.wait_thread_watcher_bound(&tid);
-    fulcrum.open_window("0x55", "foot", "launched early in turn", 1);
+    before_first_wait(&mut peer, &tid, || {
+        fulcrum.open_window("0x55", "foot", "launched early in turn", 1);
+        fulcrum.wait_thread_told(&tid);
+        fulcrum.close_window("0x55");
+        fulcrum.wait_thread_told(&tid);
+    });
 
     let events = turn_events(&mut peer, &tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done");
@@ -849,6 +867,7 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
     );
     assert_eq!(res["event"], "window_opened");
     assert_eq!(res["window"]["id"], "0x55");
+    assert_eq!(res["window"]["title"], "launched early in turn");
 
     lever.kill_and_wait();
 }
@@ -1028,7 +1047,7 @@ fn window_wait_reports_baseline_incomplete_when_turn_priming_failed() {
                 {
                     "match": "late-bind",
                     "steps": [
-                        { "kind": "pause_ms", "ms": 200 },
+                        { "kind": "ask", "id": "launch", "title": "Open a window" },
                         {
                             "kind": "mcp_call",
                             "id": "call-late-bind",
@@ -1050,9 +1069,10 @@ fn window_wait_reports_baseline_incomplete_when_turn_priming_failed() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "late-bind");
-    std::thread::sleep(Duration::from_millis(60));
-    fulcrum.open_window("0x66", "foot", "opened-before-late-bind", 1);
-    fulcrum.set_omit_thread_context(false);
+    before_first_wait(&mut peer, &tid, || {
+        fulcrum.open_window("0x66", "foot", "opened-before-late-bind", 1);
+        fulcrum.set_omit_thread_context(false);
+    });
 
     let events = turn_events(&mut peer, &tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done");

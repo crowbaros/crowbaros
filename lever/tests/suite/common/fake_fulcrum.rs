@@ -31,9 +31,7 @@ pub(crate) struct FakeFulcrumState {
     pub windows: Vec<(FakeWindow, Option<HashSet<String>>)>,
     /// Generation bumped on every mutation so connected watchers push diffs.
     pub version: u64,
-    /// Thread IDs whose per-thread `crowbar_agent_context_v1` watcher has bound
-    /// and completed its initial snapshot.
-    pub bound_thread_watchers: HashSet<String>,
+    thread_told_version: HashMap<String, u64>,
     /// Whether the manager connection bound `crowbar_agent_context_v1`.
     pub manager_context_bound: bool,
     /// When true, thread sockets omit `crowbar_agent_context_v1` to simulate a
@@ -133,9 +131,10 @@ impl FakeFulcrum {
         }
     }
 
-    pub(crate) fn wait_thread_watcher_bound(&self, thread_id: &str) {
-        wait_until(&format!("thread context watcher for {thread_id}"), || {
-            self.state.lock().unwrap().bound_thread_watchers.contains(thread_id)
+    pub(crate) fn wait_thread_told(&self, thread_id: &str) {
+        wait_until(&format!("the desktop snapshot for {thread_id}"), || {
+            let st = self.state.lock().unwrap();
+            st.thread_told_version.get(thread_id).is_some_and(|v| *v >= st.version)
         });
     }
 
@@ -498,6 +497,7 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
     let mut context_id: Option<u32> = None;
     let mut ops_id: Option<u32> = None;
     let mut pending_draw_op: Option<(u32, Instant)> = None;
+    let mut flushed_version = 0;
     let mut last_ver: u64 = 0;
     let mut sent_windows: HashMap<String, FakeWindow> = HashMap::new();
 
@@ -562,11 +562,8 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                     if interface == crowbar_agent_context_v1::NAME {
                         context_id = Some(id);
                         let (ver, wins) = {
-                            let mut st = state.lock().unwrap();
-                            let ver = st.version;
-                            let wins = st.windows_for(Some(&thread_id));
-                            st.bound_thread_watchers.insert(thread_id.clone());
-                            (ver, wins)
+                            let st = state.lock().unwrap();
+                            (st.version, st.windows_for(Some(&thread_id)))
                         };
                         wl_send(
                             &mut conn,
@@ -627,7 +624,14 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                 last_ver = ver;
             }
         }
-        let _ = conn.flush();
+        if matches!(conn.flush(), Ok(true)) && last_ver > flushed_version {
+            state
+                .lock()
+                .unwrap()
+                .thread_told_version
+                .insert(thread_id.clone(), last_ver);
+            flushed_version = last_ver;
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
