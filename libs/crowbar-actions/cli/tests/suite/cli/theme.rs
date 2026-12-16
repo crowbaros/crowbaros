@@ -507,3 +507,120 @@ fn theme_commands_inspect_and_edit_draft_roles_without_switching_the_desktop() {
     assert!(summary.contains("Keyword") && summary.contains("Linked"));
     assert_eq!(run(&["appearance", "get", "--json"]), before);
 }
+
+#[test]
+fn generated_wallpapers_are_reviewable_and_revision_checked_across_commands() {
+    let home = TempHome::new("draft-wallpaper");
+    let run = |args: &[&str]| {
+        let result = home.run(args, None);
+        assert!(
+            result.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let before = run(&["appearance", "get", "--json"]);
+    run(&["theme", "create", "Hills", "--json"]);
+    let list = || run(&["theme", "drafts", "--wallpapers", "hills", "--json"]);
+    assert_eq!(list()["wallpapers"], json!([]));
+    let edit = |revision: &str, args: &[&str]| {
+        let mut command = vec!["theme", "edit", "hills", "--expected-revision", revision, "--json"];
+        command.extend(args);
+        run(&command)
+    };
+    let first = edit(
+        "1",
+        &[
+            "--generate",
+            "geometry",
+            "--seed=4294967295",
+            "--composition",
+            "left",
+            "--contrast",
+            "high",
+            "--complexity=low",
+            "--color",
+            "accent=#e5bb66",
+        ],
+    );
+    assert_eq!(first["selected"], 0);
+    let report = list();
+    let art = &report["wallpapers"][0];
+    assert_eq!(
+        art["settings"],
+        json!({"generator":"geometry","seed":4294967295_u32,"composition":"left","contrast":"high","complexity":"low"})
+    );
+    assert_eq!(art["colors"]["accent"], "#e5bb66");
+    assert!(!report.to_string().contains("cbart"));
+    for args in [
+        vec!["--generate", "waves"],
+        vec!["--seed", "1"],
+        vec!["--generate", "grain", "--seed", "4294967296"],
+        vec!["--generate", "waves", "--seed", "1", "--contrast", "off"],
+        vec!["--generate", "waves", "--seed", "1", "--seed=2"],
+        vec!["--generate", "waves", "--seed", "1", "--recolor"],
+        vec!["--generate", "waves", "--seed", "1", "--replace=3"],
+        vec!["--generate", "waves", "--seed", "1", "--remove=0"],
+        vec!["--generate", "unknown", "--seed", "1"],
+        vec![
+            "--input",
+            r#"{"id":"hills","expected_revision":2,"generate":{"generator":"waves","seed":1,"shader":"custom"}}"#,
+        ],
+    ] {
+        let mut command = vec!["theme", "edit"];
+        if args[0] != "--input" {
+            command.extend(["hills", "--expected-revision", "2"]);
+        }
+        command.extend(args);
+        assert!(!home.run(&command, None).status.success(), "{command:?}");
+    }
+    assert!(
+        !home
+            .run(
+                &[
+                    "theme",
+                    "edit",
+                    "hills",
+                    "--expected-revision=1",
+                    "--generate=waves",
+                    "--seed=1"
+                ],
+                None
+            )
+            .status
+            .success()
+    );
+    assert_eq!(list(), report);
+    let next = edit(
+        "2",
+        &["--generate=landscape", "--seed", "0", "--color", "accent=#627fc0"],
+    );
+    assert_eq!(next["selected"], 1);
+    let updated = run(&[
+        "theme",
+        "edit",
+        "--input",
+        r#"{"id":"hills","expected_revision":3,"generate":{"generator":"waves","seed":8,"replace":0}}"#,
+        "--json",
+    ]);
+    assert_eq!(updated["pictures"], 2);
+    assert_eq!(updated["selected"], 0);
+    let after = list();
+    assert_eq!(after["wallpapers"][0]["colors"], art["colors"]);
+    assert_eq!(after["wallpapers"][0]["settings"]["composition"], "left");
+    assert_eq!(after["wallpapers"][1]["settings"]["composition"], "right");
+    assert_eq!(after["wallpapers"][1]["colors"]["accent"], "#627fc0");
+    edit("4", &["--generate=waves", "--seed", "9", "--replace=0", "--recolor"]);
+    assert_eq!(list()["wallpapers"][0]["colors"]["accent"], "#627fc0");
+    let readable = home.run(&["theme", "drafts", "--wallpapers=hills"], None);
+    assert!(readable.status.success());
+    let message = String::from_utf8(readable.stdout).unwrap();
+    assert!(
+        message.contains("Waves") && message.contains("seed 9") && message.contains("Landscape"),
+        "{message}"
+    );
+    let help = String::from_utf8(home.run(&["theme", "edit", "--help"], None).stdout).unwrap();
+    assert!(help.contains("--generate") && help.contains("--composition") && help.contains("--recolor"));
+    assert_eq!(run(&["appearance", "get", "--json"]), before);
+}

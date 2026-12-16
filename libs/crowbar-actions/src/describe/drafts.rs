@@ -2,7 +2,12 @@
 
 use super::{ActionDescriptor, ActionId};
 use crate::appearance::{THEME_PAGE_LIMIT, drafts::PICTURE_LIMIT};
-use crowbar_theme::{Appearance, editing::Role, extract::Study};
+use crowbar_theme::{
+    Appearance,
+    artwork::{Composition, Generator, Level},
+    editing::Role,
+    extract::Study,
+};
 use serde_json::{Value, json};
 
 pub(super) fn draft_id() -> Value {
@@ -21,6 +26,39 @@ pub(super) fn revision() -> Value {
 
 fn accent() -> Value {
     json!({"type":"string","pattern":"^#[0-9a-fA-F]{6}$"})
+}
+
+fn wallpaper_settings() -> Value {
+    json!({
+        "generator":{"type":"string","enum":Generator::ALL},
+        "seed":{"type":"integer","minimum":0,"maximum":u32::MAX},
+        "composition":{"type":"string","enum":Composition::ALL},
+        "contrast":{"type":"string","enum":Level::ALL},
+        "complexity":{"type":"string","enum":Level::ALL}
+    })
+}
+
+fn generate() -> Value {
+    let mut properties = wallpaper_settings();
+    properties["replace"] = json!({"type":"integer","minimum":0,"maximum":PICTURE_LIMIT-1});
+    properties["recolor"] = json!({"type":"boolean"});
+    json!({"oneOf":[
+        {"type":"object","required":["generator","seed"],"additionalProperties":false,"properties":wallpaper_settings()},
+        {"type":"object","required":["generator","seed","replace"],"additionalProperties":false,"properties":properties}
+    ]})
+}
+
+fn wallpapers() -> Value {
+    json!({"type":"array","maxItems":PICTURE_LIMIT,"items":{"oneOf":[
+        {"type":"null"},
+        {"type":"object","required":["version","settings","colors"],"additionalProperties":false,"properties":{
+            "version":{"const":1},
+            "settings":{"type":"object","additionalProperties":false,
+                "required":["generator","seed","composition","contrast","complexity"],"properties":wallpaper_settings()},
+            "colors":{"type":"object","required":["canvas","text","accent","blue","magenta","gold"],
+                "maxProperties":6,"additionalProperties":accent()}
+        }}
+    ]}})
 }
 
 fn color_edit() -> Value {
@@ -96,10 +134,10 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "List private Theme Studio drafts.",
-        "Read saved choices and revisions without opening pictures. Pass next_offset as offset to continue, or set colors to one draft ID for the current roles, links and a correction preview.",
-        json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX},"colors":draft_id()}}),
+        "Read saved choices and revisions. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Neither report renders artwork.",
+        json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX},"colors":draft_id(),"wallpapers":draft_id()}}),
         json!({"type":"object","additionalProperties":false,"required":["drafts","next_offset"],
-            "properties":{"colors":color_report(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
+            "properties":{"colors":color_report(),"wallpapers":wallpapers(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
             "next_offset":{"type":["integer","null"],"minimum":0,"maximum":usize::MAX}}}),
     )
 }
@@ -120,10 +158,10 @@ pub(super) fn edit(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Edit a saved draft at a known revision.",
-        "Keep omitted choices. One picture operation per edit. Image replaces the selected picture and samples it for a new accent. Add keeps the palette. Select and remove use zero-based indices. A rename keeps the draft ID. A color operation follows the variant, study and accent sample. Lock across tones, unlock to reveal the earlier choice, relink to follow the palette, generate or switch to a companion, or correct the failing pairs previewed in theme drafts. The desktop stays unchanged.",
+        "Keep omitted choices. One picture operation per edit. Image replaces the selected picture and samples it for a new accent. Add keeps the palette. Generate adds a local wallpaper after color edits. New studies start on the right with medium contrast and complexity. Replace updates a generated wallpaper, preserving omitted settings and its colors unless recolor is true. Select, remove and replace use zero-based indices. A rename keeps the draft ID. A color operation follows the variant, study and accent sample. Lock across tones, unlock to reveal the earlier choice, relink to follow the palette, generate or switch to a companion, or correct the failing pairs previewed in theme drafts. The desktop stays unchanged.",
         json!({"type":"object","additionalProperties":false,"required":["id","expected_revision"],
             "properties":{"id":draft_id(),"expected_revision":revision(),"name":name(),"variant":variant(),"study":study(),"accent":accent(),
-            "image":image(),"add":image(),"select":index,"remove":index,"color":color_edit()}}),
+            "image":image(),"add":image(),"select":index,"remove":index,"generate":generate(),"color":color_edit()}}),
         info(),
     )
 }

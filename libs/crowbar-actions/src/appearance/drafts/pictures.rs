@@ -98,6 +98,15 @@ impl Asset {
         PictureFile::open(dir, &self.relative(index)).map_err(|_| changed())
     }
 
+    pub(super) fn recipe(&self, dir: &Path, index: usize) -> Result<Option<Recipe>, ActionError> {
+        if !artwork::is_recipe(Path::new(&self.name)) {
+            return Ok(None);
+        }
+        Recipe::decode(&self.verified_bytes(dir, index)?)
+            .map(Some)
+            .map_err(ActionError::corrupt_state)
+    }
+
     pub(super) fn wallpaper(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
         pictures::bundled_pixels(Path::new(&self.name), self.verified_bytes(dir, index)?)
     }

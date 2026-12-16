@@ -11,8 +11,8 @@ pub(super) use storage::summary;
 mod tests;
 
 pub use actions::{
-    DraftPage, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save,
-    save_as_theme,
+    DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
+    list, save, save_as_theme,
 };
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};

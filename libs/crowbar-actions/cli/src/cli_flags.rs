@@ -83,14 +83,13 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::ThemeList | ActionId::ThemeDrafts => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
             if id == ActionId::ThemeDrafts {
-                match flags {
-                    [flag, value] if flag == "--colors" => return Ok(json!({"colors": value})),
-                    [flag] => {
-                        if let Some(value) = flag.strip_prefix("--colors=") {
-                            return Ok(json!({"colors": value}));
-                        }
-                    }
-                    _ => {}
+                let report = match flags {
+                    [flag, value] => Some((flag.as_str(), value.as_str())),
+                    [flag] => flag.split_once('='),
+                    _ => None,
+                };
+                if let Some((flag @ ("--colors" | "--wallpapers"), value)) = report {
+                    return Ok(json!({(&flag[2..]):value}));
                 }
             }
             let offset = match flags {
@@ -642,6 +641,7 @@ fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
 fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let mut args = Map::new();
+    let mut generation = Map::new();
     let mut words = flags.iter().map(String::as_str);
     while let Some(word) = words.next() {
         let (flag, inline) = split_flag(word);
@@ -662,6 +662,12 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--variant" | "--study" | "--accent") => {
                 (&flag[2..], Value::from(value()?))
             }
+            (ActionId::ThemeEdit, "--generate") => ("generator", Value::from(value()?)),
+            (ActionId::ThemeEdit, "--composition" | "--contrast" | "--complexity") => {
+                (&flag[2..], Value::from(value()?))
+            }
+            (ActionId::ThemeEdit, "--seed" | "--replace") => (&flag[2..], Value::from(parse_u32(flag, value()?)?)),
+            (ActionId::ThemeEdit, "--recolor") if inline.is_none() => ("recolor", Value::Bool(true)),
             (ActionId::ThemeEdit, "--color") => {
                 let (role, color) = value()?.split_once('=').ok_or_else(usage)?;
                 ("color", json!({"action":"set","role":role,"value":color}))
@@ -687,9 +693,19 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             ),
             _ => return Err(usage()),
         };
-        if args.insert(key.to_owned(), argument).is_some() {
+        let target = match key {
+            "generator" | "composition" | "contrast" | "complexity" | "seed" | "replace" | "recolor" => &mut generation,
+            _ => &mut args,
+        };
+        if target.insert(key.to_owned(), argument).is_some() {
             return Err(usage());
         }
+    }
+    if !generation.is_empty() {
+        if !generation.contains_key("generator") || !generation.contains_key("seed") {
+            return Err(usage());
+        }
+        args.insert("generate".into(), Value::Object(generation));
     }
     if id == ActionId::ThemeCreate && !args.contains_key("name")
         || id != ActionId::ThemeCreate && (!args.contains_key("id") || !args.contains_key("expected_revision"))

@@ -672,3 +672,21 @@ fn high_contrast_is_an_optional_edit_and_visible_in_queries_and_history() {
         assert_eq!(entry[side]["properties"]["high_contrast"]["type"], "boolean");
     }
 }
+
+#[test]
+fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offer_recolor() {
+    let edit = descriptor_for(ActionId::ThemeEdit);
+    let list = descriptor_for(ActionId::ThemeDrafts);
+    let forms = edit.input_schema["properties"]["generate"]["oneOf"].as_array().unwrap();
+    assert_eq!(forms.len(), 2);
+    assert_eq!(forms[0]["required"], json!(["generator", "seed"]));
+    assert_eq!(forms[1]["required"], json!(["generator", "seed", "replace"]));
+    let recipe = &list.output_schema["properties"]["wallpapers"]["items"]["oneOf"][1]["properties"];
+    let settings = &recipe["settings"]["properties"];
+    assert_eq!(forms[0]["properties"], *settings);
+    let mut update = settings.clone();
+    update["replace"] = edit.input_schema["properties"]["remove"].clone();
+    update["recolor"] = json!({"type":"boolean"});
+    assert_eq!(forms[1]["properties"], update);
+    assert!(forms.iter().all(|form| form["additionalProperties"] == false));
+}
