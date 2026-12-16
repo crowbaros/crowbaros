@@ -86,6 +86,12 @@ impl PersonalizationDraft {
         let mut edits = self.font_edits();
         self.retained_fonts = FontChanges::between(latest, &self.reviewed);
         self.retained_fonts.retain_shared(&edits);
+        let reviewed = self.reviewed.fonts.get(LOCKED);
+        let draft = self.values.fonts.get(LOCKED);
+        self.interface_source
+            .release_if_unchanged(reviewed.interface, draft.interface);
+        self.monospace_source
+            .release_if_unchanged(reviewed.monospace, draft.monospace);
         edits.check_sources(self);
         let mut updates = FontChanges::between(&self.reviewed, latest);
         updates.exclude_overlaps(&edits);
@@ -131,6 +137,10 @@ impl PersonalizationDraft {
         let mut edits = self.cursor_edits();
         self.retained_cursors = CursorChanges::between(latest, &self.reviewed);
         self.retained_cursors.retain_shared(&edits);
+        let reviewed = self.reviewed.cursors.get(LOCKED);
+        let draft = self.values.cursors.get(LOCKED);
+        self.family_source.release_if_unchanged(reviewed.family, draft.family);
+        self.size_source.release_if_unchanged(reviewed.size, draft.size);
         edits.check_sources(self);
         let mut updates = CursorChanges::between(&self.reviewed, latest);
         updates.exclude_overlaps(&edits);

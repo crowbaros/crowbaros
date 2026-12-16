@@ -1150,7 +1150,8 @@ alike.
 | `src/shares/` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`, `use_window`, `use_display`) and human-input verification, which `src/model/shares.rs` keeps: `outlines.rs` holds the note of real human input on the Agent's surface, the check that a thread may use a window, the outline drawn around what is captured, and the shares that end with a window, a display, the lock, or Lever's connection |
 | `src/cursor.rs` | The pointer's image |
 | `src/cursor_shape.rs` | Cursor shapes a client names |
-| `src/xcursor.rs` | Startup XCursor theme and separate desktop and protected cursor caches |
+| `src/model/cursor.rs` | The separate desktop and protected cursor caches and the redraw serial |
+| `src/xcursor.rs` | The startup XCursor theme and the images cached for each shape and scale |
 | `src/xcursor/bundled.rs` | Scaled images and hotspots from the bundled cursor masks |
 | `src/seat/` | The keyboard and the pointer, and who has them: `mod.rs` (`wl_seat`, `wl_keyboard`, and `wl_pointer`), `keyboard.rs` (which surface has the keyboard, and which had it before), and `pointer.rs` (what is under the pointer, and the surface a button holds it to) |
 | `src/input/` | The person's keys, pointer, and buttons as a backend reads them: `keys.rs` (each key, and the compositor's Super chords) and `pointer.rs` (motion, buttons, and the wheel) |

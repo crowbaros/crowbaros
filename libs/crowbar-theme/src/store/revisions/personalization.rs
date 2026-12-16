@@ -86,6 +86,12 @@ impl LockSource {
         }
     }
 
+    fn release_if_unchanged<T: Eq>(&mut self, reviewed: T, draft: T) {
+        if reviewed == draft {
+            self.0 = None;
+        }
+    }
+
     fn scope(&self) -> Option<&str> {
         self.0.as_ref().map(|key| key.0.as_str())
     }

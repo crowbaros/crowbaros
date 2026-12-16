@@ -495,3 +495,86 @@ fn recovery_clears_all_accents_and_rejects_a_draft_from_before_the_reset() {
     writer.apply_history(undo).unwrap();
     assert_eq!(writer.current().personalization(), first.personalization());
 }
+
+#[test]
+fn canceled_locks_follow_new_values_and_leave_only_the_unrelated_edit_in_history() {
+    use crowbar_theme::{
+        ThemeStore,
+        cursor::{CursorEdits, Family, Size},
+        icons::{FolderColor, IconEdits, Treatment},
+        store::{AppearanceField, PersonalizationDraft, SavedAppearance, WallpaperEdit},
+        typography::{FontEdits, Pairing},
+    };
+
+    let locks = |draft: &mut PersonalizationDraft, base: &SavedAppearance, on| {
+        let cursor = CursorEdits {
+            lock_family: Some(on),
+            lock_size: Some(on),
+            ..Default::default()
+        };
+        let fonts = FontEdits {
+            lock_interface: Some(on),
+            lock_monospace: Some(on),
+            ..Default::default()
+        };
+        let icons = IconEdits {
+            lock: Some(on),
+            ..Default::default()
+        };
+        draft.apply_cursor(base, None, cursor);
+        draft.apply_fonts(base, None, fonts);
+        draft.apply_icons(base, None, icons);
+        draft.follow(base.personalization());
+    };
+    for locked in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = ThemeStore::new(root.path().join("config"), root.path().join("themes"));
+        let mut writer = store.lock_appearance().unwrap();
+        if locked {
+            let start = writer.current().clone();
+            let mut seed = start.personalization().draft();
+            locks(&mut seed, &start, true);
+            writer.stage_personalization(&start, &seed).unwrap();
+            writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
+        }
+        let base = writer.current().clone();
+        let mut draft = base.personalization().draft();
+        let accent = Some("#46c992".parse().unwrap());
+        draft.values.set_accent(&base, accent);
+        locks(&mut draft, &base, !locked);
+        locks(&mut draft, &base, locked);
+
+        let mut other = base.personalization().draft();
+        let cursor = CursorEdits {
+            family: Some(Family::Solid),
+            size: Some(Size::try_from(40).unwrap()),
+            ..Default::default()
+        };
+        let fonts = FontEdits {
+            pairing: Some(Pairing::Modern),
+            ..Default::default()
+        };
+        let icons = IconEdits {
+            treatment: Some(Treatment::Duotone),
+            folder: Some(FolderColor::Gold),
+            ..Default::default()
+        };
+        other.apply_cursor(&base, None, cursor);
+        other.apply_fonts(&base, None, fonts);
+        other.apply_icons(&base, None, icons);
+        writer.stage_personalization(&base, &other).unwrap();
+        writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+        assert!(draft.conflicting_fields(&base, writer.current()).is_empty());
+        writer.stage_personalization(&base, &draft).unwrap();
+        let latest = writer.current();
+        draft.follow(latest.personalization());
+        assert!(draft.conflicts(latest, None).is_empty());
+        let mut expected = latest.personalization().clone();
+        expected.set_accent(&base, accent);
+        assert_eq!(draft.values, expected);
+        writer.stage_personalization(&base, &draft).unwrap();
+        writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+        assert_eq!(writer.current().personalization(), &expected);
+        assert_eq!(store.appearance_history().unwrap()[0].fields, [AppearanceField::Accent]);
+    }
+}

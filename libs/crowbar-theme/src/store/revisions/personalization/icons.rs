@@ -256,6 +256,10 @@ impl PersonalizationDraft {
         let mut edits = self.icon_edits();
         self.retained_icons = IconChanges::between(latest, &self.reviewed);
         self.retained_icons.retain_shared(&edits);
+        let reviewed = self.reviewed.icons.locked;
+        let draft = self.values.icons.locked;
+        self.treatment_source.release_if_unchanged(reviewed, draft);
+        self.folder_source.release_if_unchanged(reviewed, draft);
         self.check_icon_sources(&mut edits);
         let mut updates = IconChanges::between(&self.reviewed, latest);
         updates.exclude_overlaps(&edits);

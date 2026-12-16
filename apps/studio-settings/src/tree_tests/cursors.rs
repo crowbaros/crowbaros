@@ -281,3 +281,43 @@ fn locking_the_cursor_family_detects_a_change_even_before_the_notification(cx: &
                 && item.name.contains("Saved Duotone"))
     );
 }
+
+#[gpui::test]
+fn canceling_a_size_unlock_keeps_another_writers_size_when_saving_the_family(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let set_size = |size, locked| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                cursor: CursorEdits {
+                    size,
+                    lock_size: Some(locked),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    set_size(None, true);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    choose(cx, "Cursor family", "Solid");
+    click_control(cx, Role::Switch, "Lock cursor size");
+    click_control(cx, Role::Switch, "Lock cursor size");
+    let other = set_size(Some(Size::try_from(40).unwrap()), false);
+    notify(cx, &view, &paths);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Cursor preview: Solid · 40 px")
+            .is_some()
+    );
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.revision, other.revision + 1);
+    assert_eq!(saved.cursor.size, other.cursor.size);
+    assert_eq!(saved.cursor.family.value, Family::Solid);
+}
