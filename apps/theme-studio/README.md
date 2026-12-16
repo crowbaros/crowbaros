@@ -35,7 +35,8 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
    draft. Once it's saved you can move the originals.
 2. Open **Drafts** (Ctrl+B). Use Up, Down, Home and End to browse. Click
    a draft or press Enter to [reopen it](docs/assets/draft-reopened.webp).
-   Ctrl+R refreshes the library.
+   The dot beside each draft shows its resulting accent. Ctrl+R refreshes
+   the library.
 3. To use a saved draft on the desktop, choose **Save as new theme…**
    (Ctrl+Shift+S). Review the name and choose **Save theme**. The new
    design is selected in **Themes**. Choose **Apply** when you want it

@@ -60,7 +60,12 @@ pub fn list(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<DraftPage, 
     let designs = storage::summaries(paths)?;
     let end = args.offset.saturating_add(THEME_PAGE_LIMIT);
     let next_offset = (end < designs.len()).then_some(end);
-    let drafts = designs.into_iter().skip(args.offset).take(THEME_PAGE_LIMIT).collect();
+    let drafts = designs
+        .into_iter()
+        .skip(args.offset)
+        .take(THEME_PAGE_LIMIT)
+        .map(|row| row.info)
+        .collect();
     Ok(DraftPage { drafts, next_offset })
 }
 

@@ -1028,12 +1028,15 @@ fn opening_a_newer_revision_refreshes_its_row_and_keeps_save_available(cx: &mut 
     cx.run_until_parked();
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, "Edit a copy").is_none());
-    assert!(tree.find(Role::Button, "Open draft Gust").is_some());
+    let row = tree.find(Role::Button, "Open draft Gust").unwrap();
+    let result = crowbar_theme::hex(other.colors().accent);
+    assert_ne!(other.accent.rgb(), other.colors().accent);
+    assert_eq!(row.value, Some(format!("Monochrome · Dark · {result}")));
     assert!(tree.find(Role::Button, "Save as new theme…").is_some());
     cx.update(|_, cx| {
         let s = studio.read(cx);
         assert_eq!(s.design.as_ref().unwrap().revision(), 2);
-        assert_eq!(s.library.drafts[0].revision, 2);
+        assert_eq!(s.library.drafts[0].info.revision, 2);
     });
     cx.simulate_keystrokes("ctrl-3 ctrl-s");
     cx.run_until_parked();

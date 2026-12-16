@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Draft, DraftInfo, PICTURE_LIMIT, pictures::Asset};
+use super::{Draft, DraftInfo, DraftSummary, PICTURE_LIMIT, pictures::Asset};
 use crate::{
     ActionError,
     appearance::{AppearancePaths, revision},
@@ -77,7 +77,7 @@ fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
     Ok(record)
 }
 
-fn entries(root: &Path) -> Result<impl Iterator<Item = DraftInfo> + '_, ActionError> {
+fn entries(root: &Path) -> Result<impl Iterator<Item = Record> + '_, ActionError> {
     let entries = match fs::read_dir(root) {
         Ok(dir) => Some(dir),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -86,14 +86,23 @@ fn entries(root: &Path) -> Result<impl Iterator<Item = DraftInfo> + '_, ActionEr
     Ok(entries.into_iter().flatten().filter_map(|entry| {
         let name = entry.ok()?.file_name();
         let id = name.to_str()?;
-        record(root, id).ok().map(|r| r.design)
+        record(root, id).ok()
     }))
 }
 
-/// Read private draft names and choices in display order, excluding unreadable records.
-pub fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftInfo>, ActionError> {
-    let mut designs: Vec<_> = entries(&directory(paths)?)?.collect();
-    designs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+/// Read saved choices and the resulting swatch without opening the pictures.
+pub fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftSummary>, ActionError> {
+    let mut designs: Vec<_> = entries(&directory(paths)?)?
+        .map(|record| {
+            let info = record.design;
+            let colors = super::palette(info.study, info.variant, info.accent, record.original.as_ref());
+            DraftSummary {
+                info,
+                result_accent: super::sample(colors.accent),
+            }
+        })
+        .collect();
+    designs.sort_by_cached_key(|row| (row.info.name.to_lowercase(), row.info.id.clone()));
     Ok(designs)
 }
 
@@ -111,7 +120,7 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
     }
     let used =
         |info: DraftInfo| Some(info.id.as_str()) != draft.id() && (info.id == slug || slugify(&info.name) == slug);
-    if paths.theme_store().get_theme(slug).is_some() || entries(root)?.any(used) {
+    if paths.theme_store().get_theme(slug).is_some() || entries(root)?.any(|r| used(r.design)) {
         return Err(ActionError::conflict("Name already used."));
     }
     Ok(())

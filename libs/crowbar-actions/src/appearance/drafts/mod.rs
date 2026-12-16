@@ -29,6 +29,11 @@ pub struct DraftInfo {
     pub selected: Option<usize>,
 }
 
+pub struct DraftSummary {
+    pub info: DraftInfo,
+    pub result_accent: Accent,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Original {
@@ -157,13 +162,17 @@ impl Draft {
     }
 
     pub fn colors(&self) -> ThemeColors {
-        if let Some(original) = &self.original
-            && self.study == Study::Natural
-            && self.variant == original.variant
-            && self.accent.rgb() == original.colors.accent
-        {
-            return original.colors.clone();
-        }
-        self.study.palette(self.accent.rgb(), self.variant)
+        palette(self.study, self.variant, self.accent, self.original.as_ref())
     }
+}
+
+fn palette(study: Study, variant: Appearance, accent: Accent, original: Option<&Original>) -> ThemeColors {
+    if let Some(original) = original
+        && study == Study::Natural
+        && variant == original.variant
+        && accent.rgb() == original.colors.accent
+    {
+        return original.colors.clone();
+    }
+    study.palette(accent.rgb(), variant)
 }

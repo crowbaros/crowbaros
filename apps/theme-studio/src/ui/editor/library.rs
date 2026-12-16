@@ -49,12 +49,17 @@ impl Studio {
                 )
             }
             Section::Drafts => {
-                let info = &self.library.drafts[i];
+                let summary = &self.library.drafts[i];
+                let info = &summary.info;
                 let caption = div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(compact::color_sample(p, info.accent.rgb()).size(px(10.)).rounded_full())
+                    .child(
+                        compact::color_sample(p, summary.result_accent.rgb())
+                            .size(px(10.))
+                            .rounded_full(),
+                    )
                     .child(
                         div()
                             .truncate()
@@ -82,6 +87,15 @@ impl Studio {
             .id(("library-choice", i))
             .role(Role::Button)
             .aria_label(label.clone())
+            .when(self.library.section == Section::Drafts, |d| {
+                let row = &self.library.drafts[i];
+                d.aria_value(format!(
+                    "{} · {} · {}",
+                    row.info.study.label(),
+                    row.info.variant.label(),
+                    row.result_accent
+                ))
+            })
             .aria_toggled(toggled(current))
             .aria_disabled(!enabled)
             .track_focus(&handle)

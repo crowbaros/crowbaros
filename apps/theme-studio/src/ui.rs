@@ -240,7 +240,7 @@ impl Studio {
                 self.library
                     .drafts
                     .iter()
-                    .any(|other| other.id == id && other.revision > draft.revision())
+                    .any(|other| other.info.id == id && other.info.revision > draft.revision())
             })
         })
     }

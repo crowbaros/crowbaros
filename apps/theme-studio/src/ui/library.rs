@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use super::{Section, StudioControl as Control};
-use crowbar_actions::appearance::drafts::DraftInfo;
+use crowbar_actions::appearance::drafts::DraftSummary;
 use crowbar_theme::Theme;
 use gpui::{Pixels, ScrollHandle};
 
 pub(super) struct Library {
     pub(super) themes: Vec<Theme>,
-    pub(super) drafts: Vec<DraftInfo>,
+    pub(super) drafts: Vec<DraftSummary>,
     pub(super) section: Section,
     pub(super) scroll: ScrollHandle,
     pub(super) view: Option<(Pixels, bool)>,
@@ -45,7 +45,7 @@ impl Library {
     fn row_id(&self, i: usize) -> Option<&str> {
         match self.section {
             Section::Themes => self.themes.get(i).map(|t| t.id.as_str()),
-            Section::Drafts => self.drafts.get(i).map(|d| d.id.as_str()),
+            Section::Drafts => self.drafts.get(i).map(|d| d.info.id.as_str()),
         }
     }
 
@@ -58,7 +58,7 @@ impl Library {
     pub(super) fn contains(&self, key: &Control) -> bool {
         match key {
             Control::Row(Section::Themes, id) => self.themes.iter().any(|t| t.id == *id),
-            Control::Row(Section::Drafts, id) => self.drafts.iter().any(|d| d.id == *id),
+            Control::Row(Section::Drafts, id) => self.drafts.iter().any(|d| d.info.id == *id),
             _ => true,
         }
     }
@@ -72,7 +72,7 @@ impl Library {
     pub(super) fn refresh(
         &mut self,
         themes: Vec<Theme>,
-        drafts: Result<Vec<DraftInfo>, String>,
+        drafts: Result<Vec<DraftSummary>, String>,
         active: &str,
     ) -> Option<String> {
         let previous = self.row_id(self.index).map(str::to_owned);

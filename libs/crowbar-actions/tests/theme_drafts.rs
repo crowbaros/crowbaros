@@ -26,6 +26,9 @@ fn a_named_blank_design_round_trips_without_joining_the_catalog_or_changing_the_
     assert_eq!(reopened.variant, Appearance::Light);
     assert_eq!(reopened.accent, accent);
     assert_eq!(reopened.colors(), design.colors());
+    let rows = crowbar_actions::appearance::drafts::summaries(&paths).unwrap();
+    assert_eq!(rows[0].info.accent, accent);
+    assert_eq!(rows[0].result_accent.rgb(), reopened.colors().accent);
     assert_eq!(reopened.samples(), design.samples());
     assert_eq!(reopened.revision(), 1);
     assert_eq!(store.list_themes(), before);
@@ -157,6 +160,9 @@ fn a_duplicate_preserves_authored_roles_and_cannot_overwrite_or_apply_its_source
     assert_eq!(reopened.colors(), copy.colors());
     reopened.variant = Appearance::Dark;
     assert_eq!(reopened.colors(), colors);
+    let mut reopened = save_draft(&paths, &reopened).unwrap();
+    let rows = crowbar_actions::appearance::drafts::summaries(&paths).unwrap();
+    assert_eq!(rows[0].result_accent.rgb(), colors.accent);
     reopened.accent = reopened.samples()[1];
     assert_ne!(reopened.colors(), colors);
     save_draft(&paths, &reopened).unwrap();
