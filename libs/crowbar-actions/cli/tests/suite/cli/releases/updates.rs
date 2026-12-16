@@ -147,3 +147,105 @@ fn pins_and_concurrent_edits_invalidate_review_codes_even_after_unpinning() {
     assert!(review(&home, "--rollback")["review"].is_null());
     assert_eq!(installed(&home)["current"]["version"], "2.0.0");
 }
+
+#[test]
+fn a_different_family_an_id_collision_and_a_missing_asset_cannot_be_accepted() {
+    let home = TempHome::new("refuse-update");
+    let original = release(&home, "1.0.0", "#8edced", &[]);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    let before = success(&home, &["theme", "list", "--json"]);
+    let old = installed(&home);
+    let mut family = harbor();
+    family["version"] = json!("2.0.0");
+    family["id"] = json!("other");
+    let folder = bundle(&home, "source", &family);
+    let path = folder.to_str().unwrap();
+    let blocked = |needle: &str| {
+        let report = review(&home, path);
+        assert!(report["conflicts"].to_string().contains(needle), "{report}");
+        assert!(report["review"].is_null());
+        let args = ["theme", "update", "harbor", path, "--accept", &"0".repeat(64), "--json"];
+        refuse(&home, &args, "conflict");
+        assert_eq!(installed(&home), old);
+    };
+    blocked("source");
+    family["id"] = json!("harbor");
+    family["variants"]["day"] = family["variants"]["dark"].clone();
+    family["default_variant"] = json!("day");
+    bundle(&home, "source", &family);
+    blocked("default");
+    family["default_variant"] = json!("dark");
+    bundle(&home, "source", &family);
+    let personal = home
+        .appearance_paths()
+        .theme_store()
+        .user_themes_dir()
+        .join("harbor-day");
+    fs::create_dir_all(&personal).unwrap();
+    blocked("harbor-day");
+    fs::remove_dir(&personal).unwrap();
+    family["variants"]["dark"]["wallpapers"] = json!(["bay"]);
+    family["wallpapers"] = json!({"bay":{"file":"missing.png"}});
+    bundle(&home, "source", &family);
+    let error = refuse(&home, &["theme", "update", "harbor", path, "--json"], "invalid-input");
+    assert!(
+        error.contains("missing.png") || error.contains("wallpapers.bay"),
+        "{error}"
+    );
+    assert!(!error.contains(path));
+    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+    assert!(review(&home, "--rollback")["review"].is_null());
+}
+
+#[test]
+fn mixed_proposals_and_unknown_fields_never_accept_an_update() {
+    let home = TempHome::new("invalid-proposal");
+    let original = release(&home, "1.0.0", "#8edced", &[]);
+    let path = original.to_str().unwrap();
+    success(&home, &["theme", "install", path, "--json"]);
+    let first = installed(&home);
+    let pin = review(&home, "--pin");
+    let code = code(&pin);
+    for flags in [
+        vec!["--pin", "--unpin"],
+        vec!["--pin", path],
+        vec!["--rollback", "--pin"],
+        vec!["--accept", code],
+        vec!["--accept", code, "--accept", code, "--pin"],
+        vec!["--pin", "--accept", "bad"],
+        vec!["--download", path],
+        vec!["--apply"],
+        vec!["--review"],
+        vec!["--download", &"a".repeat(64), "--pin"],
+    ] {
+        let mut args = vec!["theme", "update", "harbor", "--json"];
+        args.extend(flags);
+        refuse(&home, &args, "invalid-input");
+    }
+    for input in [
+        json!({"id":"harbor","accept":code,"proposal":"pin","apply":true}),
+        json!({"id":"harbor","accept":null,"proposal":"pin"}),
+        json!({"id":"harbor","proposal":null}),
+        json!({"id":"harbor","proposal":"../theme.json"}),
+        json!({"id":"../harbor","proposal":"pin"}),
+        json!({"id":"harbor","proposal":"https://example.org/theme.tar.gz"}),
+    ] {
+        refuse(
+            &home,
+            &["theme", "update", "--input", &input.to_string(), "--json"],
+            "invalid-input",
+        );
+    }
+    assert_eq!(installed(&home), first);
+    let human = home.run(&["theme", "update", "harbor", "--pin"], None);
+    assert!(human.status.success());
+    let body = String::from_utf8(human.stdout).unwrap();
+    for term in ["1.0.0", "Local package", "SHA-256", "--accept", code] {
+        assert!(body.contains(term), "{body}");
+    }
+    let input = json!({"id":"harbor","proposal":"pin","accept":code});
+    assert_eq!(
+        success(&home, &["theme", "update", "--input", &input.to_string(), "--json"])["pinned"],
+        true
+    );
+}
