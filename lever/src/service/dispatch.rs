@@ -317,7 +317,7 @@ impl Service {
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
-            ClientRequest::List { watch, archived } => self.handle_list(watch, archived),
+            ClientRequest::List { watch, archived } => self.handle_list(watch, archived, !is_person && !from_thread),
             ClientRequest::Archive { thread, .. } => self.handle_lifecycle(
                 peer_id,
                 &thread,
@@ -382,6 +382,10 @@ impl Service {
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
+            ClientRequest::OpenRequest { .. } if from_thread => {
+                error_outcome(ErrorCode::Unauthorized, "Only the drawer can open a waiting request.")
+            }
+            ClientRequest::OpenRequest { link } => self.handle_open_request(link, log),
             ClientRequest::ReviewParent { .. }
             | ClientRequest::ReviewEvidence { .. }
             | ClientRequest::Recheck { .. }
@@ -554,7 +558,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "remove-instance-secret"
         | "set-new-thread"
         | "terminal-text" => is_person,
-        "notified" | "review-parent" | "review-evidence" | "recheck" | "resolve-draft" => !is_person,
+        "notified" | "open-request" | "review-parent" | "review-evidence" | "recheck" | "resolve-draft" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
     }

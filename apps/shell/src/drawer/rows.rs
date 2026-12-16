@@ -629,6 +629,7 @@ mod tests {
             state: "done".into(),
             working: false,
             waiting: false,
+            pending: Vec::new(),
             subagents: 0,
             mode: Some("ask-first".into()),
             unread: false,

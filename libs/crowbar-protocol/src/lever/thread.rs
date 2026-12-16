@@ -167,6 +167,21 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RequestLink {
+    pub thread: String,
+    pub turn: u64,
+    pub request: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub share: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingRequest {
+    pub link: RequestLink,
+    pub title: String,
+}
+
 /// One thread summary entry in a `list` reply or `threads` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
@@ -203,6 +218,8 @@ pub struct ThreadSummary {
     pub working: bool,
     #[serde(default)]
     pub waiting: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<PendingRequest>,
     #[serde(default)]
     pub subagents: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

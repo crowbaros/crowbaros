@@ -553,6 +553,7 @@ mod tests {
             effort: None,
             mode: None,
             waiting: false,
+            pending: Vec::new(),
             subagents: 0,
             started: 1,
             updated: 1,

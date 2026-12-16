@@ -22,8 +22,8 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{CreateProjectCopy, ProjectCopies, ProjectCopy};
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
-    TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
+    Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink, RequestState,
+    ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -622,6 +622,41 @@ impl<'a> Recorded<'a> {
             result.state = state.into();
         }
         Some(result)
+    }
+
+    pub(super) fn pending_requests(&self, thread: &str) -> Vec<PendingRequest> {
+        let requests = self
+            .turns
+            .waiting_requests()
+            .filter(|w| w.thread_id == thread)
+            .map(|w| (w.turn, &w.record.id, false, w.record.title.as_str()));
+        let shares = self
+            .turns
+            .shares()
+            .waiting_shares()
+            .filter(|w| w.thread_id == thread && !w.resolving)
+            .map(|w| (w.turn, &w.id, true, w.record.label.as_deref().unwrap_or(&w.kind)));
+        let mut pending: Vec<_> = requests
+            .chain(shares)
+            .map(|(turn, id, share, title)| PendingRequest {
+                link: RequestLink {
+                    thread: thread.to_owned(),
+                    turn,
+                    request: id.clone(),
+                    share,
+                },
+                title: title
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect(),
+            })
+            .collect();
+        pending.sort_unstable_by(|a, b| a.link.cmp(&b.link));
+        pending
     }
 
     pub(super) fn waiting_on_person(&self, thread: &str) -> bool {

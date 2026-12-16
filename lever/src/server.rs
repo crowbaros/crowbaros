@@ -247,7 +247,10 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
         return;
     }
     let list_changed = broadcasts.iter().any(|b| changes_thread_list(&b.message));
-    let snapshot = if list_changed && peers.iter().any(|p| p.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)) {
+    let watches_list = |peer: &Peer| {
+        peer.is_subscribed(service::THREAD_LIST_SUBSCRIPTION) || peer.is_subscribed(service::DRAWER_LIST_SUBSCRIPTION)
+    };
+    let snapshot = if list_changed && peers.iter().any(watches_list) {
         service.thread_list_event().map(|mut snapshot| {
             if let EventFrame::Event(WireEvent::Threads { finished, .. }) = &mut snapshot {
                 *finished = broadcasts.iter().any(|b| finishes_work(&b.message));
@@ -257,6 +260,7 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
     } else {
         None
     };
+    let mut public_snapshot = None;
     let seqs: Vec<u64> = broadcasts.iter().map(|_| service.next_event_seq()).collect();
     let snapshot_seq = if snapshot.is_some() {
         service.next_event_seq()
@@ -269,7 +273,9 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
         }
         let mut queued = false;
         for (b, &seq) in broadcasts.iter().zip(&seqs) {
-            if peer.is_subscribed(&b.thread_id) {
+            if peer.is_subscribed(&b.thread_id)
+                || (b.thread_id == service::THREAD_LIST_SUBSCRIPTION && watches_list(peer))
+            {
                 match &b.message {
                     EventFrame::Event(WireEvent::Instances(instances)) if !peer.is_person() => {
                         peer.queue_event(&Service::instances_event_for_surface(instances), seq);
@@ -279,10 +285,23 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
                 queued = true;
             }
         }
-        if peer.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)
+        if watches_list(peer)
             && let Some(snapshot) = &snapshot
         {
-            peer.queue_event(snapshot, snapshot_seq);
+            let message = if peer.is_subscribed(service::DRAWER_LIST_SUBSCRIPTION) {
+                snapshot
+            } else {
+                public_snapshot.get_or_insert_with(|| {
+                    let mut plain = snapshot.clone();
+                    if let EventFrame::Event(WireEvent::Threads { threads, .. }) = &mut plain {
+                        for thread in threads {
+                            thread.pending.clear();
+                        }
+                    }
+                    plain
+                })
+            };
+            peer.queue_event(message, snapshot_seq);
             queued = true;
         }
         // Defer dropping unwriteable peers to the next loop turn so queued incoming requests run first.
@@ -1069,7 +1088,13 @@ mod tests {
 
     #[test]
     fn a_closed_frame_names_threads_and_no_other_subscription() {
-        for other in [service::THREAD_LIST_SUBSCRIPTION, "*activity", "*waits", "@projects"] {
+        for other in [
+            service::THREAD_LIST_SUBSCRIPTION,
+            service::DRAWER_LIST_SUBSCRIPTION,
+            "*activity",
+            "*waits",
+            "@projects",
+        ] {
             assert!(!service::names_a_thread(other), "{other}");
         }
         assert!(service::names_a_thread("t-01a2b3c4d5e6"));

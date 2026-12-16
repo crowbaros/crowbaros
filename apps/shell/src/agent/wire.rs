@@ -199,6 +199,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Text(slice) if slice.text == crowbar_protocol::lever::TurnText::Answer => {
             Some(AgentEvent::AnswerSlice(slice))
         }
+        WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
+            link,
+            source: source.map(|s| Box::new(resumed_from_wire(*s))),
+        }),
         WireReply::ReviewParent { thread, parent } => Some(AgentEvent::ReviewParent {
             thread,
             parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
