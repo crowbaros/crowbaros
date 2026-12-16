@@ -14,7 +14,7 @@ fn small_entry(w: &Window) -> bool {
 }
 
 impl super::Editor<'_> {
-    pub(in crate::ui) fn color_toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
+    fn color_toolbar(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Studio>) -> Div {
         let compact = w.viewport_size().width < px(560.);
         let cancel =
             self.colors.pending(cx) || self.colors.role_list(w) || self.colors.sampling() || self.colors.correcting();
@@ -33,8 +33,7 @@ impl super::Editor<'_> {
             return bar;
         }
         if !self.colors.role_list(w) {
-            let contrast =
-                crate::ui::draft_display(&self.colors.preview(self.draft, cx), self.palette, self.studio_mode).contrast;
+            let contrast = crate::ui::draft_display(draft, self.palette, self.studio_mode).contrast;
             if let Some(label) = contrast.notice().or(self.studio_mode.then_some("Studio Mode")) {
                 let tiny = w.viewport_size().width < px(340.);
                 let short = if tiny {
@@ -518,10 +517,11 @@ impl super::Editor<'_> {
             )
     }
 
-    pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
+    pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Studio>) -> (Div, Div) {
         let draft = self.colors.preview(self.draft, cx);
+        let toolbar = self.color_toolbar(&draft, w, cx);
         if let Page::Sample(picker) = self.colors.session.page {
-            return picker.view(self, &draft, w, cx);
+            return (toolbar, picker.view(self, &draft, w, cx));
         }
         let correcting = self.colors.correcting();
         let wide = Workspace::wide(w) && !correcting;
@@ -579,6 +579,6 @@ impl super::Editor<'_> {
                 .on_scroll(cx.listener(|s, _, _, _| s.colors.session.browsing = true)),
             );
         }
-        body
+        (toolbar, body)
     }
 }

@@ -2,7 +2,7 @@
 use super::{Command, Draft, Ink, Studio};
 use crowbar_theme::{
     ThemeColors,
-    editing::{Link, Vision, measurements},
+    editing::{Vision, measurements},
     hex,
     review::{self, Contrast},
 };
@@ -368,7 +368,7 @@ impl super::Editor<'_> {
                 return None;
             }
             let name = role.label();
-            let linked = proposal.plan.link(proposal.variant, role) == Link::Linked;
+            let link = proposal.plan.link(proposal.variant, role).label();
             let chip = |v| {
                 div()
                     .flex()
@@ -377,12 +377,7 @@ impl super::Editor<'_> {
                     .child(compact::color_sample(p, v).size(px(15.)).rounded(px(4.)))
                     .child(hex(v))
             };
-            let change = format!(
-                "{name} · {} → {} · {}",
-                hex(from),
-                hex(to),
-                if linked { "Linked" } else { "Custom" }
-            );
+            let change = format!("{name} · {} → {} · {link}", hex(from), hex(to));
             Some(
                 div()
                     .id(format!("repair-{role:?}"))
@@ -392,7 +387,11 @@ impl super::Editor<'_> {
                     .flex_col()
                     .gap_1()
                     .py_1()
-                    .child(div().font_weight(p.interface.emphasis()).child(name))
+                    .child(
+                        div()
+                            .font_weight(p.interface.emphasis())
+                            .child(format!("{name} · {link}")),
+                    )
                     .child(
                         div()
                             .flex()

@@ -774,8 +774,14 @@ impl Render for Studio {
                 .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
             );
         }
-        if editing_colors && !minimal && !single {
-            toolbar = self.with_colors(|e| e.color_toolbar(w, cx)).unwrap_or_else(div);
+        let mut color_panel = None;
+        if editing_colors
+            && !minimal
+            && !single
+            && let Some((bar, panel)) = self.with_colors(|e| e.color_workspace(w, cx))
+        {
+            toolbar = bar;
+            color_panel = Some(panel);
         } else if !back && !editing_colors {
             toolbar = toolbar.child(
                 self.control(toggle, w, cx)
@@ -813,13 +819,8 @@ impl Render for Studio {
                     .child(self.footer(w, cx))
                     .into_any_element(),
             )
-        } else if editing_colors {
-            (
-                "Theme Studio · Colors".into(),
-                self.with_colors(|e| e.color_workspace(w, cx))
-                    .unwrap_or_else(div)
-                    .into_any_element(),
-            )
+        } else if let Some(panel) = color_panel {
+            ("Theme Studio · Colors".into(), panel.into_any_element())
         } else if let Some(sheet) = &self.review {
             (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
         } else {
