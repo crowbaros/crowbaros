@@ -611,3 +611,40 @@ fn linked_roles_identify_their_source_and_a_third_tone_explains_the_pair_change(
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(pair(cx), Some(Appearance::Light));
 }
+
+#[gpui::test]
+fn adding_wallpaper_keeps_the_color_history_but_a_new_source_starts_fresh(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("Blue.png");
+    image::RgbImage::from_pixel(12, 6, image::Rgb([14, 69, 185]))
+        .save(&picture)
+        .unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-n ctrl-e ctrl-a");
+    cx.simulate_input("#ea91ca");
+    cx.simulate_keystrokes("enter escape ctrl-shift-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+    cx.run_until_parked();
+    let check = |cx: &mut VisualTestContext, link| {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = studio.read(cx);
+            let draft = s.design.as_ref().unwrap();
+            assert_eq!(draft.pictures().len(), 1);
+            assert_eq!(draft.plan.link(draft.variant, Ink::Accent), link);
+            assert!(s.draft.is_dirty());
+        });
+    };
+    cx.simulate_keystrokes("ctrl-e ctrl-z");
+    check(cx, Link::Linked);
+    cx.simulate_keystrokes("ctrl-y");
+    check(cx, Link::Custom);
+    cx.simulate_keystrokes("escape ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![picture]));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-e ctrl-z");
+    check(cx, Link::Custom);
+    cx.update(|_, cx| assert_eq!(studio.read(cx).design.as_ref().unwrap().accent.rgb(), 0x0e45b9));
+}

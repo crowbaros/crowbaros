@@ -406,8 +406,8 @@ impl Studio {
                 }
             }
             Outcome::Picture(artwork, kind) => {
-                self.set_design(artwork, true, w, cx);
                 if kind == Pick::Add {
+                    self.show_artwork(artwork, true, w, cx);
                     let control = if self.previews.len() < PICTURE_LIMIT {
                         StudioControl::AddBackground
                     } else {
@@ -415,6 +415,8 @@ impl Studio {
                     };
                     self.controls.handle(control, cx).focus(w, cx);
                     self.message = "Wallpaper added. The selected picture will appear first.".into();
+                } else {
+                    self.set_design(artwork, true, w, cx);
                 }
             }
             Outcome::Saved(mut draft, revision) => {
