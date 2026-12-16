@@ -2610,7 +2610,7 @@ impl Service {
                 }
                 .into(),
             ),
-            subscribe: Some(target.thread_id),
+            subscribe: origin.is_person_message().then_some(target.thread_id),
             broadcasts,
         }
     }
