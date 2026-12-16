@@ -999,6 +999,7 @@ class Changes(unittest.TestCase):
                 'if args[:2] == ["cache", "delete"]:\n'
                 '    open(here + "/deleted", "a").write(args[2] + "\\n")\n'
                 '    sys.exit(0)\n'
+                'assert args[args.index("--ref") + 1] == "refs/heads/main", args\n'
                 'key = args[args.index("--key") + 1]\n'
                 'fields = args[args.index("--json") + 1].split(",")\n'
                 'rows = [c for c in json.load(open(here + "/caches.json")) if c["key"].startswith(key)]\n'
@@ -1045,6 +1046,34 @@ class Changes(unittest.TestCase):
         self.assertIn('          ROOT_KEY: ${{ needs.boot.outputs.root-key }}\n', text)
         self.assertIn('          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}\n', text)
         self.assertIn('      actions: write\n      contents: read\n', text)
+
+    def test_prune_only_replaces_confirmed_rust_and_interface_builds_on_main(self):
+        caches = [{'id': n, 'key': key} for n, key in enumerate((
+            'ci-rust-current', 'ci-rust-old', 'ci-interface-current', 'ci-interface-old',
+            'ci-guardrails-old', 'ci-compositor-old', 'base-build-old', 'ci-rustic-other'))]
+        keys = {'RUST_KEY': 'ci-rust-current', 'INTERFACE_KEY': 'ci-interface-current'}
+        for available, expected in [
+            (keys, [1, 3]),
+            ({'RUST_KEY': 'ci-rust-current'}, [1]),
+            ({**keys, 'RUST_KEY': 'ci-rust-missing'}, [3]),
+            ({**keys, 'INTERFACE_KEY': 'ci-rust-current'}, [1]),
+            ({**keys, 'TIP': 'newer'}, []),
+            ({**keys, 'TIP': ''}, []),
+            ({}, []),
+        ]:
+            with self.subTest(available=available):
+                ran, deleted = self.run_prune(caches, available)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertEqual(deleted, expected)
+
+        text = WORKFLOW.read_text()
+        job = text.split('  prune:\n', 1)[1].split('  gate:\n', 1)[0]
+        self.assertIn('needs: [boot, rust, shell]', job)
+        self.assertIn("if: github.event_name != 'pull_request' && !cancelled() && needs.boot.result == 'success'", job)
+        self.assertNotIn('uses:', job)
+        for name, kind in [('rust', 'RUST'), ('shell', 'INTERFACE')]:
+            self.assertIn(f"{kind}_KEY: ${{{{ needs.{name}.result == 'success' && needs.{name}.outputs.cache-key || '' }}}}", job)
+        self.assertEqual(text.count('cache-key: ${{ steps.cache.outputs.cache-primary-key }}'), 2)
 
     def test_prune_keeps_the_verified_build_even_when_a_newer_one_exists(self):
         builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(3)]
