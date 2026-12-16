@@ -106,12 +106,12 @@ class ProjectDesktop(unittest.TestCase):
         view['state']['threads'][0]['project'] = 'p-b'
         self.assertFalse(projects.at_destination(view, projects.ATLAS, 'p-a'))
 
-    def drive_quote(self, *, early=False, extra=False, window='editor'):
+    def drive_quote(self, *, early=False, extra=False, window='editor', path=projects.NOTES):
         self.session.key.reset_mock()
         self.session.snapshot.side_effect = [{'active': {'address': 'editor'}}, {'active': {'address': ''}}]
         view = self.review()
         sent = copy.deepcopy(view)
-        message = f'From Editor (window id: {window}, app_id: com.crowbaros.Editor):\n> The crossing\n\nReview'
+        message = f'From Editor (window id: {window}, app_id: com.crowbaros.Editor, file: {path}:2):\n> The crossing\n\nReview'
         if extra:
             message += '\n> Other words'
         sent['state']['turns'].append(dict(message=message, state=dict(kind='done')))
@@ -128,7 +128,7 @@ class ProjectDesktop(unittest.TestCase):
                                                            call('ret'), call('ctrl', 'ret'), call('ret')])
         with self.assertRaisesRegex(AssertionError, 'sends nothing'):
             self.drive_quote(early=True)
-        for change in [dict(extra=True), dict(window='another')]:
+        for change in [dict(extra=True), dict(window='another'), dict(path=projects.NOTES.replace('  ', ' '))]:
             with self.assertRaisesRegex(AssertionError, 'exactly the quoted material'):
                 self.drive_quote(**change)
 

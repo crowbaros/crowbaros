@@ -9,9 +9,7 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use crowbar_protocol::quote::{
-    MAX_APP_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, MAX_WINDOW_ID_CHARS, QuoteMetadata,
-};
+use crowbar_protocol::quote::{MAX_APP_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, MAX_WINDOW_ID_CHARS, QuoteMetadata};
 
 use crate::{
     agent::{AgentIntent, MAX_SEND_IMAGES, QuoteSource, QuoteTarget, StagedImage, controller::QuoteChoice},
@@ -181,7 +179,11 @@ impl Render for GlobalQuotePopover {
             self.source.review_label()
         };
         let agent = &self.model.read(cx).agent;
-        let preview = compact_preview(&self.text, 220);
+        let preview = if self.source.is_native_document() {
+            short_preview(self.text.replace(['\r', '\n'], " "), 220)
+        } else {
+            compact_preview(&self.text, 220)
+        };
         let has_preview = !preview.is_empty();
         let has_images = !self.images.is_empty();
         let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
@@ -638,7 +640,11 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
 
 fn compact_preview(text: &str, max_chars: usize) -> String {
     let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if single.chars().count() <= max_chars {
+    short_preview(single, max_chars)
+}
+
+fn short_preview(single: String, max_chars: usize) -> String {
+    if single.chars().nth(max_chars).is_none() {
         return single;
     }
     let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
@@ -773,7 +779,11 @@ pub(crate) fn enrich_quote_source(
     let app = clean_opt(metadata.app.as_deref(), MAX_APP_CHARS);
     let title = clean_opt(metadata.title.as_deref(), MAX_TITLE_CHARS);
     let url = clean_opt(metadata.url.as_deref(), MAX_URL_CHARS);
-    let file_path = clean_opt(metadata.file_path.as_deref(), MAX_PATH_CHARS);
+    let file_path = metadata
+        .file_path
+        .as_ref()
+        .filter(|path| QuoteSource::displayable_file_path(path))
+        .cloned();
     let mut window_id = clean_opt(metadata.window_id.as_deref(), MAX_WINDOW_ID_CHARS);
     let mut workspace = metadata.workspace.filter(|&w| w > 0);
 

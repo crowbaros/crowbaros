@@ -238,6 +238,64 @@ fn a_changed_thread_cannot_redirect_a_quote_and_escape_keeps_the_comment(cx: &mu
 }
 
 #[test]
+fn desktop_quotes_keep_the_exact_file_name_in_review_and_the_message() {
+    use crate::agent::controller::{StagedQuote, compose_message_with_quotes};
+    use crowbar_protocol::quote::QuoteMetadata;
+
+    let path = "/work/Field  Maps/A  B.txt ";
+    let metadata = QuoteMetadata {
+        app: Some("com.crowbaros.Editor".into()),
+        file_path: Some(path.into()),
+        line_start: Some(12),
+        line_end: Some(14),
+        ..Default::default()
+    };
+    let source = super::enrich_quote_source(&metadata, &Default::default(), &[]).0;
+    assert_eq!(source.review_label(), format!("Editor · {path}:12-14"));
+    assert_eq!(source.card_label(), "Editor · A  B.txt :12-14");
+    let quote = StagedQuote {
+        id: 1,
+        preview: "Two  words".into(),
+        markdown: "Two  words".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+        source: Some(source),
+        images: vec![],
+    };
+    assert_eq!(
+        compose_message_with_quotes(std::slice::from_ref(&quote), ""),
+        format!("From Editor (app_id: com.crowbaros.Editor, file: {path}:12-14):\n> Two  words")
+    );
+    let paths = "/work/A  B.txt\n/work/C.txt ";
+    let files = StagedQuote {
+        source: Some(QuoteSource {
+            app_id: Some("com.crowbaros.Files".into()),
+            ..Default::default()
+        }),
+        markdown: paths.into(),
+        preview: paths.into(),
+        ..quote
+    };
+    assert_eq!(
+        compose_message_with_quotes(&[files], ""),
+        "From Files (app_id: com.crowbaros.Files):\n> /work/A  B.txt\n> /work/C.txt "
+    );
+    for invalid in [
+        "/work/A\nB.txt".into(),
+        "x".repeat(crowbar_protocol::quote::MAX_PATH_CHARS + 1),
+    ] {
+        let metadata = QuoteMetadata {
+            file_path: Some(invalid),
+            ..metadata.clone()
+        };
+        let source = super::enrich_quote_source(&metadata, &Default::default(), &[]).0;
+        assert!(source.file_path.is_none());
+        assert!(!source.markdown_header().unwrap().contains("file:"));
+    }
+}
+
+#[test]
 fn a_native_selection_never_guesses_a_source_window_after_focus_leaves_the_app() {
     use crate::compositor::{Client, Snapshot};
 

@@ -348,13 +348,17 @@ impl QuoteSource {
         (!stripped.is_empty()).then(|| stripped.to_string())
     }
 
+    pub(crate) fn displayable_file_path(path: &str) -> bool {
+        !path.trim().is_empty() && path.chars().count() <= MAX_PATH_CHARS && !path.chars().any(char::is_control)
+    }
+
     fn clean_file_ref(&self) -> Option<String> {
         use std::fmt::Write as _;
-        let path = sanitize_single_line(self.file_path.as_deref()?);
-        if path.is_empty() {
-            return None;
-        }
-        let mut out = truncate_chars(&path, MAX_PATH_CHARS);
+        let mut out = self
+            .file_path
+            .as_deref()
+            .filter(|p| Self::displayable_file_path(p))?
+            .to_owned();
         if let Some(start) = self.line_start.filter(|&n| n > 0) {
             match self.line_end.filter(|&end| end > start) {
                 Some(end) => {
@@ -370,7 +374,7 @@ impl QuoteSource {
 
     fn file_card_detail(&self) -> Option<String> {
         use std::fmt::Write as _;
-        let path = sanitize_single_line(self.file_path.as_deref()?);
+        let path = self.file_path.as_deref().filter(|p| Self::displayable_file_path(p))?;
         let trimmed = path.trim_end_matches('/');
         if trimmed.is_empty() {
             return None;

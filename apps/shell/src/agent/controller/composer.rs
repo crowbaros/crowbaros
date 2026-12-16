@@ -837,6 +837,8 @@ pub(crate) fn compose_message_with_quotes(quotes: &[StagedQuote], draft: &str) -
             None
         } else if quote.is_code {
             Some(quote.markdown.trim_end().to_string())
+        } else if quote.source.as_ref().is_some_and(QuoteSource::is_native_document) {
+            Some(blockquote_lines(&quote.markdown))
         } else {
             Some(blockquote_lines(quote.markdown.trim_end()))
         };

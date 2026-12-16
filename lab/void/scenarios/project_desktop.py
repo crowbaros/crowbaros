@@ -11,6 +11,7 @@ ROOT = '/tmp/crowbar-project-desktop'
 ATLAS = ROOT + '/Atlas'
 MAPS = ROOT + '/Field Maps'
 BEACON = ROOT + '/Beacon'
+NOTES = BEACON + '/field  notes.txt'
 HELD = 'Private planning for the lighthouse'
 PASSAGE = 'The river flows north'
 REVISION = 'A ferry crosses here'
@@ -38,7 +39,7 @@ from pathlib import Path
 for directory in ({ATLAS!r}, {MAPS!r}, {BEACON!r}):
     Path(directory).mkdir()
 Path({ATLAS!r}, 'chapter.txt').write_text({stub.clipboard_secret!r})
-Path({BEACON!r}, 'notes.txt').write_text({PASSAGE!r} + '\\n' + {REVISION!r} + '\\n' + {stub.clipboard_secret!r})
+Path({NOTES!r}).write_text({PASSAGE!r} + '\\n' + {REVISION!r} + '\\n' + {stub.clipboard_secret!r})
 """, stub.person)
     apps.write_viewer_fixtures(session, MAPS)
     projects = {}
@@ -192,6 +193,7 @@ def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, p
     session.check('the selected thread received exactly the quoted material from ' + app,
                   len(requests) == 1 and f'app_id: com.crowbaros.{app}' in message
                   and f'window id: {source}' in message
+                  and (app != 'Editor' or f'file: {NOTES}:' in message)
                   and [line for line in message.splitlines() if line.startswith('>')] == ['> ' + excerpt]
                   and message in requests[0]['prompt'] and not sent['state']['turns'][-1].get('shares'))
     return sent['state']['thread']
@@ -331,7 +333,7 @@ def exercise(stub, projects):
                   pdf_tid != tid and 'page: 1' in session.agent_view()['state']['turns'][0]['message'])
     return_to_source(stub, viewer)
 
-    editor = documents.open_document(session, 'Editor', BEACON + '/notes.txt', ROOT + '/editor.log')
+    editor = documents.open_document(session, 'Editor', NOTES, ROOT + '/editor.log')
     session.key('ctrl', 'home')
     session.key('shift', 'end')
     notes = quote(stub, projects, BEACON, editor, 'Editor', PASSAGE, '09', pointer=True)
