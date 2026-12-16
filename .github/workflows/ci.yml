@@ -22,6 +22,15 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: always
+  CI_SOURCES: |
+    /*
+    !/docs/branding/**/*.zip
+    !/docs/branding/**/*.pdf
+    !/docs/branding/**/*.png
+    /docs/branding/crowbaros-brand-kit/wallpapers/**
+    !/docs/development/**/*.png
+    !/docs/development/**/*.jpg
+    !/.impeccable/review/**/*.png
 
 jobs:
   changes:
@@ -42,6 +51,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       - name: Check the workflow and its inputs
         run: python3 -m unittest discover -s .github/workflows -p "test_*.py"
@@ -67,6 +78,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       - name: Compile and lint Python
         run: |
@@ -94,6 +107,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       - name: Install Rust for Guardrails
         id: rustc
@@ -172,6 +187,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       - name: Install Rust
         id: rustc
@@ -291,6 +308,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       - name: Install Rust
         id: rustc
@@ -467,6 +486,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       # Runner disk easily fits the ~25 GB build; deleting unused toolchains took over 2 minutes.
       - name: Show the free space
