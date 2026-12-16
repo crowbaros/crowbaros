@@ -207,7 +207,8 @@ impl AgentState {
             self.offer_instance = Some(instance.to_string());
             self.models = offer.models;
             self.modes = offer.modes;
-            if model.is_some()
+            if !self.destination_chosen()
+                && model.is_some()
                 && !self.modes.is_empty()
                 && self
                     .pending_mode

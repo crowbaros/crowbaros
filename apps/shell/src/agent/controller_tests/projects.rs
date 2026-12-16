@@ -727,6 +727,75 @@ fn restored_drafts_keep_their_folder_and_an_offline_project_needs_no_model() {
 }
 
 #[test]
+fn replacing_the_model_in_another_project_still_requires_a_compatible_mode() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let mut offer = sample_offer();
+    offer.instance = Some("opencode".into());
+    let pick = |model: &str| {
+        AgentIntent::Pick(Run::PickInstanceModel {
+            instance: "opencode".into(),
+            model: model.into(),
+        })
+    };
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer.clone())));
+    ctrl.handle_intent(pick("acme/large"));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+    retarget(&mut ctrl, Some("two"));
+    offer.models.truncate(1);
+    offer.modes.remove(0);
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_some_and(|why| why.contains("acme/large")));
+    ctrl.handle_intent(pick("acme/small"));
+    assert_eq!(ctrl.state().pending_mode(), Some("ask-first"));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_some_and(|why| why.contains("ask-first")));
+    assert_eq!(ctrl.current_draft(), "Review this");
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    assert!(has_command(
+        &ctrl.handle_intent(AgentIntent::Enter),
+        |cmd| matches!(cmd, AgentCommand::Send {project: Some(p), mode: Some(mode), model: Some(model), ..}
+            if p.id == "two" && mode == "full-access" && model == "acme/small")
+    ));
+}
+
+#[test]
+fn a_closed_folder_picker_cannot_consume_the_first_send_refusal() {
+    for failed in [false, true] {
+        let mut ctrl = project_controller();
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+        act(&mut ctrl, ThreadAction::AddProject);
+        act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+        act(&mut ctrl, ThreadAction::CancelMakeProject);
+        assert!(ctrl.project().browse_loading);
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        assert!(!ctrl.state().sending());
+        assert!(ctrl.state().error().is_some_and(|why| why.contains("folder")));
+        let error = || AgentEvent::Error {
+            code: "project-error".into(),
+            message: "The folder is missing.".into(),
+            request: None,
+        };
+        no_start(&ctrl.handle_event(if failed { error() } else { listing("/work", None) }));
+        assert!(!ctrl.project().browse_loading);
+        assert_eq!(ctrl.current_draft(), "Review this");
+        assert!(has_command(
+            &ctrl.handle_intent(AgentIntent::Enter),
+            |cmd| matches!(cmd, AgentCommand::Send { project: Some(p), .. } if p.id == "one")
+        ));
+        ctrl.handle_event(error());
+        assert!(!ctrl.state().sending());
+        assert_eq!(ctrl.state().error(), Some("The folder is missing."));
+        assert_eq!(ctrl.current_draft(), "Review this");
+    }
+}
+
+#[test]
 fn changing_destination_keeps_the_explicit_mode_until_a_compatible_one_is_chosen() {
     use crate::agent::slash::Run;
     let mut ctrl = project_controller();
