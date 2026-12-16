@@ -14,7 +14,7 @@ impl AgentSurface {
         let state = &controller.state;
         let available = state.connected() && state.configured() && !state.loading() && !proj.saving;
         let label = |text| project_label(text, p);
-        let field = |input, control, glyph| self.project_field(input, control, glyph, p, window, cx);
+        let field = |input, control| project_field(&self.frame, input, control, None, p, window, cx).flex_none();
         let mut body = div()
             .id("clone-body")
             .w_full()
@@ -74,21 +74,17 @@ impl AgentSurface {
                 let invalid = remote.is_empty() && !self.clone_fields().remote.read(cx).is_empty();
                 body = body
                     .child(label("Git remote"))
-                    .child(field(self.clone_fields().remote.clone(), "project-clone-remote", None).flex_none())
+                    .child(field(self.clone_fields().remote.clone(), "project-clone-remote"))
                     .child(help(if invalid {
                         "Enter the full address without passwords, tokens or query parameters.".into()
                     } else {
                         "Use HTTPS, Git over SSH or a local path. Leave out credentials.".into()
                     }))
                     .child(label("Destination folder").mt(px(4.)))
-                    .child(
-                        field(
-                            self.clone_fields().destination.clone(),
-                            "project-clone-destination",
-                            None,
-                        )
-                        .flex_none(),
-                    )
+                    .child(field(
+                        self.clone_fields().destination.clone(),
+                        "project-clone-destination",
+                    ))
                     .child(help(match &checked {
                         Err(message) if !remote.is_empty() && !proj.folder.is_empty() => message.clone(),
                         _ => "Name a new folder inside an existing one.".into(),

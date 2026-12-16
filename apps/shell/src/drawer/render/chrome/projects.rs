@@ -126,37 +126,37 @@ fn project_label(text: &'static str, p: Palette) -> Div {
         .child(text)
 }
 
-impl AgentSurface {
-    fn project_field(
-        &self,
-        input: Entity<crowbar_ui::TextInput>,
-        control: &'static str,
-        glyph: Option<&'static str>,
-        p: Palette,
-        window: &Window,
-        cx: &App,
-    ) -> Div {
-        let focused = input.focus_handle(cx).is_focused(window);
-        div()
-            .relative()
-            .w_full()
-            .h(px(34.))
-            .pl(px(8.))
-            .pr(px(4.))
-            .rounded(px(style::RADIUS_M))
-            .bg(rgb(field_fill(p)))
-            .border_1()
-            .border_color(rgb(if focused { p.focus } else { p.line }))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .when_some(glyph, |d, glyph| {
-                d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
-            })
-            .child(div().flex_1().min_w_0().child(input))
-            .child(tracked(&self.frame, control.into(), false))
-    }
+fn project_field(
+    frame: &std::rc::Rc<std::cell::RefCell<ControlFrame>>,
+    input: Entity<crowbar_ui::TextInput>,
+    control: &'static str,
+    glyph: Option<&'static str>,
+    p: Palette,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focused = input.focus_handle(cx).is_focused(window);
+    div()
+        .relative()
+        .w_full()
+        .h(px(34.))
+        .pl(px(8.))
+        .pr(px(4.))
+        .rounded(px(style::RADIUS_M))
+        .bg(rgb(field_fill(p)))
+        .border_1()
+        .border_color(rgb(if focused { p.focus } else { p.line }))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .when_some(glyph, |d, glyph| {
+            d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
+        })
+        .child(div().flex_1().min_w_0().child(input))
+        .child(tracked(frame, control.into(), false))
+}
 
+impl AgentSurface {
     pub(in crate::drawer::render) fn project_bar(
         &self,
         controller: &AgentRenderSnapshot,
@@ -254,7 +254,7 @@ impl AgentSurface {
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
         let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
-        let field = |input, control, glyph| self.project_field(input, control, glyph, p, window, cx);
+        let field = |input, control, glyph| project_field(&self.frame, input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
             (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
