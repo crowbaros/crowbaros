@@ -108,7 +108,14 @@ impl Workspace {
         if self.report.accepted {
             studio.versions = None;
             studio.refresh_accent(cx);
-            studio.library.reveal(Section::Themes, Some(&self.report.id));
+            let family = studio
+                .library
+                .themes
+                .get(studio.library.index)
+                .and_then(|theme| studio.paths.theme_store().release_id(theme));
+            if family != Some(self.report.id.as_str()) {
+                studio.library.reveal(Section::Themes, Some(&self.report.id));
+            }
             studio.browse(Section::Themes, w, cx);
             studio.message = match self.report.operation {
                 Operation::Pin => "Version pinned.",

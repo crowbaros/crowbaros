@@ -408,3 +408,55 @@ fn a_wallpaper_only_update_needs_apply_even_with_the_same_name_and_palette(cx: &
     assert_eq!(appearance::applied_release(&paths), store.get_theme("harbor"));
     assert!(assert_window_tree(cx).find(Role::Button, "Harbor · Active").is_some());
 }
+
+#[gpui::test]
+fn release_decisions_keep_the_chosen_variant_until_it_is_removed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = package(&dir);
+    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    data["variants"]["day"] = data["variants"]["dark"].clone();
+    data["variants"]["day"]["appearance"] = "light".into();
+    fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (_, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-i");
+    choose(cx, &file);
+    keys(cx, "tab enter");
+    click(cx, "Select Harbor · day");
+    let selected = |cx: &mut VisualTestContext, name| {
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::Button, name).unwrap().toggled,
+            Some(Toggled::True),
+            "{name}"
+        );
+    };
+    selected(cx, "Select Harbor · day");
+    for label in ["Pin version…", "Unpin version…"] {
+        keys(cx, "ctrl-u");
+        click(cx, label);
+        keys(cx, "tab enter");
+        selected(cx, "Select Harbor · day");
+    }
+    let update = |cx: &mut VisualTestContext| {
+        keys(cx, "ctrl-u");
+        keys(cx, "tab enter");
+        choose(cx, &file);
+        keys(cx, "tab enter");
+    };
+    revise(&file);
+    update(cx);
+    selected(cx, "Select Harbor · day");
+    keys(cx, "ctrl-u");
+    click(cx, "Roll back…");
+    keys(cx, "tab enter");
+    selected(cx, "Select Harbor · day");
+    data["version"] = "3.0.0".into();
+    data["variants"].as_object_mut().unwrap().remove("day");
+    fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+    update(cx);
+    selected(cx, "Select Harbor");
+    assert!(store.get_theme("harbor-day").is_none());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
