@@ -255,10 +255,11 @@ impl Renderer {
             None => return false,
         };
         no_alpha
-            || current.opaque.as_ref().is_some_and(|region| {
-                let (width, height) = current.size();
-                region.has_covering_rect(Rect::new(0, 0, width, height))
-            })
+            || (current.source.is_none()
+                && current.opaque.as_ref().is_some_and(|region| {
+                    let (width, height) = current.size();
+                    region.has_covering_rect(Rect::new(0, 0, width, height))
+                }))
     }
 
     fn draw_inner(
@@ -517,6 +518,36 @@ pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Render
 mod tests {
     use super::*;
     use crate::model::{frame::HEIGHT, scene::FrameStyle};
+
+    #[test]
+    fn a_copied_xrgb_surface_only_covers_other_layers_with_its_current_texture() {
+        use crate::identity::Identity;
+        use fulcrum_wire::{NewId, ObjectId, protocol::wayland::wl_compositor};
+        use std::os::unix::net::UnixStream;
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        state.add_client(server, Identity::App, None);
+        state
+            .compositor_request(1, 6, wl_compositor::Request::CreateSurface { id: NewId(2) })
+            .unwrap();
+        let id = state.checked_surface(1, ObjectId(2));
+        let mut image = Image::new(2, 2);
+        image.pixels.fill(0xff00_8000);
+        let texture = renderer.gles.upload(2, 2, &image.pixels).unwrap();
+        let current = &mut state.surface_mut(id).current;
+        current.content = Some(Content::Copied(image, format::XRGB8888));
+        current.content_serial = 1;
+        assert!(!renderer.opaque(&state, id));
+        renderer.textures.insert(id, (1, 1, texture));
+        assert!(renderer.opaque(&state, id));
+        state.surface_mut(id).current.content_serial += 1;
+        assert!(!renderer.opaque(&state, id));
+    }
 
     #[test]
     fn each_clip_starts_at_its_topmost_opaque_cover_and_keeps_transparent_layers_above_it() {

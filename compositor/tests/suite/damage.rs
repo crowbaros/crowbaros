@@ -121,20 +121,12 @@ fn a_still_output_has_no_damage() {
     assert!(same(&drawn, &whole));
 }
 
-#[test]
-fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
+fn mark_opaque(client: &mut crowbar_probe::Client, surface: u32, size: (i32, i32)) -> u32 {
     use fulcrum_wire::{
         ObjectId,
         protocol::wayland::{wl_compositor, wl_region, wl_surface},
     };
 
-    let compositor = Compositor::start();
-    let mut client = compositor.app();
-    let size = (160, 120);
-    let green = 0xff00_8000;
-    let red = 0xff80_0000;
-    let window = client.open_toplevel("below", "test.below", size, 0xff00_0080).unwrap();
-    let cover = client.open_subsurface(&window, size, green).unwrap();
     let global = client.compositor().unwrap();
     let region = client.new_id(wl_region::NAME);
     client
@@ -151,10 +143,67 @@ fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
             },
         )
         .unwrap();
-    let opaque = || wl_surface::Request::SetOpaqueRegion {
-        region: Some(ObjectId(region.0)),
+    client
+        .request(
+            surface,
+            wl_surface::Request::SetOpaqueRegion {
+                region: Some(ObjectId(region.0)),
+            },
+        )
+        .unwrap();
+    region.0
+}
+
+#[test]
+fn an_enlarged_opaque_crop_blends_its_edges_the_same_on_a_partial_redraw() {
+    use super::viewporter::{set_destination, set_source, viewport};
+    use fulcrum_wire::protocol::wayland::wl_region;
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let size = (160, 120);
+    let green = 0xff00_8000;
+    let window = client.open_toplevel("below", "test.below", size, 0xff00_0080).unwrap();
+    let cover = client.open_subsurface(&window, size, green).unwrap();
+    let view = viewport(&mut client, cover);
+    set_source(&mut client, view, (1.0, 1.0, 80.0, 60.0));
+    set_destination(&mut client, view, size);
+    let region = mark_opaque(&mut client, cover, size);
+    client.request(region, wl_region::Request::Destroy).unwrap();
+    let crop = Rect::new(1, 1, 80, 60);
+    let pixels = client
+        .painted_buffer((82, 62), |x, y| if crop.contains(x, y) { green } else { 0 })
+        .unwrap();
+    client.show(cover, Some(&pixels)).unwrap();
+    client.roundtrip().unwrap();
+    if next_frame(&compositor).is_none() {
+        return;
+    }
+
+    let at = compositor.with(|state| state.window_rects()[0]);
+    client.redraw(&window, size, 0xff80_0000).unwrap();
+    let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+    assert_eq!(damage, [at]);
+    assert_eq!(drawn.pixel(at.x + 30, at.y + 30), Some(green));
+    assert_eq!(drawn.pixel(at.x, at.y + 30), whole.pixel(at.x, at.y + 30));
+    assert!(same(&drawn, &whole));
+}
+
+#[test]
+fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::wayland::{wl_region, wl_surface},
     };
-    client.request(cover, opaque()).unwrap();
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let size = (160, 120);
+    let green = 0xff00_8000;
+    let red = 0xff80_0000;
+    let window = client.open_toplevel("below", "test.below", size, 0xff00_0080).unwrap();
+    let cover = client.open_subsurface(&window, size, green).unwrap();
+    let region = mark_opaque(&mut client, cover, size);
     client.request(cover, wl_surface::Request::Commit).unwrap();
     client.roundtrip().unwrap();
     if next_frame(&compositor).is_none() {
@@ -171,7 +220,7 @@ fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
     let hole = Rect::new(20, 20, 40, 40);
     client
         .request(
-            region.0,
+            region,
             wl_region::Request::Subtract {
                 x: hole.x,
                 y: hole.y,
@@ -180,8 +229,15 @@ fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
             },
         )
         .unwrap();
-    client.request(cover, opaque()).unwrap();
-    client.request(region.0, wl_region::Request::Destroy).unwrap();
+    client
+        .request(
+            cover,
+            wl_surface::Request::SetOpaqueRegion {
+                region: Some(ObjectId(region)),
+            },
+        )
+        .unwrap();
+    client.request(region, wl_region::Request::Destroy).unwrap();
     let pixels = client
         .painted_buffer(size, |x, y| if hole.contains(x, y) { 0 } else { green })
         .unwrap();

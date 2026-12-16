@@ -459,8 +459,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   every frame since it was last drawn. For each damaged rectangle, the
   renderer skips what lies behind a solid colour or an opaque surface that
   covers the rectangle. XRGB8888 buffers are opaque. For other buffers the
-  client must mark the whole surface opaque. EGL, GLES, and GBM are loaded at run
-  time, so building Fulcrum needs none of them.
+  client must mark the whole surface opaque and leave the source uncropped.
+  Filtering can sample transparent pixels just outside a crop.
+  EGL, GLES, and GBM are loaded at run time, so building Fulcrum needs
+  none of them.
 - **The nested backend**, for development: the desktop in a window on a host
   session. Only in a build with `--features nested`, which Base never is.
 - **A headless backend** that draws each output with the CPU renderer, and
