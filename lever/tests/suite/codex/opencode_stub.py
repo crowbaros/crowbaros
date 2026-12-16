@@ -20,6 +20,13 @@ def note(text):
         print(text, file=f)
 
 
+def publish_pid(name):
+    pid = str(os.getpid())
+    pending = root / f"{name}.{pid}"
+    pending.write_text(pid)
+    pending.replace(root / name)
+
+
 def send(**frame):
     print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
 
@@ -52,7 +59,7 @@ def api(args):
     if args[1:] == ["GET", "/api/mcp"]:
         return {"location": location, "data": ["fixture"] if case == "server" else []}
     if case == "hold":
-        (root / "checking").write_text(str(os.getpid()))
+        publish_pid("checking")
         while not (root / "release").exists():
             time.sleep(0.01)
     if args[1] == "session.create":
@@ -98,7 +105,7 @@ if sys.argv[1] == "api":
 
 assert sys.argv[1:] == ["acp"]
 if review:
-    (root / "pid").write_text(str(os.getpid()))
+    publish_pid("pid")
 for line in sys.stdin:
     req = json.loads(line)
     method = req.get("method")

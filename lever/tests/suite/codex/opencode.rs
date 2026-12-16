@@ -1,5 +1,5 @@
 use super::*;
-use crate::common::{alive, wait_until};
+use crate::common::{alive, read_pid_file, wait_until};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -164,7 +164,7 @@ fn opencode_review_rechecks_delegation_after_opening_the_session() {
     resume(&mut watcher, &parent);
     fs::write(dir.0.join("case"), "hold").unwrap();
     let receipt = launch(&mut peer, &parent, "policy");
-    wait_until("session check", || dir.0.join("checking").exists());
+    read_pid_file(&dir.0.join("checking"));
     let changed = call(
         &mut peer,
         json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["work"]}}),
@@ -183,34 +183,35 @@ fn opencode_review_stops_the_check_and_the_active_prompt() {
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         fs::write(dir.0.join("case"), case).unwrap();
-        let receipt = launch(&mut peer, &parent, case);
         let checking = dir.0.join("checking");
-        wait_until("OpenCode review", || {
-            if case == "hold" {
-                checking.exists()
-            } else {
-                calls(&dir.0).contains("denied")
-            }
-        });
-        if case == "wait" {
+        let empty_marker = (case == "hold").then(|| fs::File::create(&checking).unwrap());
+        let receipt = launch(&mut peer, &parent, case);
+        let checker = if let Some(empty_marker) = empty_marker {
+            let pid = read_pid_file(&checking);
+            assert_eq!(empty_marker.metadata().unwrap().len(), 0);
+            assert!(alive(pid));
+            Some(pid)
+        } else {
+            wait_until("OpenCode review", || calls(&dir.0).contains("denied"));
             let reply = call(&mut peer, json!({"op":"send","thread":receipt["child"],"text":"Later"}));
             assert_eq!(reply["reply"], "queued", "{reply}");
-        }
+            None
+        };
         let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
         assert_eq!(stop["reply"], "ok", "{stop}");
         assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
-        if case == "hold" {
+        if let Some(checker) = checker {
             let reply = call(&mut peer, json!({"op":"delete","thread":receipt["child"]}));
             assert_eq!(reply["reply"], "deleted", "{reply}");
             assert!(reply["warning"].is_null(), "{reply}");
-            assert!(!alive(fs::read_to_string(&checking).unwrap().parse().unwrap()));
+            assert!(!alive(checker));
             assert!(
                 !dir.0
                     .join("state/review-homes")
                     .join(receipt["child"].as_str().unwrap())
                     .exists()
             );
-            let pid = fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+            let pid = read_pid_file(&dir.0.join("pid"));
             wait_until("review process exit", || !alive(pid));
             assert!(!calls(&dir.0).contains("Review fixture"));
         } else {
@@ -228,7 +229,7 @@ fn opencode_review_ends_on_a_helper_or_edit() {
         fs::write(dir.0.join("case"), case).unwrap();
         let receipt = launch(&mut peer, &parent, "helper");
         assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed", "{case}");
-        let pid = fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+        let pid = read_pid_file(&dir.0.join("pid"));
         wait_until("review exit", || !alive(pid));
     }
 }
@@ -345,7 +346,7 @@ fn opencode_review_keeps_its_private_store_if_the_instance_changes_during_verifi
     resume(&mut watcher, &parent);
     fs::write(dir.0.join("case"), "hold").unwrap();
     let receipt = launch(&mut peer, &parent, "replace");
-    wait_until("session check", || dir.0.join("checking").exists());
+    read_pid_file(&dir.0.join("checking"));
     let path = dir.0.join("settings.json");
     let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let instances = settings["instances"].as_array_mut().unwrap();
@@ -390,7 +391,7 @@ fn opencode_promotion_keeps_a_queued_message_and_the_private_session_after_sourc
     fs::write(dir.0.join("case"), "hold").unwrap();
     let receipt = launch(&mut peer, &parent, "keep");
     let child = receipt["child"].as_str().unwrap();
-    wait_until("OpenCode review check", || dir.0.join("checking").exists());
+    read_pid_file(&dir.0.join("checking"));
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, child);
     let queued = call(
