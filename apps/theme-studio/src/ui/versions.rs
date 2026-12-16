@@ -262,15 +262,20 @@ fn body(studio: &Studio, page: &Workspace, w: &Window) -> Div {
         .flex()
         .flex_col()
         .when(wide, |d| d.px_6().py_5().gap_3())
-        .when(!wide, |d| d.px_2().py_1().gap_1())
-        .child(
-            div()
-                .text_size(p.interface.px(if wide { 22. } else { 15. }))
-                .font_weight(p.interface.emphasis())
-                .child(title),
-        );
+        .when(!wide, |d| d.px_2().py_1().gap_1());
+    let heading = div()
+        .text_size(p.interface.px(if wide { 22. } else { 15. }))
+        .font_weight(p.interface.emphasis())
+        .child(title);
     if studio.error || studio.busy {
-        text = text.child(status("release-notice", studio.message.clone(), p).font_weight(p.interface.emphasis()));
+        let notice = status("release-notice", studio.message.clone(), p).font_weight(p.interface.emphasis());
+        text = if wide {
+            text.child(heading).child(notice)
+        } else {
+            text.child(notice).child(heading)
+        };
+    } else {
+        text = text.child(heading);
     }
     let note = if inspect && report.pinned {
         "Unpin to update or roll back. You can still compare releases."

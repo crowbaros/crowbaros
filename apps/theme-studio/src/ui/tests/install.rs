@@ -311,11 +311,18 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
     fs::write(dir.path().join("package/LICENSE"), "different").unwrap();
     click(cx, "Accept update");
     assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0x8edced);
+    let tree = assert_window_tree(cx);
+    let error = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("Review again"))
+        .unwrap()
+        .bounds
+        .unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     assert!(
-        assert_window_tree(cx)
-            .controls
-            .iter()
-            .any(|c| c.role == Role::Status && c.name.contains("Review again"))
+        error.y0 <= 8. * scale && error.y1 < bar,
+        "The notice should come first: {error:?}"
     );
     cx.update(|w, cx| {
         let s = studio.read(cx);
