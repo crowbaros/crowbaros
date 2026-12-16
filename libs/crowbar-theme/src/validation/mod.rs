@@ -127,10 +127,24 @@ fn read_bundle(path: &Path, parents: Parents<'_>) -> Result<ResolvedBundle> {
     resolve(&Bundle::open(path, "")?, parents)
 }
 
-/// Resolve in-memory package files before extraction. Include only the manifest and declared data.
-pub fn resolve_package(files: &BTreeMap<String, Vec<u8>>, catalog: &LocalCatalog) -> Result<ResolvedBundle> {
+pub type PackageFiles = BTreeMap<String, Vec<u8>>;
+
+/// Read only the exact dependency requested by a package.
+pub fn package_parent(files: &PackageFiles) -> Result<Option<Parent>> {
     let bundle = Bundle::package(files)?;
-    let resolved = resolve(&bundle, Parents::Catalog(catalog))?;
+    Field::new("", &bundle.manifest)
+        .get("extends")
+        .map(|f| v2::dependency(&f))
+        .transpose()
+}
+
+/// Resolve in-memory package files before extraction. Parents are nearest first.
+pub fn resolve_package(files: &PackageFiles, parents: &[PackageFiles]) -> Result<ResolvedBundle> {
+    let bundle = Bundle::package(files)?;
+    let resolved = resolve(&bundle, Parents::Packages(parents))?;
+    if resolved.ancestors.len() != parents.len() {
+        return Err(ValidationError::invalid("parents", "unexpected dependency"));
+    }
     let mut declared = 1;
     if resolved.report.schema_version == LEGACY_BUNDLE_SCHEMA_VERSION {
         declared += resolved.wallpapers.len();

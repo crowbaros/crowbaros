@@ -16,7 +16,7 @@ pub(super) struct Package {
     pub(super) files: BTreeMap<String, Vec<u8>>,
     pub(super) notices: BTreeMap<String, Vec<u8>>,
     bytes: u64,
-    artwork: u64,
+    pub(super) artwork: u64,
 }
 
 fn invalid() -> ActionError {
@@ -55,6 +55,10 @@ fn limits(path: &str) -> Result<(u64, bool), ActionError> {
 
 impl Package {
     pub(super) fn folder(path: &Path) -> Result<Self, ActionError> {
+        Self::with_artwork(path, 0)
+    }
+
+    pub(super) fn with_artwork(path: &Path, prior: u64) -> Result<Self, ActionError> {
         if !path.is_absolute()
             || path.as_os_str().as_encoded_bytes().contains(&0)
             || crowbar_fs::refuse_symlink_ancestors(path).is_err()
@@ -68,7 +72,10 @@ impl Package {
         } else {
             path
         };
-        let mut package = Self::default();
+        let mut package = Self {
+            artwork: prior,
+            ..Self::default()
+        };
         package.collect(root, "")?;
         Ok(package)
     }

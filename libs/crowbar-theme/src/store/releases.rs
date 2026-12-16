@@ -16,8 +16,23 @@ pub struct Release {
     pub family: String,
     pub version: Option<String>,
     pub sha256: String,
+    pub content_sha256: String,
+    pub parents: Vec<Dependency>,
     pub default_variant: String,
     pub variants: BTreeMap<String, Theme>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency {
+    pub id: String,
+    pub version: String,
+    pub variant: String,
+    pub content_sha256: String,
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// The default variant takes the chosen catalog ID.
@@ -37,11 +52,15 @@ impl Release {
                 .version
                 .as_deref()
                 .is_none_or(|v| v.len() <= 128 && validate_label(v).is_ok())
-            && self.sha256.len() == 64
-            && self
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && digest(&self.sha256)
+            && digest(&self.content_sha256)
+            && self.parents.len() <= 7
+            && self.parents.iter().all(|pin| {
+                validate_slug(&pin.id).is_ok()
+                    && validate_slug(&pin.variant).is_ok()
+                    && validate_label(&pin.version).is_ok()
+                    && digest(&pin.content_sha256)
+            })
             && self.variants.contains_key(&self.default_variant)
             && self.variants.len() <= 16
             && self.variants.iter().all(|(key, theme)| {
@@ -76,6 +95,18 @@ impl ThemeStore {
         self.config_dir().join("theme-releases")
     }
 
+    /// Find the original installed source for a canonical family ID.
+    pub fn release_source(&self, id: &str) -> Option<(PathBuf, Option<Release>)> {
+        validate_slug(id).ok()?;
+        let shipped = self.system_dir().join(super::collection::DIRECTORY).join(id);
+        if shipped.is_dir() {
+            return Some((shipped, None));
+        }
+        let root = self.releases_dir().join(id);
+        let release = Release::read(&root)?;
+        (release.family == id).then(|| (root.join("source"), Some(release)))
+    }
+
     /// Read the small catalog indexes without decoding artwork or opening author files.
     pub fn installed_releases(&self) -> BTreeMap<PathBuf, Release> {
         let dir = self.releases_dir();
@@ -94,14 +125,20 @@ impl ThemeStore {
     }
 }
 
-pub(super) const ART_FOLDERS: &[&str] = &["source/wallpapers", "source/backgrounds"];
+pub(super) const ART_FOLDERS: &[&str] = &["source/wallpapers", "source/backgrounds", "resolved"];
 
 pub(super) fn picture(root: &Path, file: &str) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     crowbar_fs::refuse_symlink_ancestors(root).ok()?;
-    ART_FOLDERS.iter().find_map(|dir| {
-        let path = Path::new(dir).join(file);
-        let (_, meta) = crowbar_fs::open_regular_beneath_nofollow(root, &path, None).ok()?;
-        (meta.nlink() == 1).then(|| root.join(path))
-    })
+    let release = Release::read(root)?;
+    let dir = if !release.parents.is_empty() {
+        "resolved"
+    } else if release.version.is_some() {
+        "source/wallpapers"
+    } else {
+        "source/backgrounds"
+    };
+    let path = Path::new(dir).join(file);
+    let (_, meta) = crowbar_fs::open_regular_beneath_nofollow(root, &path, None).ok()?;
+    (meta.nlink() == 1).then(|| root.join(path))
 }

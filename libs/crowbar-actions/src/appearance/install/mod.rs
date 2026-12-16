@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod archive;
+mod family;
 mod package;
 mod publish;
 
@@ -11,15 +12,11 @@ use crowbar_theme::{
     SCHEMA_VERSION, Theme, ThemeStore,
     store::releases::{INDEX, Release, choice_id},
     validate_slug,
-    validation::{LocalCatalog, resolve_package},
 };
 use package::Package;
 use publish::Staging;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +64,7 @@ fn check_ids(store: &ThemeStore, release: &Release) -> Result<(), ActionError> {
     for theme in release.variants.values() {
         let id = &theme.id;
         if catalog.iter().any(|t| t.id == *id)
+            || store.release_source(id).is_some()
             || [
                 store.user_themes_dir(),
                 store.releases_dir(),
@@ -118,8 +116,8 @@ pub fn install(
         verify_digest(args.sha256.as_deref(), &digest)?;
         (package, digest)
     };
-    let resolved =
-        resolve_package(&package.files, &LocalCatalog::new()).map_err(|e| ActionError::invalid_input(e.to_string()))?;
+    let (mut resolved, parents) = family::resolve(&store, &package)?;
+    let mut staged = family::retain_art(&mut resolved)?;
     let report = resolved.report;
     let id = args.alias.as_ref().unwrap_or(&report.id).clone();
     let mut variants = BTreeMap::new();
@@ -166,6 +164,8 @@ pub fn install(
     }
     let release = Release {
         family: report.id,
+        content_sha256: package.digest(),
+        parents,
         version: report.version,
         sha256,
         default_variant: report.default_variant,
@@ -178,12 +178,13 @@ pub fn install(
     }
     check_ids(&store, &release)?;
     if !args.review {
-        let mut staged: BTreeMap<PathBuf, _> = package
-            .files
-            .into_iter()
-            .chain(package.notices)
-            .map(|(name, bytes)| (Path::new("source").join(name), bytes))
-            .collect();
+        staged.extend(
+            package
+                .files
+                .into_iter()
+                .chain(package.notices)
+                .map(|(name, bytes)| (Path::new("source").join(name), bytes)),
+        );
         let index = serde_json::to_vec(&release).map_err(|_| ActionError::internal("Cannot encode the release."))?;
         staged.insert(INDEX.into(), index);
         let staging = Staging::prepare(&store.releases_dir(), staged)?;

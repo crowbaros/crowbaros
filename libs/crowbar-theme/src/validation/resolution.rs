@@ -78,6 +78,7 @@ pub(super) enum Parents<'a> {
     Standalone(Option<&'a Path>),
     Catalog(&'a LocalCatalog),
     Chain(&'a [PathBuf]),
+    Packages(&'a [super::PackageFiles]),
 }
 
 pub(super) const MAX_ART_BYTES: u64 = 128 * 1024 * 1024;

@@ -365,3 +365,46 @@ fn count_and_encoded_size_limits_hold_at_the_boundary_before_publication() {
     refuse(&home, &command, "invalid-input");
     assert!(!home.xdg_config.exists());
 }
+
+#[test]
+fn a_derived_release_requires_the_exact_installed_parent_and_keeps_its_own_pixels() {
+    let home = TempHome::new("install-parent");
+    let mut family = harbor();
+    family["wallpapers"] = json!({"bay":{"file":"sea.png"}});
+    family["variants"]["dark"]["wallpapers"] = json!(["bay"]);
+    let parent = bundle(&home, "author", &family);
+    let picture = picture(&home);
+    fs::create_dir(parent.join("wallpapers")).unwrap();
+    fs::write(parent.join("wallpapers/sea.png"), &picture).unwrap();
+    let mut amber: Value = serde_json::from_str(include_str!(
+        "../../../../../crowbar-theme/tests/fixtures/theme-v2/valid/harbor-amber/theme.json"
+    ))
+    .unwrap();
+    let child = bundle(&home, "child", &amber);
+    let install = ["theme", "install", child.to_str().unwrap(), "--json"];
+    assert!(refuse(&home, &install, "invalid-input").contains("harbor@1.0.0"));
+    let source = success(&home, &["theme", "install", parent.to_str().unwrap(), "--json"]);
+    amber["extends"]["version"] = json!("1.0.0+different");
+    bundle(&home, "child", &amber);
+    assert!(refuse(&home, &install, "invalid-input").contains("1.0.0+different"));
+    amber["extends"]["version"] = json!("1.0.0");
+    bundle(&home, "child", &amber);
+    let report = success(&home, &install);
+    assert_eq!(report["id"], "harbor-amber");
+    let store = home.appearance_paths().theme_store();
+    let installed = store.get_theme("harbor").unwrap().root_dir.unwrap();
+    fs::write(installed.join("source/wallpapers/sea.png"), "broken").unwrap();
+    assert_eq!(source["version"], "1.0.0");
+    let edited = ["theme", "install", child.to_str().unwrap(), "--as", "another", "--json"];
+    refuse(&home, &edited, "conflict");
+    fs::remove_dir_all(installed).unwrap();
+    let design = store.get_theme("harbor-amber").unwrap();
+    assert_eq!(design.colors.accent, 0xffb454);
+    assert_eq!(
+        fs::read(store.resolve_background_path(&design, None).unwrap()).unwrap(),
+        picture
+    );
+    let active = success(&home, &["theme", "apply", "harbor-amber", "--json"]);
+    assert_eq!(active["theme_id"], "harbor-amber");
+    assert!(active["wallpaper_revision"].is_string());
+}
