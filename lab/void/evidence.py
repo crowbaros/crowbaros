@@ -11,7 +11,8 @@ import time
 class EvidenceLog:
     """Timestamped log file + structured check results for one lab run."""
 
-    def __init__(self, path, separator=" — "):
+    def __init__(self, path, separator=" — ", *, echo=True):
+        self.echo = echo
         self.path = Path(path)
         self.separator = separator
         self.stream = self.path.open("w", buffering=1)
@@ -19,7 +20,8 @@ class EvidenceLog:
 
     def log(self, message=""):
         line = f"[{time.strftime('%H:%M:%S', time.gmtime())}] {message}"
-        print(line, flush=True)
+        if self.echo:
+            print(line, flush=True)
         self.stream.write(line + "\n")
         self.stream.flush()
 

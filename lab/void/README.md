@@ -23,7 +23,8 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
-| Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
+| [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
+| [Shell launcher opening](#measure-launch-performance) | `lab/void/launch_timing.py --only launcher` | Idle and stalled service timings in `launch-timing.json` |
 | [Drawer requests and recovery, Editor plain text, Viewer panning and wallpaper, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
 
@@ -34,6 +35,42 @@ The full check visits nine system pages before trying Light. The focused
 Appearance check opens the gallery directly. A new interaction outside
 the scripted path still needs a step in the relevant [scenario](scenarios/)
 and a capture of its result.
+
+### Measure launch performance
+
+Run the first two commands on the baseline and the third on the revision
+under review. Use the same quiet host and app order. Each run builds a
+fresh guest and measures six launches per app. Substitute a single app
+such as `studio-settings` for a narrower check. See `--help` for all names.
+
+```sh
+lab/void/launch_timing.py --only editor,viewer --output .lab/before.json
+lab/void/launch_timing.py --only editor,viewer --output .lab/baseline2.json
+lab/void/launch_timing.py --only editor,viewer --output .lab/after.json
+lab/void/launch_timing.py compare .lab/before.json .lab/after.json --repeat .lab/baseline2.json
+```
+
+The app timer starts at the shell's launch signal and stops when Fulcrum
+shows the first frame. The app may still be loading content. Use the
+focused desktop check to inspect that content. For the shell launcher
+itself, use `--only launcher` on all three runs. This measures the open request
+to the displayed layer's log timestamp, idle and with a stalled connection.
+
+Compare works offline. The optional `--repeat` takes a second fresh,
+clean run of the baseline revision and shows how much its median varied
+for each app and mode. Treat shifts within that spread as inconclusive.
+Add `--json` for structured results. Positive
+median changes mean slower. Report both revisions, mode, sample count,
+first sample, median, range and change in ms and percent. The first sample
+counts toward the median. Check individual samples and Fulcrum lines in
+the raw reports if the spread is large. Repeat noisy runs before claiming
+a speedup. Keep raw logs local.
+
+For a breakdown, `--apps editor --skip-launcher-open` runs the launcher
+service, direct launch and cold launch with the guest page cache dropped.
+Compare each mode separately. Direct launch uses guest timestamps.
+Use clean builds for evidence. Comparison rejects `--no-build` reports
+and labels older reports without build information as unverified.
 
 ### Review an Appearance change
 
@@ -146,7 +183,7 @@ tag.
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
-| `launch_timing.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
+| `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |

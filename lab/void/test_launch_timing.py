@@ -1,4 +1,5 @@
 """Unit tests for `lab/void/launch_timing.py`."""
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
@@ -292,6 +293,118 @@ class LaunchTimingParseTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             launch_timing.summarize_runs([])
+
+
+class FocusedTimingTests(unittest.TestCase):
+    def run_focus(self, name):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuest(tmp, target_kind='ssh', revision=None, dirty=None)
+            out = Path(tmp) / 'timings.json'
+            with mock.patch.object(launch_timing, 'SshTarget', return_value=fake), redirect_stdout(io.StringIO()) as stdout:
+                result = launch_timing.main(['--ssh', 'root@example.org', '--only', name,
+                                             '--runs', '2', '--output', str(out), '--password', 'lab'])
+            self.assertEqual(result, 0)
+            self.assertIn('n=2', stdout.getvalue())
+            self.assertNotIn('guest$', stdout.getvalue())
+            self.assertIn('guest$', (Path(tmp) / 'desktop.log').read_text())
+            return json.loads(out.read_text())
+
+    def test_only_apps_times_the_launcher_service_in_the_requested_order(self):
+        report = self.run_focus('calc,chromium')
+        self.assertEqual(list(report['apps']), ['calculator', 'chromium'])
+        self.assertEqual(list(report['apps']['calculator']), ['launcher'])
+        self.assertEqual(report['launcher_open'], {})
+        self.assertEqual(report['build'], 'external')
+
+    def test_only_launcher_skips_all_apps(self):
+        report = self.run_focus('launcher')
+        self.assertEqual(report['apps'], {})
+        self.assertEqual(list(report['launcher_open']), ['idle', 'stalled'])
+
+    def test_conflicting_or_unknown_focus_fails_before_build(self):
+        with mock.patch.object(launch_timing.void_base, 'preflight') as build, redirect_stderr(io.StringIO()):
+            for args in [['--only', 'no-such-app'], ['--only', 'editor', '--modes', 'cold'],
+                         ['--only', 'launcher', '--skip-launcher-open'], ['--only', 'calc', '--apps', 'viewer']]:
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    launch_timing.main(args)
+            build.assert_not_called()
+
+
+class TimingComparisonTests(unittest.TestCase):
+    def report(self, values):
+        return {'target': 'vm', 'revision': 'abc123', 'dirty': False, 'build': 'fresh',
+                'runs': len(values), 'apps': {'editor': {'launcher': {'runs': [{'ms': ms} for ms in values]}}},
+                'launcher_open': {}}
+
+    def test_compare_uses_samples_offline_and_keeps_first_launch_and_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ('before.json', 'after.json')]
+            before, after = self.report([300, 100, 90]), self.report([240, 80, 70])
+            after['revision'] = 'def456'
+            for path, data in zip(paths, [before, after]):
+                path.write_text(json.dumps(data))
+            args = ['compare', *map(str, paths)]
+            with mock.patch.object(launch_timing.void_base, 'preflight') as build, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(launch_timing.main(args + ['--json']), 0)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result['after']['revision'], 'def456')
+                row, = result['series']
+                self.assertEqual((row['name'], row['mode'], row['n']), ('editor', 'launcher', 3))
+                self.assertEqual(row['before']['first_ms'], 300)
+                self.assertEqual(row['after']['min_ms'], 70)
+                self.assertEqual(row['after']['max_ms'], 240)
+                self.assertEqual(row['delta_ms'], -20)
+                self.assertEqual(row['delta_pct'], -20)
+                with redirect_stdout(io.StringIO()) as plain:
+                    self.assertEqual(launch_timing.main(args), 0)
+                self.assertIn('-20.0%', plain.getvalue())
+                self.assertIn('abc123', plain.getvalue())
+                build.assert_not_called()
+
+    def test_rejects_unmatched_workloads_and_invalid_samples(self):
+        before = self.report([100, 200])
+        for mismatch in [{'target': 'ssh'}, {'build': 'reused'}, {'apps': {}}, {'runs': 3},
+                         {'launcher_open': {'idle': {'runs': [{'ms': 5}]}}},
+                         self.report([100]), self.report([100, -1]), self.report([100, float('nan')])]:
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                launch_timing.compare_reports(before, before | mismatch)
+
+    def test_repeat_shows_observed_baseline_variation(self):
+        before, after, repeat = self.report([100]), self.report([96]), self.report([106])
+        result = launch_timing.compare_reports(before, after, repeat)
+        self.assertEqual(result['series'][0]['baseline_spread_ms'], 6)
+        self.assertIn('same revision', launch_timing.format_comparison(result))
+        for mismatch in [{'revision': 'different'}, {'dirty': True}, {'build': 'unknown'}, {'runs': 2}]:
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                launch_timing.compare_reports(before, after, repeat | mismatch)
+
+    def test_inconsistent_idle_and_stalled_counts_are_rejected(self):
+        report = self.report([100])
+        report['launcher_open'] = {'idle': {'runs': [{'ms': 10}]}, 'stalled': {'runs': [{'ms': 20}] * 2}}
+        with self.assertRaisesRegex(ValueError, 'counts'):
+            launch_timing.compare_reports(report, report)
+
+    def test_app_order_matters_for_cache_state(self):
+        before = self.report([100])
+        before['apps']['viewer'] = before['apps']['editor']
+        after = before | {'apps': dict(reversed(before['apps'].items()))}
+        with self.assertRaisesRegex(ValueError, 'same order'):
+            launch_timing.compare_reports(before, after)
+
+    def test_legacy_and_dirty_reports_are_labelled(self):
+        report = self.report([100])
+        del report['build']
+        self.assertIn('unverified build', launch_timing.format_summary(report))
+        self.assertIn('tree=dirty', launch_timing.format_summary(report | {'build': 'fresh', 'dirty': True}))
+
+    def test_launcher_open_and_zero_baseline(self):
+        before, after = self.report([0]), self.report([1])
+        for report in (before, after):
+            report['launcher_open'] = {'idle': report['apps'].pop('editor')['launcher']}
+        row, = launch_timing.compare_reports(before, after)['series']
+        self.assertEqual(row['name'], 'launcher-open')
+        self.assertEqual(row['delta_ms'], 1)
+        self.assertIsNone(row['delta_pct'])
 
 
 class GuestHelperExecutionTests(unittest.TestCase):
