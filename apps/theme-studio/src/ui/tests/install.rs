@@ -58,6 +58,7 @@ fn reviewing_a_local_theme_keeps_the_draft_and_installation_leaves_apply_to_the_
     assert!(store.get_theme("harbor").is_none());
     keys(cx, "enter");
     assert!(store.get_theme("harbor").is_none());
+    assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
     keys(cx, "ctrl-i");
     choose(cx, &file);
     keys(cx, "tab enter");
@@ -75,6 +76,70 @@ fn reviewing_a_local_theme_keeps_the_draft_and_installation_leaves_apply_to_the_
     });
     click(cx, "Apply");
     assert_eq!(store.saved_appearance().unwrap().unwrap().theme_id(), "harbor");
+}
+
+#[gpui::test]
+fn compact_themes_keeps_every_toolbar_button_in_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let (_, cx) = super::suggestions::compact(cx, store);
+    keys(cx, "ctrl-shift-b");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for (width, height) in [(300., 180.), (360., 200.), (420., 225.), (213., 320.), (213., 133.)] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        let mut left = 0.;
+        let back = (height < 260.).then_some("Back to editor");
+        for title in back
+            .into_iter()
+            .chain(["Themes", "Drafts", "Install theme…", "Refresh library"])
+        {
+            let rect = tree
+                .find(Role::Button, title)
+                .unwrap()
+                .bounds
+                .unwrap_or_else(|| panic!("hidden {title} at {width}"));
+            assert!(
+                rect.width() >= 24. * scale && rect.x0 >= left && rect.x1 <= f64::from(width) * scale,
+                "{title} at {width} {rect:?}"
+            );
+            left = rect.x1;
+        }
+    }
+    click(cx, "Refresh library");
+    assert!(!cx.did_prompt_for_paths());
+}
+
+#[gpui::test]
+fn the_install_review_names_one_wallpaper_and_leaves_the_desktop_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = package(&dir);
+    let art = file.parent().unwrap().join("wallpapers");
+    fs::create_dir(&art).unwrap();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([20, 176, 200]))
+        .save(art.join("bay.png"))
+        .unwrap();
+    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    data["variants"]["dark"]["wallpapers"] = serde_json::json!(["bay"]);
+    data["wallpapers"] = serde_json::json!({"bay":{"file":"bay.png"}});
+    fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (_, cx) = window(cx, store, None);
+    keys(cx, "ctrl-i");
+    choose(cx, &file);
+    let tree = assert_window_tree(cx);
+    let detail = tree
+        .controls
+        .iter()
+        .find(|n| n.role == Role::Status && n.name.contains("SHA-256"))
+        .unwrap();
+    assert!(
+        detail.name.starts_with("Desktop unchanged.") && detail.name.contains("1 wallpaper · 0 readability warnings"),
+        "{}",
+        detail.name
+    );
 }
 
 #[gpui::test]

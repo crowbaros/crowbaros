@@ -42,11 +42,14 @@ impl Decision {
             .map(String::from_utf8_lossy)
             .collect::<Vec<_>>()
             .join(" ");
+        let wallpapers = primary.backgrounds.len();
+        let warnings = review.warnings();
+        let plural = |count| if count == 1 { "" } else { "s" };
         let detail = format!(
-            "{version} · Default {} · {} wallpapers · {} readability warnings. Desktop unchanged.\nCatalog IDs · {variants}\nSHA-256 · {digest}",
+            "Desktop unchanged. {version} · Default {} · {wallpapers} wallpaper{} · {warnings} readability warning{}\nCatalog IDs · {variants}\nSHA-256 · {digest}",
             primary.id,
-            primary.backgrounds.len(),
-            review.warnings()
+            plural(wallpapers),
+            plural(warnings)
         );
         let name = review.name();
         let (question, detail) = if let Some(id) = review.collision() {

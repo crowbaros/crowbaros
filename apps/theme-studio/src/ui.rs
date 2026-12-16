@@ -642,6 +642,7 @@ impl Studio {
 
 impl Studio {
     fn ask(&mut self, decision: Decision, w: &mut Window, cx: &mut Context<Self>) {
+        self.message.clear();
         self.decision = Some(decision);
         self.decision_scroll = ScrollHandle::new();
         self.controls.handle(StudioControl::CancelDecision, cx).focus(w, cx);

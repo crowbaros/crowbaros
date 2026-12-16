@@ -347,7 +347,8 @@ impl Studio {
         let p = self.palette;
         let height = w.viewport_size().height;
         let short = height < px(260.);
-        let small = w.viewport_size().width < px(300.) || self.library.sidebar;
+        let small = w.viewport_size().width < px(420.) || self.library.sidebar;
+        let tight = w.viewport_size().width < px(260.) || self.library.sidebar;
         let footer =
             self.decision.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
         if let Some((old_height, had_footer)) = self.library.view.replace((height, footer))
@@ -355,7 +356,12 @@ impl Studio {
         {
             self.library.scroll.scroll_to_item(self.library.index);
         }
-        let mut tabs = div().flex().items_center().gap_1().flex_shrink_0();
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .when(tight, |d| d.gap(px(1.)))
+            .flex_shrink_0();
         if short && self.library.standalone() {
             tabs = tabs.child(
                 self.control(
@@ -368,7 +374,7 @@ impl Studio {
                     w,
                     cx,
                 )
-                .w(px(28.))
+                .w(px(26.))
                 .px_0()
                 .tooltip(|w, cx| Tooltip::new("Back to editor · Esc").build(w, cx)),
             );
@@ -391,6 +397,7 @@ impl Studio {
                 )
                 .px_2()
                 .when(small, |d| d.px_1().text_size(p.interface.px(12.)))
+                .when(tight, |d| d.px(px(2.)))
                 .aria_toggled(toggled(selected))
                 .when(selected, |b| {
                     b.bg(rgb(p.surface_elevated)).text_color(rgb(compact::signal(p)))
@@ -415,7 +422,7 @@ impl Studio {
                     w,
                     cx,
                 )
-                .when(small, |d| d.w(px(28.)).px_0())
+                .when(small, |d| d.w(px(26.)).px_0())
                 .aria_keyshortcuts("Control+I")
                 .aria_description("Choose theme.json in a local folder for review.")
                 .tooltip(|w, cx| Tooltip::new("Install theme… · Choose theme.json · Ctrl+I").build(w, cx));
@@ -432,7 +439,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .w(px(30.))
+            .w(px(if tight { 26. } else { 30. }))
             .px_0()
             .tooltip(|w, cx| Tooltip::new("Refresh library · Ctrl+R").build(w, cx));
         let mut list = div()
