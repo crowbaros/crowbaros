@@ -452,6 +452,37 @@ fn a_variant_can_roll_back_to_inherited_art_with_no_source_or_parent_left() {
 }
 
 #[test]
+fn apply_checks_each_wallpaper_against_the_file_accepted_under_that_name() {
+    let home = TempHome::new("changed-wallpaper");
+    let store = home.appearance_paths().theme_store();
+    let first = release(&home, "1.0.0", "#8edced", &["sea"]);
+    let second = release(&home, "2.0.0", "#8edced", &["sea", "bay"]);
+    let light = store.get_theme("nullkeel-light").unwrap();
+    let accepted = fs::read(store.resolve_background_path(&light, None).unwrap()).unwrap();
+    fs::write(second.join("wallpapers/sea.png"), &accepted).unwrap();
+    success(&home, &["theme", "install", first.to_str().unwrap(), "--json"]);
+    let apply = ["theme", "apply", "harbor", "--json"];
+    success(&home, &apply);
+    let before = store.display_appearance().unwrap();
+    let pixels = before.wallpaper_bytes(&store).unwrap();
+    let path = second.to_str().unwrap();
+    accept(&home, path, &review(&home, path));
+    let design = store.get_theme("harbor").unwrap();
+    let sea = store.resolve_background_path(&design, Some("sea.png")).unwrap();
+    let bay = store.resolve_background_path(&design, Some("bay.png")).unwrap();
+    fs::copy(&bay, &sea).unwrap();
+    refuse(&home, &apply, "conflict");
+    assert_eq!(store.display_appearance().unwrap(), before);
+    assert_eq!(before.wallpaper_bytes(&store).unwrap(), pixels);
+    fs::write(&sea, &accepted).unwrap();
+    success(&home, &apply);
+    assert_ne!(
+        store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap(),
+        pixels
+    );
+}
+
+#[test]
 fn a_reviewed_update_keeps_the_full_wallpaper_filename_at_the_filesystem_limit() {
     let home = TempHome::new("long-art");
     let original = release(&home, "1.0.0", "#8edced", &["bay"]);

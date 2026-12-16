@@ -3,10 +3,14 @@
 use super::{ActionError, Package, Path, Prepared, Release, ReleaseRef};
 use crowbar_theme::{images, validate_filename};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io::Read, os::unix::fs::MetadataExt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    os::unix::fs::MetadataExt,
+};
 
 #[derive(Default, PartialEq, Eq)]
-pub(super) struct Inventory(pub BTreeMap<String, String>);
+pub(super) struct Inventory(pub BTreeMap<String, [u8; 32]>);
 
 fn changed() -> ActionError {
     ActionError::conflict("Installed files are missing or changed. Restore the saved release before updating.")
@@ -17,7 +21,7 @@ impl Inventory {
         let mut files = BTreeMap::new();
         for (name, data) in &item.staged {
             let path = name.to_str().ok_or_else(changed)?;
-            files.insert(path.to_owned(), format!("{:x}", Sha256::digest(data)));
+            files.insert(path.to_owned(), Sha256::digest(data).into());
         }
         Ok(Self(files))
     }
@@ -29,7 +33,7 @@ impl Inventory {
         }
         let mut files = BTreeMap::new();
         for (name, data) in source.files.into_iter().chain(source.notices) {
-            files.insert(format!("source/{name}"), format!("{:x}", Sha256::digest(data)));
+            files.insert(format!("source/{name}"), Sha256::digest(data).into());
         }
         let dir = root.join("resolved");
         if !release.parents.is_empty()
@@ -58,13 +62,7 @@ impl Inventory {
                     return Err(changed());
                 }
                 remaining -= size;
-                files.insert(format!("resolved/{name}"), format!("{:x}", hash.finalize()));
-            }
-        }
-        let folder = release.art_folder();
-        for name in release.variants.values().flat_map(|theme| &theme.backgrounds) {
-            if !files.contains_key(&format!("{folder}/{name}")) {
-                return Err(ActionError::conflict(format!("Missing installed wallpaper {name}.")));
+                files.insert(format!("resolved/{name}"), hash.finalize().into());
             }
         }
         Ok(Self(files))
@@ -73,7 +71,21 @@ impl Inventory {
     pub(super) fn reference(&self, id: &str, release: &Release, original: bool) -> Result<ReleaseRef, ActionError> {
         let files = super::digest(&self.0)?;
         let index = release.index_digest(id).ok_or_else(changed)?;
-        Ok(ReleaseRef { original, index, files })
+        let folder = release.art_folder();
+        let mut wallpapers = BTreeSet::new();
+        for name in release.variants.values().flat_map(|theme| &theme.backgrounds) {
+            let sha256 = self
+                .0
+                .get(&format!("{folder}/{name}"))
+                .ok_or_else(|| ActionError::conflict(format!("Missing installed wallpaper {name}.")))?;
+            wallpapers.insert(ReleaseRef::wallpaper_digest(name, sha256));
+        }
+        Ok(ReleaseRef {
+            original,
+            index,
+            files,
+            wallpapers,
+        })
     }
 
     pub(super) fn verified(

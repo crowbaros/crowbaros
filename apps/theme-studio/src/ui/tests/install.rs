@@ -402,6 +402,22 @@ fn a_wallpaper_only_update_needs_apply_even_with_the_same_name_and_palette(cx: &
         store.load_active().background_path,
         store.resolve_background_path(&pending, Some("sea.png"))
     );
+    let installed = store.resolve_background_path(&pending, Some("sea.png")).unwrap();
+    let accepted = fs::read(&installed).unwrap();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([22u8, 81, 155]))
+        .save(&installed)
+        .unwrap();
+    click(cx, "Apply");
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.role == Role::Status && item.name.contains("installed wallpaper changed"))
+    );
+    assert_eq!(store.display_appearance().unwrap(), saved);
+    assert_eq!(saved.wallpaper_bytes(&store).unwrap(), before);
+    assert!(appearance::applied_release(&paths).is_none());
+    fs::write(&installed, accepted).unwrap();
     click(cx, "Apply");
     let now = store.display_appearance().unwrap();
     assert_ne!(now.wallpaper_bytes(&store).unwrap(), before);

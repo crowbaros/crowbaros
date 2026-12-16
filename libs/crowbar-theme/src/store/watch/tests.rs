@@ -324,6 +324,7 @@ fn only_the_selected_edition_is_visible_and_its_artwork_is_watched() {
         original,
         index: edition.index_digest("fixture").unwrap(),
         files: "c".repeat(64),
+        wallpapers: [ReleaseRef::wallpaper_digest("sea.png", &[0xdd; 32])].into(),
     };
     release.version = Some("2.0.0".into());
     let next = reference(&release, false);

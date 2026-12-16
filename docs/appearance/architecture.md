@@ -903,6 +903,13 @@ owns the displayed pixels. Studio checks the palette and picture
 before marking a release active and verifies the displayed catalog
 entry again when applying it. A pinned personal picture stays in place.
 
+Each edition in the selection records a digest for each distinct
+wallpaper filename paired with the SHA-256 of its accepted file.
+Apply and catalog trials check that pair for the chosen picture,
+including artwork resolved from parents. They recheck the file under
+the writer lock before committing the saved pixels. This keeps Apply
+independent of the other pictures and of the original download.
+
 ## Action contracts
 
 The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)

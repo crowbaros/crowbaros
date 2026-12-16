@@ -914,7 +914,9 @@ crowbar theme update harbor "$path" --accept "$review" --json
 The reply has `accepted: true`. It describes the comparison you accepted.
 Inspect again to see the current and previous selections. Your desktop,
 drafts and history stay unchanged. A separate `crowbar theme apply harbor`
-uses the selected release with compatible personal choices.
+uses the selected release with compatible personal choices. If the
+installed wallpaper differs from the file you accepted, Apply stops
+and leaves your desktop unchanged.
 
 ### Pin or roll back a release
 

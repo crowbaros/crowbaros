@@ -16,7 +16,7 @@ use super::{
     ThemeEntry, ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
-use crowbar_theme::store::{AppearanceLock, WallpaperEdit};
+use crowbar_theme::store::{AppearanceLock, WallpaperEdit, releases::ReleaseRef};
 use crowbar_theme::{ActiveTheme, Theme, ThemeStore, wallpaper};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -217,6 +217,18 @@ impl Background {
             .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
         let bytes = pictures::read_background(&source).map_err(ActionError::io)?;
         let (digest, pixels) = pictures::catalog_pixels(&source, bytes)?;
+        if let Some(id) = store.release_id(theme) {
+            let changed = || ActionError::conflict("The installed wallpaper changed. Restore the accepted release.");
+            let installed = store.installation(id).ok_or_else(changed)?;
+            if theme.root_dir.as_ref() != Some(&installed.root)
+                || installed
+                    .selection
+                    .current
+                    .is_some_and(|item| !item.wallpapers.contains(&ReleaseRef::wallpaper_digest(&name, &digest)))
+            {
+                return Err(changed());
+            }
+        }
         Ok(Self {
             name,
             source,

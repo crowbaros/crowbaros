@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
 };
@@ -22,6 +22,7 @@ pub struct ReleaseRef {
     pub original: bool,
     pub index: String,
     pub files: String,
+    pub wallpapers: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,8 +51,16 @@ impl Release {
 }
 
 impl ReleaseRef {
+    /// Bind an installed wallpaper's filename to the SHA-256 of the accepted bytes.
+    pub fn wallpaper_digest(name: &str, sha256: &[u8; 32]) -> String {
+        files::digest(&[name.as_bytes(), sha256].concat())
+    }
+
     fn valid(&self) -> bool {
-        hex(&self.index, 64) && hex(&self.files, 64)
+        hex(&self.index, 64)
+            && hex(&self.files, 64)
+            && self.wallpapers.len() <= 96
+            && self.wallpapers.iter().all(|value| hex(value, 64))
     }
 
     /// Open a retained edition under its catalog ID without following a changed selection.
