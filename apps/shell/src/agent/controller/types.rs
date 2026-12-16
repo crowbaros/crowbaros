@@ -295,6 +295,7 @@ pub(crate) enum ThreadAction {
 pub(crate) struct QuoteSource {
     pub(crate) app_id: Option<String>,
     pub(crate) title: Option<String>,
+    #[serde(skip)]
     pub(crate) window_id: Option<String>,
     pub(crate) workspace: Option<u32>,
     pub(crate) url: Option<String>,

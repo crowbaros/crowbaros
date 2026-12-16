@@ -116,6 +116,26 @@ fn saved_event(drafts: &DraftArchive, saved: bool) -> AgentEvent {
 }
 
 #[test]
+fn a_staged_editor_quote_recovers_its_selection_without_a_window_from_the_old_session() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check the location".into()));
+    let id = active(&ctrl);
+    let effects = ctrl.handle_intent(quote_for(QuoteTarget::Draft(id)));
+    let before = ctrl.render_snapshot();
+    let mut expected = before.staged_quotes[0].clone();
+    assert_eq!(
+        expected.source.as_mut().unwrap().window_id.take().as_deref(),
+        Some("source")
+    );
+    let mut ctrl = AgentController::restore(archive(&effects), 101);
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    let after = ctrl.render_snapshot();
+    assert_eq!(after.staged_quotes, vec![expected]);
+    assert_eq!(ctrl.current_draft(), "Check the location");
+}
+
+#[test]
 fn three_started_drafts_recover_once_with_destinations_staging_and_the_first_keystroke_offline() {
     let mut ctrl = restored();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
