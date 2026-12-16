@@ -369,11 +369,13 @@ jobs:
       - name: Prepare GPUI
         run: python3 third_party/gpui/packaging/prepare-gpui.py
 
-      - name: Clear workspace builds before refreshing the Interface cache
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != ''
-        run: cargo clean --workspace --locked
-
-      - name: Align file times with cached build
+      - name: Align Interface sources with cached build
+        id: align
+        env:
+          PRIMARY: ${{ steps.cache.outputs.cache-primary-key }}
+          RESTORED: ${{ steps.cache.outputs.cache-matched-key }}
+          AFFECTED: ${{ needs.changes.outputs.interface_packages }}
+          APPEARANCE: ${{ needs.changes.outputs.saved_appearance }}
         run: |
           old=@946684800
           if [ ! -d target ]; then
@@ -392,9 +394,18 @@ jobs:
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
           if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
             find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
+            if [[ "${PRIMARY%-*}" == "${RESTORED%-*}" ]] &&
+               [[ "$AFFECTED" == "$INTERFACE_PACKAGES_ALL" && "$APPEARANCE" == true ]] &&
+               git diff --quiet "$built" HEAD -- Cargo.toml '**/Cargo.toml'; then
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
+
+      - name: Clear incompatible Interface builds
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
+        run: cargo clean --workspace --locked
 
       - name: Lint
         if: needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request'
