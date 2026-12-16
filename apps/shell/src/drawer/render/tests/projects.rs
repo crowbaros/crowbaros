@@ -505,6 +505,44 @@ fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn keyboard_navigation_keeps_a_folded_projects_plus_visible_below_the_first_screen(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let projects: Vec<_> = (0..24)
+        .map(|i| json!({"id":format!("p-{i}"), "name":format!("Book {i}"), "primary":format!("/work/Book {i}")}))
+        .collect();
+    deliver(&view, win, json!({"reply":"projects","projects":projects}));
+    win.simulate_keystrokes("ctrl-l");
+    let visible = |win: &mut VisualTestContext| {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let area = v.list_scroll().bounds();
+            v.frame.borrow().controls.iter().any(|(id, bounds, _)| {
+                id == "new-thread-in:p-23" && bounds.top() >= area.top() && bounds.bottom() <= area.bottom()
+            })
+        })
+    };
+    assert!(!visible(win));
+    for _ in 0..23 {
+        win.simulate_keystrokes("down down");
+    }
+    win.simulate_keystrokes("down");
+    assert!(visible(win));
+    assert!(has(win, Role::Button, "New thread in Book 23"));
+    win.simulate_keystrokes("enter");
+    win.simulate_input("First");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/work/Book 23"));
+        assert_eq!(m.agent.current_draft(), "First");
+    });
+}
+
+#[gpui::test]
 fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
