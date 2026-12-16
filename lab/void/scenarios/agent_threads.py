@@ -353,8 +353,9 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
 class StubModelSession:
     """Context manager for the local stub Model + OpenCode + Lever test harness."""
 
-    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True, rules=()):
+    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True, rules=(), forbidden=()):
         self.rules = rules
+        self.forbidden = forbidden
         self.seed_clipboard = seed_clipboard
         self.session = session
         self.tmp = tmp
@@ -401,10 +402,12 @@ class StubModelSession:
 
             # Start stub Model early so tests can assert zero requests arrive before first-summon model choice.
             s.run(f"cat > {self.tmp}/script.json <<'EOF'\n{json.dumps(stub_script, indent=2)}\nEOF")
+            sentinels = (self.window_secret, self.clipboard_secret, *self.forbidden)
+            flags = ' '.join(f'--forbid {shlex.quote(term)}' for term in sentinels)
             s.run(
                 f"setsid -f python3 /usr/local/lib/crowbar-lab/stub-model.py "
                 f"--script {self.tmp}/script.json --port-file {self.tmp}/port --log {self.tmp}/stub.jsonl "
-                f"--forbid {shlex.quote(self.window_secret)} --forbid {shlex.quote(self.clipboard_secret)} "
+                f"{flags} "
                 f">{self.tmp}/stub.out 2>&1 </dev/null"
             )
             self.port = s.wait('stub Model port ready',

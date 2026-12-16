@@ -9,7 +9,11 @@ ROUTE = 't-000000000001'
 BOOK = 't-000000000002'
 OTHER = 't-000000000003'
 LINE = 'A blue heron'
-SOURCE = f'Before the selected line.\n\n```text\n{LINE}\n```\n\nAfter the selected line.'
+BEFORE = 'Before the selected line'
+AFTER = 'After the selected line'
+SOURCE = f'{BEFORE}.\n\n```text\n{LINE}\n```\n\n{AFTER}.'
+TITLES = {BOOK: 'Chapter notes', OTHER: 'Unrelated question', ROUTE: 'Route through the drawer'}
+PRIVATE = (BEFORE, AFTER, TITLES[BOOK])
 LINK = f'[Manuscript](crowbar-thread://{BOOK})'
 DENIED = 'This thread is unavailable.'
 
@@ -32,9 +36,9 @@ def seed(stub):
     drawer.project_fixture(stub, root)
     repo = root + '/CrowbarOS'
     book = root + '/Manuscript'
-    rows = [(ROUTE, 'Route through the drawer', repo + '/src/ui', 1700000003),
-            (BOOK, 'Chapter notes', root + '/Alias/Chapters', 1700000002),
-            (OTHER, 'Unrelated question', stub.home, 1700000001)]
+    rows = [(ROUTE, TITLES[ROUTE], repo + '/src/ui', 1700000003),
+            (BOOK, TITLES[BOOK], root + '/Alias/Chapters', 1700000002),
+            (OTHER, TITLES[OTHER], stub.home, 1700000001)]
     database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
     request = stub.lever_surface
 
@@ -65,20 +69,22 @@ def listed(output, expected):
         return False
     payload, _ = json.JSONDecoder().raw_decode(output[start:])
     rows = payload.get('threads', [])
-    hidden = {BOOK: 'Chapter notes', OTHER: 'Unrelated question', ROUTE: 'Route through the drawer'}
     return (payload.get('total') == len(rows) == len(expected) and payload.get('has_more') is False
-            and {r['thread_id'] for r in rows} == expected
-            and all(tid not in output and title not in output for tid, title in hidden.items() if tid not in expected))
+            and not payload.get('next_cursor') and {r['thread_id'] for r in rows} == expected
+            and all(r.get('title') == TITLES[r['thread_id']] and r.get('turns') == 1
+                    for r in rows if r['thread_id'] in TITLES)
+            and all(tid not in output and title not in output for tid, title in TITLES.items() if tid not in expected))
 
 
 def selected_only(calls):
     result = tool_reply(calls, LINE)
-    return DENIED in result and all(text not in json.dumps(calls) for text in
-                                    ('Before the selected line', 'After the selected line', 'Chapter notes'))
+    return (DENIED in result and all(r['forbidden_found'] is False for r in calls)
+            and all(BOOK not in r['prompt'] for r in calls if r['has_tools'])
+            and all(text not in json.dumps(calls) for text in PRIVATE))
 
 
 def run(session):
-    with StubModelSession(session, seed_clipboard=False, rules=rules()) as stub:
+    with StubModelSession(session, seed_clipboard=False, rules=rules(), forbidden=PRIVATE) as stub:
         stub.write_opencode_cfg(include_spare=False)
         repo, project, manuscript = seed(stub)
         session.key('meta_l', 'ret')
@@ -140,6 +146,9 @@ def exercise(stub, repo, project, manuscript):
     view = session.wait('the person sees work from both projects and both questions at home',
                         lambda: (v := session.agent_view()) and v['state']['list_view']
                         and {t['thread'] for t in v['state']['threads']} == everyone and v)
+    session.check('the person sees five threads, including all three saved titles',
+                  len(view['state']['threads']) == 5 and all(t.get('title') == TITLES[t['thread']]
+                                                           for t in view['state']['threads'] if t['thread'] in TITLES))
     session.check('the two home questions have no project',
                   all(not t.get('project') for t in view['state']['threads'] if t['thread'] in (home, OTHER)))
     listing = drawer.frame(session, '01-person', min_canvas=0.25)
@@ -183,3 +192,5 @@ def exercise(stub, repo, project, manuscript):
     session.check('the deleted thread contributes no title or count',
                   deleted['reply'] == 'deleted' and all(t['thread'] != ROUTE for t in everything)
                   and listed(tool_reply(calls, 'List my work'), {caller}))
+    _, calls = send('Check the route', thread=caller)
+    session.check('the old reference cannot open a deleted thread', DENIED in tool_reply(calls, 'Check the route'))

@@ -70,15 +70,20 @@ class ProjectHistory(unittest.TestCase):
         self.assertTrue(history.listed('Tool output: ' + json.dumps(good), {'caller'}))
         for changes in [dict(total=3), dict(has_more=True), dict(threads=[row, row]),
                         dict(threads=[{'thread_id': history.OTHER}]), dict(note='Chapter notes'),
-                        dict(note=history.ROUTE)]:
+                        dict(note=history.ROUTE), dict(next_cursor='1')]:
             self.assertFalse(history.listed(json.dumps(good | changes), {'caller'}))
+        route = dict(thread_id=history.ROUTE, title='Route through the drawer', turns=1)
+        for changes, valid in [({}, True), (dict(title='Nothing'), False), (dict(turns=2), False)]:
+            payload = dict(total=2, has_more=False, threads=[row, route | changes])
+            self.assertEqual(history.listed(json.dumps(payload), {'caller', history.ROUTE}), valid)
 
     def test_a_quote_must_reach_the_new_turn_without_adjacent_text_or_access(self):
-        first = dict(prompt=history.LINE, has_tools=True, decision='tool_call', tool_output=None)
+        first = dict(prompt=history.LINE, has_tools=True, decision='tool_call', tool_output=None, forbidden_found=False)
         second = first | dict(decision='text', tool_output=history.DENIED)
         self.assertTrue(history.selected_only([first, second]))
-        for extra in ['Before the selected line', 'After the selected line', 'Chapter notes']:
+        for extra in ['Before the selected line', 'After the selected line', 'Chapter notes', history.BOOK]:
             self.assertFalse(history.selected_only([first | dict(prompt=extra + history.LINE), second]))
+        self.assertFalse(history.selected_only([first, second | dict(forbidden_found=True)]))
         self.assertFalse(history.selected_only([first, second | dict(tool_output=history.SOURCE)]))
         for incomplete in [[first], [second], [second, first], [first, second, second]]:
             with self.assertRaisesRegex(AssertionError, 'tool call'):
