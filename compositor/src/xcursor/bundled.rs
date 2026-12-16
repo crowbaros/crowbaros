@@ -126,6 +126,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_small_crosshair_keeps_all_four_arms_and_center_visible_on_light_dark_and_accent_fills() {
+        use crate::image::{contrast, over};
+        for family in [Family::Outline, Family::Solid, Family::Duotone] {
+            let style = CursorStyle::new(family, 20).unwrap();
+            for scale in (120..=360).step_by(30) {
+                let CursorImage { image, hotspot } = style.image(shape::CROSSHAIR, scale);
+                let side = image.width;
+                let third = side / 3;
+                let center = (side + 1) / 2;
+                assert_eq!(hotspot, (center, center));
+                for bg in [0xff08_0d12, 0xffff_ffff, 0xffff_632b, 0xff1d_61e9, 0xff08_6a78] {
+                    let visible = |x, y| contrast(over(image.pixel(x, y).unwrap(), bg), bg) >= 3.;
+                    let inset = side * 5 / 12;
+                    let dot = inset..side - inset;
+                    assert!(
+                        dot.clone().any(|y| dot.clone().any(|x| visible(x, y))),
+                        "{family:?} {scale} {bg:#x} center"
+                    );
+                    for edge in [0..third, side - third..side] {
+                        let middle = third..side - third;
+                        let vertical = edge.clone().filter(|&y| middle.clone().any(|x| visible(x, y))).count();
+                        let horizontal = edge.clone().filter(|&x| middle.clone().any(|y| visible(x, y))).count();
+                        assert!(vertical >= 2 && horizontal >= 2, "{family:?} {scale} {bg:#x} {edge:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_bundled_shapes_remain_visible_and_premultiplied_at_every_supported_scale() {
         for kind in shape::DEFAULT..=shape::ALL_RESIZE {
             if kind != shape::DEFAULT {
