@@ -222,6 +222,38 @@ fn a_changed_program_arguments_or_environment_cannot_reuse_or_revive_the_saved_c
 }
 
 #[test]
+fn upgrading_a_version_28_store_keeps_project_copies_and_adds_the_catalog() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.db");
+    {
+        let _store = Store::open(&path, unix_now()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE harness_catalogs;
+             UPDATE meta SET value = '28' WHERE key = 'schema_version';
+             INSERT INTO projects (id, name) VALUES ('p-book', 'Book');
+             INSERT INTO project_copies (id,project,request_key,request,source_identity,branch,details)
+             VALUES ('copy-1','p-book','chapter','{}','book','first-chapter','{}');",
+        )
+        .unwrap();
+    }
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    read_catalog(&mut svc, &handle, &mut log, &common::home_dir(), "alpha", "high");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (version, branch, catalogs): (u32, String, i64) = db
+        .query_row(
+            "SELECT CAST(value AS INTEGER),branch,(SELECT count(*) FROM harness_catalogs)
+             FROM meta, project_copies WHERE key = 'schema_version' AND id = 'copy-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert!(version >= 29);
+    assert_eq!(branch, "first-chapter");
+    assert_eq!(catalogs, 1);
+}
+
+#[test]
 fn upgrading_a_version_27_store_is_repeatable_and_invalid_catalogs_are_misses() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.db");
@@ -230,6 +262,7 @@ fn upgrading_a_version_27_store_is_repeatable_and_invalid_catalogs_are_misses() 
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(
             "DROP TABLE harness_catalogs;
+            DROP TABLE project_copies;
             UPDATE meta SET value = '27' WHERE key = 'schema_version';
             INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('kept','Keep','/',1,2);",
         )
