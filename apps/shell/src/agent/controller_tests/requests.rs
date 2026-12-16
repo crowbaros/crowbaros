@@ -6,7 +6,7 @@ use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::{PendingRequest, ProjectSummary, RequestLink};
 use serde_json::json;
 
-fn link(thread: &str) -> RequestLink {
+pub(super) fn link(thread: &str) -> RequestLink {
     RequestLink {
         thread: thread.into(),
         turn: 1,
@@ -15,7 +15,7 @@ fn link(thread: &str) -> RequestLink {
     }
 }
 
-fn threads(keys: &[RequestLink]) -> AgentEvent {
+pub(super) fn threads(keys: &[RequestLink]) -> AgentEvent {
     let mut rows = vec![listed_thread("t-1", "Reading", "/notes")];
     for id in ["first", "second"] {
         let mut row = listed_thread(id, "Which part?", "/books");
@@ -38,7 +38,7 @@ fn threads(keys: &[RequestLink]) -> AgentEvent {
     }
 }
 
-fn source(key: &RequestLink) -> AgentEvent {
+pub(super) fn source(key: &RequestLink) -> AgentEvent {
     parse_agent_event(&json!({
         "reply":"request-source","link":key,
         "source":{"thread":key.thread,"title":"Which part?","working":true,

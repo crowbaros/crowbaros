@@ -195,9 +195,14 @@ impl AgentController {
                 return false;
             }
             ThreadAction::BackFromRequest => {
-                let Some((previous, place)) = self.in_hand.before_request.clone() else {
+                let Some((mut previous, place)) = self.in_hand.before_request.clone() else {
                     return false;
                 };
+                if let ThreadAction::OpenDraft(id) = &previous
+                    && let Some(thread) = self.composer.thread_for_sent_draft(id)
+                {
+                    previous = ThreadAction::Open(thread.to_owned());
+                }
                 let available = match &previous {
                     ThreadAction::Open(id) => self.state.threads().iter().any(|t| !t.archived && t.thread == *id),
                     ThreadAction::OpenDraft(id) => self.composer.unsent_threads.iter().any(|draft| draft.id == *id),
