@@ -223,6 +223,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             warning,
             announced: false,
         }),
+        WireReply::Projects { projects } => Some(AgentEvent::Projects(projects)),
+        WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
         WireReply::Ok => None,
@@ -289,6 +291,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             models_chosen,
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+        WireEvent::Projects { projects } => Some(AgentEvent::Projects(projects)),
         WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
         WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
         WireEvent::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {

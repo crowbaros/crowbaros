@@ -23,7 +23,7 @@ pub(crate) use controller::{
     IntakeContext, PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource, QuoteTarget, ReadingPlace,
     ReviewTarget, RootOp, ShareGrant, ShareMenuKind, ShareScope, StagedDocument, StagedImage, StagedQuote,
     ThreadAction, UnsentThreadDraft, VisualShareMode, VisualShareTarget, WINDOW_APP_ID, YoloDuration,
-    display_folder_path, join_project_place, validate_project_form,
+    display_folder_path, validate_project_form,
 };
 pub(crate) use state::{AgentState, InstanceUnusable};
 pub(crate) use transport::{CommandSender, start_from_env};

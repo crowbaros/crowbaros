@@ -4,6 +4,8 @@
 //! `AgentIntent` and `AgentEvent` and asserts on the declarative `AgentEffect`
 //! stream — zero GPUI windows, sockets, or global state required.
 
+mod projects;
+
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{
     AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo, ModelInfo, Offer, Request,
@@ -380,7 +382,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
     });
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::AskMakeProject));
-    assert!(ctrl.project().making);
+    assert!(ctrl.project().making());
     assert!(effects.contains(&AgentEffect::SetProjectNameText(String::new())));
     assert!(effects.contains(&AgentEffect::SetProjectFolderText("~/Projects".into())));
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::ProjectName)));
@@ -395,6 +397,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
         AgentCommand::ListDirs { path } if path.as_deref() == Some("~/Projects/notes")
     )));
     let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
+        repository: None,
         path: "/home/person/Projects".into(),
         home: "/home/person".into(),
         parent: Some("/home/person".into()),
@@ -416,7 +419,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
 
     let _ = ctrl.handle_intent(AgentIntent::ProjectNameChanged("notes".into()));
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ConfirmMakeProject));
-    assert!(ctrl.project().making);
+    assert!(ctrl.project().making());
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
         AgentCommand::MakeProject {
@@ -432,7 +435,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
         cwd: "/home/person/Projects/notes".into(),
         created: true,
     });
-    assert!(!ctrl.project().making);
+    assert!(!ctrl.project().making());
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(effects.contains(&AgentEffect::SyncAgentView));
 
@@ -524,6 +527,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Threads {
         threads: vec![
             ThreadSummary {
+                project: None,
+                project_choices: Vec::new(),
                 parent: None,
                 thread: "t-1".into(),
                 title: "First".into(),
@@ -545,6 +550,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 titling: false,
             },
             ThreadSummary {
+                project: None,
+                project_choices: Vec::new(),
                 parent: None,
                 thread: "t-2".into(),
                 title: "Second".into(),
@@ -1147,6 +1154,7 @@ fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() 
     assert_eq!(asks(&opened), 1);
     assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::New))), 0);
     let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
+        repository: None,
         path: "/home/crowbar".into(),
         home: "/home/crowbar".into(),
         parent: Some("/home".into()),
@@ -1159,6 +1167,7 @@ fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() 
 
     let mut away = connected_controller();
     let _ = away.handle_event(AgentEvent::Dirs(DirListing {
+        repository: None,
         path: "/home/crowbar".into(),
         home: "/home/crowbar".into(),
         parent: Some("/home".into()),
@@ -5821,6 +5830,8 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
 
 fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
+        project: None,
+        project_choices: Vec::new(),
         parent: None,
         thread: id.into(),
         title: title.into(),

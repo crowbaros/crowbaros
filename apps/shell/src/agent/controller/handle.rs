@@ -2,10 +2,7 @@
 use super::composer::{
     draft_key, reconcile_quotes_on_sent, reconcile_staged_documents_on_sent, reconcile_staged_images_on_sent,
 };
-use super::{
-    AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectFormState, RootOp, ThreadAction,
-    reconcile_draft_on_sent,
-};
+use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, RootOp, ThreadAction, reconcile_draft_on_sent};
 use crate::agent::types::{AgentCommand, AgentEvent, RequestState};
 
 impl AgentController {
@@ -43,11 +40,7 @@ impl AgentController {
         self.composer.current_draft.clear();
         self.in_hand.cancel_delete();
         self.in_hand.review.promotion = None;
-        // Where home is does not change with the drawer going up and away.
-        self.project = ProjectFormState {
-            browse_home: self.project.browse_home.take(),
-            ..ProjectFormState::default()
-        };
+        self.project.close();
         self.unfolded.fold_all();
         self.slash_menu.drawer_reset();
         self.composer.said_of = None;
@@ -64,6 +57,18 @@ impl AgentController {
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
+        match event {
+            AgentEvent::Projects(projects) => {
+                self.project.saved = projects.into();
+                return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+            }
+            AgentEvent::ProjectSaved(project) => {
+                self.project.finish_save(project, &mut effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            _ => {}
+        }
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let event = self.state.placed(event);
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
@@ -79,6 +84,15 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
+        if let AgentEvent::Error {
+            request: None, message, ..
+        } = &event
+            && self.project.on_agent_error()
+            && self.project.is_open()
+        {
+            self.project.error = Some(message.clone());
+            return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+        }
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
         self.in_hand.on_event(&event, &mut effects);
         let (error_code, error_request) = match &event {
@@ -181,17 +195,21 @@ impl AgentController {
         }
 
         let mut notify_drawer = review_changed;
+        if is_disconnected && self.project.on_agent_error() {
+            self.project.error = Some("Lever disconnected. Try again when it reconnects.".into());
+            notify_drawer = true;
+        }
         if self.drawer_up {
-            if (self.state.list_view() || self.state.thread().is_none()) && self.project.close() {
+            if self.project.making()
+                && (self.state.list_view() || self.state.thread().is_none())
+                && self.project.close()
+            {
                 notify_drawer = true;
             }
             if is_lifecycle && self.state.list_view() {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            if (is_disconnected || (is_error && error_request.is_none())) && self.project.on_agent_error() {
-                notify_drawer = true;
-            }
-            if is_project_made && self.project.making {
+            if is_project_made && self.project.making() {
                 self.project.close();
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 effects.push(AgentEffect::SyncAgentView);
@@ -674,9 +692,6 @@ impl AgentController {
                     &mut effects,
                 );
                 self.state.share_grant_failed(request.as_deref(), message);
-                if request.is_none() {
-                    self.project.on_agent_error();
-                }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);

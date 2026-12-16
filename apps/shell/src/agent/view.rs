@@ -34,5 +34,9 @@ pub(crate) struct AgentViewSnapshot {
     pub(crate) draft: String,
     /// The drawer's controls in view as it last drew.
     pub(crate) controls: Vec<ControlBounds>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) projects: Vec<crowbar_protocol::lever::ProjectSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) inspected_project: Option<String>,
     pub(crate) state: AgentState,
 }

@@ -694,6 +694,8 @@ pub(super) fn summary(
     subagents: u64,
 ) -> ThreadSummary {
     ThreadSummary {
+        project: None,
+        project_choices: Vec::new(),
         parent: None,
         archived: false,
         thread: thread.into(),
@@ -961,6 +963,7 @@ pub(super) fn threads_with_site(front: &str) -> AgentEvent {
 /// on each connection.
 pub(super) fn home() -> AgentEvent {
     AgentEvent::Dirs(DirListing {
+        repository: None,
         path: HOME.into(),
         home: HOME.into(),
         parent: Some("/home".into()),
@@ -974,6 +977,7 @@ pub(super) fn dirs() -> AgentEvent {
         path: format!("{HOME}/Projects/{name}"),
     };
     AgentEvent::Dirs(DirListing {
+        repository: None,
         path: format!("{HOME}/Projects"),
         home: HOME.into(),
         parent: Some(HOME.into()),

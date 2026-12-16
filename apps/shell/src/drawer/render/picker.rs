@@ -38,16 +38,24 @@ pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &st
         return vec![(format!("Go to {}", query.trim()), false, path)];
     }
     let query = query.trim().to_lowercase();
+    let repository = proj.repository.iter().filter(|_| query.is_empty()).map(|root| {
+        (
+            format!("Repository: {}", display_folder_path(root, proj.browse_home.as_deref())),
+            false,
+            root.clone(),
+        )
+    });
     let up = proj
         .browse_parent
         .iter()
+        .filter(|parent| query.is_empty() && Some(*parent) != proj.repository.as_ref())
         .map(|parent| ("..".to_string(), true, parent.clone()));
     let entries = proj
         .browse_entries
         .iter()
         .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
         .map(|entry| (format!("{}/", entry.name), false, entry.path.clone()));
-    up.chain(entries).collect()
+    repository.chain(up).chain(entries).collect()
 }
 
 /// The row the keys are on after a step up or down a list of `rows`, going

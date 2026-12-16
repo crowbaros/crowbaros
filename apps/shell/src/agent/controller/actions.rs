@@ -170,27 +170,60 @@ impl AgentController {
                     self.composer.set_composer_text_only("", effects);
                 }
             }
-            ThreadAction::AskMakeProject => {
-                let can_open = self.state.thread().is_some() && self.state.connected() && !self.state.mode_locked();
-                if !can_open {
+            ThreadAction::AddProject
+            | ThreadAction::InspectProject(_)
+            | ThreadAction::AskChooseProject
+            | ThreadAction::AskMakeProject => {
+                if !self.state.connected()
+                    || self.project.saving
+                    || self.confirm_delete()
+                    || self.confirm_promotion()
+                    || self.state.task_parent().is_some()
+                {
                     return false;
                 }
-                self.in_hand.stop_asking_delete();
-                self.project.close();
-                self.project.making = true;
-                self.project.place = Some("~/Projects".into());
-                self.project.name.clear();
-                self.project.folder = "~/Projects".into();
+                let panel = match action {
+                    ThreadAction::AddProject => ProjectPanel::Add,
+                    ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => ProjectPanel::Inspect(id),
+                    ThreadAction::AskChooseProject => {
+                        let Some(thread) = self.state.threads().iter().find(|t| {
+                            Some(t.thread.as_str()) == self.state.thread()
+                                && !self.state.list_view()
+                                && !t.archived
+                                && t.project.is_none()
+                                && !t.project_choices.is_empty()
+                        }) else {
+                            return false;
+                        };
+                        ProjectPanel::Choose {
+                            thread: thread.thread.clone(),
+                            choices: thread.project_choices.clone(),
+                        }
+                    }
+                    ThreadAction::AskMakeProject if !self.state.mode_locked() && !self.state.list_view() => {
+                        let Some(thread) = self.state.thread() else {
+                            return false;
+                        };
+                        ProjectPanel::Make(thread.into())
+                    }
+                    _ => return false,
+                };
+                self.shares.close_share_menu();
+                self.fetches.picker_put_away();
                 self.state.clear_error();
-                effects.push(AgentEffect::SetProjectNameText(String::new()));
-                effects.push(AgentEffect::SetProjectFolderText("~/Projects".into()));
-                effects.push(AgentEffect::ProjectFormOpened);
-                effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+                self.project.open(panel, effects);
             }
+            ThreadAction::ChooseProject(project) => self.project.choose(project, &self.state, effects),
             ThreadAction::CancelMakeProject => {
                 self.project.close();
                 self.state.clear_error();
-                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                effects.push(AgentEffect::Focus(
+                    if self.state.list_view() || self.state.needs_first_run_card() {
+                        FocusTarget::Surface
+                    } else {
+                        FocusTarget::Composer
+                    },
+                ));
             }
             ThreadAction::PickProjectPlace(place) => {
                 let next = join_project_place(&place, &self.project.name);
@@ -211,20 +244,33 @@ impl AgentController {
                 if self.project.browse_open {
                     self.project.browse_open = false;
                     self.project.browse_loading = false;
-                } else if self.state.configured() {
+                    self.project.browse_dir = None;
+                    self.project.repository = None;
+                    self.project.error = None;
+                } else if self.state.configured() && self.state.connected() && !self.project.saving {
                     self.project.error = None;
                     self.project.browse_open = true;
                     self.project.browse_loading = true;
-                    let start = browse_start_path(&self.project.folder);
+                    let start = if self.project.making() {
+                        browse_start_path(&self.project.folder)
+                    } else {
+                        Some("~".into())
+                    };
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: start }));
                 } else {
                     self.project.error = Some("The Agent is not reachable right now.".into());
                 }
             }
             ThreadAction::BrowseProjectDir(dir) => {
-                if self.state.configured() {
+                if self.state.configured()
+                    && self.state.connected()
+                    && self.project.browse_open
+                    && !self.project.browse_loading
+                    && !self.project.saving
+                {
                     self.project.error = None;
-                    self.project.browse_open = true;
+                    self.project.browse_dir = None;
+                    self.project.repository = None;
                     self.project.browse_loading = true;
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs {
                         path: Some(dir),
@@ -232,42 +278,21 @@ impl AgentController {
                 }
             }
             ThreadAction::UseProjectFolder(folder) => {
+                if self.project.saving
+                    || self.project.browse_loading
+                    || !self.project.browse_open
+                    || self.project.browse_dir.as_ref() != Some(&folder)
+                {
+                    return false;
+                }
                 self.project.place = None;
-                self.project.browse_open = false;
-                self.project.browse_loading = false;
                 self.project.error = None;
                 self.state.clear_error();
                 self.project.folder.clone_from(&folder);
                 effects.push(AgentEffect::SetProjectFolderText(folder));
-                effects.push(AgentEffect::Focus(FocusTarget::ProjectFolder));
+                self.project.confirm(&mut self.state, effects);
             }
-            ThreadAction::ConfirmMakeProject => {
-                let validated =
-                    validate_project_form(&self.project.name, &self.project.folder, self.project.place.as_deref());
-                let (req_name, req_place, req_path) = match validated {
-                    Ok(triple) => triple,
-                    Err(why) => {
-                        self.project.error = Some(why);
-                        effects.push(AgentEffect::SyncAgentView);
-                        effects.push(AgentEffect::NotifyDrawer);
-                        return true;
-                    }
-                };
-                self.project.error = None;
-                if self.state.connected()
-                    && !self.state.mode_locked()
-                    && self.state.configured()
-                    && let Some(thread) = self.state.thread().map(str::to_string)
-                {
-                    self.state.begin_loading();
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::MakeProject {
-                        thread,
-                        name: req_name,
-                        place: req_place,
-                        path: req_path,
-                    }));
-                }
-            }
+            ThreadAction::ConfirmMakeProject => self.project.confirm(&mut self.state, effects),
             ThreadAction::AskDelete => {
                 self.project.close();
                 self.in_hand.ask_delete(None);

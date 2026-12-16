@@ -225,7 +225,7 @@ impl AgentSurface {
                     .text_ellipsis()
                     .text_color(rgb(if row.has_project { p.muted } else { quiet }))
                     .child(row.project.clone())
-                    .when(row.has_project, |line| {
+                    .when(!folder.is_empty(), |line| {
                         line.tooltip(move |_, cx| cx.new(|_| style::Tip::new(folder.clone(), p)).into())
                     }),
             )
@@ -666,7 +666,7 @@ impl AgentSurface {
                 thread,
                 state.instances(),
                 model_name,
-                home,
+                &controller.project.saved,
                 state.waits_note(&thread.thread),
                 // Track looked_at separately from current so marking the active thread unread sticks.
                 controller.looked_at.as_deref() == Some(thread.thread.as_str()),

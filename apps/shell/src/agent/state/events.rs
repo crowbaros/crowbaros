@@ -776,7 +776,7 @@ impl AgentState {
                 }
                 true
             }
-            AgentEvent::Dirs(_) => false,
+            AgentEvent::Dirs(_) | AgentEvent::Projects(_) | AgentEvent::ProjectSaved(_) => false,
             AgentEvent::ModeSet { thread, mode } => {
                 if self.thread.as_deref() != Some(thread.as_str()) || self.mode.as_deref() == Some(mode.as_str()) {
                     return false;

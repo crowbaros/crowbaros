@@ -15,7 +15,7 @@ pub(super) use super::{
 pub(super) use crate::{
     agent::{
         self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ShareMenuKind, ShareScope, ThreadAction,
-        VisualShareMode, VisualShareTarget, display_folder_path, join_project_place,
+        VisualShareMode, VisualShareTarget, display_folder_path,
         slash::{Menu, MenuKind, Run},
         validate_project_form,
     },
@@ -51,7 +51,7 @@ mod shares;
 mod tests;
 mod turn;
 
-use chrome::{HeaderContext, View, wait_came_line};
+use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
 #[cfg(test)]
@@ -648,6 +648,10 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(
+                view != View::Form && state.task_parent().is_none() && !self.picker_open,
+                |main| main.child(self.project_bar(&controller, column, p, cx)),
+            )
             .when(in_thread && state.task_parent().is_some(), |main| {
                 main.child(self.review_identity(&controller, column, p, cx))
                     .children(self.review_ownership(&controller, column, p, cx))
@@ -781,12 +785,9 @@ impl Render for AgentSurface {
             })
             .when(composing, |main| {
                 main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
-            })
-            .when(showing_project_form, |main| {
-                main.child(self.project_popup(&controller, column, p, window, cx))
             });
 
-        div()
+        let root = div()
             .size_full()
             .relative()
             .flex()
@@ -934,7 +935,22 @@ impl Render for AgentSurface {
                         a.confirm_delete(),
                     )
                 };
-                if needs_choice {
+                if !form_open
+                    && key == "p"
+                    && modifiers.control
+                    && !modifiers.platform
+                    && !modifiers.alt
+                    && !event.is_held
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                {
+                    cx.stop_propagation();
+                    let action = if modifiers.shift {
+                        ThreadAction::AskChooseProject
+                    } else {
+                        ThreadAction::AddProject
+                    };
+                    this.action(action, w, cx);
                     return;
                 }
                 if form_open {
@@ -944,21 +960,21 @@ impl Render for AgentSurface {
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
                             let rows = if this.project_step == ProjectStep::Sources {
-                                project_sources("").len()
+                                project_items(this.model.read(cx).agent.project()).len()
                             } else {
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
                                     .len()
                             };
                             if rows > 0 {
                                 this.project_row = stepped_row(this.project_row, rows, key == "up");
-                                if this.project_step == ProjectStep::Folder {
-                                    this.project_scroll.scroll_to_item(this.project_row);
-                                }
+                                this.project_scroll.scroll_to_item(this.project_row);
                                 cx.notify();
                             }
                         }
                         (ProjectStep::Folder, "enter") if event.keystroke.modifiers.control && !event.is_held => {
-                            if let Some(dir) = this.model.read(cx).agent.project().browse_dir.clone() {
+                            if this.project_search.read(cx).text().is_empty()
+                                && let Some(dir) = this.model.read(cx).agent.project().browse_dir.clone()
+                            {
                                 this.project_use_folder(dir, w, cx);
                             }
                         }
@@ -966,18 +982,15 @@ impl Render for AgentSurface {
                             let rows =
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
                             if let Some((_, _, path)) = rows.get(this.project_row.min(rows.len().saturating_sub(1))) {
-                                let path = path.clone();
-                                this.project_row = 0;
-                                this.project_search.update(cx, |input, cx| input.set_text("", cx));
-                                this.action(ThreadAction::BrowseProjectDir(path), w, cx);
+                                this.action(ThreadAction::BrowseProjectDir(path.clone()), w, cx);
                             }
                         }
                         (ProjectStep::Sources, "enter") if plain => {
-                            let sources = project_sources("");
-                            if let Some((source, ..)) =
-                                sources.get(this.project_row.min(sources.len().saturating_sub(1)))
+                            if let Some(item) = project_items(this.model.read(cx).agent.project())
+                                .into_iter()
+                                .nth(this.project_row)
                             {
-                                this.project_pick(source, w, cx);
+                                item.activate(this, w, cx);
                             }
                         }
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
@@ -986,6 +999,9 @@ impl Render for AgentSurface {
                     if taken {
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if needs_choice {
                     return;
                 }
                 if key == "enter"
@@ -1127,8 +1143,11 @@ impl Render for AgentSurface {
             .text_size(px(style::UI))
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
-            .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)))
-            .when_some(columns.threads, |root, list| {
+            .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)));
+        let root = if showing_project_form {
+            root.child(self.project_popup(&controller, viewport_width, p, window, cx))
+        } else {
+            root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
             })
             .when_some(parent, |root, parent| {
@@ -1179,106 +1198,108 @@ impl Render for AgentSurface {
                         .cursor_col_resize(),
                 )
             })
-            .child({
-                let surface = this.clone();
-                canvas(
-                    |_, _, _| {},
-                    move |_, (), window, _| {
-                        let moved = surface.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                let _ = moved.update(cx, |this, cx| {
-                                    if this.resize_grab.is_some() {
-                                        this.drag_width(event.position.x, event.pressed_button, window, cx);
-                                    } else if this.is_selecting() {
-                                        this.drag_text_selection(event.position, event.pressed_button, cx);
-                                    }
-                                });
-                            }
-                        });
-                        let released = surface.clone();
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                let _ = released.update(cx, |this, cx| {
-                                    if event.button == MouseButton::Left && this.resize_grab.is_some() {
-                                        if matches!(this.resize_grab, Some(columns::Grab::Column { .. })) {
-                                            this.drag_width(event.position.x, Some(MouseButton::Left), window, cx);
-                                        }
-                                        this.end_resize(cx);
-                                    } else if this.is_selecting() {
-                                        this.end_text_selection(Some(event.position), cx);
-                                    }
-                                });
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_0()
-            })
-            .child({
-                let frame = self.frame.clone();
-                let parent_scroll = parent.map(|_| self.scroll.beside.handle.clone());
-                let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
-                let surface = this;
-                let left = self.left;
-                let output = (!self.popped).then(|| self.output.clone());
-                let popped = self.popped;
-                let list = controller.list_snapshot.clone();
-                canvas(
-                    move |_, _, cx| {
-                        let (controls, thread_area) = {
-                            let mut f = frame.borrow_mut();
-                            f.parent_area = parent_scroll.as_ref().map(ScrollHandle::bounds);
-                            (controls_on_display(&f, left), f.thread_area)
-                        };
-                        if let Ok(mut view) = agent_view.lock() {
-                            view.controls = controls;
-                            view.drawer_output = output;
-                            view.popped_out = popped;
-                            view.list = list;
-                            view.draft = draft;
-                        }
-                        let (valid, anchor_changed) =
-                            {
-                                let mut next = next_sel.borrow_mut();
-                                let mut last = last_sel.borrow_mut();
-                                next.thread_area = thread_area;
-                                let prev_anchor = active_sel.as_ref().filter(|s| !s.is_empty()).and_then(|sel| {
-                                    last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel))
-                                });
-                                let prev_area = last.thread_area;
-                                std::mem::swap(&mut *next, &mut *last);
-                                next.clear();
-                                let valid = active_sel.as_ref().is_none_or(|sel| last.is_selection_valid(sel));
-                                let next_anchor = active_sel.as_ref().filter(|s| !s.is_empty()).and_then(|sel| {
-                                    last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel))
-                                });
-                                let anchor_changed = valid
-                                    && active_sel.as_ref().is_some_and(|s| !s.is_empty())
-                                    && (prev_anchor != next_anchor || prev_area != last.thread_area);
-                                (valid, anchor_changed)
-                            };
-                        if !valid {
-                            let surface = surface.clone();
-                            cx.defer(move |cx| {
-                                let _ = surface.update(cx, super::AgentSurface::clear_text_selection);
-                            });
-                        } else if anchor_changed {
-                            let surface = surface.clone();
-                            cx.defer(move |cx| {
-                                let _ = surface.update(cx, |_, cx| cx.notify());
+        };
+        root.child({
+            let surface = this.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, (), window, _| {
+                    let moved = surface.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = moved.update(cx, |this, cx| {
+                                if this.resize_grab.is_some() {
+                                    this.drag_width(event.position.x, event.pressed_button, window, cx);
+                                } else if this.is_selecting() {
+                                    this.drag_text_selection(event.position, event.pressed_button, cx);
+                                }
                             });
                         }
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_0()
-            })
+                    });
+                    let released = surface.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = released.update(cx, |this, cx| {
+                                if event.button == MouseButton::Left && this.resize_grab.is_some() {
+                                    if matches!(this.resize_grab, Some(columns::Grab::Column { .. })) {
+                                        this.drag_width(event.position.x, Some(MouseButton::Left), window, cx);
+                                    }
+                                    this.end_resize(cx);
+                                } else if this.is_selecting() {
+                                    this.end_text_selection(Some(event.position), cx);
+                                }
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+        })
+        .child({
+            let frame = self.frame.clone();
+            let parent_scroll = parent.map(|_| self.scroll.beside.handle.clone());
+            let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
+            let surface = this;
+            let left = self.left;
+            let output = (!self.popped).then(|| self.output.clone());
+            let popped = self.popped;
+            let list = controller.list_snapshot.clone();
+            canvas(
+                move |_, _, cx| {
+                    let (controls, thread_area) = {
+                        let mut f = frame.borrow_mut();
+                        f.parent_area = parent_scroll.as_ref().map(ScrollHandle::bounds);
+                        (controls_on_display(&f, left), f.thread_area)
+                    };
+                    if let Ok(mut view) = agent_view.lock() {
+                        view.controls = controls;
+                        view.drawer_output = output;
+                        view.popped_out = popped;
+                        view.list = list;
+                        view.draft = draft;
+                    }
+                    let (valid, anchor_changed) = {
+                        let mut next = next_sel.borrow_mut();
+                        let mut last = last_sel.borrow_mut();
+                        next.thread_area = thread_area;
+                        let prev_anchor = active_sel
+                            .as_ref()
+                            .filter(|s| !s.is_empty())
+                            .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
+                        let prev_area = last.thread_area;
+                        std::mem::swap(&mut *next, &mut *last);
+                        next.clear();
+                        let valid = active_sel.as_ref().is_none_or(|sel| last.is_selection_valid(sel));
+                        let next_anchor = active_sel
+                            .as_ref()
+                            .filter(|s| !s.is_empty())
+                            .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
+                        let anchor_changed = valid
+                            && active_sel.as_ref().is_some_and(|s| !s.is_empty())
+                            && (prev_anchor != next_anchor || prev_area != last.thread_area);
+                        (valid, anchor_changed)
+                    };
+                    if !valid {
+                        let surface = surface.clone();
+                        cx.defer(move |cx| {
+                            let _ = surface.update(cx, super::AgentSurface::clear_text_selection);
+                        });
+                    } else if anchor_changed {
+                        let surface = surface.clone();
+                        cx.defer(move |cx| {
+                            let _ = surface.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+        })
     }
 }

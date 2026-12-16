@@ -902,18 +902,24 @@ historical behavior evidence, not a current Fedora workflow.
   `thread-menu:mark-unread`, `thread-menu:copy`, `thread-menu:copy-path`,
   `thread-menu:copy-thread`, `thread-menu:copy-id`, `thread-menu:archive`,
   and `thread-menu:delete` while it is up, and `thread-rename` is the field a
-  title is named in. The project popup adds
-  `project-source:new`, `project-source:folder`, `project-back`,
-  `project-close`, `project-search`, `project-name`, `confirm-make-project`,
-  `project-dir:<path>`, and `project-use-folder`. A control scrolled
-  out of view is left out, but for a thread in the list beside the thread.
+  title is named in. The drawer offers `add-project`, `project:<id>` for a
+  known project and `choose-project` for an uncertain thread. The project
+  picker adds `project-source:new`, `project-source:folder`,
+  `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
+  `project-name`, `confirm-make-project`, `project-dir:<path>`,
+  `project-use-folder`, `choose-project:<id>` and `choose-project:none`.
+  When there are saved projects, `projects` holds their IDs, names, primary
+  paths and any additional folders. While the picker shows a project’s
+  folders, `inspected_project` holds its ID. A control scrolled out of view
+  is left out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
 - The drawer has a thread list and a thread view. **Threads**, `/threads`, or
   `Ctrl+L` returns to the list: one list of every thread, newest activity
-  first. Each row has three lines. The first names the thread's project, the
-  folder it works in, or says it has none when it works in the person's home,
-  and at its right says how the thread stands: working, waiting for the
+  first. Each row has three lines. The first names the thread's project
+  or says **Choose project** or **No project**. Lever supplies membership
+  with the thread list. A thread can work outside home and still have no
+  project. At the right the row says how the thread stands: working, waiting for the
   person, failed, done when a turn ended that the person has not looked at,
   and otherwise how long ago it changed. The second is the title, cut where
   the row ends, with the whole of it shown to a resting pointer. The third is
@@ -970,21 +976,30 @@ historical behavior evidence, not a current Fedora workflow.
   message as the thread's next, as long as a message can be sent and the
   message box is empty. While Lever cannot be reached, a working turn shows
   as paused and a waiting request's answers cannot be picked.
-- **Make a project**, in a thread's bar or its menu, or
-  `/project`, brings up a popup over the thread with the ways to do it and a
-  field that narrows them. **New project** asks for a name and makes the
-  folder in `~/Projects`, saying where before it does. **Local folder** lists
-  the folders Lever can see, from `~/Projects`, to look through and narrow by
-  name. A path typed in full there, from `/` or from `~`, is one row that
-  goes to it, which reaches a hidden folder and one past the most Lever
-  lists. The row the keys are on is kept in view. **Use this folder** makes the thread's project the folder shown,
-  with nothing inside it changed. Up, Down, and Enter move through and take a
-  way; Enter makes the named project; in the list of folders Up and Down move,
-  Enter opens the folder they are on, and Ctrl+Enter uses the folder shown;
-  Escape goes back a step, and out of the popup from its first; its close
-  control or a click outside it closes it. The popup offers no places up
-  front.
-- A folder under the person's home shows as `~`. Lever says where home is
+- **Add project** or `Ctrl+P` opens the list of saved projects even
+  before the first thread or the choice of a harness. The drawer watches
+  Lever’s project list on each connection. Each entry shows its name and
+  primary path so two projects named alike can be told apart. Open an
+  entry to see its folders or choose **Add folder** to include another
+  existing folder. The project stays in the list when it has no threads.
+- **Open folder** starts at home. Type part of a folder name to narrow the
+  list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
+  Inside a repository, the picker also offers the repository root. Up and
+  Down move through the rows. Enter visits the highlighted folder.
+  **Open this folder** or `Ctrl+Enter` saves the folder on display.
+  **Create folder** asks for a name and shows the destination under
+  `~/Projects` before Enter confirms creation. Escape goes back one step.
+  The close button or a click outside the picker closes it.
+- Opening a project leaves the current thread and its draft in place.
+  A question in a new thread still starts at home. When Lever finds more
+  than one possible project for a thread, **Choose project** or
+  `Ctrl+Shift+P` offers the candidates and **No project**. This choice
+  keeps the thread’s working folder. Stop remains available in the picker.
+- **Make a project** in a thread’s bar or menu, or `/project`, changes that
+  thread’s working folder. Choose **New project** to name a folder under
+  `~/Projects`, or **Local folder** to browse from there and confirm with
+  **Use this folder**.
+- The person’s home shows as `~` at the start of a path. Lever says where home is
   with any list of folders, so the shell asks for one as it connects.
 - `/archive` hides a thread but keeps its record. `/delete` asks for
   confirmation; Escape cancels that confirmation. Stop active work before

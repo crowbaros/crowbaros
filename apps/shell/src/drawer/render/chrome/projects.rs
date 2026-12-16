@@ -1,0 +1,709 @@
+// SPDX-License-Identifier: MIT
+use super::super::controls::{FolderRowSpec, control_id};
+use super::*;
+use crate::agent::controller::{ProjectFormState, ProjectPanel};
+
+enum Pick {
+    Source(&'static str),
+    Action(ThreadAction),
+}
+
+pub(in crate::drawer::render) struct ProjectItem {
+    glyph: &'static str,
+    name: String,
+    detail: String,
+    pick: Pick,
+}
+
+impl ProjectItem {
+    fn id(&self) -> String {
+        match &self.pick {
+            Pick::Source(key) => format!("project-source:{key}"),
+            Pick::Action(action) => control_id(action),
+        }
+    }
+
+    pub(in crate::drawer::render) fn activate(
+        &self,
+        surface: &mut AgentSurface,
+        w: &mut Window,
+        cx: &mut Context<AgentSurface>,
+    ) {
+        let agent = &surface.model.read(cx).agent;
+        if agent.project().saving || agent.state().is_busy() || !agent.state().connected() {
+            return;
+        }
+        match &self.pick {
+            Pick::Source(key) => surface.project_pick(key, w, cx),
+            Pick::Action(action) => surface.action(action.clone(), w, cx),
+        }
+    }
+}
+
+pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<ProjectItem> {
+    let source = |key, glyph, name: &str, detail: &str| ProjectItem {
+        glyph,
+        name: name.into(),
+        detail: detail.into(),
+        pick: Pick::Source(key),
+    };
+    let entry = |p: &crowbar_protocol::lever::ProjectSummary, action| ProjectItem {
+        glyph: "folder",
+        name: p.name.clone(),
+        detail: display_folder_path(&p.primary, proj.browse_home.as_deref()),
+        pick: Pick::Action(action),
+    };
+    match &proj.panel {
+        ProjectPanel::Closed => Vec::new(),
+        ProjectPanel::Make(_) => project_sources("")
+            .into_iter()
+            .map(|(key, glyph, name, detail)| source(key, glyph, name, detail))
+            .collect(),
+        ProjectPanel::Add => {
+            let mut items = vec![
+                source(
+                    "folder",
+                    "folder",
+                    "Open folder",
+                    "Use an existing folder or repository",
+                ),
+                source(
+                    "new",
+                    "folder-plus",
+                    "Create folder",
+                    "Start a new folder in ~/Projects",
+                ),
+            ];
+            items.extend(
+                proj.saved
+                    .iter()
+                    .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone()))),
+            );
+            items
+        }
+        ProjectPanel::Inspect(id) => proj
+            .get(id)
+            .map(|_| {
+                source(
+                    "add-folder",
+                    "folder-plus",
+                    "Add folder",
+                    "Include another existing folder",
+                )
+            })
+            .into_iter()
+            .collect(),
+        ProjectPanel::Choose { choices, .. } => {
+            let mut items = choices
+                .iter()
+                .filter_map(|id| proj.get(id))
+                .map(|p| entry(p, ThreadAction::ChooseProject(Some(p.id.clone()))))
+                .collect::<Vec<_>>();
+            items.push(ProjectItem {
+                glyph: "reply",
+                name: "No project".into(),
+                detail: "Keep this thread outside projects".into(),
+                pick: Pick::Action(ThreadAction::ChooseProject(None)),
+            });
+            items
+        }
+    }
+}
+
+impl AgentSurface {
+    pub(in crate::drawer::render) fn project_bar(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let proj = &controller.project;
+        let enabled = state.connected() && !state.is_busy() && !proj.saving;
+        let thread = state
+            .threads()
+            .iter()
+            .find(|t| !state.list_view() && state.thread() == Some(&t.thread));
+        let mut bar = div()
+            .w(px(column))
+            .mx_auto()
+            .px(px(8.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.));
+        if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
+            let action = ThreadAction::InspectProject(project.id.clone());
+            let name = rows::project_name(project, &proj.saved);
+            let label = format!("Project {}, {}", project.name, project.primary);
+            bar = bar.child(
+                self.button("current-project", "", action, enabled, p, cx)
+                    .min_w_0()
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .aria_label(label.clone())
+                    .child(icon("folder", p.muted, 14.).flex_none())
+                    .child(div().min_w_0().text_ellipsis().child(name))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
+            );
+        } else if thread.is_some_and(|t| !t.project_choices.is_empty()) {
+            bar = bar.child(
+                self.button(
+                    "choose-project",
+                    "Choose project",
+                    ThreadAction::AskChooseProject,
+                    enabled,
+                    p,
+                    cx,
+                )
+                .aria_keyshortcuts("Control+Shift+P")
+                .aria_expanded(matches!(proj.panel, ProjectPanel::Choose { .. }))
+                .text_color(rgb(style::accent_ink(p)))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Choose project (Ctrl+Shift+P)", p)).into()),
+            );
+        } else if !proj.saved.is_empty() {
+            let count = proj.saved.len();
+            let label = if count == 1 {
+                "1 project".into()
+            } else {
+                format!("{count} projects")
+            };
+            bar = bar.child(
+                div()
+                    .ml(px(8.))
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(label),
+            );
+        }
+        bar.child(div().flex_1()).child(
+            self.button("add-project", "", ThreadAction::AddProject, enabled, p, cx)
+                .flex_none()
+                .gap(px(6.))
+                .px(px(8.))
+                .aria_label("Add project")
+                .aria_keyshortcuts("Control+P")
+                .aria_expanded(matches!(proj.panel, ProjectPanel::Add))
+                .child(icon("folder-plus", p.muted, 15.))
+                .child("Add project")
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Add project (Ctrl+P)", p)).into()),
+        )
+    }
+
+    pub(in crate::drawer::render) fn project_popup(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let proj = &controller.project;
+        let home = proj.browse_home.as_deref();
+        let step = self.project_step;
+        let query = self.project_search.read(cx).text().to_string();
+        let busy = state.loading() || proj.saving;
+        let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(style::SMALL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
+        let field = |input: Entity<crowbar_ui::TextInput>, control: &'static str, glyph: Option<&'static str>| {
+            let focused = input.focus_handle(cx).is_focused(window);
+            div()
+                .relative()
+                .w_full()
+                .h(px(34.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(style::RADIUS_M))
+                .bg(rgb(field_fill(p)))
+                .border_1()
+                .border_color(rgb(if focused { p.focus } else { p.line }))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when_some(glyph, |d, glyph| {
+                    d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
+                })
+                .child(div().flex_1().min_w_0().child(input))
+                .child(tracked(&self.frame, control.into(), false))
+        };
+        let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
+        let title = match (step, &proj.panel) {
+            (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
+            (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
+            (ProjectStep::Sources, ProjectPanel::Inspect(id)) => {
+                proj.get(id).map_or_else(|| "Project".into(), |p| p.name.clone())
+            }
+            (ProjectStep::Sources, _) => "Projects".into(),
+            (ProjectStep::Name, _) => "New project".into(),
+            (ProjectStep::Folder, ProjectPanel::Inspect(id)) => proj
+                .get(id)
+                .map_or_else(|| "Add folder".into(), |p| format!("Add folder to {}", p.name)),
+            (ProjectStep::Folder, _) => "Open folder".into(),
+        };
+        let back = step != ProjectStep::Sources || inspecting;
+        let mut bar = div()
+            .w_full()
+            .h(px(44.))
+            .pl(px(if back { 6. } else { 14. }))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.));
+        if back {
+            bar = bar.child(
+                style::icon_button("agent-project-back", "chevron-left", "Back (Esc)", true, p)
+                    .child(tracked(&self.frame, "project-back".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| this.project_back(w, cx)))
+                    .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.project_back(w, cx);
+                    })),
+            );
+        }
+        bar = bar
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(style::BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .text_ellipsis()
+                    .child(title.clone()),
+            )
+            .children(stop)
+            .child(
+                style::icon_button("agent-project-close", "close", "Close projects", true, p)
+                    .child(tracked(&self.frame, "project-close".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.action(ThreadAction::CancelMakeProject, w, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(ThreadAction::CancelMakeProject, w, cx);
+                    })),
+            );
+        let mut card = div()
+            .id("agent-project")
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .max_h_full()
+            .w(px((column - 2. * style::GUTTER).min(520.)))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_md()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| {
+                this.action(ThreadAction::CancelMakeProject, w, cx);
+            }))
+            .child(bar);
+
+        match step {
+            ProjectStep::Sources => {
+                if let ProjectPanel::Inspect(id) = &proj.panel {
+                    if let Some(project) = proj.get(id) {
+                        let mut folders = div()
+                            .id("project-folders")
+                            .w_full()
+                            .min_h_0()
+                            .max_h(px(180.))
+                            .overflow_y_scroll()
+                            .p(px(14.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.));
+                        for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
+                            let kind = if index == 0 {
+                                "Primary folder"
+                            } else {
+                                "Additional folder"
+                            };
+                            folders = folders.child(label(kind)).child(
+                                div()
+                                    .id(("project-folder", index))
+                                    .role(Role::Label)
+                                    .aria_label(format!("{kind}: {path}"))
+                                    .w_full()
+                                    .flex_none()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::SMALL))
+                                    .line_height(px(18.))
+                                    .child(display_folder_path(path, home)),
+                            );
+                        }
+                        card = card.child(folders);
+                    } else {
+                        card = card.child(div().p(px(14.)).child("Waiting for the project list…"));
+                    }
+                }
+                if let ProjectPanel::Choose { thread, .. } = &proj.panel
+                    && let Some(t) = state.threads().iter().find(|t| t.thread == *thread)
+                {
+                    card = card.child(div().px(px(14.)).py(px(6.)).text_color(rgb(p.muted)).child(format!(
+                        "Which project does this thread belong to? Its folder stays at {}.",
+                        display_folder_path(&t.cwd, home)
+                    )));
+                }
+                let items = project_items(proj);
+                let on = self.project_row.min(items.len().saturating_sub(1));
+                let mut rows = div()
+                    .id("project-options")
+                    .role(Role::List)
+                    .tab_index(0)
+                    .aria_label(title.clone())
+                    .w_full()
+                    .min_h_0()
+                    .max_h(px(520.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.project_scroll)
+                    .p(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                for (at, item) in items.into_iter().enumerate() {
+                    let id = item.id();
+                    let title = format!("{}, {}", item.name, item.detail);
+                    let selected = at == on;
+                    let selecting = matches!(item.pick, Pick::Action(ThreadAction::ChooseProject(_)));
+                    let open_saved = matches!(item.pick, Pick::Action(ThreadAction::InspectProject(_)));
+                    let enabled = !busy && state.connected();
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(id.clone()))
+                            .role(Role::Button)
+                            .aria_label(title.clone())
+                            .aria_disabled(!enabled)
+                            .when(selected, StatefulInteractiveElement::aria_active_descendant)
+                            .relative()
+                            .w_full()
+                            .flex_none()
+                            .when(at == 2 && open_saved, |r| r.mt(px(10.)))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(style::RADIUS_M))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .when(selected, |r| {
+                                r.bg(rgb(style::popover_row_focus(p)))
+                                    .border_dashed()
+                                    .border_color(rgb(p.focus))
+                            })
+                            .when(!enabled, |r| r.opacity(0.5))
+                            .when(enabled, |r| {
+                                r.cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                            })
+                            .child(div().flex_none().child(icon(item.glyph, p.text, 18.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(style::BODY))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.text))
+                                            .text_ellipsis()
+                                            .child(item.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(style::SMALL))
+                                            .line_height(px(18.))
+                                            .text_color(rgb(p.muted))
+                                            .child(item.detail.clone()),
+                                    ),
+                            )
+                            .when(!selecting, |r| {
+                                r.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
+                            })
+                            .child(self.project_row_control(id))
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
+                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if enabled {
+                                    item.activate(this, w, cx);
+                                }
+                            })),
+                    );
+                }
+                card = card.child(rows);
+            }
+            ProjectStep::Name => {
+                let name = proj.name.trim();
+                let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
+                let can_confirm = available && checked.is_ok();
+                let says = match (&checked, name.is_empty()) {
+                    (_, true) => "Choose a name for the folder in ~/Projects.".to_string(),
+                    (Ok(_), _) => "Create folder at".to_string(),
+                    (Err(why), _) => why.clone(),
+                };
+                card = card.child(
+                    div()
+                        .w_full()
+                        .p(px(12.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(label("Name"))
+                        .child(field(self.project_name_input.clone(), "project-name", None))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
+                                .text_color(rgb(if checked.is_err() && !name.is_empty() {
+                                    p.danger()
+                                } else {
+                                    p.muted
+                                }))
+                                .child(says)
+                                .when(checked.is_ok() && !name.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("project-destination")
+                                            .role(Role::Label)
+                                            .aria_label(format!("Create folder at {}", proj.folder))
+                                            .min_w_0()
+                                            .max_w_full()
+                                            .font_family("IBM Plex Mono")
+                                            .text_size(px(style::SMALL))
+                                            .text_color(rgb(p.text))
+                                            .child(proj.folder.clone()),
+                                    )
+                                }),
+                        )
+                        .child(div().pt(px(2.)).child(self.primary_button(
+                            "confirm-make-project-btn",
+                            if busy {
+                                "Saving…"
+                            } else if proj.making() {
+                                "Make project"
+                            } else {
+                                "Create folder"
+                            },
+                            ThreadAction::ConfirmMakeProject,
+                            can_confirm,
+                            p,
+                            cx,
+                        ))),
+                );
+            }
+            ProjectStep::Folder => {
+                let shown_dir = proj.browse_dir.as_deref().map(|dir| display_folder_path(dir, home));
+                card = card.child(div().w_full().px(px(12.)).pt(px(12.)).child(field(
+                    self.project_search.clone(),
+                    "project-search",
+                    Some("search"),
+                )));
+                if let Some(dir) = proj.browse_dir.clone() {
+                    let listed = folder_rows(proj, &query);
+                    let on = self.project_row.min(listed.len().saturating_sub(1));
+                    let mut rows = div()
+                        .id("agent-project-folders")
+                        .w_full()
+                        .max_h(px(280.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.project_scroll)
+                        .px(px(6.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.));
+                    for (at, (name, up, path)) in listed.iter().enumerate() {
+                        rows = rows.child(self.folder_row(
+                            FolderRowSpec {
+                                id: SharedString::from(format!("project-dir-{at}")),
+                                name: name.clone(),
+                                note: up.then_some("up one folder"),
+                                action: ThreadAction::BrowseProjectDir(path.clone()),
+                                on: at == on,
+                            },
+                            p,
+                            cx,
+                        ));
+                    }
+                    if listed.is_empty() {
+                        rows = rows.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(if query.is_empty() {
+                                    "No folders in here."
+                                } else {
+                                    "No folder here has that in its name."
+                                }),
+                        );
+                    }
+                    let can_use = available && !proj.browse_loading && query.is_empty();
+                    let button = if busy {
+                        "Saving…"
+                    } else if inspecting {
+                        "Add this folder"
+                    } else if proj.making() {
+                        "Use this folder"
+                    } else {
+                        "Open this folder"
+                    };
+                    card = card
+                        .child(
+                            div()
+                                .px(px(14.))
+                                .pt(px(10.))
+                                .pb(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(label("Folders in"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.text))
+                                        .text_ellipsis()
+                                        .child(shown_dir.clone().unwrap_or_default()),
+                                ),
+                        )
+                        .child(rows)
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(12.))
+                                .py(px(10.))
+                                .mt(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .id("project-use-folder")
+                                        .role(Role::Button)
+                                        .aria_label(format!("{button}: {dir}"))
+                                        .aria_keyshortcuts("Control+Enter")
+                                        .aria_disabled(!can_use)
+                                        .relative()
+                                        .flex_none()
+                                        .when(can_use, |button| button.tab_index(0))
+                                        .h(px(style::CONTROL))
+                                        .px(px(12.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .bg(rgb(p.accent))
+                                        .border_2()
+                                        .border_color(rgb(p.accent))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(style::UI))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.on_accent))
+                                        .focus(move |s| s.border_dashed().border_color(rgb(style::primary_focus(p))))
+                                        .when(can_use, |b| b.cursor_pointer().hover(Styled::underline))
+                                        .when(!can_use, |b| b.opacity(0.5))
+                                        .child(button)
+                                        .child(tracked(&self.frame, "project-use-folder".into(), false))
+                                        .on_click({
+                                            let dir = dir.clone();
+                                            cx.listener(move |this, _, w, cx| {
+                                                if can_use {
+                                                    this.project_use_folder(dir.clone(), w, cx);
+                                                }
+                                            })
+                                        })
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
+                                            if can_use {
+                                                this.project_use_folder(dir.clone(), w, cx);
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.muted))
+                                        .text_ellipsis()
+                                        .child(shown_dir.unwrap_or_default()),
+                                ),
+                        );
+                } else {
+                    card = card.child(
+                        div()
+                            .px(px(14.))
+                            .py(px(12.))
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child(if proj.browse_loading {
+                                "Reading folders…".to_string()
+                            } else if busy {
+                                format!("Making {} a project…", display_folder_path(&proj.folder, home))
+                            } else {
+                                display_folder_path(&proj.folder, home)
+                            }),
+                    );
+                }
+            }
+        }
+        if let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string)) {
+            card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
+        }
+        card = card.child(
+            div()
+                .w_full()
+                .px(px(14.))
+                .py(px(8.))
+                .font_family("IBM Plex Mono")
+                .text_size(px(style::META))
+                .text_color(rgb(p.muted))
+                .child(match step {
+                    ProjectStep::Sources if inspecting => "Enter add folder   Esc back",
+                    ProjectStep::Sources => "↑↓ move   Enter pick   Esc close",
+                    ProjectStep::Name => "Enter confirm   Esc back",
+                    ProjectStep::Folder => "↑↓ move   Enter open   Ctrl+Enter use   Esc back",
+                }),
+        );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(rgb(p.canvas))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(AGENT_HEADER_HEIGHT))
+            .pb(px(style::GUTTER))
+            .child(card)
+    }
+}

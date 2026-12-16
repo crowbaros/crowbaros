@@ -23,13 +23,15 @@ impl AgentController {
         let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
             self.was_choosing = false;
-            if !self.state.list_view() {
+            if !self.state.list_view() && !self.project_form_open() {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             effects.push(AgentEffect::AgentKeyboard(true));
         } else if !self.was_choosing && needs_choice {
             self.was_choosing = true;
-            effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            if !self.project_form_open() {
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
         }
 
         if let Some(model) = self.slash_menu.effort_after.clone() {

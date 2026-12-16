@@ -1,12 +1,28 @@
 // SPDX-License-Identifier: MIT
-use super::types::AgentEffect;
+use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
-use crate::agent::types::{DirEntry, DirListing};
+use crate::agent::types::{AgentCommand, DirEntry, DirListing};
+use crowbar_protocol::lever::ProjectSummary;
+use std::sync::Arc;
 
-/// State of the inline "Make this a project" form inside the drawer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ProjectPanel {
+    #[default]
+    Closed,
+    Add,
+    Inspect(String),
+    Choose {
+        thread: String,
+        choices: Vec<String>,
+    },
+    Make(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectFormState {
-    pub(crate) making: bool,
+    pub(crate) saved: Arc<[ProjectSummary]>,
+    pub(crate) panel: ProjectPanel,
+    pub(crate) saving: bool,
     pub(crate) name: String,
     pub(crate) folder: String,
     /// Parent place (`~/Projects`, `~/Code`, `~`, etc.) while the folder field
@@ -18,39 +34,133 @@ pub(crate) struct ProjectFormState {
     pub(crate) browse_dir: Option<String>,
     pub(crate) browse_parent: Option<String>,
     pub(crate) browse_home: Option<String>,
+    pub(crate) repository: Option<String>,
     pub(crate) browse_entries: Vec<DirEntry>,
     pub(crate) error: Option<String>,
 }
 
-impl Default for ProjectFormState {
-    fn default() -> Self {
-        Self {
-            making: false,
-            name: String::new(),
-            folder: String::new(),
-            place: Some("~/Projects".into()),
-            browse_open: false,
-            browse_loading: false,
-            browse_dir: None,
-            browse_parent: None,
-            browse_home: None,
-            browse_entries: Vec::new(),
-            error: None,
-        }
-    }
-}
-
 impl ProjectFormState {
+    pub(crate) fn get(&self, id: &str) -> Option<&ProjectSummary> {
+        self.saved.iter().find(|p| p.id == id)
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.panel != ProjectPanel::Closed
+    }
+
+    pub(crate) fn making(&self) -> bool {
+        matches!(self.panel, ProjectPanel::Make(_))
+    }
+
+    pub(super) fn open(&mut self, panel: ProjectPanel, effects: &mut Vec<AgentEffect>) {
+        self.close();
+        self.panel = panel;
+        self.place = self.making().then(|| "~/Projects".into());
+        self.folder = self.place.clone().unwrap_or_else(|| "~".into());
+        effects.push(AgentEffect::SetProjectNameText(String::new()));
+        effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
+        effects.push(AgentEffect::ProjectFormOpened);
+        effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+    }
+
     pub(crate) fn close(&mut self) -> bool {
-        let was_open = self.making || self.browse_open || self.browse_loading;
-        self.making = false;
-        self.browse_open = false;
-        self.browse_loading = false;
-        self.browse_dir = None;
-        self.browse_parent = None;
-        self.browse_entries.clear();
-        self.error = None;
+        let was_open = self.is_open();
+        *self = Self {
+            saved: std::mem::take(&mut self.saved),
+            browse_home: self.browse_home.take(),
+            saving: self.saving,
+            ..Self::default()
+        };
         was_open
+    }
+
+    pub(super) fn confirm(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
+        if self.saving || self.browse_loading || !state.connected() || !state.configured() {
+            return;
+        }
+        let (name, place, path) = match validate_project_form(&self.name, &self.folder, self.place.as_deref()) {
+            Ok(checked) => checked,
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
+        let command = match &self.panel {
+            ProjectPanel::Make(thread) if state.thread() == Some(thread) && !state.mode_locked() => {
+                state.begin_loading();
+                AgentCommand::MakeProject {
+                    thread: thread.clone(),
+                    name,
+                    place,
+                    path,
+                }
+            }
+            ProjectPanel::Add if self.browse_open => {
+                let Some(path) = path.filter(|p| Some(p) == self.browse_dir.as_ref()) else {
+                    return;
+                };
+                AgentCommand::OpenProject { path, create: false }
+            }
+            ProjectPanel::Add => {
+                let (Some(name), Some(place)) = (name, self.place.as_deref()) else {
+                    return;
+                };
+                AgentCommand::OpenProject {
+                    path: join_project_place(place, &name),
+                    create: true,
+                }
+            }
+            ProjectPanel::Inspect(id) if self.get(id).is_some() && self.browse_open => {
+                let Some(path) = path.filter(|p| Some(p) == self.browse_dir.as_ref()) else {
+                    return;
+                };
+                AgentCommand::AddProjectFolder {
+                    project: id.clone(),
+                    path,
+                }
+            }
+            _ => return,
+        };
+        self.saving = !self.making();
+        self.error = None;
+        effects.push(AgentEffect::SendLeverCommand(command));
+    }
+
+    pub(super) fn choose(&mut self, project: Option<String>, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        let ProjectPanel::Choose { thread, choices } = &self.panel else {
+            return;
+        };
+        if self.saving || !state.connected() || !state.configured() {
+            return;
+        }
+        let current = state.threads().iter().find(|t| t.thread == *thread && !t.archived);
+        if state.thread() != Some(thread)
+            || !current.is_some_and(|t| t.project.is_none() && t.project_choices == *choices)
+            || project
+                .as_ref()
+                .is_some_and(|id| !choices.contains(id) || self.get(id).is_none())
+        {
+            self.error = Some("The project choices changed. Close this list and try again.".into());
+            return;
+        }
+        self.error = None;
+        self.saving = true;
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ChooseProject {
+            thread: thread.clone(),
+            project,
+        }));
+    }
+
+    pub(super) fn finish_save(&mut self, project: Option<String>, effects: &mut Vec<AgentEffect>) {
+        if !std::mem::take(&mut self.saving) || !self.is_open() {
+            return;
+        }
+        if matches!(self.panel, ProjectPanel::Choose { .. }) {
+            self.close();
+            effects.push(AgentEffect::Focus(FocusTarget::Composer));
+        } else if let Some(id) = project {
+            self.open(ProjectPanel::Inspect(id), effects);
+        }
     }
 
     pub(super) fn name_changed(&mut self, state: &mut AgentState, name: String, effects: &mut Vec<AgentEffect>) {
@@ -87,9 +197,9 @@ impl ProjectFormState {
     }
 
     pub(super) fn on_dirs_listed(&mut self, listing: DirListing) -> bool {
-        self.browse_loading = false;
         self.browse_home = Some(listing.home);
-        if self.making && self.browse_open {
+        if self.is_open() && self.browse_open && std::mem::take(&mut self.browse_loading) {
+            self.repository = listing.repository.filter(|root| *root != listing.path);
             self.browse_dir = Some(listing.path);
             self.browse_parent = listing.parent;
             self.browse_entries = listing.entries;
@@ -101,15 +211,10 @@ impl ProjectFormState {
     }
 
     pub(super) fn on_agent_error(&mut self) -> bool {
-        if self.browse_loading {
-            self.browse_loading = false;
-            if self.browse_dir.is_none() {
-                self.browse_open = false;
-            }
-            true
-        } else {
-            false
-        }
+        let pending = self.saving || self.browse_loading;
+        self.saving = false;
+        self.browse_loading = false;
+        pending
     }
 }
 

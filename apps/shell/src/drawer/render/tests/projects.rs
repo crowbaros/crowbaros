@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: MIT
+use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
+use crate::{
+    agent::{AgentEvent, AgentIntent, controller::ProjectPanel, types::StatusInfo, wire::parse_agent_event},
+    drawer::{AgentSurface, ProjectStep},
+};
+use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+fn bind(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    cx.update(crowbar_ui::bind_text_input_keys);
+}
+
+fn deliver(view: &Entity<AgentSurface>, win: &mut VisualTestContext, message: Value) {
+    let event = parse_agent_event(&message).unwrap();
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));
+            v.apply_effects(effects, Some(w), cx);
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+}
+
+fn has(win: &mut VisualTestContext, role: Role, name: &str) -> bool {
+    crowbar_ui::capture_window_tree(win)
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, node)| node.role() == role && node.label() == Some(name))
+}
+
+fn projects() -> Value {
+    json!({"event":"projects","projects":[
+        {"id":"one","name":"Books","primary":"/work/Books","folders":["/docs"]},
+        {"id":"two","name":"Books","primary":"/other/Books"}
+    ]})
+}
+
+#[gpui::test]
+fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a_folder(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Connected {
+            status: StatusInfo {
+                lever_version: "test".into(),
+                harness_started: false,
+                harnesses: Vec::new(),
+                harness_ids: Vec::new(),
+                free_hosted_models: false,
+                models_chosen: false,
+                default_mode: None,
+                new_thread: Default::default(),
+                last_pick: Default::default(),
+                settings_error: None,
+            },
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    win.run_until_parked();
+    assert!(has(win, Role::Button, "Add project"));
+    win.simulate_keystrokes("ctrl-p");
+    assert!(has(win, Role::Dialog, "Projects"));
+    assert!(has(
+        win,
+        Role::Button,
+        "Open folder, Use an existing folder or repository"
+    ));
+    win.simulate_keystrokes("enter");
+    win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","home":"/home/person","path":"/home/person"}),
+    );
+    assert!(has(win, Role::TextInput, "Filter folders or enter a path"));
+    win.simulate_input("/work/Books/Part");
+    assert!(has(win, Role::Button, "Go to /work/Books/Part"));
+    win.simulate_keystrokes("ctrl-enter");
+    assert!(!model.read_with(win, |m, _| m.agent.project().saving));
+    win.simulate_keystrokes("enter");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","home":"/home/person","path":"/work/Books/Part",
+        "repository":"/work/Books","parent":"/work/Books"}),
+    );
+    assert!(has(win, Role::Button, "Repository: /work/Books"));
+    win.simulate_keystrokes("enter");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","home":"/home/person","path":"/work/Books","parent":"/work"}),
+    );
+    assert!(has(win, Role::Button, "Open this folder: /work/Books"));
+    win.simulate_keystrokes("ctrl-enter");
+    assert!(model.read_with(win, |m, _| m.agent.project().saving));
+    deliver(&view, win, json!({"reply":"project-saved","project":"one"}));
+    deliver(&view, win, projects());
+    assert!(has(win, Role::Dialog, "Books"));
+    assert!(has(win, Role::Label, "Primary folder: /work/Books"));
+    assert!(has(win, Role::Label, "Additional folder: /docs"));
+    click_drawer_control(&view, win, "project-source:add-folder");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","home":"/home/person","path":"/drawings"}),
+    );
+    assert!(has(win, Role::Button, "Add this folder: /drawings"));
+    click_drawer_control(&view, win, "project-use-folder");
+    assert!(model.read_with(win, |m, _| m.agent.project().saving));
+    deliver(&view, win, json!({"reply":"project-saved","project":"one"}));
+    win.simulate_keystrokes("escape");
+    assert!(has(win, Role::Button, "Books, /work/Books"));
+    assert!(has(win, Role::Button, "Books, /other/Books"));
+    click_drawer_control(&view, win, "project:two");
+    assert!(has(win, Role::Label, "Primary folder: /other/Books"));
+    click_drawer_control(&view, win, "project-close");
+    win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.state().needs_first_run_card());
+        assert!(!m.agent.state().harness_started());
+        assert!(m.agent.state().thread().is_none());
+        assert!(!m.agent.project_form_open());
+    });
+}
+
+#[gpui::test]
+fn creating_a_project_keeps_the_draft_and_returns_the_keyboard_to_it(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., true, cx));
+    win.simulate_resize(size(px(1080.), px(800.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    win.simulate_input("Keep this");
+    click_drawer_control(&view, win, "add-project");
+    assert!(!has(win, Role::Button, "Add project"));
+    win.simulate_keystrokes("down enter");
+    win.update(|w, cx| {
+        assert_eq!(view.read(cx).project_step, ProjectStep::Name);
+        assert!(view.read(cx).project_name_input.focus_handle(cx).is_focused(w));
+    });
+    win.simulate_input("Notebook");
+    assert!(has(win, Role::TextInput, "Project name"));
+    assert!(has(win, Role::Label, "Create folder at ~/Projects/Notebook"));
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.project().folder, "~/Projects/Notebook");
+        assert_eq!(m.agent.current_draft(), "Keep this");
+        assert!(!m.agent.project().saving);
+    });
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(win, |m, _| m.agent.project().saving));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"error","code":"invalid-project","message":"That folder exists."}),
+    );
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.project().error.as_deref(), Some("That folder exists."));
+        assert!(!m.agent.project().saving);
+        assert_eq!(m.agent.project().name, "Notebook");
+    });
+    win.simulate_keystrokes("escape escape");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input(" draft");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Keep this draft");
+        assert!(!m.agent.state().sending());
+        assert!(m.agent.state().thread().is_none());
+    });
+    win.simulate_keystrokes("ctrl-p");
+    assert!(model.read_with(win, |m, _| m.agent.project().panel == ProjectPanel::Add));
+    win.simulate_keystrokes("tab enter");
+    assert!(!model.read_with(win, |m, _| m.agent.project_form_open()));
+}
+
+#[gpui::test]
+fn the_person_can_choose_no_project_and_stop_remains_reachable_above_the_folder_picker(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(540.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"first","title":"Choose a folder","cwd":"/work/Books/Notes","working":true,"project_choices":["one","two"]}
+        ]}),
+    );
+    assert!(has(win, Role::Button, "Choose project"));
+    win.simulate_keystrokes("ctrl-shift-p");
+    assert!(has(win, Role::Dialog, "Choose project"));
+    assert!(has(win, Role::Button, "Books, /work/Books"));
+    assert!(has(win, Role::Button, "Books, /other/Books"));
+    assert!(has(win, Role::Button, "No project, Keep this thread outside projects"));
+    win.simulate_keystrokes("up enter");
+    assert!(model.read_with(win, |m, _| m.agent.project().saving));
+    deliver(&view, win, json!({"reply":"project-saved","project":null}));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    click_drawer_control(&view, win, "choose-project");
+    click_drawer_control(&view, win, "choose-project:one");
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"first","title":"Choose a folder","cwd":"/work/Books/Notes","working":true,"project":"one"}
+        ]}),
+    );
+    deliver(&view, win, json!({"reply":"project-saved","project":"one"}));
+    assert!(has(win, Role::Button, "Project Books, /work/Books"));
+    click_drawer_control(&view, win, "project:one");
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, json!({"reply":"dirs","home":"/home/person","path":"/work"}));
+    assert!(has(win, Role::Button, "Stop"));
+    click_drawer_control(&view, win, "stop");
+    win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
+    assert!(model.read_with(win, |m, _| m.agent.project_form_open()));
+}
+
+#[gpui::test]
+fn a_short_drawer_keeps_the_keyboard_row_visible_when_entering_and_leaving_long_project_lists(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let projects: Vec<_> = (0..24)
+        .map(|i| json!({"id":format!("p-{i}"), "name":"Books", "primary":format!("/work/collection-{i}/Books")}))
+        .collect();
+    deliver(&view, win, json!({"reply":"projects","projects":projects}));
+    let visible = |win: &mut VisualTestContext, control: &str| {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let bounds = frame
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == control)
+                .unwrap_or_else(|| panic!("Missing {control}"))
+                .1;
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(480.) && bounds.right() <= px(360.),
+                "{control}: {bounds:?}"
+            );
+            assert!(bounds.size.height >= px(24.), "{control}: {bounds:?}");
+            if control != "project-use-folder" {
+                let area = v.project_scroll.bounds();
+                assert!(
+                    bounds.top() >= area.top() && bounds.bottom() <= area.bottom(),
+                    "{control}: {bounds:?} inside {area:?}"
+                );
+            }
+        });
+    };
+    win.simulate_keystrokes("ctrl-p up");
+    visible(win, "project:p-23");
+    assert!(view.read_with(win, |v, _| {
+        v.frame.borrow().controls.iter().all(|(id, _, _)| id != "project:p-0")
+    }));
+    win.simulate_keystrokes("enter");
+    visible(win, "project-source:add-folder");
+    win.simulate_keystrokes("escape");
+    visible(win, "project-source:folder");
+    win.simulate_keystrokes("enter");
+    let entries: Vec<_> = (0..32)
+        .map(|i| json!({"name":format!("Book-{i}"), "path":format!("/work/Book-{i}")}))
+        .collect();
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":"/work","parent":"/","home":"/home/person","entries":entries}),
+    );
+    win.simulate_keystrokes("up");
+    visible(win, "project-dir:/work/Book-31");
+    visible(win, "project-use-folder");
+    win.simulate_input("book-12");
+    visible(win, "project-dir:/work/Book-12");
+    assert!(!has(win, Role::Button, ".., up one folder"));
+    win.simulate_keystrokes("enter");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().browse_loading));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":"/work/Book-12","parent":"/work","home":"/home/person"}),
+    );
+    win.simulate_keystrokes("tab shift-tab");
+    win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("escape escape");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn same_named_project_rows_show_separate_paths_and_leave_a_list_open_on_return(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let rows = [
+        ("first", "CrowbarOS", "/tmp/crowbar-drawer-check/Folders/CrowbarOS"),
+        ("new", "drawer-proj", "/home/person/Projects/drawer-proj"),
+        ("book", "Manuscript", "/tmp/crowbar-drawer-check/Folders/Manuscript"),
+        (
+            "other",
+            "Manuscript",
+            "/tmp/crowbar-drawer-check/Folders/other/Manuscript",
+        ),
+    ];
+    let entries = rows.map(|(id, name, primary)| json!({"id":id,"name":name,"primary":primary}));
+    deliver(&view, win, json!({"event":"projects","projects":entries}));
+    win.simulate_keystrokes("ctrl-l ctrl-p");
+    for (id, name, path) in rows {
+        assert!(has(win, Role::Button, &format!("{name}, {path}")));
+        let control = format!("project:{id}");
+        assert!(
+            view.read_with(win, |v, _| v
+                .frame
+                .borrow()
+                .controls
+                .iter()
+                .any(|(key, _, _)| *key == control)),
+            "Missing {control}"
+        );
+    }
+    click_drawer_control(&view, win, "project:other");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent_view.lock().unwrap().inspected_project.as_deref(), Some("other"));
+    });
+    assert!(has(
+        win,
+        Role::Label,
+        "Primary folder: /tmp/crowbar-drawer-check/Folders/other/Manuscript"
+    ));
+    click_drawer_control(&view, win, "project-close");
+    win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+    model.read_with(win, |m, _| assert!(m.agent.state().list_view()));
+}

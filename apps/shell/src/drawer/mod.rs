@@ -193,6 +193,14 @@ pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         view.mark_overlay = m.mark_overlay.is_some();
         view.mark_overlay_output = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         view.state = m.agent.state().clone();
+        let projects = m.agent.project();
+        if view.projects.as_slice() != projects.saved.as_ref() {
+            view.projects = projects.saved.to_vec();
+        }
+        view.inspected_project = match &projects.panel {
+            agent::controller::ProjectPanel::Inspect(id) if !projects.browse_open => Some(id.clone()),
+            _ => None,
+        };
         if !view.state.mark_shows_stop() {
             view.mark_stop = None;
         }
@@ -333,12 +341,12 @@ impl AgentSurface {
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Project name", 128, cx)
+                .with_aria_label("Project name")
                 .with_style(crowbar_ui::TextInputStyle::Bare)
                 .with_text_size(14.)
                 .with_line_height(20.)
                 .with_inner_height(24.)
                 .with_inner_padding(4.)
-                .with_tab_stop(false)
                 .with_submit_cancel_keys(false);
             field.set_palette(ui_palette);
             field
@@ -395,19 +403,22 @@ impl AgentSurface {
         let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
         let project_search = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Filter, or type a path", 512, cx)
+                .with_aria_label("Filter folders or enter a path")
                 .with_style(crowbar_ui::TextInputStyle::Bare)
                 .with_text_size(14.)
                 .with_line_height(20.)
                 .with_inner_height(24.)
                 .with_inner_padding(2.)
-                .with_tab_stop(false)
                 .with_submit_cancel_keys(false);
             field.set_palette(ui_palette);
             field
         });
-        let project_search_sub = cx.observe(&project_search, |this, _, cx| {
-            this.project_row = 0;
-            cx.notify();
+        let project_search_sub = cx.subscribe(&project_search, |this, _, event, cx| {
+            if *event == crowbar_ui::TextInputEvent::Changed {
+                this.project_row = 0;
+                this.project_scroll.set_offset(Point::default());
+                cx.notify();
+            }
         });
         let focus = cx.focus_handle();
 
@@ -553,7 +564,13 @@ impl AgentSurface {
     }
 
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).agent.composer_visible() {
+        if self.model.read(cx).agent.project_form_open() {
+            match self.project_step {
+                ProjectStep::Sources => window.focus(&self.focus, cx),
+                ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
+                ProjectStep::Folder => window.focus(&self.project_search.focus_handle(cx), cx),
+            }
+        } else if self.model.read(cx).agent.composer_visible() {
             window.focus(&self.input.focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);
@@ -763,6 +780,11 @@ impl AgentSurface {
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         self.question_advance_task = None;
+        if matches!(action, ThreadAction::BrowseProjectDir(_)) {
+            self.project_row = 0;
+            self.project_search.update(cx, |input, cx| input.set_text("", cx));
+            window.focus(&self.project_search.focus_handle(cx), cx);
+        }
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
     }
 
@@ -805,12 +827,19 @@ impl AgentSurface {
     /// in it changed.
     pub(crate) fn project_use_folder(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
         self.action(ThreadAction::UseProjectFolder(folder), window, cx);
-        self.action(ThreadAction::ConfirmMakeProject, window, cx);
     }
 
     /// Back a step in the project popup, and out of it from its first.
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.project_step {
+            ProjectStep::Sources
+                if matches!(
+                    self.model.read(cx).agent.project().panel,
+                    agent::controller::ProjectPanel::Inspect(_)
+                ) =>
+            {
+                self.action(ThreadAction::AddProject, window, cx);
+            }
             ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
             ProjectStep::Name | ProjectStep::Folder => {
                 if self.model.read(cx).agent.project().browse_open {
