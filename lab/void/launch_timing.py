@@ -7,7 +7,7 @@ Time app launches or opening the shell launcher in a fresh Base VM:
   lab/void/launch_timing.py --only launcher
 
 Compare two saved reports offline:
-  lab/void/launch_timing.py compare before.json after.json [--json]
+  lab/void/launch_timing.py compare before.json after.json [--repeat baseline2.json] [--json]
 
 Run all modes against a fresh Base VM:
   lab/void/launch_timing.py --apps chromium,calculator --runs 6
@@ -37,7 +37,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from evidence import EvidenceLog
-from launch_report import compare_reports, format_comparison, format_summary, summarize_runs
+from launch_report import compare_reports, format_comparison, format_summary, read_reports, summarize_runs
 
 void_base = guest.void_base
 
@@ -952,11 +952,11 @@ def compare(argv):
                                      description='Compare first-frame medians offline. Positive changes mean slower.')
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
+    parser.add_argument('--repeat', type=Path, help='second clean run of the baseline to show variation')
     parser.add_argument('--json', action='store_true', help='print the comparison as JSON')
     args = parser.parse_args(argv)
     try:
-        reports = [json.loads(path.read_text(encoding='utf-8')) for path in (args.before, args.after)]
-        result = compare_reports(*reports)
+        result = compare_reports(*read_reports(args))
         print(json.dumps(result, indent=2) if args.json else format_comparison(result))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
         parser.error(f'cannot compare launch reports: {error}')

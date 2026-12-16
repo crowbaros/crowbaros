@@ -1,4 +1,5 @@
 """First-frame timing summaries and offline comparisons."""
+import json
 import math
 import statistics
 
@@ -27,6 +28,8 @@ def series(report):
             if len(stats['runs']) != report['runs']:
                 raise ValueError(f"{name} {mode} expected {report['runs']} samples")
             yield (name, mode), stats['runs']
+    if len({len(stats['runs']) for stats in report['launcher_open'].values()}) > 1:
+        raise ValueError('launcher sample counts differ between modes')
     for kind, stats in report['launcher_open'].items():
         yield ('launcher-open', kind), stats['runs']
 
@@ -57,7 +60,36 @@ def format_summary(report):
     return '\n'.join(lines)
 
 
-def compare_reports(before, after):
+def read_reports(args):
+    paths = [args.before, args.after]
+    if args.repeat:
+        if any(args.repeat.samefile(path) for path in paths):
+            raise ValueError('use a separate baseline run for --repeat')
+        paths.append(args.repeat)
+    return [json.loads(path.read_text(encoding='utf-8')) for path in paths]
+
+
+def comparison_sources(before, after, repeat):
+    result = {'before': source(before), 'after': source(after)}
+    if repeat is not None:
+        if not before['revision'] or before['revision'] != repeat['revision'] or any(
+                data['dirty'] is not False or data.get('build') != 'fresh' for data in (before, repeat)):
+            raise ValueError('baseline and repeat must be fresh clean builds of the same revision')
+        result['repeat'] = source(repeat)
+        guidance = 'Changes within the observed baseline spread are inconclusive. Repeat promising results.'
+    else:
+        guidance = 'A single pair cannot establish a speedup. Use --repeat with another baseline run.'
+    if before['revision'] and before['revision'] == after['revision'] and before['dirty'] is after['dirty'] is False:
+        guidance = 'Both runs use the same revision. Differences show run variation. ' + guidance
+    result['guidance'] = guidance
+    return result
+
+
+def comparison_header(result):
+    return [f"{side:6s}  {describe(result[side])}" for side in ('before', 'repeat', 'after') if side in result]
+
+
+def compare_series(before, after):
     if before['target'] != after['target']:
         raise ValueError('target types differ')
     if any(report.get('build') == 'reused' for report in (before, after)):
@@ -75,14 +107,27 @@ def compare_reports(before, after):
         base = left['median_ms']
         rows.append({'name': name, 'mode': mode, 'n': len(runs), 'before': left, 'after': right,
                      'delta_ms': delta, 'delta_pct': round(100 * delta / base, 1) if base else None})
-    return {'before': source(before), 'after': source(after), 'series': rows}
+    return rows
+
+
+def compare_reports(before, after, repeat=None):
+    result = comparison_sources(before, after, repeat)
+    rows = compare_series(before, after)
+    if repeat is not None:
+        for row, baseline in zip(rows, compare_series(before, repeat), strict=True):
+            row['repeat'] = baseline['after']
+            row['baseline_spread_ms'] = abs(baseline['delta_ms'])
+    return result | {'series': rows}
 
 
 def format_comparison(comparison):
-    lines = [f"{side:6s}  {describe(comparison[side])}" for side in ('before', 'after')]
+    lines = comparison_header(comparison)
     for row in comparison['series']:
         percent = row['delta_pct']
         change = f'{percent:+.1f}%' if percent is not None else 'no percentage for zero baseline'
         lines.append(f"{row['name']} {row['mode']}  n={row['n']}  median change={row['delta_ms']:+.1f} ms ({change})")
-        lines.extend(f'  {side:6s}  {measurements(row[side])}' for side in ('before', 'after'))
+        if 'repeat' in row:
+            lines.append(f"  baseline median spread={row['baseline_spread_ms']:.1f} ms")
+        lines.extend(f'  {side:6s}  {measurements(row[side])}' for side in ('before', 'repeat', 'after') if side in row)
+    lines.append(comparison['guidance'])
     return '\n'.join(lines)

@@ -369,6 +369,21 @@ class TimingComparisonTests(unittest.TestCase):
             with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
                 launch_timing.compare_reports(before, before | mismatch)
 
+    def test_repeat_shows_observed_baseline_variation(self):
+        before, after, repeat = self.report([100]), self.report([96]), self.report([106])
+        result = launch_timing.compare_reports(before, after, repeat)
+        self.assertEqual(result['series'][0]['baseline_spread_ms'], 6)
+        self.assertIn('same revision', launch_timing.format_comparison(result))
+        for mismatch in [{'revision': 'different'}, {'dirty': True}, {'build': 'unknown'}, {'runs': 2}]:
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                launch_timing.compare_reports(before, after, repeat | mismatch)
+
+    def test_inconsistent_idle_and_stalled_counts_are_rejected(self):
+        report = self.report([100])
+        report['launcher_open'] = {'idle': {'runs': [{'ms': 10}]}, 'stalled': {'runs': [{'ms': 20}] * 2}}
+        with self.assertRaisesRegex(ValueError, 'counts'):
+            launch_timing.compare_reports(report, report)
+
     def test_app_order_matters_for_cache_state(self):
         before = self.report([100])
         before['apps']['viewer'] = before['apps']['editor']
