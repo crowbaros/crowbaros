@@ -8,14 +8,14 @@ in the right folder with one press.
 
 **Design for delivery.** The [vision](../VISION.md#projects) sets the
 experience. The [architecture](../architecture.md#projects-in-lever)
-sets ownership and access. The 53 decisions here have
+sets ownership and access. The 54 decisions here have
 [delivery dependencies and acceptance checks](lever-project-issues.md).
 The [first milestone](lever-project-issues.md#first-milestone-walkthrough)
 covers the whole trip from opening a folder to returning after a restart.
 
 [Start a thread](#start-a-thread) · [Drawer](#the-project-drawer) ·
 [Keys](#keyboard-and-focus) · [Knowledge](#what-a-thread-knows) ·
-[Side and Branch](#related-threads) · [Files](#working-on-the-same-files) ·
+[Related threads](#related-threads) · [Files](#working-on-the-same-files) ·
 [Settings](#managing-projects) · [Fleet](#paired-machines)
 
 ## What works today
@@ -172,7 +172,7 @@ permissions and Stop.
 
 ## Related threads
 
-**P22.** Offer four ways to start related work. Show the relationship
+**P22.** Offer five ways to start related work. Show the relationship
 and a link back to the source. **P50.** Stop follows attachment. A link
 alone gives no control over another thread.
 
@@ -180,13 +180,23 @@ alone gives no control over another thread.
 | --- | --- | --- | --- |
 | New thread in project | Fresh, even if another thread launches it | A link when launched from another thread | Independent work continues |
 | Side | Parent context alongside the live thread | Only material the person chooses | Stops active Side work and preserves the record |
+| Fork | History through the latest completed reply | A link to the independent fork | Fork continues |
 | Branch from here | History through the chosen message | A link to the independent branch | Branch continues |
 | Give this to another thread | A task with a brief and selected context | A result for the assigning turn | Stops attached work |
 
 A harness's native helpers stay within its lifecycle. Super+Escape
-stops all Agent work. Branching history and choosing a copy of the files
-are separate decisions.
+stops all Agent work.
 
+- **P54. Fork.** Offer **Fork** in the thread menu and command palette.
+  Open an independent thread in the same project, or without one if the
+  source has none. Focus its empty message box and link to the reply it
+  started from. If another turn is running, show which completed reply
+  will be used and leave that turn running. Until there is a completed
+  reply, explain why Fork is unavailable.
+  **Branch from here** in a message's menu chooses the exact starting
+  point. For both choices, keep the original draft intact. The person
+  can choose a separate copy of the files before sending. Forking alone
+  creates no Git branch and restores no files.
 - **P25. Ask in Side.** Offer **Side**, `/side`, `/btw` and **Ask in Side**
   on selected text, including during a running turn and without a project.
   A selection stages a quote. Keep the original draft and turn untouched.
@@ -197,7 +207,7 @@ are separate decisions.
   context. Verify read-only access before investigating. Offer an explicit
   change within policy or independence for further work. Never transfer
   shares or protected allowances.
-- **P28. Harness support.** Prefer native Side and branching where the
+- **P28. Harness support.** Prefer native Side and fork support where the
   protocol supports the required behavior. Otherwise use a separate
   session with a bounded handoff and history on demand. Disclose missing
   context or capabilities. Leave the parent running throughout.

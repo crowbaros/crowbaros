@@ -95,13 +95,21 @@ received, including whether a first message arrived at all.
 
 ## 4. Related threads
 
-[P22, P25–29, P34, P49–50](lever-projects.md#related-threads)
+[P22, P25–29, P34, P49–50, P54](lever-projects.md#related-threads)
 
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
 | **4a. Ask on the side** | 1c–1e, verified harness access | Exercise Side, both slash commands and a selected passage during a live turn. Compare a native fork, a bounded handoff and an unsupported read-only start. Verify the original draft and turn survive. Check Back, split view, switching, search privacy, explicit return, promotion and Stop. |
-| **4b. Branch at a chosen message** | 1b, 1e, verified history boundary | Branch before a later correction. Verify the exact history boundary and disclose any omissions. Stop the source and continue the branch. Check source links after a restart. File isolation is a separate choice. |
+| **4b. Fork a thread or branch at a chosen message** | 1b, 1c, 1e, verified history boundary | After the Agent corrects an answer, choose **Fork** on the thread and **Branch from here** on the earlier answer. Only the first history includes the correction. Verify both source links after a restart. Stop the source and continue each independent thread. |
 | **4c. Launch independent work by name** | 1b, 1e, #737 launch and link operations | Start by project from the drawer, terminal and a verified Agent caller. Resolve ambiguous names deliberately. Repeat a request after disconnect. Expect one thread and a working link without focus theft. Contrast with an attached task, a native helper and Side. Verify local Stop and Super+Escape. |
+
+For **4b**, try the thread menu and Ctrl+K before the first reply and
+while a subsequent turn runs. Finish that turn before sending to the
+fork. Verify that its reply stays out of the inherited history. Repeat
+with a native fork and a bounded handoff, disclosing any omissions.
+Confirm the source draft, pending requests, shares and root allowance
+stay with the source. Check that neither action changes files or Git
+branches and that selecting a separate copy still works once 5a lands.
 
 ## 5. Concurrent work
 

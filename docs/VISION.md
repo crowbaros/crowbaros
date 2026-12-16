@@ -238,7 +238,9 @@ The person can ask a question on the side while a thread keeps working.
 parent's context and read-only access. The person can bring an answer
 back, keep it on the side or make the thread independent. The Agent
 doesn't find Side threads in a general search of the project.
-**Branch from here** starts independent work from a chosen message.
+**Fork** starts an independent thread from the latest completed reply.
+**Branch from here** lets the person choose a particular message
+instead. Both leave the original thread and its draft in place.
 Starting an independent thread, even at another thread's request, gives
 the originating thread no power to stop it.
 

@@ -142,8 +142,11 @@ A named operation the person or the Agent can run for a project, such as buildin
 **Side**:
 A thread for a question alongside another thread. It stays attached to its parent and returns nothing automatically. The person can bring an answer back or make the Side thread independent.
 
+**Fork**:
+Start an independent thread with the history through the latest completed reply. The original thread continues on its own. The person chooses separately whether to work in the same files or a copy.
+
 **Branch from here**:
-Start an independent thread with the history up to a chosen message. The choice of files to work on is separate from where the history branches.
+Fork at a message the person chooses. Later messages stay in the original thread.
 
 **Finished thread**:
 A thread the person has put aside as complete for now. It stays searchable and becomes active again on a new message. A turn ending does not finish a thread.

@@ -822,9 +822,15 @@ today from the deliveries that establish these guarantees.
   for assignments. Recheck at use after a move, archive or deletion and
   invalidate stale results. This governs what Lever supplies under the
   [shared account](#what-is-not-separated).
-- **Origin, control and delivery are separate.** A branch records its
-  source message. An independent launch records its origin. Neither adds
-  a Stop link. Side adds a Stop link and no result delivery. An assignment
+- **Fork at a fixed message.** Fork and Branch from here use one operation.
+  Resolve the latest completed reply or the selected message when the
+  person invokes it. Persist the source thread and message IDs with the
+  independent thread. A later reply, retry or delayed first send cannot
+  advance that boundary. Keep drafts, queues, pending requests and running
+  work with the source. Choose the working folder or copy separately.
+- **Origin, control and delivery are separate.** A fork and an independent
+  launch record their origins. Neither adds a Stop link. Side adds a
+  Stop link and no result delivery. An assignment
   uses the [delegation rules](#delegation-between-threads). Promotion
   removes control without rewriting history or broadening access. A new
   thread gets its own session, control group and thread socket under the
