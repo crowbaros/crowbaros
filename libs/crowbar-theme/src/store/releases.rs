@@ -93,3 +93,15 @@ impl ThemeStore {
             .collect()
     }
 }
+
+pub(super) const ART_FOLDERS: &[&str] = &["source/wallpapers", "source/backgrounds"];
+
+pub(super) fn picture(root: &Path, file: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    crowbar_fs::refuse_symlink_ancestors(root).ok()?;
+    ART_FOLDERS.iter().find_map(|dir| {
+        let path = Path::new(dir).join(file);
+        let (_, meta) = crowbar_fs::open_regular_beneath_nofollow(root, &path, None).ok()?;
+        (meta.nlink() == 1).then(|| root.join(path))
+    })
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod package;
 mod publish;
 
 use super::{AppearancePaths, revision};
@@ -10,14 +11,11 @@ use crowbar_theme::{
     validate_slug,
     validation::{LocalCatalog, resolve_package},
 };
+use package::Package;
 use publish::Staging;
 use serde::{Deserialize, Deserializer, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs,
-    io::Read,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -83,45 +81,6 @@ fn check_ids(store: &ThemeStore, release: &Release) -> Result<(), ActionError> {
     Ok(())
 }
 
-fn folder(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, ActionError> {
-    let invalid = || ActionError::invalid_input("Choose a theme folder containing only a regular theme.json.");
-    let root = if path.ends_with("theme.json") && !path.is_dir() {
-        path.parent().ok_or_else(invalid)?
-    } else {
-        path
-    };
-    if !root.is_absolute()
-        || crowbar_fs::refuse_symlink_ancestors(root).is_err()
-        || fs::read_dir(root).map_err(|_| invalid())?.take(2).count() != 1
-    {
-        return Err(invalid());
-    }
-    let (file, meta) = crowbar_fs::open_regular_beneath_nofollow(root, Path::new("theme.json"), Some(256 * 1024))
-        .map_err(|_| invalid())?;
-    if meta.nlink() != 1 || meta.mode() & 0o7111 != 0 {
-        return Err(invalid());
-    }
-    let mut bytes = Vec::new();
-    file.take(meta.len() + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| invalid())?;
-    if bytes.len() as u64 != meta.len() {
-        return Err(invalid());
-    }
-    Ok(BTreeMap::from([("theme.json".into(), bytes)]))
-}
-
-fn content_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
-    let mut digest = Sha256::new();
-    for (name, bytes) in files {
-        digest.update((name.len() as u64).to_be_bytes());
-        digest.update(name.as_bytes());
-        digest.update((bytes.len() as u64).to_be_bytes());
-        digest.update(bytes);
-    }
-    format!("{:x}", digest.finalize())
-}
-
 /// Inspect or install a release without changing the saved appearance.
 pub fn install(
     paths: &AppearancePaths,
@@ -129,13 +88,13 @@ pub fn install(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<InstallReport, ActionError> {
     let store = paths.theme_store();
-    let files = folder(Path::new(&args.source))?;
-    let sha256 = content_digest(&files);
+    let package = Package::folder(Path::new(&args.source))?;
+    let sha256 = package.digest();
     if args.sha256.as_ref().is_some_and(|pin| pin != &sha256) {
         return Err(ActionError::conflict("The SHA-256 digest does not match the release."));
     }
     let resolved =
-        resolve_package(&files, &LocalCatalog::new()).map_err(|e| ActionError::invalid_input(e.to_string()))?;
+        resolve_package(&package.files, &LocalCatalog::new()).map_err(|e| ActionError::invalid_input(e.to_string()))?;
     let report = resolved.report;
     let id = args.alias.as_ref().unwrap_or(&report.id).clone();
     validate_slug(&id).map_err(|_| ActionError::invalid_input("Choose a valid catalog ID."))?;
@@ -147,6 +106,24 @@ pub fn install(
         } else {
             format!("{} · {key}", resolved.name)
         };
+        let mut backgrounds = variant
+            .wallpapers
+            .iter()
+            .map(|wallpaper| {
+                resolved
+                    .wallpapers
+                    .get(wallpaper)
+                    .map(|art| art.file.clone())
+                    .ok_or_else(|| ActionError::invalid_input("Missing wallpaper."))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(start) = variant
+            .default_wallpaper
+            .as_ref()
+            .and_then(|default| variant.wallpapers.iter().position(|id| id == default))
+        {
+            backgrounds.rotate_left(start);
+        }
         variants.insert(
             key,
             Theme {
@@ -157,7 +134,7 @@ pub fn install(
                 credits: resolved.attribution.credits.clone(),
                 appearance: variant.appearance,
                 colors: variant.colors,
-                backgrounds: Vec::new(),
+                backgrounds,
                 root_dir: None,
                 builtin: false,
             },
@@ -177,8 +154,10 @@ pub fn install(
     }
     check_ids(&store, &release)?;
     if !args.review {
-        let mut staged: BTreeMap<PathBuf, _> = files
+        let mut staged: BTreeMap<PathBuf, _> = package
+            .files
             .into_iter()
+            .chain(package.notices)
             .map(|(name, bytes)| (Path::new("source").join(name), bytes))
             .collect();
         let index = serde_json::to_vec(&release).map_err(|_| ActionError::internal("Cannot encode the release."))?;

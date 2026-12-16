@@ -72,9 +72,16 @@ impl ThemeWatcher {
         for (root, art) in catalog_roots(store) {
             for dir in bundles(&root, store) {
                 targets.push(target(&dir, &["theme.json", super::releases::INDEX, art]));
-                let artwork = dir.join(art);
-                if !artwork.is_symlink() {
-                    targets.push(target(&artwork, &[]));
+                let folders: &[_] = if root == store.releases_dir() {
+                    super::releases::ART_FOLDERS
+                } else {
+                    &[art]
+                };
+                for folder in folders {
+                    let artwork = dir.join(folder);
+                    if !artwork.is_symlink() {
+                        targets.push(target(&artwork, &[]));
+                    }
                 }
             }
         }

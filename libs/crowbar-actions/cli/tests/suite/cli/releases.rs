@@ -54,3 +54,59 @@ fn a_folder_installs_all_variants_together_without_switching_the_desktop() {
     let applied = success(&home, &["theme", "apply", "harbor-day", "--json"]);
     assert_eq!(applied["theme_id"], "harbor-day");
 }
+
+fn picture(home: &TempHome) -> Vec<u8> {
+    let store = home.appearance_paths().theme_store();
+    let theme = store.get_theme("nullkeel-black").unwrap();
+    fs::read(store.resolve_background_path(&theme, Some("black.png")).unwrap()).unwrap()
+}
+
+fn refuse(home: &TempHome, args: &[&str], kind: &str) -> String {
+    let out = home.run(args, None);
+    assert!(!out.status.success(), "{args:?}");
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(reply["error"]["kind"], kind, "{reply}");
+    reply["error"]["message"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn review_binds_permissions_variant_files_and_artwork_then_apply_uses_the_authors_default() {
+    let home = TempHome::new("install-pictures");
+    let mut family = harbor();
+    let mut night = family["variants"]["dark"].take();
+    night["wallpapers"] = json!(["bay", "tide"]);
+    night["default_wallpaper"] = json!("tide");
+    family["variants"]["dark"] = json!({"file":"night.json"});
+    family["wallpapers"] = json!({"bay":{"file":"bay.png"},"tide":{"file":"waves.png"}});
+    family["previews"] = json!({"scene":{"file":"bay.png"}});
+    let root = bundle(&home, "art", &family);
+    let path = root.to_str().unwrap();
+    for dir in ["variants", "wallpapers", "previews", "notices"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    fs::write(root.join("variants/night.json"), serde_json::to_vec(&night).unwrap()).unwrap();
+    for file in ["wallpapers/bay.png", "wallpapers/waves.png", "previews/bay.png"] {
+        fs::write(root.join(file), picture(&home)).unwrap();
+    }
+    let credit = root.join("notices/Artwork.txt");
+    fs::write(&credit, "Art by the author").unwrap();
+    let review = success(&home, &["theme", "install", path, "--review", "--json"]);
+    assert_eq!(review["installed"], false);
+    assert!(!home.xdg_config.exists());
+    let digest = review["sha256"].as_str().unwrap();
+    fs::write(&credit, "Other terms").unwrap();
+    let command = ["theme", "install", path, "--sha256", digest, "--json"];
+    assert!(refuse(&home, &command, "conflict").contains("SHA-256"));
+    fs::write(&credit, "Art by the author").unwrap();
+    let installed = success(&home, &command);
+    assert_eq!(installed["sha256"], digest);
+    fs::remove_dir_all(root).unwrap();
+    let store = home.appearance_paths().theme_store();
+    let theme = store.get_theme("harbor").unwrap();
+    assert_eq!(theme.backgrounds, ["waves.png", "bay.png"]);
+    let active = success(&home, &["theme", "apply", "harbor", "--json"]);
+    assert_eq!(active["selected_background"], "waves.png");
+    assert_eq!(active["revision"], 1);
+    let next = success(&home, &["wallpaper", "next", "--json"]);
+    assert_eq!(next["selected_background"], "bay.png");
+}
