@@ -282,3 +282,35 @@ fn successive_reviews_retain_a_remembered_picture_across_desktop_recovery() {
     let returned = success(&home, &["theme", "apply", "harbor", "--json"]);
     assert_eq!(returned["selected_background"], "cove.png");
 }
+
+#[test]
+fn a_different_local_author_needs_a_separate_installation() {
+    let home = TempHome::new("local-author");
+    let mut manifest = harbor();
+    manifest["author"] = json!("Harbor Studio");
+    let source = bundle(&home, "original", &manifest);
+    success(&home, &["theme", "install", source.to_str().unwrap(), "--json"]);
+    manifest["version"] = json!("1.1.0");
+    manifest["author"] = json!("Bay Studio");
+    let next = bundle(&home, "other", &manifest);
+    let report = review(&home, next.to_str().unwrap());
+    assert!(report["review"].is_null());
+    assert!(report["conflicts"].to_string().contains("author"));
+    assert_eq!(installed(&home)["current"]["author"], "Harbor Studio");
+}
+
+#[test]
+fn the_command_names_the_selected_release_after_acceptance() {
+    let home = TempHome::new("accepted-text");
+    let original = release(&home, "1.0.0", "#8edced", &[]);
+    let next = release(&home, "2.0.0", "#ffb454", &[]);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    let path = next.to_str().unwrap();
+    let report = review(&home, path);
+    let out = home.run(&["theme", "update", "harbor", path, "--accept", code(&report)], None);
+    assert!(out.status.success());
+    let result = String::from_utf8(out.stdout).unwrap();
+    assert!(result.contains("Selected · harbor · 2.0.0"), "{result}");
+    assert!(!result.contains("Current · harbor · 1.0.0"));
+    assert!(result.contains("Desktop unchanged."));
+}

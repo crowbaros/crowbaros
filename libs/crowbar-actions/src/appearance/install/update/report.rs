@@ -94,13 +94,18 @@ pub struct UpdateReport {
 impl UpdateReport {
     pub fn message(&self) -> String {
         let mut lines = vec![format!("{} · {}", self.id, self.operation.label())];
+        let selected = self.accepted && self.proposed.is_some();
+        let previous = self.previous.as_ref().filter(|_| self.proposed.is_none());
         for (label, edition) in [
-            ("Current", Some(&self.current)),
-            ("Previous", self.previous.as_ref()),
-            ("Proposed", self.proposed.as_ref()),
+            (if selected { "Before" } else { "Current" }, Some(&self.current)),
+            ("Previous", previous),
+            (if selected { "Selected" } else { "Proposed" }, self.proposed.as_ref()),
         ] {
             if let Some(edition) = edition {
                 lines.push(format!("{label} · {} · {}", edition.label(), edition.origin()));
+                if !edition.author.is_empty() {
+                    lines.push(format!("Author · {}", edition.author));
+                }
                 lines.push(format!("SHA-256 {}", edition.sha256));
             }
         }
@@ -117,7 +122,12 @@ impl UpdateReport {
     }
 
     pub(super) fn compare(&mut self, old: &Release, new: &Release, before: &Inventory, after: &Inventory) {
-        self.proposed = Some(new.into());
+        let proposed = Edition::from(new);
+        if old.remote.is_none() && new.remote.is_none() && self.current.author != proposed.author {
+            self.conflicts
+                .push("The local author differs. Install it under a separate ID.".into());
+        }
+        self.proposed = Some(proposed);
         if old.family != new.family
             || old.remote.as_ref().map(|r| &r.repository) != new.remote.as_ref().map(|r| &r.repository)
         {
