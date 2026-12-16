@@ -98,6 +98,8 @@ fn check_launch_upgrade(version: u32) {
         .execute_batch(
             "DROP TABLE launch_requests;
          DROP TABLE thread_launches;
+         DROP INDEX copy_owner;
+         ALTER TABLE threads DROP COLUMN copy_id;
          ALTER TABLE projects DROP COLUMN default_instance;
          ALTER TABLE projects DROP COLUMN default_model;
          ALTER TABLE projects DROP COLUMN default_effort;

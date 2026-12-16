@@ -765,8 +765,14 @@ fn upgrading_a_project_record_keeps_its_identity_and_allows_the_first_copy() {
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE project_copies; UPDATE meta SET value = '27' WHERE key = 'schema_version';")
-        .unwrap();
+    db.execute_batch(
+        "DROP INDEX copy_owner;
+         ALTER TABLE threads DROP COLUMN copy_id;
+         ALTER TABLE launch_requests DROP COLUMN preparing_copy;
+         DROP TABLE project_copies;
+         UPDATE meta SET value = '27' WHERE key = 'schema_version';",
+    )
+    .unwrap();
     drop(db);
     let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&restarted.person);
