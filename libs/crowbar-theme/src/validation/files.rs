@@ -66,9 +66,13 @@ impl<'a> Bundle<'a> {
     pub(super) fn image(&self, folder: &str, file: &Field<'_>, limit: u64) -> Result<Vec<u8>> {
         let name = filename(file)?;
         let local = Path::new(folder).join(name);
+        let read_error = |error, file_limit| match error {
+            ReadError::TooLarge { .. } if limit < file_limit => file.invalid("images across the chain exceed 128 MiB"),
+            error => ValidationError::read(&file.path, error),
+        };
         if folder != "previews" && artwork::is_recipe(&local) {
             let bytes = read(self.root, &local, limit.min(MAX_RECIPE_BYTES))
-                .map_err(|error| ValidationError::read(&file.path, error))?;
+                .map_err(|error| read_error(error, MAX_RECIPE_BYTES))?;
             Recipe::decode(&bytes).map_err(|error| file.invalid(error))?;
             return Ok(bytes);
         }
@@ -96,12 +100,7 @@ impl<'a> Bundle<'a> {
                 }
                 Err(error)
             })
-            .map_err(|error| match error {
-                ReadError::TooLarge { .. } if limit < images::MAX_FILE => {
-                    file.invalid("images across the chain exceed 128 MiB")
-                }
-                error => ValidationError::read(&file.path, error),
-            })?;
+            .map_err(|error| read_error(error, images::MAX_FILE))?;
         if image::guess_format(&bytes).ok() != Some(format) {
             return Err(file.invalid("image data does not match the filename"));
         }

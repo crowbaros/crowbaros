@@ -464,7 +464,17 @@ fn local_wallpaper_recipes_are_checked_without_rendering_and_flatten_like_other_
     let mut padded = bytes;
     padded.resize(MAX_RECIPE_BYTES as usize + 1, b' ');
     fs::write(&art, padded).unwrap();
-    rejected(validate_bundle(root, None), field);
+    let error = validate_bundle(root, None).unwrap_err();
+    assert_eq!(error.path(), field);
+    assert!(matches!(
+        error,
+        ValidationError::Read {
+            source: ReadError::TooLarge {
+                max_bytes: MAX_RECIPE_BYTES
+            },
+            ..
+        }
+    ));
     fs::remove_file(&art).unwrap();
     symlink(root.join("previews/ridge.cbart"), &art).unwrap();
     rejected(validate_bundle(root, None), field);
