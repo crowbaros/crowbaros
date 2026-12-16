@@ -3,7 +3,7 @@
 use super::{Action, Command, Control, ControlSpec, Draft, Failure, Review, Studio, Workspace, toggled};
 use crate::ui::swatches;
 use crowbar_theme::Appearance;
-use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, scroll};
+use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, scroll, toggle_pill};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use std::sync::Arc;
@@ -230,14 +230,9 @@ impl View<'_> {
             } else {
                 "Include generated wallpapers"
             };
-            let state = if page.include { "On" } else { "Off" };
-            let face = if page.include {
-                ButtonLabel::leading(Icon::Check, label)
-            } else {
-                label.into()
-            };
             options = options.child(
-                self.button(Command::Artwork, face, w, cx)
+                self.button(Command::Artwork, label, w, cx)
+                    .role(Role::Switch)
                     .aria_label("Include generated wallpapers")
                     .aria_toggled(toggled(page.include))
                     .aria_description(format!(
@@ -247,7 +242,7 @@ impl View<'_> {
                     .w_full()
                     .justify_between()
                     .bg(rgb(p.surface))
-                    .child(div().text_size(p.interface.px(12.)).child(state)),
+                    .child(toggle_pill(page.include, p).debug_selector(|| "Wallpaper sharing".into())),
             );
         }
         let details = if self.draft.pictures().len() > page.generated {

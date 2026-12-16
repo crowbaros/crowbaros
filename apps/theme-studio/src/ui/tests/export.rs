@@ -7,7 +7,7 @@ use crowbar_actions::appearance::{
 };
 use crowbar_theme::artwork::{Recipe, Settings};
 use crowbar_ui::assert_window_tree;
-use gpui::{Role, TestAppContext, Toggled, VisualTestContext, px, size};
+use gpui::{Modifiers, Role, TestAppContext, Toggled, VisualTestContext, px, size};
 use std::fs;
 
 fn keys(cx: &mut VisualTestContext, keys: &str) {
@@ -69,21 +69,23 @@ fn export_uses_the_picker_and_needs_a_separate_confirmation_after_review(cx: &mu
             .any(|node| node.role == Role::Status && node.name.contains("public credit"))
     );
     assert!(!cx.did_prompt_for_paths());
-    assert_eq!(
-        assert_window_tree(cx)
-            .find(Role::Button, "Include generated wallpapers")
-            .unwrap()
-            .toggled,
-        Some(Toggled::False)
-    );
-    click(cx, "Include generated wallpapers");
+    let tree = assert_window_tree(cx);
+    let switch = tree.find(Role::Switch, "Include generated wallpapers").unwrap();
+    assert_eq!(switch.toggled, Some(Toggled::False));
+    let scale = cx.update(|w, _| w.scale_factor());
+    let point = switch.center_logical(scale).unwrap();
+    let indicator = cx.debug_bounds("Wallpaper sharing").unwrap();
+    assert!(indicator.left() > point.x);
+    cx.simulate_click(point, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("Wallpaper sharing"), Some(indicator));
     click(cx, "Choose folder…");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     assert_eq!(
         assert_window_tree(cx)
-            .find(Role::Button, "Include generated wallpapers")
+            .find(Role::Switch, "Include generated wallpapers")
             .unwrap()
             .toggled,
         Some(Toggled::True)
