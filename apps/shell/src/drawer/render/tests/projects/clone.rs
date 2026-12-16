@@ -292,8 +292,18 @@ fn the_cloned_folder_offers_enter_only_when_lever_can_open_it(cx: &mut TestAppCo
         let button = node("Open project");
         assert_eq!(button.is_disabled(), !enabled);
         assert_eq!(button.keyboard_shortcut(), enabled.then_some("Enter"));
-        let footer = node(if enabled { "Enter open · Esc back" } else { "Esc back" });
-        assert!(footer.bounds().unwrap().y0 >= button.bounds().unwrap().y1);
+        let footer = node(if enabled { "Enter open · Esc back" } else { "Esc back" })
+            .bounds()
+            .unwrap();
+        assert!(footer.y0 >= button.bounds().unwrap().y1);
+        assert!(footer.width() > 0. && footer.height() > 0.);
+        let dialog = node("Clone a Git repository").bounds().unwrap();
+        let scale = win.update(|window, _| f64::from(window.scale_factor()));
+        assert!(footer.x0 >= dialog.x0 && footer.x1 <= dialog.x1 && footer.y1 <= dialog.y1);
+        assert!(
+            footer.x0 >= 0. && footer.x1 <= 360. * scale && footer.y1 <= 480. * scale,
+            "{footer:?} at {scale}"
+        );
         assert!(!tree.nodes.iter().any(|(_, n)| {
             [n.label(), n.value()]
                 .into_iter()
