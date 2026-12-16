@@ -193,9 +193,16 @@ Open `drawer-*.png` in order in the printed run directory.
 | Ctrl+L, click **+** beside CrowbarOS | 11 | Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
 | Ctrl+Shift+P, search by path, Enter, try to send | 12 → 13 | One Manuscript lacks Spare One. The other folder is temporarily missing. Each refusal explains the problem and keeps the message. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
-| Ctrl+L, Down to the **+**, Enter, then repeat by pointer twice | 15 | Three more threads have finished while the first is still working. Each runs `pwd` as its first task. |
+| Ctrl+L, Down to the **+**, Enter, then repeat by pointer twice | 15 | Three more threads have finished while the first is still working. Each runs `pwd` as its first task. The folded heading shows activity and Stop all stays visible. |
+| Click the CrowbarOS heading and the original row's chevron | 15a | Four single-line rows appear. Check the full title, Model, effort and folder under the original. Its Stop and details controls are separate. |
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
+| Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
+| Super+Space, Ctrl+N, type a draft, Ctrl+L | 20 | Both projects are folded. Each shows one waiting request. The count above the list shows two. |
+| Press **2 waiting**, then choose Manuscript | 21 → 22 | Two choices name their sources. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
+| Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
+| Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
+| Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, the stopped thread in the list and the return to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks that all five project IDs survive
@@ -204,9 +211,12 @@ setup script. It verifies the home thread, four independent first messages
 and the actual working directories reported by `pwd`. It runs `crowbar-agent`
 as the person both at home and in the repository's `src/ui` folder, checks
 the replies and compares Lever's working directories and project IDs.
+The two scripted tool calls reuse a harness ID. Lever assigns its own
+request IDs. The check uses each request's thread, turn, kind and ID to
+find its control and verifies that only the chosen thread ran the command.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
-Use the full desktop check for requests, locking, two displays and recovery.
+Use the full desktop check for locking, two displays and recovery.
 
 [Measure drawer interaction times](project-timing.md) with two projects and
 20 threads or 30 projects and 600 threads. Repeat the baseline before
@@ -266,6 +276,25 @@ The check matches the saved project IDs and working folders, counts
 requests before and after Send, and checks every scripted Model request
 for the unshared terminal line and unselected file contents. It also
 checks the refusal in the tool result and that no share remains active.
+
+### Review the project list in both themes
+
+Run `lab/void/project_gallery.py` from the repository root with GPUI
+[prepared](../../apps/shell/README.md#build-and-run) and `sway`, `swaymsg`,
+`wtype` and `grim` on PATH. It builds the shell gallery, opens a private
+headless Sway display and prints the capture directory. The `project-list`
+scene uses fixed records, including two requests with the same ID in
+different threads. It runs without a guest, Lever or a Model.
+
+Read the numbered images in order. Each group of four shows the folded
+list, Ctrl+L then Right on a heading, Right on the working thread and
+Ctrl+Shift+L. Check that **+**, the waiting count and Stop stay distinct,
+that the two Manuscript folders have different labels and that the full
+title and request sources wrap. Look for the focus outline on the
+heading, the row and the first choice. The driver repeats those steps
+in a 360-pixel drawer, a 760-pixel drawer and a 1,024 × 760 separate
+window, first in Dark and then in Light. Use the [drawer check](#review-a-drawer-change)
+for actual answers, withdrawal and return.
 
 ### Review a thread link
 

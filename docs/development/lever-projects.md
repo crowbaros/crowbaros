@@ -43,6 +43,13 @@ Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)
 stages a path or selection in the project, draft or thread you choose.
 The drawer can return to the source window or the thread's Agent workspace.
 
+**Threads** groups drafts and threads by project. Press a heading to
+see its rows or its waiting count to visit a request. **No project**
+starts open. The count above the list includes requests in folded
+projects and outside the filter. A sole request opens directly. With
+several, choose one by its description, project, thread and turn.
+**Back** returns to the draft or reading position you left.
+
 The drawer keeps several **Draft** rows, even in one project. The shell
 restores their text, staged quotes and attachments, destination and choices
 after a restart. They remain editable without a harness. On reconnect
@@ -154,9 +161,11 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list |
+| Ctrl+Shift+L | Open the waiting request or choose among several |
+| Alt+Left | Return from a request to the previous work |
 | Ctrl+O | Pop out or return to the drawer |
 | Up and Down | Move through visible rows without opening them |
-| Left and Right | Fold or unfold a project |
+| Left and Right | Fold or unfold a project or a thread's details |
 | Enter | Open the focused thread or activate the focused control |
 | F2 | Rename the focused project or thread |
 | Menu or Shift+F10 | Open the focused row's menu |

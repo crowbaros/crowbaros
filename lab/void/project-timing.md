@@ -6,19 +6,21 @@ input builds a fresh lab image and boots a disposable copy. Keep the same
 timing driver on both revisions. For a baseline that predates this driver,
 apply just the lab commit to a clean branch at that revision.
 
-Run twice on the baseline without durable projects. Repeat with `size=large`.
+Run twice on the baseline without durable projects. The two folded headings
+fit without scrolling, so use `--no-scroll` on all small runs. Repeat with
+`size=large` and omit `--no-scroll` on all three runs to measure scrolling.
 
 ```sh
 size=small
-lab/void/project_timing.py --baseline --size "$size" --output ".lab/$size-before.json"
-lab/void/project_timing.py --baseline --size "$size" --output ".lab/$size-repeat.json"
+lab/void/project_timing.py --baseline --size "$size" --no-scroll --output ".lab/$size-before.json"
+lab/void/project_timing.py --baseline --size "$size" --no-scroll --output ".lab/$size-repeat.json"
 ```
 
 On the candidate run both sizes again, comparing each with its own baseline.
 
 ```sh
 size=small
-lab/void/project_timing.py --size "$size" --output ".lab/$size-after.json"
+lab/void/project_timing.py --size "$size" --no-scroll --output ".lab/$size-after.json"
 lab/void/project_timing.py compare ".lab/$size-before.json" ".lab/$size-after.json" --repeat ".lab/$size-repeat.json"
 ```
 
