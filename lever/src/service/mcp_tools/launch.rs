@@ -46,6 +46,7 @@ fn respond(mut outcome: RequestOutcome, bridge: bool) -> RequestOutcome {
 pub(in super::super) struct Source {
     thread: String,
     caller: Box<MainCaller>,
+    identity: Option<String>,
     cwd: String,
     mode: String,
 }
@@ -123,7 +124,12 @@ impl PendingLaunch {
             .map_or(Ok(false), |source| source.needs_approval(service))
     }
 
-    fn verify(&self, service: &Service, folders: &ReviewFolders, result: &ProjectResult) -> Result<(), RequestOutcome> {
+    fn verify(
+        &mut self,
+        service: &Service,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
         if self.revision != folders.revision
             || !service.review_settings_current(self.revision)
             || folders.rules != service.project_delegation()
@@ -146,7 +152,18 @@ impl PendingLaunch {
         {
             return Err(refused(CHANGED));
         }
-        if let (Some(source), Some(project)) = (&self.source, &self.destination.project) {
+        if let Some(source) = &mut self.source {
+            let folder = result
+                .source
+                .first()
+                .filter(|f| f.path == source.cwd)
+                .ok_or_else(|| refused(CHANGED))?;
+            if source.identity.get_or_insert_with(|| folder.identity.clone()) != &folder.identity {
+                return Err(refused(CHANGED));
+            }
+            let Some(project) = &self.destination.project else {
+                return Ok(());
+            };
             let owner = service
                 .recorded()
                 .verified_project(&source.thread, &source.cwd, &result.source)
@@ -170,6 +187,7 @@ impl Service {
         let source = Source {
             thread,
             caller,
+            identity: None,
             cwd: active.cwd.clone(),
             mode: active.mode.clone(),
         };
@@ -220,11 +238,7 @@ impl Service {
             return refused("Other launches are still being checked. Try again shortly.");
         }
         let folders = self.review_folders(launch.destination.cwd.clone());
-        let source = launch
-            .source
-            .as_ref()
-            .filter(|_| launch.destination.project.is_some())
-            .map(|s| s.cwd.clone());
+        let source = launch.source.as_ref().map(|s| s.cwd.clone());
         let result = self.check_project_folders(peer, ProjectCheck::Launch { source, folders });
         if result.reply.is_none() {
             self.mcp.launches.insert(peer, launch);

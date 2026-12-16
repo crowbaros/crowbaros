@@ -177,7 +177,15 @@ fn send_in_mode(peer: &mut UnixStream, cwd: &Path, mode: &str, text: &str) -> St
 
 #[test]
 fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_it() {
-    for action in ["once", "no", "stop", "replace", "replace-source", "settings"] {
+    for action in [
+        "once",
+        "no",
+        "stop",
+        "replace",
+        "replace-source",
+        "replace-subfolder",
+        "settings",
+    ] {
         let dir = TempDir::new();
         let root = dir.0.join("Book");
         fs::create_dir(&root).unwrap();
@@ -194,6 +202,10 @@ fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_
             );
             assert_eq!(added["reply"], "project-saved", "{added}");
             notes
+        } else if action == "replace-subfolder" {
+            let chapter = root.join("Chapter");
+            fs::create_dir(&chapter).unwrap();
+            chapter
         } else {
             root.clone()
         };
@@ -227,7 +239,7 @@ fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_
                 fs::rename(&root, dir.0.join("original")).unwrap();
                 fs::create_dir(&root).unwrap();
             }
-            "replace-source" => {
+            "replace-source" | "replace-subfolder" => {
                 fs::rename(&source, dir.0.join("original")).unwrap();
                 fs::create_dir(&source).unwrap();
             }
@@ -572,6 +584,38 @@ fn a_folder_replaced_during_session_start_keeps_one_failed_receipt_and_sends_no_
     let retry = call(&mut peer, work);
     assert_eq!(retry["thread_id"], id, "{retry}");
     assert_eq!(retry["state"], "failed");
+    assert_eq!(list(&mut peer).len(), 1);
+    assert!(!dir.0.join("parent-prompts").exists());
+}
+
+#[test]
+fn a_replaced_enclosing_project_blocks_launch_and_the_first_prompt_in_an_unchanged_inner_root() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let book = shelf.join("Book");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    open(&mut peer, &shelf);
+    let project = open(&mut peer, &book);
+    let args = request(json!({"project":project,"instance":"fixture"}));
+    let idle = call(&mut peer, args.clone());
+    assert_eq!(idle["reply"], "thread-launched", "{idle}");
+    let id = idle["thread_id"].as_str().unwrap();
+    let original = dir.0.join("Original");
+    fs::rename(&shelf, &original).unwrap();
+    fs::create_dir(&shelf).unwrap();
+    fs::rename(original.join("Book"), &book).unwrap();
+    let refused = call(&mut peer, args);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Withhold this message"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, id, 1);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(refused["reply"], "error", "{refused}");
     assert_eq!(list(&mut peer).len(), 1);
     assert!(!dir.0.join("parent-prompts").exists());
 }

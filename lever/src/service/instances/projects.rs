@@ -656,7 +656,12 @@ impl Service {
                         .map(Ok),
                     None => destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved)),
                 };
-                let source = source.as_deref().map_or_default(Folder::ancestors);
+                let source = source
+                    .zip(launch_roots)
+                    .and_then(|(cwd, roots)| {
+                        resolve(Some(cwd.into()), Vec::new(), true, None)?.launch_folders(&home, &roots)
+                    })
+                    .unwrap_or_default();
                 let _ = tx.send(ProjectResult {
                     destination,
                     prepared,
