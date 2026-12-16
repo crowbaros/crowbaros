@@ -149,13 +149,16 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
 pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
     let trial = json!({"type":"string","pattern":"^art-[0-9a-f]{24}$"});
     let offer = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let harness = json!({"type":"string","enum":crowbar_protocol::lever::HarnessKind::ALL,
+        "description":"Your current harness kind only. Use the same value on return. Do not guess or try another."});
     action(
         id,
-        "Check this thread with {}. Only on request with an offer and a working native image generator, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
-        "Check first. The harness advertises a command. Confirm access in this turn and offer local Generate when unavailable. Pass the returned image and offer in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Keeping saves a private draft. Applying it is a separate decision.",
+        "Check with your current harness kind or {}. Only on request with an offer and a working native generator in this turn, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
+        "Check one enabled harness for an advertised command. If several are enabled, pass your own harness kind. Confirm access in this turn or offer local Generate. Return the image and offer with the same harness in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Applying a kept draft is a separate decision.",
         json!({"type":"object","additionalProperties":false,"maxProperties":1,"properties":{
+            "harness":harness,
             "returned":{"type":"object","required":["image","offer"],"additionalProperties":false,
-                "properties":{"image":image(),"offer":offer}},
+                "properties":{"image":image(),"offer":offer,"harness":harness}},
             "keep":trial, "cancel":trial
         }}),
         json!({"type":"object","additionalProperties":false,"required":["status"],

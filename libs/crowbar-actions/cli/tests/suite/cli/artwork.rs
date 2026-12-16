@@ -103,6 +103,67 @@ fn artwork_checks_the_only_enabled_harness_without_requesting_thread_history() {
     assert!(!home.xdg_config.exists());
 }
 
+#[test]
+fn the_agent_can_identify_its_harness_kind_but_never_guess_between_instances() {
+    let home = TempHome::new("art-harness");
+    let image = result_image(&home);
+    let run = |replies: &[Value], args: &[&str]| invoke(&home, Some("current"), replies, args);
+    let mut replies = available();
+    let other = json!({"id":"other","name":"Another","kind":"opencode","state":"ready"});
+    replies[0]["harnesses"].as_array_mut().unwrap().insert(0, other);
+    let plain = ["theme", "artwork", "--json"];
+    let check = ["theme", "artwork", "--harness", "codex", "--json"];
+    assert_eq!(success(&run(&replies[..1], &plain))["status"], "unknown");
+    let result = success(&run(&replies, &check));
+    assert_eq!(result["status"], "offered");
+    let offer = result["offer"].as_str().unwrap();
+    let typed =
+        |args: Value, replies: &[Value]| run(replies, &["theme", "artwork", "--input", &args.to_string(), "--json"]);
+    assert_eq!(success(&typed(json!({"harness":"codex"}), &replies)), result);
+    let returned = json!({"offer":offer,"image":image,"harness":"codex"});
+    for bad in [
+        json!("work"),
+        json!(""),
+        json!(null),
+        json!({"codex":null}),
+        json!(true),
+    ] {
+        rejected(&typed(json!({"harness":bad}), &[]), ErrorKind::InvalidInput);
+        let mut invalid = returned.clone();
+        invalid["harness"] = bad;
+        rejected(&typed(json!({"returned":invalid}), &[]), ErrorKind::InvalidInput);
+    }
+    let send = |replies: &[Value]| typed(json!({"returned":returned}), replies);
+    let mut changed = replies.clone();
+    changed[0]["harnesses"][1]["state"] = json!("locked");
+    assert_eq!(success(&run(&changed[..1], &check))["status"], "unavailable");
+    rejected(&send(&changed[..1]), ErrorKind::Conflict);
+    changed[0]["harnesses"][0]["kind"] = json!("codex");
+    assert_eq!(success(&run(&changed[..1], &check))["status"], "unknown");
+    rejected(&send(&changed[..1]), ErrorKind::Conflict);
+    changed[0]["harnesses"][0]["id"] = json!("work");
+    changed[0]["harnesses"][1]["kind"] = json!("opencode");
+    assert_eq!(success(&run(&changed[..1], &check))["status"], "unknown");
+    assert!(!home.xdg_config.exists());
+    let review = success(&send(&replies));
+    assert_eq!(review["status"], "review");
+    let by_flag = success(&run(
+        &replies,
+        &[
+            "theme",
+            "artwork",
+            "--offer",
+            offer,
+            "--harness=codex",
+            "--image",
+            image.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(by_flag["status"], "review");
+    assert_ne!(by_flag["id"], review["id"]);
+}
+
 fn offered(home: &TempHome) -> String {
     let check = invoke(
         home,
@@ -210,7 +271,13 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
         &home,
         Some("other"),
         &available(),
-        &["theme", "artwork", "--input", &json!({"returned":result}).to_string(), "--json"],
+        &[
+            "theme",
+            "artwork",
+            "--input",
+            &json!({"returned":result}).to_string(),
+            "--json",
+        ],
     );
     rejected(&other, ErrorKind::Conflict);
     rejected(&send(&available(), &"0".repeat(64)), ErrorKind::Conflict);
@@ -506,7 +573,12 @@ fn the_catalog_distinguishes_reviewing_artwork_from_keeping_and_applying_it() {
     assert_eq!(artwork.input_schema["maxProperties"], 1);
     assert_eq!(artwork.input_schema["additionalProperties"], false);
     let args = &artwork.input_schema["properties"];
-    assert_eq!(args.as_object().unwrap().len(), 3);
+    assert_eq!(args.as_object().unwrap().len(), 4);
+    assert_eq!(args["harness"], args["returned"]["properties"]["harness"]);
+    assert_eq!(
+        args["harness"]["enum"],
+        json!(crowbar_protocol::lever::HarnessKind::ALL)
+    );
     assert_eq!(args["returned"]["required"], json!(["image", "offer"]));
     assert_eq!(args["returned"]["additionalProperties"], false);
     for name in ["keep", "cancel"] {

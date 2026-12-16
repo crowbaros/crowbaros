@@ -21,6 +21,8 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeArtworkArgs {
+    #[serde(default, deserialize_with = "harness", skip_serializing_if = "Option::is_none")]
+    harness: Option<HarnessKind>,
     #[serde(default, deserialize_with = "returned", skip_serializing_if = "Option::is_none")]
     returned: Option<Returned>,
     #[serde(
@@ -40,8 +42,16 @@ pub struct ThemeArtworkArgs {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Returned {
+    #[serde(default, deserialize_with = "harness", skip_serializing_if = "Option::is_none")]
+    harness: Option<HarnessKind>,
     offer: String,
     image: PathBuf,
+}
+
+fn harness<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<HarnessKind>, D::Error> {
+    HarnessKind::from_word(&String::deserialize(decoder)?)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("Unknown harness kind."))
 }
 
 fn returned<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Returned>, D::Error> {
@@ -53,10 +63,10 @@ fn returned<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Retur
 
 impl ThemeArtworkArgs {
     pub fn run(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
-        match (self.returned, self.keep, self.cancel) {
-            (None, None, None) => Ok(artwork_offer(paths)),
-            (Some(result), None, None) => result.stage(paths),
-            (None, Some(id), None) if super::artwork_id(&id) => {
+        match (self.harness, self.returned, self.keep, self.cancel) {
+            (kind, None, None, None) => Ok(offer_within(paths, kind, CHECK_TIMEOUT)),
+            (None, Some(result), None, None) => result.stage(paths),
+            (None, None, Some(id), None) if super::artwork_id(&id) => {
                 let draft = super::open_draft(paths, &id)?;
                 let kept = keep_artwork(paths, &draft)?;
                 Ok(ArtworkResult::Kept {
@@ -64,7 +74,7 @@ impl ThemeArtworkArgs {
                     revision: kept.revision(),
                 })
             }
-            (None, None, Some(id)) if super::artwork_id(&id) => {
+            (None, None, None, Some(id)) if super::artwork_id(&id) => {
                 discard_artwork(paths, &storage::summary(paths, &id)?)?;
                 Ok(ArtworkResult::Discarded { id })
             }
@@ -77,7 +87,7 @@ impl ThemeArtworkArgs {
 
 impl Returned {
     fn check(&self, paths: &AppearancePaths, timeout: Duration) -> Result<(), ActionError> {
-        if matches!(offer_within(paths, timeout), ArtworkResult::Offered{offer} if offer == self.offer) {
+        if matches!(offer_within(paths, self.harness, timeout), ArtworkResult::Offered{offer} if offer == self.offer) {
             Ok(())
         } else {
             Err(ActionError::conflict(
@@ -178,17 +188,22 @@ impl ArtworkResult {
 
 /// Check the enabled harness's commands without sending a prompt or opening a picture.
 pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
-    offer_within(paths, CHECK_TIMEOUT)
+    offer_within(paths, None, CHECK_TIMEOUT)
 }
 
-fn offer_within(paths: &AppearancePaths, timeout: Duration) -> ArtworkResult {
+fn offer_within(paths: &AppearancePaths, kind: Option<HarnessKind>, timeout: Duration) -> ArtworkResult {
     let Some(socket) = &paths.agent_socket else {
         return ArtworkResult::Unavailable;
     };
-    check(socket, thread_id_from_env().as_deref(), Instant::now() + timeout).unwrap_or(ArtworkResult::Unavailable)
+    check(socket, thread_id_from_env().as_deref(), kind, Instant::now() + timeout).unwrap_or(ArtworkResult::Unavailable)
 }
 
-fn check(socket: &std::path::Path, thread: Option<&str>, until: Instant) -> Result<ArtworkResult, FrameError> {
+fn check(
+    socket: &std::path::Path,
+    thread: Option<&str>,
+    kind: Option<HarnessKind>,
+    until: Instant,
+) -> Result<ArtworkResult, FrameError> {
     use ArtworkResult as Status;
     let mut stream = FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, until)?;
     if crowbar_ipc::peer_uid(&stream)? != crowbar_ipc::current_euid() {
@@ -217,11 +232,15 @@ fn check(socket: &std::path::Path, thread: Option<&str>, until: Instant) -> Resu
     let Some(thread) = thread.filter(|_| status.harness_started) else {
         return Ok(Status::AskAgent);
     };
-    let [active] = status.harnesses.as_slice() else {
+    let mut candidates = status.harnesses.iter().filter(|h| kind.is_none() || h.kind == kind);
+    let (Some(active), None) = (candidates.next(), candidates.next()) else {
         return Ok(Status::Unknown);
     };
-    if !is_valid_instance_id(&active.id) {
+    if !is_valid_instance_id(&active.id) || status.harnesses.iter().filter(|h| h.id == active.id).count() != 1 {
         return Ok(Status::Unknown);
+    }
+    if !ready(active) {
+        return Ok(Status::Unavailable);
     }
     let Reply::Commands {
         thread: None,
