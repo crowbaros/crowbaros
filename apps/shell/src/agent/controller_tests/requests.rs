@@ -166,6 +166,41 @@ fn choosing_a_share_keeps_the_readers_place_and_the_answer_in_its_own_thread() {
 }
 
 #[test]
+fn a_request_in_the_thread_being_read_keeps_a_separate_return_position() {
+    let mut ctrl = controller_with_two_threads();
+    let key = link("second");
+    ctrl.handle_event(threads(std::slice::from_ref(&key)));
+    act(&mut ctrl, ThreadAction::Open("second".into()));
+    ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"second","turns":[]})).unwrap());
+    let original = ReadingPlace {
+        offset: -310,
+        turn: 1,
+        distance: -23,
+        height: 410,
+        at_bottom: false,
+        composer: false,
+    };
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: key.thread.clone(),
+        place: original,
+    });
+    act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+    ctrl.handle_event(source(&key));
+    assert!(ctrl.render_snapshot().back_from_request);
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: key.thread.clone(),
+        place: ReadingPlace {
+            at_bottom: true,
+            composer: true,
+            ..original
+        },
+    });
+    let back = act(&mut ctrl, ThreadAction::BackFromRequest);
+    assert_eq!(ctrl.render_snapshot().place, Some(original));
+    assert!(back.contains(&AgentEffect::Focus(FocusTarget::Surface)));
+}
+
+#[test]
 fn stale_requests_never_replace_the_work_in_front_or_raise_the_drawer() {
     let key = link("second");
     for event in [

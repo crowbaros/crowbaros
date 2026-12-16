@@ -12,7 +12,7 @@ pub(super) struct ThreadsInHand {
     places: VecDeque<(String, ReadingPlace)>,
     pub(super) list_place: super::types::ListPlace,
     pub(super) opening_request: Option<RequestLink>,
-    pub(super) before_request: Option<ThreadAction>,
+    pub(super) before_request: Option<(ThreadAction, Option<ReadingPlace>)>,
     pub(super) before_list: Option<ThreadAction>,
     confirm_delete: bool,
     /// The thread the delete question is about, when it was asked from a

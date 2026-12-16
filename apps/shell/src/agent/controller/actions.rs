@@ -195,7 +195,7 @@ impl AgentController {
                 return false;
             }
             ThreadAction::BackFromRequest => {
-                let Some(previous) = self.in_hand.before_request.clone() else {
+                let Some((previous, place)) = self.in_hand.before_request.clone() else {
                     return false;
                 };
                 let available = match &previous {
@@ -204,6 +204,9 @@ impl AgentController {
                     ThreadAction::NewInProject(id) => self.project.get(id).is_some(),
                     _ => true,
                 };
+                if available && let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
+                    self.in_hand.remember(thread.clone(), place);
+                }
                 return self.apply_action(if available { previous } else { ThreadAction::List }, effects);
             }
             ThreadAction::OpenDraft(draft_id) => {
@@ -793,7 +796,7 @@ impl AgentController {
             self.in_hand
                 .before_request
                 .clone()
-                .unwrap_or_else(|| self.current_destination())
+                .unwrap_or_else(|| (self.current_destination(), self.in_hand.place(&self.state)))
         });
         self.project.close();
         self.show_thread(thread, request.is_some(), effects);
