@@ -211,7 +211,12 @@ fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
     index(&store, &home);
     assert_eq!(summary_of(&store, "pages").project, Some(outer.clone()));
     for (id, path) in [("pages", &pages), ("chapter", &chapter)] {
-        store.promote_current_folder(id).unwrap();
+        let destination = crate::project::PreparedProject {
+            cwd: path.to_str().unwrap().into(),
+            folder: folder(path),
+            created: false,
+        };
+        store.move_thread_to_project(id, &destination, false, None, 3).unwrap();
         index(&store, &home);
         let row = summary_of(&store, id);
         let project = store

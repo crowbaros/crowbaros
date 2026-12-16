@@ -2,7 +2,7 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{CheckedFolders, FolderJob, ProjectError, ProjectTarget, directory_identity};
+use crate::project::{CheckedFolders, FolderJob, PreparedProject, ProjectError, ProjectTarget, directory_identity};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -28,6 +28,7 @@ pub(in super::super) struct ProjectCaller {
 pub(in super::super) struct ProjectMove {
     pub(in super::super) thread: String,
     pub(in super::super) target: ProjectTarget,
+    pub(in super::super) reserved: Vec<String>,
     pub(in super::super) caller: Option<ProjectCaller>,
     pub(in super::super) expected: crate::store::ThreadMeta,
 }
@@ -198,7 +199,7 @@ fn resolve(
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
-    pub(in super::super) prepared: Option<Result<(String, bool), ProjectError>>,
+    pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
@@ -299,7 +300,7 @@ impl PendingProject {
                     peer_id,
                     message: error_reply(
                         ErrorCode::ProjectError,
-                        "Creation is still in progress. Check the project list before retrying.",
+                        "Lever is still preparing the folder. Check the project list before retrying.",
                     ),
                     subscribe: None,
                 });
@@ -408,7 +409,7 @@ impl Service {
             _ => None,
         };
         let target = match &check {
-            ProjectCheck::Make(request) => Some(request.target.clone()),
+            ProjectCheck::Make(request) => Some((request.target.clone(), request.reserved.clone())),
             _ => None,
         };
         let require_real = matches!(
@@ -425,7 +426,7 @@ impl Service {
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let folders_result = job.map(|job| job.run(&home));
-                let prepared = target.map(|target| target.prepare(&home));
+                let prepared = target.map(|(target, reserved)| target.prepare(&home, &reserved));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)

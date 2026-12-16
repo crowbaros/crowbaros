@@ -31,14 +31,10 @@ impl Service {
         if !create {
             return self.check_folders(peer, FolderJob::Open { path, project: None });
         }
-        let projects = match self.recorded().projects() {
-            Ok(projects) => projects,
+        let reserved = match self.recorded().reserved_project_paths() {
+            Ok(paths) => paths,
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
-        let reserved = projects
-            .into_iter()
-            .flat_map(|project| std::iter::once(project.primary).chain(project.folders))
-            .collect();
         self.check_folders(peer, FolderJob::Create { path, reserved })
     }
 

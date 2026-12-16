@@ -809,6 +809,54 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
 }
 
 #[test]
+fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let saved = dir.0.join("Book");
+    std::fs::create_dir(&saved).unwrap();
+    let opened = svc.handle_request(1, true, false, &json!({"op":"open-project","path":saved}), &mut log);
+    assert!(opened.reply.is_none());
+    let project = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(project["reply"], "project-saved");
+    let sent = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","text":"keep","cwd":dir.0}),
+        &mut log,
+    );
+    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-original", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    handle.take_calls();
+    std::fs::rename(&saved, dir.0.join("original")).unwrap();
+    for replaced in [true, false] {
+        if replaced {
+            std::fs::create_dir(&saved).unwrap();
+        } else {
+            std::fs::remove_dir(&saved).unwrap();
+        }
+        let request = json!({"op":"make-project","thread":tid,"path":saved});
+        let reply = svc
+            .handle_request(1, true, false, &request, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        assert_eq!(reply["code"], "project-error", "{reply}");
+        assert_eq!(saved.exists(), replaced);
+        let row: (String, String, bool) = db
+            .query_row(
+                "SELECT cwd,harness_session_id,needs_handoff FROM threads WHERE id=?1",
+                [&tid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (dir.0.to_str().unwrap().to_owned(), "s-original".into(), false));
+        assert!(handle.take_calls().is_empty());
+    }
+}
+
+#[test]
 fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

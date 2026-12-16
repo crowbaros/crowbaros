@@ -5,7 +5,7 @@ use super::{
     Broadcast, HarnessKey, Log, ProjectCaller, ProjectTarget, RequestOutcome, Service, WireReply, error_outcome,
     mcp_result,
 };
-use crate::project::ProjectError;
+use crate::project::{PreparedProject, ProjectError};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::ErrorCode;
 
@@ -135,11 +135,16 @@ impl Service {
             Ok(meta) => meta,
             Err((code, message)) => return refused(bridge, code, &message),
         };
+        let reserved = match self.recorded().reserved_project_paths() {
+            Ok(paths) => paths,
+            Err(error) => return refused(bridge, error.code(), error.message()),
+        };
         let outcome = self.check_project_folders(
             peer,
             ProjectCheck::Make(Box::new(ProjectMove {
                 thread,
                 target,
+                reserved,
                 caller,
                 expected,
             })),
@@ -153,12 +158,12 @@ impl Service {
     pub(in super::super) fn checked_make_project(
         &mut self,
         pending: &ProjectMove,
-        prepared: Option<Result<(String, bool), ProjectError>>,
+        prepared: Option<Result<PreparedProject, ProjectError>>,
         log: &mut Log,
     ) -> RequestOutcome {
         let bridge = pending.caller.is_some();
         let thread = &pending.thread;
-        let (cwd, created) = match prepared {
+        let destination = match prepared {
             Some(Ok(folder)) => folder,
             Some(Err(error)) => return refused(bridge, error.code(), error.message()),
             None => {
@@ -185,10 +190,11 @@ impl Service {
                 "The thread changed while Lever prepared the folder. Check the thread and try again.",
             );
         }
-        let broadcasts = match self.apply_make_project(thread, &meta, &cwd, bridge, log) {
+        let broadcasts = match self.apply_make_project(thread, &meta, &destination, bridge, log) {
             Ok(events) => events,
             Err((code, message)) => return refused(bridge, code, &message),
         };
+        let PreparedProject { cwd, created, .. } = destination;
         let reply = if bridge {
             let status = if created {
                 format!("Created project folder {cwd} and tied this thread to it.")
@@ -218,44 +224,41 @@ impl Service {
         &mut self,
         thread_id: &str,
         meta: &ThreadMeta,
-        target_str: &str,
+        destination: &PreparedProject,
         from_active_turn: bool,
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, (ErrorCode, String)> {
-        if target_str == meta.cwd {
-            self.record().promote_current_folder(thread_id).map_err(|err| {
-                store_failed(log, err.message());
-                (err.code(), err.message().to_owned())
-            })?;
-            self.schedule_project_matches();
-            return Ok(Vec::new());
-        }
-
-        let has_prior = meta.latest_turn.is_some();
         let old_session = meta.harness_session_id.clone().filter(|s| !s.is_empty()).or_else(|| {
             self.thread_harness(thread_id)
                 .and_then(|h| h.session_for_thread(thread_id))
                 .map(str::to_string)
         });
 
-        self.record()
-            .moved_to_project(thread_id, target_str, has_prior, old_session.as_deref())
+        let projects = self
+            .record()
+            .moved_to_project(thread_id, destination, meta, old_session.as_deref())
             .map_err(|err| {
-                store_failed(log, &err);
-                (ErrorCode::StorageError, err)
+                if let ProjectError::Storage(message) = &err {
+                    store_failed(log, message);
+                }
+                (err.code(), err.message().to_owned())
             })?;
-
         self.schedule_project_matches();
-
+        let mut broadcasts = vec![Broadcast {
+            thread_id: super::super::wire::PROJECTS_SUBSCRIPTION.to_owned(),
+            message: crowbar_protocol::lever::Event::Projects { projects }.into(),
+        }];
+        if destination.cwd == meta.cwd {
+            return Ok(broadcasts);
+        }
         self.forget_thread_file_scopes(thread_id);
-
-        let mut broadcasts = self.cancel_suggestions(Some(thread_id));
+        broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
         self.retire_session_for_move(thread_id, meta.latest_turn, from_active_turn);
 
         broadcasts.push(thread_updated(
             thread_id,
             ThreadChange {
-                cwd: Some(target_str.to_owned()),
+                cwd: Some(destination.cwd.clone()),
                 ..ThreadChange::default()
             },
         ));

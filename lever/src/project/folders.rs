@@ -180,16 +180,63 @@ pub(crate) enum ProjectTarget {
     Named { name: String, place: Option<String> },
 }
 
+pub(crate) struct PreparedProject {
+    pub(crate) cwd: String,
+    pub(crate) folder: Folder,
+    pub(crate) created: bool,
+}
+
+fn check_missing(path: &Path, reserved: &[String]) -> Result<(), ProjectError> {
+    if reserved.is_empty() {
+        return Ok(());
+    }
+    for ancestor in path.ancestors() {
+        if let Ok(real) = ancestor.canonicalize() {
+            let mut destination = real;
+            if let Ok(relative) = path.strip_prefix(ancestor) {
+                for part in relative {
+                    destination.push(part);
+                    let target = checked_text(&destination)?;
+                    if reserved.iter().any(|saved| saved == target) {
+                        return Err(ProjectError::Filesystem(
+                            "This project folder is missing. Check its location before creating a new folder.".into(),
+                        ));
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+    Err(ProjectError::Filesystem(
+        "Check the project folder and its permissions.".into(),
+    ))
+}
+
 impl ProjectTarget {
-    pub(crate) fn prepare(self, home: &Path) -> Result<(String, bool), ProjectError> {
+    pub(crate) fn prepare(self, home: &Path, reserved: &[String]) -> Result<PreparedProject, ProjectError> {
         let path = match self {
             Self::Exact(path) => super::resolve_exact_path(&path, home)?,
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
-        check_root(path.canonicalize().as_deref().unwrap_or(&path), home)?;
+        match path.canonicalize() {
+            Ok(real) => {
+                check_root(&real, home)?;
+                if path != real && reserved.iter().any(|saved| saved == text) {
+                    return Err(ProjectError::Filesystem(
+                        "This project folder moved or was replaced. Check its location.".into(),
+                    ));
+                }
+            }
+            Err(_) => check_missing(&path, reserved)?,
+        }
         let created = super::ensure_project_dir(&path)?;
-        Ok((text.into(), created))
+        let folder = Folder::open(text, home)?;
+        Ok(PreparedProject {
+            cwd: text.to_owned(),
+            folder,
+            created,
+        })
     }
 }
 

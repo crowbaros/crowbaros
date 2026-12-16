@@ -1,5 +1,5 @@
 use super::Store;
-use crate::project::{Folder, ProjectError};
+use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::sys;
 use crowbar_protocol::lever::ProjectSummary;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -111,12 +111,28 @@ impl Store {
         Ok(id)
     }
 
-    pub(crate) fn promote_current_folder(&self, thread: &str) -> Result<(), ProjectError> {
-        self.conn.execute(
-            "UPDATE threads SET project_state='opening',project_id=NULL,project_choices=NULL WHERE id=?1",
-            [thread],
+    pub(crate) fn move_thread_to_project(
+        &self,
+        thread: &str,
+        destination: &PreparedProject,
+        needs_handoff: bool,
+        old_session: Option<&str>,
+        now: i64,
+    ) -> Result<Vec<ProjectSummary>, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let id = register(&tx, &destination.folder, None)?;
+        let cwd: String = tx.query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))?;
+        if cwd != destination.cwd {
+            self.change_project_session(thread, &destination.cwd, needs_handoff, old_session, now)
+                .map_err(ProjectError::Storage)?;
+        }
+        tx.execute(
+            "UPDATE threads SET project_state='chosen',project_id=?2,project_choices=NULL WHERE id=?1",
+            params![thread, id],
         )?;
-        Ok(())
+        let saved = projects(&tx)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
     pub(crate) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
