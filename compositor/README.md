@@ -755,8 +755,11 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   destroyed or Lever disconnects). Lever also calls `end_turn` when a turn ends
   (clearing turn-scoped `once` use shares and releasing Agent window ownership
   for that thread immediately) and `revoke_thread_shares` when a
-  thread is archived or deleted. Disconnecting Lever's manager socket clears
-  all Shares, Allowances, thread sockets, and Agent input state in memory.
+  thread is archived or deleted. With version 2, Fulcrum sends
+  `thread_asks` when the set of threads waiting on a queued or visible
+  Ask changes. Only the thread IDs cross the connection. Disconnecting
+  Lever's manager socket clears all Shares, Allowances, thread sockets,
+  and Agent input state in memory.
 - **`crowbar_agent_context_v1`** (version 2): delivers desktop context (the workspace that
   shows, the window with the keyboard or the one that had it when the Agent's
   surface took it, lock state, `pointer_display`, every display, and every

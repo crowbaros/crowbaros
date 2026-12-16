@@ -91,7 +91,7 @@ pub(crate) enum ObjectKind {
     SyncobjSurface(crate::model::ids::SurfaceId),
     SyncobjTimeline(crate::model::ids::TimelineId),
     /// Lever's manager global for creating per-thread Wayland sockets.
-    AgentManager,
+    AgentManager(Vec<String>),
     /// A per-thread Wayland socket handle on Lever's manager connection.
     ThreadSocket(Option<u64>),
     /// Desktop context watcher (`crowbar_agent_context_v1`) on Lever's or a thread's socket.

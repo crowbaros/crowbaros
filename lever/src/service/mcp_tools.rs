@@ -153,6 +153,16 @@ impl McpTools {
         matched
     }
 
+    pub(super) fn owns_bridge(&self, key: &HarnessKey, auth: &str, token: &str) -> bool {
+        let Some(thread) = key.thread_id() else {
+            return false;
+        };
+        self.harness_auth
+            .get(key)
+            .is_some_and(|secret| !secret.is_empty() && constant_time_eq(auth.as_bytes(), secret.as_bytes()))
+            && (token.is_empty() || self.thread_for_session_token(token) == Some(thread))
+    }
+
     pub(super) fn thread_for_session_token(&self, token: &str) -> Option<&str> {
         self.sessions.get(token).map(String::as_str)
     }
@@ -459,6 +469,9 @@ impl Service {
                     session: caller_session_id,
                 };
                 self.start_make_project(peer_id, thread_id, target, Some(caller), log)
+            }
+            mcp::TOOL_WAIT_THREAD => {
+                self.handle_mcp_wait_thread(peer_id, &thread_id, caller_session, is_subagent, &call)
             }
             mcp::TOOL_READ_THREAD => {
                 if let Err(msg) =

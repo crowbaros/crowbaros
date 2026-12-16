@@ -359,9 +359,13 @@ impl State {
 
     /// Whether a live Lever Wayland manager connection exists.
     pub(crate) fn has_lever_wayland_client(&self) -> bool {
+        self.lever_wayland_client().is_some()
+    }
+
+    pub(crate) fn lever_wayland_client(&self) -> Option<ClientId> {
         self.clients
-            .values()
-            .any(|client| !client.doomed && client.identity == Identity::Lever)
+            .iter()
+            .find_map(|(&id, client)| (!client.doomed && client.identity == Identity::Lever).then_some(id))
     }
 
     #[expect(

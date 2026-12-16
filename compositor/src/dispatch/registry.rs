@@ -77,7 +77,7 @@ impl State {
             GlobalKind::CursorShapeManager => ObjectKind::CursorShapeManager,
             GlobalKind::Exporter => ObjectKind::Exporter,
             GlobalKind::Importer => ObjectKind::Importer,
-            GlobalKind::AgentManager => ObjectKind::AgentManager,
+            GlobalKind::AgentManager => ObjectKind::AgentManager(Vec::new()),
             GlobalKind::AgentContext => ObjectKind::AgentContext,
             GlobalKind::AgentOps => ObjectKind::AgentOps,
             GlobalKind::AgentTreeBridge => ObjectKind::AgentTreeBridge,

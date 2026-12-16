@@ -154,6 +154,7 @@ pub(crate) struct LeverWayland {
     context_id: Option<u32>,
     pub context: super::agent_ops::ContextState,
     pub closed_sockets: Vec<u32>,
+    pub thread_asks: String,
     bridge_id: Option<u32>,
     /// What Fulcrum told the tree bridge, in order.
     pub bridge_events: Vec<super::trees::BridgeEvent>,
@@ -178,13 +179,14 @@ impl LeverWayland {
                 break;
             }
         }
-        let manager_id = raw.bind_global(crowbar_agent_manager_v1::NAME, 1)?;
+        let manager_id = raw.bind_global(crowbar_agent_manager_v1::NAME, crowbar_agent_manager_v1::VERSION)?;
         Ok(Self {
             raw,
             manager_id,
             context_id: None,
             context: super::agent_ops::ContextState::default(),
             closed_sockets: Vec::new(),
+            thread_asks: String::new(),
             bridge_id: None,
             bridge_events: Vec::new(),
             updates: BTreeMap::new(),
@@ -195,6 +197,14 @@ impl LeverWayland {
     fn handle_tree_event(&mut self, msg: &Incoming) -> bool {
         use super::trees::{BridgeEvent, UpdateOutcome};
         let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+        if msg.header.object == self.manager_id {
+            if let Ok(crowbar_agent_manager_v1::Event::ThreadAsks { threads }) =
+                crowbar_agent_manager_v1::Event::decode(msg.header.opcode, &mut reader)
+            {
+                self.thread_asks = threads;
+            }
+            return true;
+        }
         if self.bridge_id == Some(msg.header.object) {
             match crowbar_agent_tree_bridge_v1::Event::decode(msg.header.opcode, &mut reader) {
                 Ok(crowbar_agent_tree_bridge_v1::Event::Watch {

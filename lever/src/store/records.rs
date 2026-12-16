@@ -191,6 +191,19 @@ pub(crate) struct TaskProgress {
     pub report_suppressed: bool,
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum HistoryAccess {
+    OwnThread,
+    Project(String),
+}
+
+pub(crate) struct WaitedTurn {
+    pub title: String,
+    pub turn: Option<u64>,
+    pub state: ThreadState,
+    pub preview: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub project: Option<String>,

@@ -535,6 +535,49 @@ impl<'a> Recorded<'a> {
         self.store.retired_sessions_with_keys_for_thread(thread_id)
     }
 
+    pub(super) fn history_turn(&self, thread: &str, session: &str, is_subagent: bool) -> Option<(u64, Option<String>)> {
+        let (turn, subagent) = self
+            .tool_caller(thread, is_subagent, Some(session), "This turn was stopped.")
+            .ok()?;
+        if self.stop_caught(thread, turn) || self.stop_pending(Some(thread)) || self.holds_old_session(thread) {
+            return None;
+        }
+        if !is_subagent
+            && !matches!(
+                &self.turns.working_turn(thread)?.dispatch,
+                TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. }
+                    if session_id == session
+            )
+        {
+            return None;
+        }
+        Some((turn, subagent))
+    }
+
+    pub(super) fn agent_history_access(&self, caller: &str, target: &str) -> Option<crate::store::HistoryAccess> {
+        if self.being_deleted(caller) || self.being_deleted(target) || self.holds_old_session(target) {
+            return None;
+        }
+        self.store.agent_history_access(caller, target).ok().flatten()
+    }
+
+    pub(super) fn waited_turn(&self, target: &str, turn: Option<u64>) -> Option<crate::store::WaitedTurn> {
+        let mut result = self.store.waited_turn(target, turn).ok()?;
+        if let Some(state) = result.turn.and_then(|n| self.journal.turn_ending(target, n)) {
+            result.state = state.into();
+        }
+        Some(result)
+    }
+
+    pub(super) fn waiting_on_person(&self, thread: &str) -> bool {
+        self.turns.waiting_requests().any(|w| w.thread_id == thread)
+            || self
+                .turns
+                .shares()
+                .waiting_shares()
+                .any(|w| w.thread_id == thread && !w.resolving)
+    }
+
     /// Executes the `read_thread` MCP tool against the thread store.
     pub(super) fn read_thread_mcp(
         &self,
