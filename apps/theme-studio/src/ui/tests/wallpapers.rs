@@ -334,3 +334,90 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
     });
     assert!(!store.active_path().exists());
 }
+
+#[gpui::test]
+fn ten_digit_seeds_and_the_selected_wallpaper_fit_above_the_compact_footer(cx: &mut TestAppContext) {
+    use crowbar_theme::{
+        accessibility::ContrastMode,
+        typography::{Size, Weight},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            s.palette.contrast = ContrastMode::High;
+            cx.notify();
+        });
+    });
+    keys(cx, "f11");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    keys(cx, "ctrl-n a c r e ctrl-shift-g tab ctrl-a");
+    cx.simulate_input("4294967295");
+    cx.run_until_parked();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let tree = assert_window_tree(cx);
+    let seed = tree.find(Role::TextInput, "Seed").unwrap();
+    assert_eq!(seed.value.as_deref(), Some("4294967295"));
+    let entry = seed.bounds.unwrap().width() / scale;
+    keys(cx, "ctrl-enter");
+    let (view, item) = cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.previews.len(), 1);
+        (s.editor_scroll.bounds(), s.artwork_scroll.bounds_for_item(0).unwrap())
+    });
+    assert!(
+        entry >= 112. && item.top() >= view.top() && item.bottom() <= view.bottom(),
+        "seed field {entry}, selected tile {item:?}, editor {view:?}"
+    );
+    let tile = assert_window_tree(cx);
+    assert!(
+        tile.find(Role::Button, "Landscape · 4294967295")
+            .unwrap()
+            .bounds
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn a_seed_error_remains_visible_with_the_field_after_a_resize(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (_, cx) = window(cx, store, None);
+    keys(cx, "ctrl-n g l e n ctrl-shift-g tab ctrl-a backspace");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for (width, height) in [
+        (1040., 710.),
+        (688., 344.),
+        (640., 400.),
+        (412., 260.),
+        (213., 380.),
+        (213., 133.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        for (role, name) in [
+            (Role::Status, "Enter a seed from 0 to 4294967295."),
+            (Role::TextInput, "Seed"),
+        ] {
+            let rect = tree
+                .find(role, name)
+                .unwrap()
+                .bounds
+                .unwrap_or_else(|| panic!("{name} hidden at {width} × {height}"));
+            assert!(
+                rect.height() >= 14. * scale
+                    && rect.y0 >= 0.
+                    && rect.y1 <= f64::from(height) * scale
+                    && rect.x0 >= 0.
+                    && rect.x1 <= f64::from(width) * scale,
+                "{name} at {width} × {height}: {rect:?}"
+            );
+        }
+    }
+}

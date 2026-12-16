@@ -31,13 +31,13 @@ impl Layout {
         let limit = if large { 768. } else { 642. };
         let gallery = split && available.min((height - 195.) * 16. / 9.) >= limit;
         let art = if split {
-            let space = height - if gallery { 195. } else { 96. };
+            let space = height - if gallery { 195. } else { 128. };
             available.min(space * 16. / 9.)
         } else {
             let space = if short {
                 (height - 88.).min(height * 0.34)
             } else {
-                (height - 152.).min(height * 0.4)
+                (height - 168.).min(height * 0.4)
             };
             (width - if short { 130. } else { 16. })
                 .min(space * 16. / 9.)
@@ -174,13 +174,14 @@ impl View<'_> {
         let p = self.palette;
         let width = self.layout.art;
         let frame = self.session.frame.as_ref();
+        let radius = px(if self.layout.short { 5. } else { 12. });
         let image = div()
             .id("generated-art")
             .w(px(width))
             .h(px(width * 9. / 16.))
             .flex_none()
             .bg(rgb(p.surface))
-            .rounded(px(if self.layout.short { 5. } else { 12. }))
+            .rounded(radius)
             .overflow_hidden()
             .when_some(frame, |d, frame| {
                 let s = frame.study.recipe().settings;
@@ -192,23 +193,33 @@ impl View<'_> {
                         s.contrast.label(),
                         s.complexity.label()
                     ))
-                    .child(img(frame.hero.clone()).size_full().object_fit(ObjectFit::Contain))
+                    .child(
+                        img(frame.hero.clone())
+                            .size_full()
+                            .rounded(radius)
+                            .object_fit(ObjectFit::Contain),
+                    )
             });
         let mut body = div().flex_none().flex().flex_col().items_center().gap_2().child(image);
         if self.layout.gallery {
             body = body.child(self.gallery(w, cx));
-        }
-        if self.layout.short {
-            let compact = width + 130. <= f32::from(w.viewport_size().width);
-            if compact {
-                return div()
-                    .flex_none()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(body)
-                    .child(self.status(true));
-            }
+        } else if self.layout.short {
+            return div()
+                .flex_none()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(body)
+                .child(self.status(true));
+        } else {
+            body = body.child(
+                div()
+                    .w(px(width))
+                    .h(px(36.))
+                    .text_center()
+                    .line_height(px(18.))
+                    .child(self.status(false)),
+            );
         }
         body
     }
@@ -250,7 +261,12 @@ impl View<'_> {
                         .rounded(px(5.))
                         .overflow_hidden()
                         .when_some(preview, |d, preview| {
-                            d.child(img(preview.clone()).size_full().object_fit(ObjectFit::Cover))
+                            d.child(
+                                img(preview.clone())
+                                    .size_full()
+                                    .rounded(px(5.))
+                                    .object_fit(ObjectFit::Cover),
+                            )
                         })
                         .when(active, |d| {
                             d.child(
@@ -296,7 +312,12 @@ impl View<'_> {
         } else {
             ("A new seed changes the layout.", style, p.muted)
         };
-        let name = message.to_owned();
+        let summary = brief && self.ready && self.session.failure.is_none() && !self.rendering;
+        let name = if summary {
+            format!("{style} · {message}")
+        } else {
+            message.to_owned()
+        };
         div()
             .id("art-status")
             .role(Role::Status)
@@ -309,6 +330,17 @@ impl View<'_> {
                     .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
             })
             .child(if brief { short } else { message }.to_owned())
+            .when(summary, |d| {
+                d.child(
+                    div().flex().mt_1().gap(px(3.)).children(
+                        self.session
+                            .working
+                            .swatches()
+                            .into_iter()
+                            .map(|ink| compact::color_sample(p, ink).size(px(12.)).rounded_full()),
+                    ),
+                )
+            })
     }
 
     fn choice(
@@ -363,19 +395,27 @@ impl View<'_> {
                 .controls
                 .get(&Command::NextSeed.control())
                 .is_some_and(|h| h.is_focused(w));
-        let input = crowbar_ui::component_input(self.seed, w, cx).px_2();
+        let tight = self.layout.panel < 224.;
+        let input = crowbar_ui::component_input(self.seed, w, cx)
+            .px_2()
+            .when(tight, Styled::px_1);
         let row = div()
             .flex()
             .flex_none()
             .w_full()
             .items_center()
-            .gap_1()
-            .child(div().px_1().text_size(p.interface.px(12.)).child("Seed"))
+            .gap(px(if tight { 2. } else { 4. }))
+            .child(
+                div()
+                    .when(!tight, Styled::px_1)
+                    .text_size(p.interface.px(12.))
+                    .child("Seed"),
+            )
             .child(div().flex_1().min_w_0().child(input))
             .child(
                 self.button(Command::NextSeed, ButtonLabel::icon(Icon::Refresh, "Next seed"), w, cx)
                     .px_0()
-                    .w(px(30.))
+                    .w(px(if tight { 28. } else { 30. }))
                     .tooltip(|w, cx| Tooltip::new("Next seed").build(w, cx)),
             );
         scroll::target(row, focused)
@@ -457,7 +497,7 @@ impl View<'_> {
                 .tooltip(|w, cx| Tooltip::new("Keep this layout and switch the palette").build(w, cx)),
             );
         }
-        if !self.layout.short {
+        if self.layout.gallery {
             fields = fields.child(div().px_1().h(px(48.)).flex_none().child(self.status(false)));
         }
         scroll::follow(div().child(fields), &self.session.scroll, !browsing, Some(focus))

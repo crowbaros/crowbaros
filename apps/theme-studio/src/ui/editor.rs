@@ -492,7 +492,13 @@ impl Studio {
             .gap_2()
             .overflow_x_scroll()
             .track_scroll(&self.artwork_scroll);
-        let tile_width = ((width - 24.) / 4.).clamp(112., 164.);
+        let short = w.viewport_size().height < px(210.);
+        let tile_width = if short {
+            width.min(198.)
+        } else {
+            ((width - 24.) / 4.).clamp(112., 164.)
+        };
+        let picture_width = if short { 56. } else { tile_width - 12. };
         for (i, item) in draft.pictures().iter().enumerate() {
             let handle = self.controls.handle(Control::Wallpaper(i), cx).tab_stop(enabled);
             let selected = draft.selected() == Some(i);
@@ -519,12 +525,14 @@ impl Studio {
                 .map(|d| scroll::target(d, handle.is_focused(w)))
                 .flex_shrink_0()
                 .w(px(tile_width))
-                .p(px(4.))
+                .p(px(if short { 2. } else { 4. }))
                 .rounded(px(10.))
                 .flex()
-                .flex_col()
+                .when(short, Styled::items_center)
+                .when(!short, Styled::flex_col)
                 .gap_1()
                 .border_2()
+                .when(handle.is_focused(w), Styled::border_dashed)
                 .border_color(if handle.is_focused(w) {
                     rgb(p.focus).into()
                 } else {
@@ -535,8 +543,9 @@ impl Studio {
                 })
                 .child(
                     img(self.previews[i].clone())
-                        .w_full()
-                        .h(px((tile_width - 12.) * 9. / 16.))
+                        .flex_none()
+                        .w(px(picture_width))
+                        .h(px(picture_width * 9. / 16.))
                         .rounded(px(6.))
                         .object_fit(ObjectFit::Cover),
                 )
@@ -545,17 +554,24 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .min_w_0()
+                        .when(short, Styled::flex_1)
                         .when(selected, |d| {
                             d.child(p.icon(Icon::Check, compact::signal(p), 14.).flex_none())
                         })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(p.interface.px(12.))
-                                .child(name),
-                        ),
+                        .child({
+                            let label = div().flex_1().min_w_0().text_size(p.interface.px(12.));
+                            if short && let Some(recipe) = item.recipe() {
+                                label
+                                    .flex()
+                                    .flex_col()
+                                    .line_height(px(17.))
+                                    .child(recipe.settings.generator.label())
+                                    .child(recipe.settings.seed.to_string())
+                            } else {
+                                label.truncate().child(name)
+                            }
+                        }),
                 );
             let target = cx.weak_entity();
             strip = strip.child(bind_activate(tile, enabled, move |w, cx| {
