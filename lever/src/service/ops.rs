@@ -1442,6 +1442,12 @@ impl Service {
                     (lp.instance.as_deref() == Some(&instance_id) && lp.model == desired_model && nt.model.is_none())
                         .then(|| lp.effort.clone())
                         .flatten()
+                })
+                .filter(|effort| {
+                    parsed.requested_effort.is_some()
+                        || self
+                            .check_effort(Some(&instance_id), &cwd, desired_model.as_deref(), effort)
+                            .is_ok()
                 });
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let mode = parsed

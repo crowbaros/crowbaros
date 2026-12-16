@@ -14950,6 +14950,18 @@ fn effort_probes_and_first_turns_use_the_models_own_directory() {
         assert_eq!(rejected["code"], "invalid-effort", "{rejected}");
     }
     assert!(handle.take_calls().is_empty());
+    let pick = json!({"op":"set-last-pick","last_pick":{"instance":"fake","model":"shared","effort":"low"}});
+    let picked = svc.handle_request(1, true, false, &pick, &mut log).reply.unwrap();
+    assert_eq!(picked["reply"], "last-pick", "{picked}");
+    for (cwd, expected) in [(project, json!(null)), (home.as_str(), json!("low"))] {
+        let send = json!({"op":"send","text":"hello","cwd":cwd,"model":"shared","instance":"fake"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let resume = json!({"op":"resume","thread":sent["thread"]});
+        let record = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+        assert_eq!(record["thread"], sent["thread"]);
+        assert_eq!(record["effort"], expected);
+    }
 }
 
 #[test]
