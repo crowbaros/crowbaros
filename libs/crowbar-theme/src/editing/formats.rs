@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use crate::{color::linear_rgb, from_rgb, hex, hsl_to_rgb, parse_hex, rgb_components, rgb_to_hsl};
+use crate::{
+    color::{Rgb, linear_rgb},
+    from_rgb, hex, hsl_to_rgb, parse_hex, rgb_components, rgb_to_hsl,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorFormat {
@@ -186,4 +189,9 @@ fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
 pub fn ramp(rgb: u32) -> [u32; 9] {
     let [_, chroma, hue] = oklch(rgb);
     std::array::from_fn(|i| from_oklch((i + 1) as f64 / 10., chroma, hue).rgb)
+}
+
+pub(super) fn retone(rgb: u32, target: u32) -> Rgb {
+    let [_, chroma, hue] = oklch(rgb);
+    Rgb::from_color(from_oklch(oklch(target)[0], chroma, hue).rgb)
 }

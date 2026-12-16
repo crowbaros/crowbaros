@@ -158,3 +158,85 @@ fn private_experiments_never_make_native_states_or_editor_inks_unreadable() {
         assert_eq!(design, original);
     }
 }
+
+#[test]
+fn linked_controls_syntax_and_terminal_follow_an_accent_except_for_the_roles_kept_by_the_author() {
+    use crowbar_theme::{
+        Appearance::Dark,
+        color::Rgb,
+        editing::{ColorPlan, Link, Role},
+        extract::Study,
+    };
+    let source = Study::Natural.palette(0x49d7e8, Dark);
+    let mut plan = ColorPlan::default();
+    let current = |plan: &ColorPlan| plan.resolve(Dark, source.clone());
+    let swatch = Rgb::from_color(0x201f22);
+    assert_eq!(current(&plan), source);
+    plan.lock(Role::Keyword, &source);
+    plan.set(Dark, Role::Accent, swatch).unwrap();
+    let changed = current(&plan);
+    assert_eq!(changed.accent, swatch.rgb());
+    assert_eq!(changed.on_accent, 0xffffff);
+    assert_ne!(changed.focus, source.focus);
+    assert_ne!(changed.inks().hover, source.inks().hover);
+    assert_ne!(changed.inks().pressed, source.inks().pressed);
+    assert_eq!(changed.selection_tint(), changed.focus);
+    assert_eq!(changed.inks().keyword, source.focus);
+    assert_eq!(plan.link(Dark, Role::Keyword), Link::Locked);
+    assert!(plan.set(Dark, Role::Keyword, swatch).is_err());
+    assert!(plan.relink(Dark, Role::Keyword).is_err());
+    assert_eq!(plan.link(Dark, Role::Accent), Link::Custom);
+    plan.unlock(Role::Keyword);
+    assert_eq!(current(&plan).inks().keyword, changed.focus);
+    plan.set(Dark, Role::Accent, Rgb::from_color(0xffd28f)).unwrap();
+    let amber = current(&plan);
+    assert_eq!((amber.ansi[6], amber.ansi[14]), (0xffd28f, 0xffd28f));
+    let signed = Rgb::from_color(0xfbaaff);
+    plan.set(Dark, Role::Ansi6, signed).unwrap();
+    plan.relink(Dark, Role::Accent).unwrap();
+    assert_eq!(plan.link(Dark, Role::Accent), Link::Linked);
+    assert_eq!(current(&plan).ansi[6], signed.rgb());
+    plan.relink(Dark, Role::Ansi6).unwrap();
+    assert_eq!(current(&plan), source);
+    assert_eq!(plan, ColorPlan::default());
+}
+
+#[test]
+fn a_companion_follows_source_edits_under_independent_choices_and_shared_locks() {
+    use crowbar_theme::{
+        Appearance::{Dark, Light, WarmPaper},
+        color::Rgb,
+        editing::{ColorPlan, Link, Role},
+        extract::Study,
+    };
+    let study = Study::Natural;
+    let sample = Rgb::from_color(0x49d7e8);
+    let mut plan = ColorPlan::default();
+    let resolve = |plan: &ColorPlan, tone| plan.palette(tone, study, sample, None);
+    plan.set(Dark, Role::Accent, Rgb::from_color(0xff8866)).unwrap();
+    plan.set(Dark, Role::Comment, Rgb::from_color(0x88ff88)).unwrap();
+    let dark = resolve(&plan, Dark);
+    plan.lock(Role::Line, &dark);
+    let unpaired = resolve(&plan, Light);
+    assert_eq!(plan.companion(Dark), Light);
+    let light = resolve(&plan, Light);
+    assert_ne!(light.canvas, dark.canvas);
+    assert_ne!(light.accent, unpaired.accent);
+    assert_eq!(light.line, dark.line);
+    assert_eq!(plan.link(Light, Role::Line), Link::Locked);
+    assert_ne!(light.inks().comment, unpaired.inks().comment);
+    assert_eq!(plan.partner(Light), Some(Dark));
+    assert_eq!(plan.partner(Dark), Some(Light));
+    assert_eq!(plan.partner(WarmPaper), None);
+    plan.set(Light, Role::Accent, Rgb::from_color(0x610099)).unwrap();
+    plan.set(Dark, Role::Accent, Rgb::from_color(0xff5599)).unwrap();
+    assert_eq!(resolve(&plan, Light).accent, 0x610099);
+    plan.relink(Light, Role::Accent).unwrap();
+    assert_ne!(resolve(&plan, Light).accent, light.accent);
+    assert_eq!(resolve(&plan, Dark).accent, 0xff5599);
+    assert_eq!(plan.companion(Light), Dark);
+    plan.unlock(Role::Line);
+    assert_ne!(resolve(&plan, Light).line, dark.line);
+    let encoded = serde_json::to_vec(&plan).unwrap();
+    assert_eq!(serde_json::from_slice::<ColorPlan>(&encoded).unwrap(), plan);
+}

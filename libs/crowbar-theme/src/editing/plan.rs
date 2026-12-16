@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Role, formats::retone};
+use crate::extract::Study;
+use crate::{Appearance, ThemeColors, color::Rgb, contrast_ratio, ensure_contrast, mix};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Link {
+    Linked,
+    Custom,
+    Locked,
+}
+
+impl Link {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linked => "Linked",
+            Self::Custom => "Custom",
+            Self::Locked => "Locked",
+        }
+    }
+}
+
+/// Each tone keeps its own edits underneath the shared locks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColorPlan {
+    custom: BTreeMap<Appearance, BTreeMap<Role, Rgb>>,
+    locked: BTreeMap<Role, Rgb>,
+    primary: Option<Appearance>,
+}
+
+fn opposite(tone: Appearance) -> Appearance {
+    if tone.is_dark() {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    }
+}
+
+impl ColorPlan {
+    pub fn partner(&self, tone: Appearance) -> Option<Appearance> {
+        let primary = self.primary?;
+        let other = opposite(primary);
+        if tone == primary {
+            Some(other)
+        } else if tone == other {
+            Some(primary)
+        } else {
+            None
+        }
+    }
+
+    /// Pair this tone with its opposite, or switch sides of an existing pair.
+    pub fn companion(&mut self, tone: Appearance) -> Appearance {
+        if let Some(other) = self.partner(tone) {
+            return other;
+        }
+        self.primary = Some(tone);
+        opposite(tone)
+    }
+
+    /// Resolve the source first. A companion borrows its hues at the destination tone.
+    pub fn palette(
+        &self,
+        tone: Appearance,
+        study: Study,
+        sample: Rgb,
+        original: Option<(Appearance, &ThemeColors)>,
+    ) -> ThemeColors {
+        let base = |variant| {
+            if let Some((source, colors)) = original
+                && study == Study::Natural
+                && variant == source
+                && sample.rgb() == colors.accent
+            {
+                return colors.clone();
+            }
+            study.palette(sample.rgb(), variant)
+        };
+        let Some(primary) = self.primary.filter(|&source| tone == opposite(source)) else {
+            return self.resolve(tone, base(tone));
+        };
+        let source = self.resolve(primary, base(primary));
+        let mut target = study.palette(source.accent, tone);
+        for (&role, &color) in self.custom.get(&primary).into_iter().flatten() {
+            if role != Role::Accent && self.link(tone, role) == Link::Linked {
+                let paired = retone(color.rgb(), role.rgb(&target));
+                role.write(&mut target, paired);
+            }
+        }
+        self.resolve(tone, target)
+    }
+
+    pub fn link(&self, tone: Appearance, role: Role) -> Link {
+        if self.locked.contains_key(&role) {
+            Link::Locked
+        } else if self.custom.get(&tone).is_some_and(|row| row.contains_key(&role)) {
+            Link::Custom
+        } else {
+            Link::Linked
+        }
+    }
+
+    fn editable(&self, role: Role) -> Result<(), &'static str> {
+        if self.locked.contains_key(&role) {
+            return Err("Unlock this color before editing it.");
+        }
+        Ok(())
+    }
+
+    pub fn set(&mut self, tone: Appearance, role: Role, color: Rgb) -> Result<(), &'static str> {
+        self.editable(role)?;
+        self.custom.entry(tone).or_default().insert(role, color);
+        Ok(())
+    }
+
+    pub fn relink(&mut self, tone: Appearance, role: Role) -> Result<(), &'static str> {
+        self.editable(role)?;
+        if let Some(row) = self.custom.get_mut(&tone) {
+            row.remove(&role);
+            if row.is_empty() {
+                self.custom.remove(&tone);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn lock(&mut self, role: Role, colors: &ThemeColors) {
+        self.locked
+            .entry(role)
+            .or_insert_with(|| Rgb::from_color(role.rgb(colors)));
+    }
+
+    pub fn unlock(&mut self, role: Role) {
+        self.locked.remove(&role);
+    }
+
+    pub fn resolve(&self, tone: Appearance, base: ThemeColors) -> ThemeColors {
+        let mut colors = base.clone();
+        for (&role, &value) in self.custom.get(&tone).into_iter().flatten().chain(&self.locked) {
+            role.write(&mut colors, value);
+        }
+        let linked = |role| self.link(tone, role) == Link::Linked;
+        if colors.accent != base.accent {
+            if linked(Role::OnAccent) {
+                colors.on_accent = if contrast_ratio(0, colors.accent) >= 4.5 {
+                    0
+                } else {
+                    0xffffff
+                };
+            }
+            if linked(Role::Focus) {
+                let target = mix(colors.accent, colors.text, 0.2);
+                colors.focus = ensure_contrast(target, colors.line, 3.);
+            }
+        }
+        for (source, first, bright) in [
+            (Role::Danger, Role::Ansi1, Role::Ansi9),
+            (Role::Success, Role::Ansi2, Role::Ansi10),
+            (Role::Warning, Role::Ansi3, Role::Ansi11),
+            (Role::Accent, Role::Ansi6, Role::Ansi14),
+            (Role::Text, Role::Ansi7, Role::Ansi15),
+        ] {
+            let ink = source.rgb(&colors);
+            if ink != source.rgb(&base) {
+                for slot in [first, bright] {
+                    if linked(slot) {
+                        let value = Rgb::from_color(ensure_contrast(ink, colors.canvas, 4.5));
+                        slot.write(&mut colors, value);
+                    }
+                }
+            }
+        }
+        if colors.muted != base.muted && linked(Role::Ansi8) {
+            colors.ansi[8] = ensure_contrast(colors.muted, colors.canvas, 4.5);
+        }
+        colors
+    }
+}
