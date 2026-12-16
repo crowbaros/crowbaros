@@ -885,15 +885,21 @@ today from the deliveries that establish these guarantees.
   session and follows a successful send to that thread. It needs a
   matching personal window ID and app and grants no access to contents.
 - **Lever prepares its own [managed copies](../lever/README.md#create-project-copy-project-copies-cancel-project-copy).**
-  The person chooses one registered folder. A bounded worker verifies
+  Each copy starts from one registered folder. A bounded worker verifies
   its identity and builds a private directory in Lever's state. Ordinary
   files use copy-on-write where available. Git copies have independent
   worktrees, indexes and filtered object stores. Preparation leaves
   source refs and worktree registrations alone and runs no project code.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
-  cannot replace another entry. A copy ID grants no authority. A later
-  launch must recheck the source and destination and their rules.
+  cannot replace another entry. A copy ID grants no authority.
+  An independent launch can prepare a copy or claim an available one
+  from the selected project. When approval is required, ask before
+  preparation and again with the actual folder and harness choices.
+  Recheck both folder identities, the Git branch and every applicable
+  limit before starting. Use the working folder for the catalog, session
+  and prompts. One thread at a time owns a copy. Moving or deleting the
+  thread leaves the copy and its work available.
 - **Resolve the destination before acting.** Match known roots by path
   components and verified folder identity, accounting for aliases and
   nested or overlapping roots. Ambiguity needs a choice. Recheck the
@@ -927,8 +933,12 @@ today from the deliveries that establish these guarantees.
   deliberate choice. The remote stays out of the project definition.
 - **Independent launches have a receipt.** Scope a retry key to the
   originating thread across turns or to the person across client sockets.
-  Commit its request digest, launch origin, destination identity and
-  receipt with the new thread and optional first turn. Keep the key
+  For a new copy, reserve the request digest and copy ID together
+  before publication. Matching retries share the worker. Release the
+  reservation if publication fails. Keep a published copy available
+  across interruption so a retry can resume in the same folder.
+  Commit the launch origin, destination identity, receipt and retry
+  key with the new thread and optional first turn. Keep the key
   reserved after deletion without retaining the deleted receipt. Check
   current project membership before returning a receipt. Pin the
   destination folder and its ancestors from catalog selection through
