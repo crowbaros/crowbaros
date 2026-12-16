@@ -43,8 +43,9 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
    on the desktop. Editing the draft again leaves that copy alone.
 
 If a [name is in use](docs/assets/draft-collision.webp), type a different
-one and retry. A renamed draft keeps its original ID, so its first name
-stays reserved. You can [review the new theme](docs/assets/draft-created.webp)
+one and retry. A renamed draft keeps its original ID. If you type its
+first name, the [message identifies the draft](docs/assets/draft-rename.webp)
+that reserves it. You can [review the new theme](docs/assets/draft-created.webp)
 before applying it.
 
 If another window saves the draft or its folder disappears,
