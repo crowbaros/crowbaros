@@ -600,3 +600,62 @@ fn making_a_project_checks_the_folder_off_the_loop_and_rechecks_the_turn_before_
         svc.shutdown(&mut log).unwrap();
     }
 }
+
+#[test]
+fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_task_payloads() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    saved_answer(&dir, &db, &parent, "Assigned answer");
+    db.execute_batch(
+        "INSERT INTO projects VALUES ('p-one','Manual');
+         UPDATE threads SET project_id='p-one',project_state='chosen';",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO turns (thread_id,turn_number,message,answer,state,origin,created_at,ended_at)
+         VALUES (?1,2,'Review results for turn 1.' || char(10) || 'Private evidence','Summary','done','task-result',3,4)",
+        [&parent],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
+         VALUES ('result',?1,1,'result','other','mcp__crowbar__task_result','done','Assigned answer',2),
+                ('list',?1,1,'list','other','crowbar_list_threads','done','Private title',3),
+                ('read',?1,1,'read','other','read_thread','done','Private excerpt',4)",
+        [&parent],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO requests (id,thread_id,turn_number,kind,title,detail,answers,state,seq)
+         VALUES ('confirm',?1,1,'other','delegate','Private brief','[]','answered',2)",
+        [&parent],
+    )
+    .unwrap();
+    handle.take_calls();
+    let result = result_reply(&mut svc, &mut log, &auth, &json!({"task":"item"}));
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result.to_string().contains("Assigned answer"));
+    assert!(!result.to_string().contains("Later answer"));
+    for (tool, args) in [
+        ("list_threads", json!({})),
+        ("read_thread", json!({"thread_id":"child","view":"activity"})),
+        ("read_thread", json!({"view":"activity"})),
+        ("read_thread", json!({"view":"activity","turn":2,"text_offset":25})),
+    ] {
+        let req = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":tool,"arguments":args});
+        let reply = svc.handle_request(2, false, true, &req, &mut log).reply.unwrap();
+        assert_eq!(reply["ok"], args.get("thread_id").is_none(), "{reply}");
+        if tool == "list_threads" {
+            let list: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+            assert_eq!(list["total"], 1);
+        } else if args.get("thread_id").is_none() && args.get("turn").is_none() {
+            assert!(reply.to_string().contains("Review results for turn 1"));
+            assert!(reply.to_string().contains("Summary"));
+        }
+        for hidden in ["Private", "Assigned answer", "Later answer", "child", "evidence"] {
+            assert!(!reply.to_string().contains(hidden), "{hidden} in {reply}");
+        }
+    }
+    assert_eq!(handle.spawns(), 1);
+    assert!(handle.take_calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}

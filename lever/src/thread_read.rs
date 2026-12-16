@@ -4,6 +4,7 @@
 //! at 64 KiB, using Unicode scalar (`char`) indices for per-turn text pagination
 //! and never exposing raw Share payloads or attachment image thumbnails.
 
+use crate::mcp;
 use crate::store::{
     ActRecord, NoteRecord, RequestRecord, SteerRecord, Store, SubagentRecord, ThreadMoveRecord, ThreadRecord,
     ThreadSummary, TurnRecord,
@@ -879,7 +880,7 @@ fn build_turn_view(
         let requests: Vec<RequestView> = req_slice
             .iter()
             .map(|r| {
-                let detail = r.detail.as_deref().and_then(|d| {
+                let detail = history_detail(&r.title, r.detail.as_deref()).and_then(|d| {
                     let clean = crate::fulcrum::strip_share_fences(d);
                     let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
                     truncated |= t;
@@ -1001,18 +1002,24 @@ fn build_turn_view(
     }
 }
 
+pub(crate) fn history_detail<'a>(title: &str, detail: Option<&'a str>) -> Option<&'a str> {
+    let detail = detail?;
+    let lower = title.trim().to_ascii_lowercase();
+    let restricted = [mcp::TOOL_READ_THREAD, mcp::TOOL_LIST_THREADS]
+        .iter()
+        .chain(mcp::REVIEW_TOOLS)
+        .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool));
+    (!restricted && crate::fulcrum::share_tool_kind(title).is_none()).then_some(detail)
+}
+
 fn build_act_view(act: &ActRecord, text_offset: usize, max_chars: usize) -> (ActView, bool) {
     let mut truncated = false;
-    let detail = if crate::fulcrum::share_tool_kind(&act.title).is_some() {
-        None
-    } else {
-        act.detail.as_deref().and_then(|d| {
-            let clean = crate::fulcrum::strip_share_fences(d);
-            let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
-            truncated |= t;
-            (!sliced.is_empty()).then_some(sliced)
-        })
-    };
+    let detail = history_detail(&act.title, act.detail.as_deref()).and_then(|d| {
+        let clean = crate::fulcrum::strip_share_fences(d);
+        let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
+        truncated |= t;
+        (!sliced.is_empty()).then_some(sliced)
+    });
     (
         ActView {
             id: act.id.clone(),

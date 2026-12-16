@@ -589,6 +589,8 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn list_threads_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
+        self.agent_history_access(caller, caller)
+            .ok_or(crate::thread_read::UNAVAILABLE)?;
         let unavailable = self.turns.unavailable_history();
         crate::thread_read::list_threads(
             self.store,
