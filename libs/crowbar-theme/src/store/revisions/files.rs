@@ -92,7 +92,7 @@ fn open_owned(
     Err(io::Error::other("Appearance changed while being read."))
 }
 
-pub(super) fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+pub(in crate::store) fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let Some((file, meta)) = open(path, limit)? else {
         return Ok(None);
     };
@@ -108,7 +108,7 @@ fn contents(file: File, meta: &fs::Metadata) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub(in crate::store) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -137,7 +137,7 @@ pub(super) fn immutable(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crowbar_fs::sync_parent_dir(path)
 }
 
-pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(in crate::store) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crowbar_fs::write_atomic(path, bytes, WriteOptions::private().with_refuse_symlink_ancestors(true))
 }
 

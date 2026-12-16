@@ -72,6 +72,16 @@ impl ThemeWatcher {
         for root in catalog_roots(store) {
             for dir in bundles(&root.dir, store) {
                 targets.push(target(&dir, root.entries));
+                let dir = if root.dir == store.releases_dir()
+                    && let Some(id) = dir.file_name().and_then(|n| n.to_str())
+                    && let Some(selected) = store.installation(id)
+                    && selected.root != dir
+                {
+                    targets.push(target(&selected.root, root.entries));
+                    selected.root
+                } else {
+                    dir
+                };
                 for folder in root.artwork {
                     let artwork = dir.join(folder);
                     if !artwork.ancestors().take_while(|p| *p != dir).any(Path::is_symlink) {
@@ -163,7 +173,7 @@ fn catalog_roots(store: &ThemeStore) -> [CatalogRoot; 4] {
         legacy(store.user_themes_dir()),
         CatalogRoot {
             dir: store.releases_dir(),
-            entries: &[super::releases::INDEX, "source", "resolved"],
+            entries: &[super::releases::INDEX, super::releases::SELECTION, "source", "resolved"],
             artwork: super::releases::ART_FOLDERS,
         },
         CatalogRoot {
@@ -211,7 +221,8 @@ fn bundles(root: &Path, store: &ThemeStore) -> Vec<PathBuf> {
         .into_iter()
         .take(CATALOG_LIMIT)
         .filter_map(|theme| theme.root_dir)
-        .filter(|dir| dir.parent() == Some(root) && !dir.is_symlink())
+        .filter_map(|dir| Some(root.join(dir.strip_prefix(root).ok()?.iter().next()?)))
+        .filter(|dir| !dir.is_symlink())
         .collect();
     for path in folders {
         if visible.len() == CATALOG_LIMIT {

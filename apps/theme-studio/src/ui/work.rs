@@ -134,7 +134,9 @@ pub(super) enum Job {
     Picture(PathBuf, Pick),
     Save(u64),
     Create(String),
-    Apply(String),
+    Apply(Box<crowbar_theme::Theme>),
+    Versions(install::ThemeUpdateArgs),
+    ReviewUpdate(String, PathBuf),
     ReviewInstall(PathBuf),
     Install(Box<install::LocalReview>),
     ReviewDelete(String),
@@ -149,6 +151,7 @@ pub(super) enum Outcome {
     ArtworkDiscarded,
     Applied(String, String),
     Installed(String, String),
+    Versions(Box<(install::ThemeUpdateArgs, install::UpdateReport)>),
     Opened(Artwork),
     Picture(Artwork, Pick),
     Saved(Draft, u64),
@@ -267,8 +270,15 @@ impl Job {
                 Outcome::Saved(draft, revision)
             }
             Self::Create(name) => Outcome::Created(drafts::save_as_theme(paths, &current.ok_or_else(missing)?, &name)?),
-            Self::Apply(id) => Outcome::Message(crowbaros_theme_studio::saved_message(
-                crowbaros_theme_studio::apply_theme(&paths.theme_store(), &id, None),
+            Self::Versions(args) => {
+                let report = install::update(paths, &args, None, &|| false)?;
+                Outcome::Versions(Box::new((args, report)))
+            }
+            Self::ReviewUpdate(id, manifest) => {
+                return Self::Versions(install::ThemeUpdateArgs::local(id, &manifest)?).perform(paths, current);
+            }
+            Self::Apply(shown) => Outcome::Message(crowbaros_theme_studio::saved_message(
+                appearance::apply_listed_theme(paths, &shown),
                 |active| format!("Applied {}", active.theme_name),
             )?),
             Self::ReviewInstall(manifest) => {

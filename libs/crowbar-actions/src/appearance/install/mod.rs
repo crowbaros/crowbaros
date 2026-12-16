@@ -6,6 +6,7 @@ mod family;
 mod package;
 mod publish;
 mod review;
+mod update;
 
 use super::{AppearancePaths, revision};
 use crate::ActionError;
@@ -25,6 +26,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+pub use update::{Edition, Operation, ThemeUpdateArgs, UpdateReport, update};
 
 /// Only installers link the archive reader. No entry is extracted to a filesystem path.
 pub trait ThemePackagesPort {
@@ -272,6 +274,7 @@ impl Prepared {
             let staging = Staging::prepare(&store.releases_dir(), self.staged)?;
             let _writer = revision::lock(paths)?;
             check_ids(&store, &self.release)?;
+            family::check_parents(&store, &self.release.parents)?;
             if let Publication::Taken = staging.publish(&self.id, cancelled)? {
                 return Err(ActionError::conflict("This name is taken. Choose another ID."));
             }

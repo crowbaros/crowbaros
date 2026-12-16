@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod favorites;
-mod files;
+pub(super) mod files;
 mod history;
 mod personalization;
 mod remembered;
@@ -270,6 +270,9 @@ impl SavedAppearance {
                 return None;
             }
             let theme = self.selected_theme(store)?;
+            if store.release_id(&theme).is_some() {
+                return None;
+            }
             store.resolve_background_path(&theme, Some(name))
         });
         ActiveTheme {

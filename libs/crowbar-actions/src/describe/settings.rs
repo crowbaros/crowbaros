@@ -55,7 +55,7 @@ pub(super) fn accent_schema() -> Value {
     let chosen = json!({"type":"string","enum":["locked","adjustment","author"]});
     json!({
         "type":"object", "additionalProperties":false,
-        "description":"The displayed accent and its source. The choice and its source survive Studio Mode and contrast adjustments.",
+        "description":"Studio Mode or contrast may mask the displayed value. The choice and choice_source stay intact.",
         "required":["value","source","choice","choice_source"],
         "properties":{
             "value":color,
@@ -67,7 +67,7 @@ pub(super) fn accent_schema() -> Value {
 }
 
 pub(super) fn theme_accent_schema() -> Value {
-    json!({ "type": ["string", "null"], "pattern": "^#[0-9a-f]{6}$", "description": "This theme's adjustment, even under a lock. Null means inherited." })
+    json!({ "type": ["string", "null"], "pattern": "^#[0-9a-f]{6}$", "description": "Theme adjustment under any lock. Null inherits." })
 }
 
 fn visual_properties() -> Value {
@@ -97,7 +97,7 @@ pub(super) fn appearance_output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Saved revision, or zero for an empty account." },
+            "revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Zero until the first save." },
             "theme_id": theme_id_schema(),
             "accent": accent_schema(),
             "theme_accent": theme_accent_schema(),
@@ -105,17 +105,17 @@ pub(super) fn appearance_output_schema() -> Value {
             "typography": super::typography::choices(),
             "icons": super::icons::choices(),
             "cursor": super::cursor::choices(),
-            "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
-            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
+            "personal_theme": { "type": "boolean", "description": "True for a personal design." },
+            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved wallpaper filename in the theme." },
             "background_revision": pixels,
-            "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Filename to mark in the theme when its artwork matches the saved wallpaper." },
+            "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Filename matching the saved wallpaper." },
             "wallpaper_origin": { "type": "string", "enum": ["built-in", "bundled", "personal", "ambiguous"] },
             "wallpaper_revision": pixels,
-            "wallpaper_pinned": { "type": "boolean", "description": "Whether a personal or unidentified picture stays across theme changes." },
+            "wallpaper_pinned": { "type": "boolean", "description": "Personal or unidentified pictures stay across theme changes." },
             "theme": {
                 "type": "string",
                 "enum": theme_slugs(),
-                "description": "Built-in family of the active theme."
+                "description": "Active built-in theme family."
             },
             "wallpaper": {
                 "type": "string",
@@ -124,18 +124,18 @@ pub(super) fn appearance_output_schema() -> Value {
             },
             "studio": {
                 "type": "boolean",
-                "description": "Whether Studio Mode neutral grays are enabled."
+                "description": "Use neutral grays."
             },
             "reduced_motion": {
                 "type": "boolean",
-                "description": "Whether reduced motion is preferred."
+                "description": "Prefer less motion."
             },
-            "high_contrast": { "type": "boolean", "description": "Whether the desktop uses high contrast, opaque surfaces and instant transitions." },
-            "contrast_adjusted": { "type": "boolean", "description": "The active palette needs readability corrections outside Studio Mode and high contrast. The saved design stays intact." },
-            "automation_paused": { "type": "boolean", "description": "Whether recovery has paused automatic appearance changes." },
+            "high_contrast": { "type": "boolean", "description": "High contrast with opaque surfaces and instant transitions." },
+            "contrast_adjusted": { "type": "boolean", "description": "True when readability fixes change the palette outside Studio Mode and high contrast. Saved colors stay intact." },
+            "automation_paused": { "type": "boolean", "description": "Recovery paused automatic changes." },
             "custom_wallpaper": {
                 "type": "boolean",
-                "description": "Whether the active revision has separate wallpaper pixels."
+                "description": "Separate saved wallpaper pixels."
             }
         },
         "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "cursor", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "high_contrast", "contrast_adjusted", "custom_wallpaper", "automation_paused"],
@@ -168,7 +168,7 @@ pub(super) fn appearance_set_output_schema() -> Value {
             json!({
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "Warnings if app theme files could not be updated after saving the revision."
+                "description": "App file problems after saving."
             }),
         );
     }

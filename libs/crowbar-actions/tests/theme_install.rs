@@ -4,7 +4,7 @@ use crowbar_actions::{
     ErrorKind,
     appearance::{
         AppearancePaths, get,
-        install::{ThemeInstallArgs, install},
+        install::{ThemeInstallArgs, ThemeUpdateArgs, install, update},
     },
 };
 use crowbar_theme::ThemeWatcher;
@@ -161,4 +161,145 @@ fn staged_bytes_permissions_and_directory_contents_are_checked_before_publicatio
         assert_eq!(catalog.read_dir().unwrap().count(), 0);
         assert!(store.saved_appearance().unwrap().is_none());
     }
+}
+
+#[test]
+fn an_install_waiting_for_the_writer_must_still_have_its_reviewed_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(temp.path().join("config"), temp.path().join("system"));
+    let store = paths.theme_store();
+    let parent = family(temp.path());
+    install(&paths, &parent, None, &|| false).unwrap();
+    let child = temp.path().join("derived");
+    fs::create_dir(&child).unwrap();
+    fs::write(
+        child.join("theme.json"),
+        include_bytes!("../../crowbar-theme/tests/fixtures/theme-v2/valid/harbor-amber/theme.json"),
+    )
+    .unwrap();
+    let args = ThemeInstallArgs {
+        source: child.to_str().unwrap().into(),
+        ..parent
+    };
+    let writer = store.lock_appearance().unwrap();
+    let releases = store.releases_dir();
+    let result = thread::scope(|scope| {
+        let worker = scope.spawn(|| install(&paths, &args, None, &|| false));
+        prepared(&releases, 1);
+        fs::rename(releases.join("harbor"), temp.path().join("away")).unwrap();
+        drop(writer);
+        worker.join().unwrap()
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Conflict);
+    assert!(!releases.join("harbor-amber").exists());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[cfg(test)]
+fn reviewed_update(dir: &Path, paths: &AppearancePaths) -> ThemeUpdateArgs {
+    let parent = family(dir);
+    install(paths, &parent, None, &|| false).unwrap();
+    let file = Path::new(&parent.source).join("theme.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    manifest["version"] = "2.0.0".into();
+    manifest["variants"]["dawn"] = manifest["variants"]["day"].clone();
+    fs::write(file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let mut args = ThemeUpdateArgs {
+        id: "harbor".into(),
+        proposal: Some(parent.source),
+        accept: None,
+    };
+    args.accept = Some(update(paths, &args, None, &|| false).unwrap().review.unwrap());
+    args
+}
+
+#[test]
+fn an_interrupted_release_can_be_retried_without_showing_incomplete_files() {
+    use std::cell::Cell;
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(temp.path().join("config"), temp.path().join("system"));
+    let store = paths.theme_store();
+    let args = reviewed_update(temp.path(), &paths);
+    let root = store.releases_dir().join("harbor");
+    let versions = root.join("versions");
+    let before = store.list_themes();
+    for change in ["stage", "name", "cancel", "published"] {
+        let writer = store.lock_appearance().unwrap();
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let seen = Cell::new(0);
+                update(&paths, &args, None, &|| {
+                    seen.set(seen.get() + 1);
+                    change == "cancel" || (change == "published" && seen.get() == 2)
+                })
+            });
+            let stage = prepared(&versions, 1).pop().unwrap();
+            assert_eq!(store.list_themes(), before);
+            match change {
+                "stage" => fs::write(stage.join("source/theme.json"), "changed").unwrap(),
+                "name" => fs::create_dir_all(store.user_themes_dir().join("harbor-dawn")).unwrap(),
+                _ => (),
+            }
+            drop(writer);
+            worker.join().unwrap()
+        });
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Conflict, "{change}");
+        if change == "name" {
+            fs::remove_dir(store.user_themes_dir().join("harbor-dawn")).unwrap();
+        }
+        assert_eq!(store.list_themes(), before);
+        assert!(!root.join("selection.json").exists());
+        assert_eq!(versions.read_dir().unwrap().count(), usize::from(change == "published"));
+    }
+    let staged = versions
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("source/theme.json");
+    let valid = fs::read(&staged).unwrap();
+    fs::write(&staged, "damaged").unwrap();
+    assert_eq!(
+        update(&paths, &args, None, &|| false).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    assert_eq!(store.list_themes(), before);
+    assert_eq!(fs::read(&staged).unwrap(), b"damaged");
+    fs::write(&staged, valid).unwrap();
+    assert!(update(&paths, &args, None, &|| false).unwrap().accepted);
+    assert!(store.get_theme("harbor-dawn").is_some());
+    assert_eq!(versions.read_dir().unwrap().count(), 1);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[test]
+fn concurrent_accepts_must_agree_on_the_same_unmodified_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(temp.path().join("config"), temp.path().join("system"));
+    let store = paths.theme_store();
+    let args = reviewed_update(temp.path(), &paths);
+    let root = store.releases_dir().join("harbor");
+    let writer = store.lock_appearance().unwrap();
+    let mut catalog = ThemeWatcher::with_catalog(store.clone()).unwrap();
+    let mut desktop = ThemeWatcher::new(&store).unwrap();
+    thread::scope(|scope| {
+        let workers = [0, 1].map(|_| scope.spawn(|| update(&paths, &args, None, &|| false)));
+        prepared(&root.join("versions"), 2);
+        assert!(store.get_theme("harbor-dawn").is_none());
+        assert!(!root.join("selection.json").exists());
+        drop(writer);
+        let results = workers.map(|w| w.join().unwrap());
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results.into_iter().find_map(Result::err).unwrap().kind,
+            ErrorKind::Conflict
+        );
+    });
+    assert!(catalog.drain_changed().unwrap());
+    assert!(!desktop.drain_changed().unwrap());
+    assert_eq!(store.installation("harbor").unwrap().selection.generation, 1);
+    assert!(store.get_theme("harbor-dawn").is_some());
+    assert!(!store.active_path().exists());
 }
