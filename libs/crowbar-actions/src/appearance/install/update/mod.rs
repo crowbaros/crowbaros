@@ -224,7 +224,7 @@ pub fn update(
                     .push(format!("Readability warnings · {}", prepared.warnings));
             }
         }
-        next.backgrounds = report.carry_choices(&saved, current, &item.release, selection);
+        report.carry_choices(&saved, current, &item.release, &mut next);
         next.previous = Some(active.clone());
         next.current = Some(item.reference.clone());
     }

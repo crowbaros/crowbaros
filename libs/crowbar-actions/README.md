@@ -929,8 +929,10 @@ Review each decision, then repeat it with that decision's own code.
 For example, after reviewing a rollback, confirm with
 `crowbar theme update harbor --rollback --accept "$review" --json`.
 Rollback uses the retained files even if the original source and
-parents are gone. Older editions stay on disk. A [history pin](#history-and-undo)
-protects a saved desktop independently of a release pin.
+parents are gone. It remembers the previous version’s wallpaper choices
+even if the update removed a picture or variant. Older editions stay
+on disk. A [history pin](#history-and-undo) protects a saved desktop
+independently of a release pin.
 
 The Agent's `theme_update` action and `--input` take `id`, optional
 `proposal` and optional `accept`. The proposal is an absolute path,

@@ -874,11 +874,15 @@ the original index and files in `theme-releases/ID/`. A malformed
 selection leaves the family unavailable. Later editions live under
 `versions/DIGEST/`, named by the SHA-256 of the canonical index,
 including the resolved parent pins. The selection records a generation,
-pin, current and previous index and inventory digests, and compatible
-wallpaper filenames by catalog ID. The author files stay intact.
-The catalog puts a carried wallpaper first. A later explicit choice
-for that design takes precedence. Accents, fonts, icons and cursors
-remain in the appearance record under their existing IDs and origins.
+pin and the index and inventory digests of both editions. Each edition
+keeps its compatible wallpaper choices by catalog ID. Rollback can
+restore a choice even if the person skipped Apply and the next release
+removed the picture or variant. When a later update restores a
+missing picture or variant, it can also use the active installed
+design’s wallpaper. The catalog puts a carried wallpaper first.
+A later explicit choice for that design takes precedence.
+Accents, fonts, icons and cursors remain in the appearance record
+under their existing IDs and origins.
 
 A review code binds the comparison, old and proposed selections and
 saved appearance revision. Pinning, unpinning and rollback use the same

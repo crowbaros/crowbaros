@@ -32,6 +32,7 @@ pub struct Selection {
     pub current: Option<ReleaseRef>,
     pub previous: Option<ReleaseRef>,
     pub backgrounds: BTreeMap<String, String>,
+    pub previous_backgrounds: BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,9 +76,12 @@ impl Selection {
             && self.current.as_ref().is_some_and(ReleaseRef::valid)
             && self.previous.as_ref().is_none_or(ReleaseRef::valid)
             && self.current != self.previous
-            && self.backgrounds.len() <= 16
-            && self.backgrounds.iter().all(|(id, name)| {
-                validate_slug(id).is_ok() && validate_filename(name).is_ok() && !name.contains(char::is_control)
+            && (self.previous.is_some() || self.previous_backgrounds.is_empty())
+            && [&self.backgrounds, &self.previous_backgrounds].iter().all(|choices| {
+                choices.len() <= 16
+                    && choices.iter().all(|(id, name)| {
+                        validate_slug(id).is_ok() && validate_filename(name).is_ok() && !name.contains(char::is_control)
+                    })
             })
     }
 
@@ -91,7 +95,6 @@ impl Selection {
 }
 
 impl Installation {
-    /// Read the selected release, or the original edition before the first catalog change.
     pub(in crate::store) fn open(store: &ThemeStore, id: &str) -> Option<Installation> {
         validate_slug(id).ok()?;
         let dir = store.releases_dir().join(id);

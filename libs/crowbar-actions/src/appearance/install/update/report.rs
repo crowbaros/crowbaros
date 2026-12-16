@@ -7,7 +7,6 @@ use crowbar_theme::{
     store::{SavedAppearance, releases::Selection},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edition {
@@ -221,13 +220,19 @@ impl UpdateReport {
         saved: &SavedAppearance,
         old: &Release,
         new: &Release,
-        selection: &Selection,
-    ) -> BTreeMap<String, String> {
-        let mut backgrounds = BTreeMap::new();
-        let choices = saved.personalization();
-        for (key, theme) in &old.variants {
-            let Some(next) = new.variants.get(key) else { continue };
+        selection: &mut Selection,
+    ) {
+        let mut departing = std::mem::take(&mut selection.backgrounds);
+        for theme in old.variants.values() {
             let mut design = theme.clone();
+            design.builtin = true;
+            if let Some(name) = saved.background_for(&design) {
+                departing.insert(design.id, name.to_owned());
+            }
+        }
+        let choices = saved.personalization();
+        for next in new.variants.values() {
+            let mut design = next.clone();
             design.builtin = true;
             let id = &design.id;
             let adjustments = [
@@ -243,15 +248,19 @@ impl UpdateReport {
             if !keep.is_empty() {
                 self.changes.push(format!("{id} · Keep personal {}.", keep.join(", ")));
             }
-            let mut proposed = next.clone();
-            proposed.builtin = true;
+            let previous = selection.previous_backgrounds.get(id).map(String::as_str);
+            let active = saved
+                .background()
+                .filter(|_| !saved.personal_theme() && saved.theme_id() == id);
             if let Some(name) = saved
-                .background_for(&proposed)
-                .or_else(|| saved.background_for(&design))
-                .or_else(|| selection.backgrounds.get(id).map(String::as_str))
+                .background_for(&design)
+                .or(previous.filter(|_| self.operation == Operation::Rollback))
+                .or_else(|| departing.get(id).map(String::as_str))
+                .or(active)
+                .or(previous)
             {
                 if next.backgrounds.iter().any(|file| file == name) {
-                    backgrounds.insert(id.clone(), name.to_owned());
+                    selection.backgrounds.insert(id.clone(), name.to_owned());
                     self.changes.push(format!("{id} · Keep wallpaper {name}."));
                 } else {
                     self.missing
@@ -262,7 +271,7 @@ impl UpdateReport {
         if saved.wallpaper_pinned() {
             self.changes.push("Your pinned picture stays on the desktop.".into());
         }
-        backgrounds
+        selection.previous_backgrounds = departing;
     }
 }
 
