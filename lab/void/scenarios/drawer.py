@@ -217,7 +217,7 @@ def exercise(stub):
                   first['state'].get('models_chosen') is False and not stub.control(first, 'send'))
     card = exercise_projects(stub, frame(session, '01-first'))
 
-    stub.write_opencode_cfg(include_spare=False)
+    stub.write_opencode_cfg(include_spare=False, allow_spare=True)
     stub.refresh_lever_models()
     session.wait('only the local stub Model is available to send to',
                  lambda: (v := session.agent_view()) and v['drawer_up'] and stub.control(v, 'send')

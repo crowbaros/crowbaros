@@ -517,7 +517,7 @@ class StubModelSession:
             timeout=10,
         )
 
-    def write_opencode_cfg(self, include_spare, *, folder=None):
+    def write_opencode_cfg(self, include_spare, *, folder=None, allow_spare=False):
         providers = {
             'stub': {
                 'npm': '@ai-sdk/openai-compatible',
@@ -535,6 +535,7 @@ class StubModelSession:
                 'options': {'baseURL': f'http://127.0.0.1:{self.port}/v1', 'apiKey': 'stub-key'},
                 'models': {'spare-1': {'name': 'Spare One'}},
             }
+        if include_spare or allow_spare:
             enabled.append('spare')
         cfg = {
             'provider': providers,

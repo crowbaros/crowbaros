@@ -123,7 +123,7 @@ class FocusedDrawer(unittest.TestCase):
         projects.assert_called_once_with(stub, capture.return_value)
         starts.assert_called_once_with(stub, "terminal")
         factory.assert_called_once_with(session, seed_clipboard=False)
-        stub.write_opencode_cfg.assert_called_once_with(include_spare=False)
+        stub.write_opencode_cfg.assert_called_once_with(include_spare=False, allow_spare=True)
         return [c.args[1] for c in capture.call_args_list]
 
     def test_the_short_path_types_a_draft_and_clicks_the_row_and_close_on_one_display(self):
@@ -317,6 +317,16 @@ class FocusedDrawer(unittest.TestCase):
             self.assertFalse(ran_here())
         state['turns'] = [turn, turn]
         self.assertFalse(ran_here())
+
+    def test_the_home_config_allows_the_repository_provider_without_defining_it(self):
+        stub = agent_threads.StubModelSession(self.session)
+        stub.write_opencode_cfg(include_spare=False, allow_spare=True)
+        stub.write_opencode_cfg(include_spare=True, folder='/work/Book')
+        home, book = [json.loads(command.args[0].split('\n', 1)[1].rsplit('\n', 1)[0])
+                      for command in self.session.run.call_args_list if command.args[0].startswith('cat > ')]
+        self.assertEqual(set(home['provider']), {'stub'})
+        self.assertEqual(set(book['provider']), {'stub', 'spare'})
+        self.assertEqual(set(home['enabled_providers']), set(book['provider']))
 
     def test_the_start_walkthrough_exercises_the_folded_heading_retarget_retry_and_terminal(self):
         s = self.session
