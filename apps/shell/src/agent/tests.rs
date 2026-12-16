@@ -4049,6 +4049,87 @@ fn catalog_peer(listener: &UnixListener) -> UnixStream {
 }
 
 #[test]
+fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
+    use serde_json::json;
+    let dir = short_temp_dir("cs-folder-offer");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+        peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+            .unwrap();
+        answer_watches(&mut peer);
+        let mut models = catalog_peer(&listener);
+        assert_eq!(
+            read_frame(&mut models).unwrap(),
+            json!({"op":"models","cwd":"/work/Book","instance":"book"})
+        );
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+        models
+            .write_all(&encode_frame(&json!({"event":"activity","working":[],"waiting":[]})))
+            .unwrap();
+        models
+            .write_all(&encode_frame(&json!({
+                "reply":"models","instance":"book","supported":true,"free_hosted_models":false,
+                "models":[{"id":"writer","name":"Writer"}],"default":"writer","modes":[]
+            })))
+            .unwrap();
+        let mut efforts = catalog_peer(&listener);
+        assert_eq!(
+            read_frame(&mut efforts).unwrap(),
+            json!({"op":"efforts","cwd":"/work/Book","instance":"book","model":"writer"})
+        );
+        efforts
+            .write_all(&encode_frame(
+                &json!({"reply":"efforts","instance":"book","model":"other","efforts":[]}),
+            ))
+            .unwrap();
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let folder = CatalogScope {
+        cwd: Some("/work/Book".into()),
+        epoch: 4,
+    };
+    let mut offered = false;
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
+        match event {
+            AgentEvent::Projects(..) => {
+                sender.dispatch(AgentCommand::FetchModes {
+                    scope: folder.clone(),
+                    instance: Some("book".into()),
+                    refresh: false,
+                });
+                sender.dispatch(AgentCommand::StopAll);
+            }
+            AgentEvent::Catalog { scope, instance, reply } => {
+                assert_eq!(scope, folder);
+                assert_eq!(instance.as_deref(), Some("book"));
+                if offered {
+                    assert!(matches!(*reply, AgentEvent::Error { .. }), "{reply:?}");
+                    return true;
+                }
+                assert!(
+                    matches!(&*reply, AgentEvent::Offer(offer) if offer.default_model.as_deref() == Some("writer"))
+                );
+                offered = true;
+                sender.dispatch(AgentCommand::FetchEfforts {
+                    scope: folder.clone(),
+                    instance,
+                    model: "writer".into(),
+                });
+            }
+            _ => {}
+        }
+        false
+    });
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them() {
     let dir = short_temp_dir("picks");
     let socket = dir.join("surface");
@@ -5301,6 +5382,17 @@ fn format_context_summary_renders_deltas_clearly() {
         true,
     ));
     assert_eq!(state.turns()[0].context.as_ref(), Some(&ctx));
+}
+
+fn answer_watches(peer: &mut UnixStream) {
+    use serde_json::json;
+    assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
+    peer.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
+        .unwrap();
+    assert_eq!(read_frame(peer).unwrap(), json!({"op":"list","watch":true}));
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_waits_and_projects(peer);
 }
 
 fn answer_waits_and_projects(peer: &mut std::os::unix::net::UnixStream) {
@@ -7623,16 +7715,7 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
         peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
             .unwrap();
-        let watch = |peer: &mut UnixStream| {
-            assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
-            peer.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
-                .unwrap();
-            assert_eq!(read_frame(peer).unwrap(), json!({"op":"list","watch":true}));
-            peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
-                .unwrap();
-            answer_waits_and_projects(peer);
-        };
-        watch(&mut peer);
+        answer_watches(&mut peer);
         assert_eq!(
             read_frame(&mut peer).unwrap(),
             json!({"op":"open-project","path":"/work/Books"})
@@ -7658,7 +7741,7 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         drop(peer);
         let mut peer = accept_status_request(&listener);
         send_bootstrap_status(&mut peer);
-        watch(&mut peer);
+        answer_watches(&mut peer);
     });
     let (tx, mut rx) = events::channel();
     let sender = start(socket, tx.carrying());

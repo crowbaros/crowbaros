@@ -3,7 +3,7 @@
 //! command writer, and runtime-directory persistence for active thread & picks.
 
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
-use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, read_reply};
+use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -137,19 +137,25 @@ fn catalog_reply(path: &Path, request: &ClientRequest) -> Option<AgentEvent> {
     stream.write_frame_before(request, deadline).ok()?;
     let reply = read_reply(
         &mut stream,
-        |stream| {
-            let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
-            decode_server_message(&bytes)
-                .map_err(NoReply::Invalid)?
-                .ok_or(NoReply::Other(None))
-        },
+        |stream| read_message_before(stream, deadline),
         |_, _| Ok(()),
     )
     .ok()?;
-    match reply {
-        Reply::Models(_) | Reply::Efforts { .. } | Reply::Error { .. } => agent_event_of_reply(reply),
-        _ => None,
+    match (request, &reply) {
+        (ClientRequest::Models { instance, .. }, Reply::Models(offer))
+            if instance.is_none() || instance == &offer.instance => {}
+        (
+            ClientRequest::Efforts { instance, model, .. },
+            Reply::Efforts {
+                instance: source,
+                model: offered,
+                ..
+            },
+        ) if model == offered && (instance.is_none() || instance == source) => {}
+        (_, Reply::Error { .. }) => {}
+        _ => return None,
     }
+    agent_event_of_reply(reply)
 }
 
 fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> mpsc::Sender<(CatalogScope, ClientRequest)> {
@@ -738,17 +744,19 @@ enum NoReply {
     Other(Option<Box<AgentEvent>>),
 }
 
+fn read_message_before(stream: &mut FramedStream, deadline: Instant) -> Result<ServerMessage, NoReply> {
+    let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
+    decode_server_message(&bytes)
+        .map_err(NoReply::Invalid)?
+        .ok_or(NoReply::Other(None))
+}
+
 /// Reads the reply to a request made at bootstrap. Nothing else may come
 /// before it: an event, or a message the shell does not know, ends the wait.
 fn read_bootstrap_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, NoReply> {
     read_reply(
         stream,
-        |stream| {
-            let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
-            decode_server_message(&bytes)
-                .map_err(NoReply::Invalid)?
-                .ok_or(NoReply::Other(None))
-        },
+        |stream| read_message_before(stream, deadline),
         |_, event| Err(NoReply::Other(agent_event_of_event(event).map(Box::new))),
     )
 }
