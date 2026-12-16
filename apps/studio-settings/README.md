@@ -123,8 +123,8 @@ the panel. Tab continues to **Reset theme**.
 
 **Reset theme** clears the selected design's local accent, fonts,
 icons and cursor, then tries its first wallpaper. It keeps locks, a pinned picture,
-the desktop style, Studio Mode and reduced motion, including unsaved
-changes. Undo can still return you to the saved desktop.
+the desktop style, Studio Mode, high contrast and reduced motion,
+including unsaved changes. Undo can still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -134,7 +134,7 @@ The gallery picks up designs you save in the editor.
 reboot. **Undo** drops the local preview and returns to the latest saved
 choice. To reverse a change you already saved, use
 [`crowbar theme undo`](../../libs/crowbar-actions/README.md#history-and-undo).
-Changing only reduced motion keeps the latest saved theme and background,
+Changing only an access switch keeps the latest saved theme and background,
 including changes made in another app. The desktop check covers Save,
 Undo and the theme kept across a reboot.
 
@@ -149,6 +149,27 @@ before saving. The three built-in wallpaper choices on the presets use
 the shell's own artwork. Choosing the same theme again keeps the pending
 wallpaper. An error keeps the draft open. **Reload saved** discards the
 draft after a successful read.
+
+### High contrast and reduced motion
+
+Turn on **High contrast** to preview stronger colors, opaque panels and
+distinct keyboard focus. Save to apply it across themes and ordinary
+window frames. The demo shows your draft. If you try turning high contrast
+off, the Settings frame keeps its saved contrast until you save. Undo
+drops the preview. The theme, personal accent, locks and style remain
+available underneath the switch.
+
+A private palette can make its own labels disappear. **Contrast adjusted**
+means the desktop repaired the ink or chose readable colors for the same
+tone. In a compact preview look for **Safer colors** beside Undo and Save.
+**Local** means a Settings preview. **Live** means a desktop preview.
+Theme Studio still shows the original swatches.
+
+**Reduced motion preference** starts on. Either switch skips the
+[wallpaper fade](../shell/README.md#wallpaper-transitions). Turn both off
+and save to allow it. Switching high contrast on or off leaves the
+reduced motion setting alone. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+keeps both preferences.
 
 ### Desktop style and density
 
@@ -360,7 +381,9 @@ Each card explains its accent and shows any local choice beneath a lock.
 Compare the style, density, effects and overrides on each card. If both revisions
 use the same custom style settings, they appear once below the samples.
 Restore brings back those settings from the selected revision.
-Shared font choices, Studio Mode and reduced motion also appear there.
+Shared font choices, Studio Mode, high contrast and reduced motion also
+appear there. Restore and Undo name any changes to the two access
+switches before you confirm.
 When a font differs, each card shows its own choice and source.
 The comparison updates when the saved appearance changes.
 Press **F5** in the comparison to check again. **Refresh** appears when a
@@ -804,10 +827,8 @@ This distinguishes a replacement store from a delayed notification,
 even when revision numbers start over. A delayed conflict cannot dismiss
 a read error. Settings checks the store again before allowing another save.
 
-**Reduced motion preference** is on by default. Leave it on to switch
-wallpapers immediately. Turn it off and save to allow a brief
-[wallpaper fade](../shell/README.md#wallpaper-transitions) on supported
-displays. Fulcrum has no window animations.
+[High contrast and reduced motion](#high-contrast-and-reduced-motion)
+affect wallpaper transitions. Fulcrum has no window animations.
 `--print-settings` reads the compact preference fields headlessly. Use
 `crowbar appearance get` for the catalog ID and selected background.
 

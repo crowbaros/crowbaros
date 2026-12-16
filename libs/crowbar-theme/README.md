@@ -87,8 +87,8 @@ wallpapers use the same final reduction to at most 384 × 216 pixels.
 ## Saved revisions
 
 A new account uses Nullkeel Dark and Signal Feather with reduced motion
-on and Studio Mode off. `ThemeStore::display_appearance` returns this
-choice as revision zero until the first save. `saved_appearance` returns
+on. Studio Mode and high contrast start off. `ThemeStore::display_appearance`
+returns this choice as revision zero until the first save. `saved_appearance` returns
 `None` for an empty account. Neither call writes files or takes the
 writer lock.
 
@@ -102,7 +102,7 @@ symbolic links.
 | File in `appearance/` | Purpose |
 | --- | --- |
 | `active.json` | Store schema version 2, revision number, SHA-256 of the committed record, pins and predecessor links for removed entries |
-| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, personal accents and lock, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
+| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, personal accents and lock, selected background, wallpaper choice and pixel metadata, Studio Mode, reduced motion and high contrast |
 | `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
 
 The [actions](../crowbar-actions/README.md#concurrent-edits) take
@@ -144,6 +144,28 @@ the requested color for individual surfaces falls short, the resolver
 tries the author's accent and shades of gray. If none reach the target,
 it uses the candidate with the strongest contrast on its weakest surface.
 The requested color stays saved.
+
+[Display colors](src/accessibility.rs) check the result across the
+canvas and both surfaces. Text, muted and status ink must also work
+on the selection tint composited over each surface. The focus color
+defines that tint. Adjust it before checking the other roles. A design
+without usable ink or with incompatible backgrounds falls back to
+Nullkeel Dark or Light for display. The original palette, personal
+adjustments and locks remain available. `ContrastMode::Adjusted`
+identifies a readability repair.
+
+[Extraction](src/extract.rs) chooses the control edge against the
+raised surface, then the focus color against that edge. It uses the
+resulting selection tint for text and status colors. All 16 terminal
+colors must be readable against the canvas.
+
+`AppearancePreferences::display_colors` applies Studio Mode and the
+person's high contrast choice to each preview or saved design. High
+contrast uses a dedicated palette for the tone. Its surface style
+has full opacity, a two-pixel frame border and no shadow.
+`skip_transitions` takes effect when either reduced motion or high
+contrast is on. [Recovery](#recovery) preserves both switches.
+Restore and Undo can change them as part of an explicit history edit.
 
 The [store](src/store/revisions/personalization.rs) keeps adjustments for
 up to 128 designs, keyed by ID and installed or personal origin. Entries
@@ -375,8 +397,9 @@ record before publishing embedded Nullkeel Dark. It leaves damaged objects
 in place. `last_reset` holds the latest reset revision, or zero. A later
 save, Restore or Undo keeps that number and the pause on automation.
 
-Recovery also clears font and icon adjustments and locks. It selects
-bundled Manrope, IBM Plex Mono and Outline icons with Accent folders.
+Recovery keeps high contrast and reduced motion. It clears personal
+adjustments and locks. Fonts return to Manrope and IBM Plex Mono, icons
+to Outline with Accent folders and the cursor to Outline at 24 px.
 Displaying the reset revision needs no catalog lookup. The person can
 choose another wallpaper immediately. That edit checks that the catalog
 still lists the saved design and wallpaper. If a personal theme shadows

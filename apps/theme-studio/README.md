@@ -37,6 +37,13 @@ colors. Extraction uses deterministic, alpha-weighted dominant colors. Text,
 muted text, and accent/status foregrounds reach 4.5:1 on the generated
 surfaces, and focus/lines reach 3:1. Existing named palettes keep their colors.
 
+The desktop preview applies the current Studio Mode and high contrast
+settings. **Contrast adjusted** means a label or edge needed a readability
+repair. The swatches keep the design's colors. Changing a switch in
+Studio Settings updates the preview without editing your draft. **Review
+scenes** measures the original palette even while an access preference
+changes the controls around it.
+
 Bundles live in `/usr/share/crowbaros/themes/` or
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`). Applying
 commits the palette, background and bounded wallpaper pixels as one

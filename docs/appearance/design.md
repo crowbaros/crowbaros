@@ -117,6 +117,14 @@ warning and reachable Cancel. Never weaken high contrast, reduced motion or
 recovery. If a canonical swatch fails in a particular role, retain the source
 and use a documented accessible role mapping before shipping.
 
+Keep the author's swatches in Theme Studio. Use the readable mapping in
+the working preview and mark it **Contrast adjusted**. Keep that warning
+with the way back when the preview title scrolls out of view. In high
+contrast use a solid surface, distinct focus ink and an outline in place
+of a shadow. A check, switch position or filled shape marks the choice
+when focus moves away. Around a screenshot selection, pair the edge with
+a contrasting stroke so a matching picture cannot erase the boundary.
+
 ## Review a release
 
 Open **Review scenes** in Theme Studio or run

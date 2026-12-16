@@ -131,14 +131,23 @@ The app also shares one [trial palette subscription](src/theme/trials.rs)
 to the launcher's private socket. It uses the default socket only for
 the login account's configuration directory. An empty `CROWBAR_LAUNCH_SOCKET`
 disables the subscription. The app checks the service's user ID and
-accepts bounded palettes without filesystem paths. A trial supplies the
-colors while the saved Studio Mode switch can still mask them. On a
-trial change the worker rereads the saved revision so dismissal shows
+accepts bounded palettes without filesystem paths. A trial supplies
+colors that already pass the [readability checks](../crowbar-theme/src/accessibility.rs).
+The app gets Studio Mode and high contrast from its saved revision.
+On a trial change the worker rereads that revision so dismissal shows
 the latest choice even before a file notification arrives. A failed
-read preserves the last verified colors and Studio Mode setting.
+read preserves the last verified colors and access settings.
 Loss of the stream clears the trial and starts a reconnect with
 increasing delays.
 Neither healthy subscription needs an idle timer.
+
+Use `UiPalette::from_display` for a resolved preview. For the bar and
+dock, `surface_style` checks the actual fill over black and white before
+allowing transparency. `surface_edge` selects a visible outline for
+that material. Use `selection_bg` for tinted rows and draw keyboard
+focus separately. A selected button keeps its check or fill when focus
+moves. On a filled button, use `on_accent` for the label and inset
+focus ring.
 
 ## Test
 

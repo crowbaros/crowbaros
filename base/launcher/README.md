@@ -162,8 +162,9 @@ seconds. Connected ones end on disconnect or after at most two minutes.
 
 On the person's socket, `watch_theme_trial` immediately sends the current
 palette and then any changes. Each line fits in 8 KiB and has a sequence
-and `active`, which is null when the overlay ends. Apps apply the latest
-saved Studio Mode setting. Neither the shell snapshot nor the palette
+and `active`, which is null when the overlay ends. The launcher sends
+readable trial colors. Apps apply the latest saved Studio Mode and high
+contrast settings themselves. Neither the shell snapshot nor the palette
 watch carries an owner, trial ID or personal path.
 
 ## What it serves the shell
@@ -181,15 +182,17 @@ the desktop is still and ends when the shell disconnects.
 The shell reads `appearance` on a separate connection. The launcher takes
 preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
 A trial adds `trial_sequence` and overlays its design and picture while
-keeping the committed revision, Studio Mode and motion preference.
+keeping the committed revision, Studio Mode, high contrast and reduced
+motion settings.
 A connected shell trial also sets `requires_receipt`. The watch can
 announce the trial before the switcher gets its reply. The shell matches
 the sequence to that reply before showing the trial. After a handoff
 the new sequence belongs to Settings and the flag is absent.
 The reply includes up to 128 installed themes within a 512 KiB limit.
 Before the first save, revision zero gives Nullkeel Dark with Signal
-Feather, Studio Mode off and reduced motion on. Starting a session writes
-no appearance files. The launcher refuses a damaged revision.
+Feather and reduced motion on. Studio Mode and high contrast start off.
+Starting a session writes no appearance files. The launcher refuses a
+damaged revision.
 
 Only the shell socket accepts `reset_appearance`, with no arguments.
 The launcher drops pending and displayed previews, then calls the
