@@ -91,6 +91,7 @@ fn finish(
     draft.accent = accent.unwrap_or(draft.accent);
     save_draft(paths, &draft)?
         .saved
+        .map(|row| row.info)
         .ok_or_else(|| ActionError::internal("Missing draft identity."))
 }
 
@@ -139,7 +140,20 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
 /// Add the exact reviewed draft to the personal catalog without activating it.
 pub fn save(paths: &AppearancePaths, args: &ThemeSaveArgs) -> Result<SavedTheme, ActionError> {
     let draft = reviewed(paths, &args.id, args.expected_revision)?;
-    let name = args.name.as_deref().unwrap_or(&draft.name);
+    add_to_catalog(paths, &draft, args.name.as_deref().unwrap_or(&draft.name))
+}
+
+/// Save the exact revision opened by the editor as a new theme, leaving working edits private.
+pub fn save_as_theme(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<SavedTheme, ActionError> {
+    let saved = draft
+        .saved
+        .as_deref()
+        .ok_or_else(|| ActionError::invalid_input("Save the draft first."))?;
+    let reviewed = storage::open_record(paths, saved.clone())?;
+    add_to_catalog(paths, &reviewed, name)
+}
+
+fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<SavedTheme, ActionError> {
     let slug = storage::name_id(name)?;
     if paths.theme_store().get_theme(&slug).is_some() {
         return Err(ActionError::conflict("Name already used."));

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Draft, PathBuf, Pick, artwork::Artwork};
-use crowbar_actions::appearance::{
-    self, AppearancePaths,
-    drafts::{self, ThemeSaveArgs},
-};
+use crowbar_actions::appearance::{self, AppearancePaths, drafts};
 use crowbar_theme::ThemeStore;
 
 pub(super) enum Job {
@@ -50,15 +47,9 @@ impl Job {
             Self::Save(revision) => drafts::save_draft(&paths, &current.ok_or(missing)?)
                 .map(|draft| Outcome::Saved(draft, revision))
                 .map_err(|e| e.message),
-            Self::Create(name) => {
-                let draft = current.ok_or(missing)?;
-                let args = ThemeSaveArgs {
-                    id: draft.id().ok_or(missing)?.to_owned(),
-                    expected_revision: draft.revision(),
-                    name: Some(name),
-                };
-                drafts::save(&paths, &args).map(Outcome::Created).map_err(|e| e.message)
-            }
+            Self::Create(name) => drafts::save_as_theme(&paths, &current.ok_or(missing)?, &name)
+                .map(Outcome::Created)
+                .map_err(|e| e.message),
             Self::Apply(id) => {
                 crowbaros_theme_studio::saved_message(crowbaros_theme_studio::apply_theme(store, &id, None), |active| {
                     format!("Applied {}", active.theme_name)

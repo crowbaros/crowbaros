@@ -27,6 +27,19 @@ struct Record {
     original: Option<super::Original>,
 }
 
+impl Record {
+    fn summary(self) -> DraftSummary {
+        let info = self.design;
+        let colors = super::palette(info.study, info.variant, info.accent, self.original.as_ref());
+        DraftSummary {
+            info,
+            result_accent: super::sample(colors.accent),
+            assets: self.assets,
+            original: self.original,
+        }
+    }
+}
+
 fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
     let root = paths.config_dir().join(DIRECTORY);
     crowbar_fs::refuse_symlink_ancestors(&root).map_err(revision::store_error)?;
@@ -94,30 +107,21 @@ fn entries(root: &Path) -> Result<impl Iterator<Item = Record> + '_, ActionError
 
 /// Read saved choices and the resulting swatch without opening the pictures.
 pub fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftSummary>, ActionError> {
-    let mut designs: Vec<_> = entries(&directory(paths)?)?
-        .map(|record| {
-            let info = record.design;
-            let colors = super::palette(info.study, info.variant, info.accent, record.original.as_ref());
-            DraftSummary {
-                info,
-                result_accent: super::sample(colors.accent),
-            }
-        })
-        .collect();
+    let mut designs: Vec<_> = entries(&directory(paths)?)?.map(Record::summary).collect();
     designs.sort_by_cached_key(|row| (row.info.name.to_lowercase(), row.info.id.clone()));
     Ok(designs)
 }
 
-pub(super) fn check_current(paths: &AppearancePaths, expected: &DraftInfo) -> Result<(), ActionError> {
-    let current = record(&directory(paths)?, &expected.id)?;
-    if current.design != *expected {
+pub(super) fn check_current(paths: &AppearancePaths, expected: &DraftSummary) -> Result<(), ActionError> {
+    let current = record(&directory(paths)?, &expected.info.id)?;
+    if current.summary() != *expected {
         return Err(ActionError::conflict("This draft changed. Reopen it or save a copy."));
     }
     Ok(())
 }
 
 fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -> Result<(), ActionError> {
-    if draft.saved.as_ref().is_some_and(|info| slugify(&info.name) == slug) {
+    if draft.saved.as_ref().is_some_and(|row| slugify(&row.info.name) == slug) {
         return Ok(());
     }
     if paths.theme_store().get_theme(slug).is_some() {
@@ -139,25 +143,21 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
 
 /// Reopen a private design without applying it or reading the active appearance.
 pub fn open_draft(paths: &AppearancePaths, id: &str) -> Result<Draft, ActionError> {
-    open_record(paths, record(&directory(paths)?, id)?)
+    open_record(paths, record(&directory(paths)?, id)?.summary())
 }
 
-fn open_record(paths: &AppearancePaths, record: Record) -> Result<Draft, ActionError> {
-    let Record {
-        design: info,
-        assets,
-        original,
-        ..
-    } = record;
+pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<Draft, ActionError> {
+    let info = &row.info;
     let dir = directory(paths)?.join(&info.id);
-    let pictures = assets
-        .into_iter()
+    let pictures = row
+        .assets
+        .iter()
         .enumerate()
         .map(|(i, asset)| asset.open(&dir, i))
         .collect::<Result<_, _>>();
-    check_current(paths, &info)?;
+    check_current(paths, &row)?;
     Ok(Draft {
-        original,
+        original: row.original.clone(),
         name: info.name.clone(),
         variant: info.variant,
         study: info.study,
@@ -165,7 +165,7 @@ fn open_record(paths: &AppearancePaths, record: Record) -> Result<Draft, ActionE
         samples: info.samples.clone(),
         selected: info.selected.unwrap_or(0),
         pictures: pictures?,
-        saved: Some(info),
+        saved: Some(Box::new(row)),
     })
 }
 
@@ -202,13 +202,13 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         .enumerate()
         .map(|(i, picture)| picture.stage(staging.path(), &target, i))
         .collect::<Result<_, _>>()?;
-    let bytes = serde_json::to_vec_pretty(&Record {
+    let record = Record {
         assets,
         original: saved.original.clone(),
         schema_version: VERSION,
-        design: info.clone(),
-    })
-    .map_err(|_| ActionError::internal("Could not encode the draft."))?;
+        design: info,
+    };
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|_| ActionError::internal("Could not encode the draft."))?;
     crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
     let _lock = revision::lock(paths)?;
     let flags = if let Some(expected) = &draft.saved {
@@ -230,8 +230,8 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
     }
     let _ = crowbar_fs::sync_parent_dir(&target);
     Ok(Draft {
-        name: info.name.clone(),
-        saved: Some(info),
+        name: record.design.name.clone(),
+        saved: Some(Box::new(record.summary())),
         ..saved
     })
 }
@@ -255,7 +255,7 @@ mod tests {
         draft.picture(&image, PictureUse::Study).unwrap();
         let mut writer = save_draft(&paths, &draft).unwrap();
         let root = directory(&paths).unwrap();
-        let opened = record(&root, "dawn").unwrap();
+        let opened = record(&root, "dawn").unwrap().summary();
         fs::write(&image, ONE_ORANGE_PIXEL_PNG).unwrap();
         writer.picture(&image, PictureUse::Study).unwrap();
         let newer = save_draft(&paths, &writer).unwrap();

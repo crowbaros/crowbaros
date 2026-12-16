@@ -7,7 +7,9 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-pub use actions::{DraftPage, SavedTheme, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save};
+pub use actions::{
+    DraftPage, SavedTheme, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save, save_as_theme,
+};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
 pub use storage::{open_draft, save_draft, summaries};
 
@@ -29,12 +31,15 @@ pub struct DraftInfo {
     pub selected: Option<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftSummary {
     pub info: DraftInfo,
     pub result_accent: Accent,
+    assets: Vec<pictures::Asset>,
+    original: Option<Original>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Original {
     variant: Appearance,
@@ -57,7 +62,7 @@ fn sample(rgb: u32) -> Accent {
 #[derive(Clone, Debug)]
 pub struct Draft {
     original: Option<Original>,
-    saved: Option<DraftInfo>,
+    saved: Option<Box<DraftSummary>>,
     pub name: String,
     pub variant: Appearance,
     pub study: Study,
@@ -149,12 +154,17 @@ impl Draft {
         self.name = copy_name(std::mem::take(&mut self.name));
     }
 
+    /// Compare the opened revision, including its original palette and artwork, without reading the pictures.
+    pub fn matches_saved(&self, row: &DraftSummary) -> bool {
+        self.saved.as_deref() == Some(row)
+    }
+
     pub fn id(&self) -> Option<&str> {
-        self.saved.as_ref().map(|info| info.id.as_str())
+        self.saved.as_ref().map(|row| row.info.id.as_str())
     }
 
     pub fn revision(&self) -> u64 {
-        self.saved.as_ref().map_or(0, |info| info.revision)
+        self.saved.as_ref().map_or(0, |row| row.info.revision)
     }
 
     pub fn samples(&self) -> &[Accent] {

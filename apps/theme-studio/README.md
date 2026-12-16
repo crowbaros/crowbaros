@@ -9,6 +9,7 @@ library. Only **Apply** switches the desktop.
 - Choose **Start blank** (Ctrl+N) to work without a picture.
 - Open **Themes** (Ctrl+Shift+B), select a design and choose **Duplicate**
   (Ctrl+D). The copy starts with the theme's own colors and wallpapers.
+  You can save the copy even if someone deletes the original theme.
   Your desktop adjustments stay separate.
 - Use **Choose image…** (Ctrl+O), drop one picture from Files into
   the editor, or select one picture in [Files](../files/README.md) and
@@ -48,7 +49,7 @@ first name, the [message identifies the draft](docs/assets/draft-rename.webp)
 that reserves it. You can [review the new theme](docs/assets/draft-created.webp)
 before applying it.
 
-If another window saves the draft or its folder disappears,
+If another window saves the draft, or the draft folder disappears or changes,
 [**Edit a copy**](docs/assets/draft-conflict.webp) keeps your work under a
 new name, including wallpapers removed in the other window. You can
 [reopen either version](docs/assets/draft-copy.webp). To use the other

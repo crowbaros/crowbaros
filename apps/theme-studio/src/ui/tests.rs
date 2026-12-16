@@ -1107,3 +1107,72 @@ fn a_missing_draft_can_be_saved_as_a_copy_with_its_open_picture(cx: &mut TestApp
     assert!(open_draft(&paths, "bay").is_err());
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+fn replace_open_draft(cx: &mut TestAppContext, edit: &str, revision: u64) {
+    use crowbar_actions::appearance::{
+        AppearancePaths,
+        drafts::{Draft, PictureUse, open_draft, save_draft},
+    };
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let picture = dir.path().join("Sky.png");
+    let create = |color| {
+        image::RgbImage::from_pixel(16, 9, image::Rgb(color))
+            .save(&picture)
+            .unwrap();
+        let mut draft = Draft::blank();
+        draft.name = "Sail".into();
+        draft.picture(&picture, PictureUse::Add).unwrap();
+        save_draft(&paths, &draft).unwrap()
+    };
+    let mut first = create([20, 176, 200]);
+    for _ in 1..revision {
+        first = save_draft(&paths, &first).unwrap();
+    }
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_keystrokes("ctrl-b home enter");
+    cx.run_until_parked();
+    std::fs::remove_dir_all(dir.path().join("config/theme-drafts/sail")).unwrap();
+    let second = create([230, 156, 44]);
+    std::fs::remove_file(picture).unwrap();
+    cx.simulate_keystrokes(edit);
+    cx.run_until_parked();
+    assert!(store.get_theme("sail").is_none());
+    let current = open_draft(&paths, "sail").unwrap();
+    assert_eq!(current.revision(), 1);
+    assert_eq!(current.pictures()[0].preview(), second.pictures()[0].preview());
+    assert!(assert_window_tree(cx).find(Role::Button, "Edit a copy").is_some());
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(!s.naming_theme && s.error);
+        assert!(s.controls.get(&super::StudioControl::EditCopy).unwrap().is_focused(w));
+    });
+    cx.simulate_keystrokes("enter g u s t ctrl-s");
+    cx.run_until_parked();
+    let copy = open_draft(&paths, "gust").unwrap();
+    assert_eq!(copy.pictures()[0].preview(), first.pictures()[0].preview());
+    assert_eq!(copy.revision(), 1);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn saving_cannot_replace_a_recreated_draft_with_the_same_revision(cx: &mut TestAppContext) {
+    replace_open_draft(cx, "ctrl-3 ctrl-s", 1);
+}
+
+#[gpui::test]
+fn saving_a_theme_cannot_publish_the_picture_of_a_recreated_draft(cx: &mut TestAppContext) {
+    replace_open_draft(cx, "ctrl-shift-s enter", 1);
+}
+
+#[gpui::test]
+fn refreshing_offers_a_copy_when_a_recreated_draft_has_a_lower_revision(cx: &mut TestAppContext) {
+    replace_open_draft(cx, "ctrl-r", 2);
+}

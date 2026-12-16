@@ -30,7 +30,7 @@ pub struct Picture {
     preview: Arc<BackgroundPreview>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Asset {
     name: String,
@@ -42,7 +42,7 @@ impl Asset {
         PathBuf::from(index.to_string()).join(&self.name)
     }
 
-    pub(super) fn open(self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
+    pub(super) fn open(&self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
         validate_filename(&self.name).map_err(|_| ActionError::corrupt_state("Invalid draft picture name."))?;
         let relative = self.relative(index);
         let file = PictureFile::open(dir, &relative).map_err(|_| changed())?;
@@ -53,7 +53,7 @@ impl Asset {
         Ok(Picture {
             source: dir.join(relative),
             saved: Some(file),
-            name: self.name,
+            name: self.name.clone(),
             preview: Arc::new(preview),
         })
     }
@@ -69,10 +69,13 @@ impl Picture {
     }
 
     pub(super) fn from_theme(path: &Path, name: String) -> Result<Self, ActionError> {
-        let preview = BackgroundPreview::file(path)?;
+        let root = path.parent().ok_or_else(changed)?;
+        let file = path.file_name().ok_or_else(changed)?;
+        let handle = PictureFile::open(root, Path::new(file)).map_err(|_| changed())?;
+        let preview = BackgroundPreview::image(handle.read().map_err(|_| changed())?)?;
         Ok(Self {
             source: path.into(),
-            saved: None,
+            saved: Some(handle),
             name,
             preview: Arc::new(preview),
         })

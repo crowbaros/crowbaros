@@ -235,11 +235,7 @@ impl Studio {
     }
 
     fn superseded(&self) -> bool {
-        self.design.as_ref().is_some_and(|draft| {
-            draft
-                .id()
-                .is_some_and(|id| self.library.needs_copy(id, draft.revision()))
-        })
+        self.design.as_ref().is_some_and(|draft| self.library.needs_copy(draft))
     }
 
     fn offer_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {

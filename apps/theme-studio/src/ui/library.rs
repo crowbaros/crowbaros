@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Section, StudioControl as Control};
+use super::{Draft, Section, StudioControl as Control};
 use crowbar_actions::appearance::drafts::DraftSummary;
 use crowbar_theme::Theme;
 use gpui::{Pixels, ScrollHandle};
@@ -37,11 +37,8 @@ impl Library {
         self.open && !self.sidebar
     }
 
-    pub(super) fn needs_copy(&self, id: &str, revision: u64) -> bool {
-        match self.drafts.iter().find(|row| row.info.id == id) {
-            Some(row) => row.info.revision > revision,
-            None => self.drafts_available,
-        }
+    pub(super) fn needs_copy(&self, draft: &Draft) -> bool {
+        self.drafts_available && draft.id().is_some() && !self.drafts.iter().any(|row| draft.matches_saved(row))
     }
 
     pub(super) fn row_count(&self) -> usize {

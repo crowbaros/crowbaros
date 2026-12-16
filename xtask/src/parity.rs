@@ -678,7 +678,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &[
                     "crowbar_actions::appearance::drafts::open_draft",
                     "crowbar_actions::appearance::drafts::save_draft",
-                    "crowbar_actions::appearance::drafts::save",
+                    "crowbar_actions::appearance::drafts::save_as_theme",
                 ],
             ),
         ],

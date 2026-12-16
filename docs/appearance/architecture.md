@@ -529,19 +529,25 @@ lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
 index, original palette when present and a digest for each image.
 Numbered directories hold the copies. The first save verifies every
 source against its preview. Later opens and saves use the private copies.
-Opening rechecks the draft revision after reading the pictures. This
+Opening rechecks the complete manifest after reading the pictures. This
 distinguishes a concurrent save from a damaged picture in the same revision.
-While a draft is open the editor keeps read-only handles to those copies.
-If another writer removes or replaces one, **Edit a copy** can still
-save the reviewed bytes. Each read enforces the size limit and each save
-checks the digest.
+The editor and library compare the saved choices, original palette and
+ordered picture names and digests. This catches a replacement draft
+even when it has the same ID and revision. Picture names and digests
+stay private to the store and editor.
+
+The editor keeps read-only handles to the opened copies and a duplicated
+theme's wallpapers. If another writer removes or replaces one, the editor
+can still save the reviewed bytes. Each read enforces the size limit
+and each save checks the digest.
+
 A write stages the full design in a sibling directory, takes the
-appearance lock, checks the name and expected revision, then renames
+appearance lock, checks the name and expected manifest, then renames
 the new directory into place. Creating a draft refuses an existing
 target. Updating one exchanges directories atomically. A stale editor
 can keep its work as a separately named draft.
 
-**Save as new theme…** validates the draft revision and copied images
+**Save as new theme…** validates the opened manifest and copied images
 before adding a separate personal bundle. Neither store edit changes
 desktop history or managed applications. **Apply** follows the normal
 catalog path. When deleting a personal design, the action prepares the

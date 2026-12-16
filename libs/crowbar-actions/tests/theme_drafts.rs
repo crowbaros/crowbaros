@@ -326,3 +326,77 @@ fn a_draft_name_with_consecutive_dots_explains_what_to_remove() {
     draft.name = "Dusk. Calm".into();
     assert_eq!(save_draft(&paths, &draft).unwrap().id(), Some("dusk-calm"));
 }
+
+#[test]
+fn a_recreated_draft_with_the_same_revision_keeps_its_own_artwork() {
+    use crowbar_actions::appearance::drafts::{PictureUse, summaries};
+    use std::fs;
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let file = home.path().join("Dune.bmp");
+    let new_draft = |color| {
+        image(&file, color, [0, 40, 99]);
+        let mut draft = Draft::blank();
+        draft.name = "Sail".into();
+        draft.picture(&file, PictureUse::Add).unwrap();
+        save_draft(&paths, &draft).unwrap()
+    };
+    let first = new_draft([230, 150, 48]);
+    let mut opened = open_draft(&paths, "sail").unwrap();
+    let before = summaries(&paths).unwrap().remove(0);
+    fs::rename(paths.config_dir().join("theme-drafts/sail"), home.path().join("old")).unwrap();
+    let replacement = new_draft([48, 150, 230]);
+    let after = summaries(&paths).unwrap().remove(0);
+    assert_eq!(before.info, after.info);
+    assert_ne!(first.pictures()[0].preview(), replacement.pictures()[0].preview());
+    fs::remove_dir_all(home.path().join("old")).unwrap();
+    fs::remove_file(file).unwrap();
+
+    for mut draft in [first, opened.clone()] {
+        draft.study = Study::Muted;
+        assert_eq!(
+            save_draft(&paths, &draft).unwrap_err().kind,
+            crowbar_actions::ErrorKind::Conflict
+        );
+    }
+    opened.study = Study::Vivid;
+    opened.edit_copy();
+    save_draft(&paths, &opened).unwrap();
+    let copy = open_draft(&paths, "sail-copy").unwrap();
+    assert_eq!(copy.pictures()[0].preview(), opened.pictures()[0].preview());
+    assert_eq!(copy.study, Study::Vivid);
+    let current = open_draft(&paths, "sail").unwrap();
+    assert_eq!(current.pictures()[0].preview(), replacement.pictures()[0].preview());
+    assert_eq!(current.revision(), 1);
+    assert_eq!(current.study, Study::Natural);
+}
+
+#[test]
+fn a_duplicate_can_be_saved_after_the_personal_source_is_deleted() {
+    use crowbar_actions::appearance::{delete_custom_theme, save_custom_theme};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let file = home.path().join("Sun.bmp");
+    image(&file, [230, 150, 48], [99, 40, 0]);
+    let colors = crowbar_theme::builtin::nord().colors;
+    save_custom_theme(
+        &paths,
+        "Port",
+        colors.clone(),
+        Appearance::Dark,
+        std::slice::from_ref(&file),
+        false,
+    )
+    .unwrap();
+    let duplicate = Draft::duplicate(&paths, "port").unwrap();
+    std::fs::remove_file(file).unwrap();
+    delete_custom_theme(&paths, "port").unwrap();
+    save_draft(&paths, &duplicate).unwrap();
+    let copy = open_draft(&paths, "port-copy").unwrap();
+    assert_eq!(copy.colors(), colors);
+    assert_eq!(copy.pictures()[0].preview(), duplicate.pictures()[0].preview());
+    assert!(paths.theme_store().get_theme("port").is_none());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}
