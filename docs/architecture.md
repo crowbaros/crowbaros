@@ -432,8 +432,9 @@ settings bridge (`FulcrumBridge`), Fulcrum's actions on windows
 (`WindowsPort`), the vendor-app installer (`VendorAppsPort`) and the
 theme download and archive reader (`ThemePackagesPort`).
 `crowbar-vendor-apps` implements the last two above the actions library.
-The command supplies both. Theme Studio can install a local folder
-through the actions library without linking an HTTP client or archive reader.
+The command supplies both. Theme Studio can install and review updates
+from local folders through the actions library without linking an HTTP
+client or archive reader.
 
 The catalog's types are `crowbar_protocol::describe`, which `crowbar-actions`
 writes and Lever reads. [The actions' README](../libs/crowbar-actions/README.md)
@@ -561,8 +562,12 @@ keeps downloads, author releases and personal themes separate.
 `crowbar-actions` checks the package inventory, digests and catalog IDs
 and publishes a complete family under the appearance writer lock.
 `crowbar-theme` resolves local dependencies, verifies palettes and
-artwork, and reads the installed indexes. A separate Apply chooses a
-variant for the desktop.
+artwork, and reads the installed indexes.
+[Release updates](appearance/architecture.md#release-updates) use the
+same writer. The shared `theme update` action compares releases and
+requires a matching review code to change the selection or pin.
+One atomic selection names the current and previous immutable releases.
+A separate Apply chooses a variant for the desktop.
 
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,

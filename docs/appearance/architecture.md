@@ -832,7 +832,8 @@ activation are separate actions. None needs root.
    choices. An alias changes the catalog IDs and display labels while
    leaving the source intact.
 4. **Publish** under `appearance.lock`. Recheck every ID against
-   installed and personal designs. Check directory identity, private
+   installed and personal designs and confirm the resolved parent pins.
+   Check directory identity, private
    modes, the file list and each byte against the prepared set.
    Check cancellation and rename the entire directory without replacing
    an existing target. Catalog readers ignore hidden staging folders,
@@ -847,6 +848,56 @@ The installer never reads a theme as a vendor-app recipe, runs a setup
 step or looks for a different download if a pin fails. A digest checks
 identity against a trusted value. It cannot establish authorship or
 permission to redistribute a work.
+
+### Release updates
+
+The [update action](../../libs/crowbar-actions/src/appearance/install/update/mod.rs)
+works offline. The command and Theme Studio share it. A proposal goes
+through the same bounded package reader as an install. The action
+compares the selected and proposed indexes and hashes each source file,
+notice and resolved wallpaper. It reports palette changes by role, new
+and missing variants, changed and missing files, changes to parent pins
+and the personal choices a returning variant can use. An incomplete
+package fails validation. Removing a declared asset and its reference
+can be a valid change, visible before acceptance.
+
+The family ID and default variant must match. A downloaded release
+must come from the same repository. Local packages must agree on the
+declared author, including an empty value. These checks prevent an
+accidental replacement. They cannot authenticate a local publisher.
+A pin blocks updates and rollback. A different family, source or default
+can be installed separately under an unused ID.
+
+The [selection](../../libs/crowbar-theme/src/store/releases/selection.rs)
+is a private `theme-releases/ID/selection.json`. Its absence selects
+the original index and files in `theme-releases/ID/`. A malformed
+selection leaves the family unavailable. Later editions live under
+`versions/DIGEST/`, named by the SHA-256 of the canonical index,
+including the resolved parent pins. The selection records a generation,
+pin, current and previous index and inventory digests, and compatible
+wallpaper filenames by catalog ID. The author files stay intact.
+The catalog puts a carried wallpaper first. A later explicit choice
+for that design takes precedence. Accents, fonts, icons and cursors
+remain in the appearance record under their existing IDs and origins.
+
+A review code binds the comparison, old and proposed selections and
+saved appearance revision. Pinning, unpinning and rollback use the same
+review step. Acceptance redoes the comparison, prepares a private
+directory and takes `appearance.lock`. It rechecks the revision,
+selection, installed files, conflicting IDs and any required parents.
+Publication of new files never replaces an existing edition. Reuse
+requires the exact index and inventory. One atomic replacement of
+`selection.json` makes the decision visible. An interruption before
+that point can leave files outside the selection. Readers continue
+to use the prior edition. The watcher follows the selected root.
+
+Rollback swaps the two references after checking the retained files.
+It needs neither the original package nor its installed parents.
+Older editions stay on disk. No catalog decision writes the active
+appearance, its history or application settings. The saved revision
+owns the displayed pixels. Studio checks the palette and picture
+before marking a release active and verifies the displayed catalog
+entry again when applying it. A pinned personal picture stays in place.
 
 ## Action contracts
 
@@ -905,7 +956,7 @@ Update the command, generated catalog and readers together.
 | [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
 | [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |
 | [`theme install`](#installed-releases) | Local package or download ID, optional review, digest and alias | Family ID, version, variant IDs, warnings, digest and whether the release was installed |
-| `theme update` (planned) | Installed release and proposed replacement | Update comparison, with activation separate |
+| [`theme update`](#release-updates) | Installed family ID, optional package, download ID, pin, unpin or rollback, optional acceptance code | Selected and proposed releases, changes, missing assets, conflicts and review code. Confirmation changes only the catalog |
 | `profile apply`, `profile save` | Profile ID or named combination | Applied revision or saved definition |
 
 For example, these proposed CLI commands let a person compare two themes,

@@ -27,12 +27,18 @@ checkout as a project.
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.
 
-[Theme releases](../README.md#install-a-theme) use three separate
-commands. `crowbar theme download` saves an archive pinned by GitHub
+Use [theme releases](../README.md#install-a-theme) in stages. `crowbar theme download` saves an archive pinned by GitHub
 commit and SHA-256. `crowbar theme install` checks a download ID, local
 folder, manifest or archive offline. Use `--review` to see the proposed
 IDs and digest without writing. Install with `--sha256` to require the
 reviewed bytes, then use `crowbar theme apply ID` to select a variant.
+
+To [review an update](../README.md#review-theme-updates), run
+`crowbar theme update ID PATH --json`. Use `--download ID` for a cached
+release, or `--pin`, `--unpin` or `--rollback` for a catalog decision.
+Check the comparison and repeat the same command with `--accept CODE`
+using its `review` value. With only the family ID, the command reports
+the current and previous versions. Apply remains a separate step.
 
 [Draft commands](../README.md#editable-theme-drafts) share private designs
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and

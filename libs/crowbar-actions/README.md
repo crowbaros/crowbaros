@@ -53,6 +53,9 @@ conventions:
      - [`theme download` and `theme install`](#install-a-theme)
        (`mutates: true`, `needs_root: false`) save a pinned archive or
        add a checked release to the catalog. Apply stays separate.
+     - [`theme update`](#review-theme-updates) (`mutates: true`,
+       `needs_root: false`) compares installed releases and confirms
+       updates, pins and rollback.
    - App actions:
      - `apps list` (`mutates: false`, `needs_root: false`) — lists startable
        desktop applications from `~/.local/share/applications` and
@@ -867,6 +870,73 @@ download ID as `source`. Shell path arguments may be relative. Use
 `name`, `version` (null for v1), `variants`, `sha256`, `warnings` and
 `installed`. Both actions run as the person. The Agent can use
 `theme_download` and `theme_install` with the same inputs.
+
+## Review theme updates
+
+Use the installed family ID, including any alias chosen at installation.
+For example, if the variants are `harbor` and `harbor-day`, both belong
+to `harbor`. Start with the selected release and its pin status.
+
+```sh
+crowbar theme update harbor --json
+```
+
+To compare releases, put a local folder, manifest or archive path in
+`path`. For a previously [downloaded release](#download-a-theme), use
+`--download "$download"` in place of the path on both calls.
+
+```sh
+crowbar theme update harbor "$path" --json
+```
+
+Read `current` and `proposed` for the version, family, author, source
+and full SHA-256. A downloaded release also shows its commit. The six
+`swatches` show the default variant's canvas, surface, text, accent,
+danger and success colors. Check the color and file changes, retained
+choices, `missing` entries and `conflicts`. For example, a release can
+drop a wallpaper. If it was selected, applying that variant uses the
+new default. A missing file still required by the manifest stops review.
+
+A conflict leaves `review` null. Keep the same family, default variant
+and source. Local packages must have the same declared author. Check
+their origin separately. Downloaded packages must use the same GitHub
+repository. To keep both designs, [install](#install-a-theme) under a
+different ID.
+
+Only after approving the comparison, put the returned `review` code
+in `review` and repeat the proposal. A changed release, pin, catalog
+conflict or saved appearance can require another review.
+
+```sh
+crowbar theme update harbor "$path" --accept "$review" --json
+```
+
+The reply has `accepted: true`. It describes the comparison you accepted.
+Inspect again to see the current and previous selections. Your desktop,
+drafts and history stay unchanged. A separate `crowbar theme apply harbor`
+uses the selected release with compatible personal choices.
+
+### Pin or roll back a release
+
+Review each decision, then repeat it with that decision's own code.
+
+| Proposal | Effect on confirmation |
+| --- | --- |
+| `crowbar theme update harbor --pin --json` | Hold this version. Comparisons remain available |
+| `crowbar theme update harbor --unpin --json` | Allow reviewed updates and rollback |
+| `crowbar theme update harbor --rollback --json` | Exchange the current and previous versions without a download |
+
+For example, after reviewing a rollback, confirm with
+`crowbar theme update harbor --rollback --accept "$review" --json`.
+Rollback uses the retained files even if the original source and
+parents are gone. Older editions stay on disk. A [history pin](#history-and-undo)
+protects a saved desktop independently of a release pin.
+
+The Agent's `theme_update` action and `--input` take `id`, optional
+`proposal` and optional `accept`. The proposal is an absolute path,
+download ID, `pin`, `unpin` or `rollback`. Inspect with `id` alone.
+Review with `id` and `proposal`. To confirm, add the matching code as
+`accept`. No update call downloads or activates a theme.
 
 ## Export a theme
 

@@ -281,6 +281,7 @@ ask for a new choice.
 | “Show me three warmer versions.” | Prepare three editable suggestions from the current theme without changing the desktop |
 | “Design a theme from this picture.” | Open an editable draft using the supplied image |
 | “Draw a sunset over a bay for my desktop.” | Check the harness for a listed generator, confirm access in this turn and return one picture for review, or offer local generation |
+| “Compare this update with my theme.” | Show the releases, sources, changes, missing assets and conflicts. Wait for approval and keep Apply separate |
 | “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
 | “Undo the Agent's style change.” | Review the named edit and ask before replacing settings you changed later |
 
@@ -291,6 +292,14 @@ a capable harness under the person's sharing choices. The Agent can set
 up a requested rule, which the person can inspect and change in Settings.
 
 ## Take it back
+
+In [Theme Studio](../../apps/theme-studio/README.md#review-theme-updates),
+select an installed theme and press **Ctrl+U**. **Pin version** keeps
+that release in the library. **Roll back** lets you compare and return
+to the previous release. Confirming either leaves the desktop alone.
+Choose **Apply** to use the selected release. Use **Undo** to reverse
+a desktop change. Pinning a history entry protects that saved appearance
+independently of the release pin.
 
 History keeps the last 30 committed appearances locally plus permanently
 pinned entries. Label the time, theme and source of a change. Generate

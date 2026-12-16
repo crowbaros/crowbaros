@@ -69,6 +69,35 @@ and digest, use [the command](../../libs/crowbar-actions/README.md#install-a-the
 Download once, then review and install offline. Refresh with Ctrl+R
 if Studio was already open.
 
+## Review theme updates
+
+In **Themes**, select any variant of an installed release. Choose
+the clock (**Theme versions…**) or press Ctrl+U. The release applies
+to the whole family, including any local alias. You can keep a draft
+open while you compare.
+
+1. Choose **Choose update…** and select the new folder’s `theme.json`
+   in Files. Check the versions, authors, sources and color samples.
+   Scroll or use Page Down to compare changes by variant and see any
+   missing wallpapers, removed variants or conflicts. End shows the
+   digests. Home returns to the top.
+2. **Cancel** has focus. Press Escape to leave the library unchanged.
+   To accept, choose **Accept update**. If the files or your settings
+   change after review, compare again.
+3. Select the variant you want in **Themes**. **Apply** changes the
+   desktop. It keeps compatible personal choices, including a wallpaper
+   that the new release still lists.
+
+**Pin version…** holds the current release. You can compare while
+pinned. Confirm **Unpin version…** before accepting another version.
+**Roll back…** compares with the previous release and can restore it
+without the source folder. Choose **Apply** separately. To reverse
+a desktop change, use [Undo](../../docs/appearance/experience.md#take-it-back).
+
+For archives and downloaded releases, use
+[the command](../../libs/crowbar-actions/README.md#review-theme-updates)
+and refresh with Ctrl+R.
+
 ## Agent artwork
 
 Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below
