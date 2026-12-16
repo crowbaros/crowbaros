@@ -157,8 +157,14 @@ impl Studio {
             let clean = !self.draft.is_dirty() && self.design.as_ref().and_then(Draft::id).is_some();
             let stale = has_draft && self.superseded();
             let warning = stale || self.error;
+            let compact_warning = has_draft && small && warning && w.viewport_size().height < px(180.);
+            let status_line = if compact_warning { 17. } else { 18. };
+            let stacked = small && warning && !compact_warning;
+            let hide_status = small && has_draft && clean && !warning;
             let message = if !self.message.is_empty() {
                 self.message.clone()
+            } else if compact_warning && stale {
+                "Draft changed.".into()
             } else if stale {
                 "Draft changed elsewhere.".into()
             } else if clean {
@@ -174,17 +180,17 @@ impl Studio {
                 .flex_shrink_0()
                 .when(narrow, |d| d.px_2().gap_1())
                 .when(!narrow, |d| d.px_5().gap_3())
-                .when(small && warning, Styled::flex_col)
+                .when(stacked, Styled::flex_col)
                 .child(
                     div()
                         .id("draft-status")
                         .role(Role::Status)
                         .aria_label(message.clone())
-                        .when(!small || !has_draft || !clean && !warning, Styled::flex_1)
-                        .when(small && has_draft && clean && !warning, |d| d.w(px(0.)))
-                        .when(small && warning, Styled::w_full)
-                        .line_height(px(18.))
-                        .max_h(px(if short { 36. } else { 96. }))
+                        .when(!stacked && !hide_status, Styled::flex_1)
+                        .when(hide_status, |d| d.w(px(0.)))
+                        .when(stacked, Styled::w_full)
+                        .line_height(px(status_line))
+                        .max_h(px(if short { status_line * 2. } else { 96. }))
                         .overflow_y_scroll()
                         .min_w_0()
                         .text_size(p.interface.px(12.))
@@ -203,6 +209,7 @@ impl Studio {
                                 w,
                                 cx,
                             )
+                            .when(compact_warning, Styled::px_1)
                             .tooltip(|w, cx| {
                                 Tooltip::new(
                                     "Keep your edits in a new draft or reopen the saved draft from the library.",
@@ -211,30 +218,33 @@ impl Studio {
                             }),
                         )
                     } else if clean {
+                        let label = if compact_warning {
+                            "New theme…"
+                        } else {
+                            "Save as new theme…"
+                        };
                         d.child(
                             self.control(
-                                ControlSpec::new(
-                                    "name-theme",
-                                    Control::NameTheme,
-                                    "Save as new theme…",
-                                    Action::NameTheme,
-                                )
-                                .primary(true),
+                                ControlSpec::new("name-theme", Control::NameTheme, label, Action::NameTheme)
+                                    .primary(true),
                                 w,
                                 cx,
                             )
-                            .when(small, |d| d.px_1().flex_1())
+                            .when(small && !compact_warning, |b| b.px_1().flex_1())
+                            .when(compact_warning, |b| b.px_1().aria_label("Save as new theme…"))
                             .tooltip(|w, cx| Tooltip::new("Create a personal theme · Ctrl+Shift+S").build(w, cx)),
                         )
                     } else {
+                        let label = if compact_warning { "Save" } else { "Save draft" };
                         d.child(
                             self.control(
-                                ControlSpec::new("save-draft", Control::Save, "Save draft", Action::Save)
+                                ControlSpec::new("save-draft", Control::Save, label, Action::Save)
                                     .enabled(self.draft.is_dirty())
                                     .primary(true),
                                 w,
                                 cx,
                             )
+                            .when(compact_warning, |b| b.px_1().aria_label("Save draft"))
                             .tooltip(|w, cx| Tooltip::new("Save without applying · Ctrl+S").build(w, cx)),
                         )
                     }

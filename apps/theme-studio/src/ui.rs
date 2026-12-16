@@ -244,7 +244,7 @@ impl Studio {
 
     fn offer_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.naming_theme = false;
-        self.message = "Draft changed elsewhere.".into();
+        self.message.clear();
         self.error = true;
         self.controls.handle(StudioControl::EditCopy, cx).focus(w, cx);
     }

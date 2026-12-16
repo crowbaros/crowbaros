@@ -860,17 +860,29 @@ fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mu
     cx.simulate_resize(size(px(213.), px(133.)));
     cx.simulate_keystrokes("ctrl-n n o r d ctrl-s");
     cx.run_until_parked();
-    let check = |cx: &mut gpui::VisualTestContext| {
+    let check = |cx: &mut gpui::VisualTestContext, draft: bool| {
         let tree = assert_window_tree(cx);
         let scale = cx.update(|w, _| f64::from(w.scale_factor()));
         let status = tree.find(Role::Status, "Name already used.").unwrap();
         let bounds = status.bounds.unwrap();
-        assert!(
-            bounds.height() <= 24. * scale && bounds.height() >= 14. * scale,
-            "{bounds:?}"
-        );
+        if draft {
+            let save = tree.find(Role::Button, "Save draft").unwrap().bounds.unwrap();
+            assert!(bounds.x1 <= save.x0 && bounds.height() <= 36. * scale);
+            assert!(save.height() >= 30. * scale && save.y1 <= 133. * scale);
+            let field = tree.find(Role::TextInput, "Name your draft").unwrap().bounds.unwrap();
+            let view = cx.update(|_, cx| studio.read(cx).editor_scroll.bounds());
+            assert!(
+                field.height() >= 18. * scale
+                    && field.y0 >= f64::from(f32::from(view.top())) * scale
+                    && field.y1 <= f64::from(f32::from(view.bottom())) * scale,
+                "{field:?} in {view:?}"
+            );
+        } else {
+            assert!(bounds.height() <= 24. * scale, "{bounds:?}");
+        }
+        assert!(bounds.height() >= 14. * scale, "{bounds:?}");
     };
-    check(cx);
+    check(cx, true);
     cx.simulate_keystrokes("s a i l ctrl-s");
     cx.run_until_parked();
     assert!(
@@ -880,7 +892,7 @@ fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mu
     );
     cx.simulate_keystrokes("ctrl-shift-s n o r d enter");
     cx.run_until_parked();
-    check(cx);
+    check(cx, false);
     cx.simulate_keystrokes("c o v e enter");
     cx.run_until_parked();
     assert!(store.get_theme("cove").is_some());
