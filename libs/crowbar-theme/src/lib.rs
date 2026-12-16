@@ -147,6 +147,8 @@ pub struct Theme {
     pub name: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<String>,
     pub appearance: Appearance,
     pub colors: ThemeColors,
     #[serde(default)]
@@ -264,6 +266,13 @@ pub fn slugify(input: &str) -> String {
         }
     }
     out
+}
+
+fn validate_label(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() || text.chars().count() > 128 || text.contains(char::is_control) {
+        return Err("expected a nonblank label of at most 128 characters without controls");
+    }
+    Ok(())
 }
 
 /// Validate a theme ID slug: non-empty, <= 64 chars, only ASCII `[a-z0-9-]`,

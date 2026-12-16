@@ -37,6 +37,61 @@ fn a_duplicate_keeps_the_shipped_palette_credit_after_the_catalog_is_gone() {
 }
 
 #[test]
+fn a_personal_theme_keeps_the_collection_credit_when_copied_or_exported_without_the_original() {
+    let folder = tempfile::tempdir().unwrap();
+    let installed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+    let config = folder.path().join("config");
+    let paths = AppearancePaths::in_dir(config.clone(), installed.clone());
+    let source = paths.theme_store().get_theme("one-light").unwrap();
+    let credit = source.palette_credit().unwrap().unwrap();
+    let notice = fs::read(installed.join("collection/one-dark/LICENSES.txt")).unwrap();
+    let run = |paths, action, args| dispatch::run_json("theme", action, args, paths).unwrap().1;
+    run(&paths, "create", json!({"name":"First","from":"one-light"}));
+    run(
+        &paths,
+        "save",
+        json!({"id":"first","expected_revision":1,"name":"Coast"}),
+    );
+    let isolated = AppearancePaths::in_dir(config, folder.path().join("empty"));
+    let store = isolated.theme_store();
+    assert!(store.get_theme("one-light").is_none());
+    run(&isolated, "create", json!({"name":"Second","from":"coast"}));
+    let coast = store.user_themes_dir().join("coast");
+    let before = fs::read(coast.join("theme.json")).unwrap();
+    for (name, source) in [
+        (
+            "Draft",
+            json!({"draft":"second","expected_revision":1,"author":"Tide","license":"CC-BY-4.0"}),
+        ),
+        ("Catalog", json!({"bundle":coast,"author":"Custom","license":"CC0-1.0"})),
+    ] {
+        let target = folder.path().join(name);
+        let mut args = json!({"source":source,"destination":target});
+        let review = run(&isolated, "export", args.clone());
+        assert_eq!(review["attribution"]["credits"], credit);
+        assert_eq!(review["notices"], json!(["LICENSES.txt"]));
+        assert_eq!(review["included"], json!([]));
+        args["confirm"] = review["review"].clone();
+        assert_eq!(run(&isolated, "export", args)["written"], true);
+        let copy = crowbar_theme::validation::resolve_chain(&target, &[]).unwrap();
+        assert_eq!(copy.attribution.credits.as_ref(), Some(&credit));
+        assert_eq!(fs::read(target.join("LICENSES.txt")).unwrap(), notice);
+    }
+    assert_eq!(fs::read(coast.join("theme.json")).unwrap(), before);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    manifest["credits"] = json!("studio@example.org");
+    fs::write(coast.join("theme.json"), manifest.to_string()).unwrap();
+    let target = folder.path().join("Private");
+    let args = json!({"source":{"bundle":coast,"author":"Custom","license":"CC0-1.0"},"destination":target});
+    assert_eq!(
+        dispatch::run_json("theme", "export", args, &isolated).unwrap_err().kind,
+        ErrorKind::InvalidInput
+    );
+    assert!(!target.exists());
+    assert!(!store.active_path().exists());
+}
+
+#[test]
 fn a_duplicate_cannot_publish_an_unlicensed_recipe_alongside_new_studies() {
     use crate::appearance::drafts::{self, Draft, WallpaperStudy};
     use crowbar_theme::artwork::{Generator, Recipe, Settings};

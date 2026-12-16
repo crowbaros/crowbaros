@@ -55,8 +55,8 @@ const COLLECTION: &[(&str, Files)] = &[
 impl Theme {
     /// Retain the shipped palette's credit when a private draft outlives its source.
     pub fn palette_credit(&self) -> Result<Option<String>> {
-        if !self.builtin {
-            return Ok(None);
+        if !self.builtin || self.credits.is_some() {
+            return Ok(self.credits.clone());
         }
         let folder = self.root_dir.as_deref().and_then(|path| path.file_name());
         for (family, _) in &Notices::collection()?.0 {

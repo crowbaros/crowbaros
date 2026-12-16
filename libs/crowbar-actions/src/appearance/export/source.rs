@@ -76,7 +76,10 @@ impl ExportSource {
                 {
                     return Err(ActionError::invalid_input("Keep the original v1 author credit."));
                 }
-                family.attribution = credit(author, license)?;
+                family.attribution = Attribution {
+                    credits: family.attribution.credits,
+                    ..credit(author, license)?
+                };
                 family.report.version = Some("1.0.0".into());
                 let variant = family
                     .variants

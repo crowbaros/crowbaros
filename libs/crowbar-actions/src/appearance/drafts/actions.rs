@@ -327,17 +327,25 @@ fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<
         .saved
         .as_ref()
         .ok_or_else(|| ActionError::internal("Missing draft identity."))?;
-    let theme = themes::save_reviewed_design(paths, name, draft.colors(), draft.variant, &sources, |copies| {
-        storage::check_current(paths, expected)?;
-        if copies
-            .iter()
-            .map(|(_, digest)| *digest)
-            .ne(pictures.iter().map(|p| p.preview().digest))
-        {
-            return Err(ActionError::conflict("A picture changed. Review the draft again."));
-        }
-        Ok(())
-    })
+    let theme = themes::save_reviewed_design(
+        paths,
+        name,
+        draft.colors(),
+        draft.variant,
+        &sources,
+        expected.palette_credit(),
+        |copies| {
+            storage::check_current(paths, expected)?;
+            if copies
+                .iter()
+                .map(|(_, digest)| *digest)
+                .ne(pictures.iter().map(|p| p.preview().digest))
+            {
+                return Err(ActionError::conflict("A picture changed. Review the draft again."));
+            }
+            Ok(())
+        },
+    )
     .map_err(|e| ActionError::new(e.kind(), e.to_string()))?;
     Ok(SavedTheme {
         id: theme.id,

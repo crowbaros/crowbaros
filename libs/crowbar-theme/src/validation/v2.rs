@@ -225,11 +225,7 @@ fn named_items<'a>(field: &Field<'a>) -> Result<&'a serde_json::Map<String, Valu
 }
 
 fn label(field: &Field<'_>) -> Result<()> {
-    let label = field.text()?;
-    if label.trim().is_empty() || label.chars().count() > 128 || label.contains(char::is_control) {
-        return Err(field.invalid("expected a nonblank label of at most 128 characters without controls"));
-    }
-    Ok(())
+    crate::validate_label(field.text()?).map_err(|reason| field.invalid(reason))
 }
 
 fn release(field: &Field<'_>) -> Result<String> {

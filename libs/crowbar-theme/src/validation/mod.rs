@@ -154,6 +154,7 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         "id",
         "name",
         "author",
+        "credits",
         "appearance",
         "colors",
         "backgrounds",
@@ -164,6 +165,9 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         if label.text()?.len() > 128 {
             return Err(label.invalid("expected at most 128 bytes"));
         }
+    }
+    if let Some(field) = root.get("credits") {
+        crate::validate_label(field.text()?).map_err(|reason| field.invalid(reason))?;
     }
     let appearance = appearance(&root.require("appearance")?)?;
     let tone = appearance.as_str().to_owned();

@@ -775,7 +775,8 @@ For a v2 family, name each local parent in order, nearest first. Use
 one `--include` per wallpaper ID you have permission to share. Without
 those flags the export contains only palettes, credits and any notices.
 For a v1 source, retain its author and supply terms for the design.
-Its backgrounds lack individual licenses and stay behind.
+Export preserves any palette credits. Its backgrounds lack individual
+licenses and stay behind.
 
 ```sh
 crowbar theme export --bundle "Coast" --parent "Bay" --parent "Harbor" \

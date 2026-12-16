@@ -113,11 +113,9 @@ impl PortableBundle {
 
 /// Check a public design name or author credit before opening an export destination.
 pub fn public_label(text: &str) -> bool {
-    !text.trim().is_empty()
-        && text.chars().count() <= 128
+    crate::validate_label(text).is_ok()
         && !text.contains(['/', '\\', ':', '~', '@'])
         && !text.contains("..")
-        && !text.contains(char::is_control)
         && !text.contains([
             '\u{2028}', '\u{2029}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
         ])

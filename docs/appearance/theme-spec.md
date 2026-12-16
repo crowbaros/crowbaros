@@ -23,8 +23,10 @@ the validator accepts today.
 
 The [private working draft](architecture.md#editable-drafts) has its
 own format. **Save as new theme…** writes a single-variant v1 catalog
-bundle with a complete palette and any selected artwork. A duplicate
-copies the chosen variant. The v2 family manifest and its other variants
+bundle with a complete palette and any selected artwork. The optional
+`credits` field carries the source palette's credit, a nonblank string
+of up to 128 characters without controls. A duplicate copies the chosen
+variant and its credits. The v2 family manifest and its other variants
 stay untouched. Keep private draft folders and their original picture
 copies out of shared packages. [Comparing draft tones](../../apps/theme-studio/README.md#compare-drafts)
 and trying one on the desktop create no bundle. The temporary preview
@@ -251,7 +253,7 @@ Keep any `wallpapers/` directory and license files beside the manifest.
 | --- | --- | --- |
 | Saved draft | Dark, Light and Warm Paper with the saved tone as the default. The ID comes from the public draft name. Version `1.0.0`. | Opt in to share recipes generated in the draft. Imported pictures and copied recipes stay private. |
 | Local v2 family | All resolved variants and the original default, ID and release. Supply up to seven exact local parents, nearest first. | Choose up to 16 distinct wallpaper IDs. Only selected, referenced works with public attribution and supported terms can travel. |
-| Local v1 theme | The original tone, colors, name and ID. Version `1.0.0`. Preserve an existing author. | The format has no per-picture terms. Omit all backgrounds. |
+| Local v1 theme | The original tone, colors, name and ID. Version `1.0.0`. Preserve the existing author and palette credits. | The format has no per-picture terms. Omit all backgrounds. |
 
 For drafts and v1, supply a public author and either `CC-BY-4.0` or
 `CC0-1.0` for work you can license. In v2, each design and each included
@@ -260,8 +262,10 @@ wallpaper needs an author or credit and one of `CC0`, `CC0-1.0`,
 same license string throughout its chain. Wallpaper terms stay with each
 work. Keep names and credits public and free of local paths and contact
 details. The combined credit, including parent pins and attribution,
-must fit 128 characters. Export refuses an incomplete design credit or
-incompatible design terms. Review lists each omitted picture and why.
+must fit 128 characters. Each inherited parent reference stays separate
+so a portable release can itself serve as a parent. Export refuses an
+incomplete design credit or incompatible design terms. Review lists
+each omitted picture and why.
 
 The [shipped collection](collection.md) has known public credits and
 permission notices. Other MIT works carry the supplied attribution

@@ -164,8 +164,9 @@ author, credits and license within the 128-character limit. Additional
 credits can exceed the limit. [Portable export](theme-spec.md#portable-folders)
 uses the [collection credits and notices](../../libs/crowbar-theme/src/validation/notices.rs)
 compiled into the theme library. It writes the project license for an
-original and the listed notice files for a community palette. A duplicate
-in Theme Studio keeps the source credit even if the original leaves the
+original and the listed notice files for a community palette. Saving a
+duplicate as a personal theme keeps the source credit. A draft made from
+that theme can include the same notices after the original leaves the
 catalog. Keep the notice files with the exported folder and verify rights
 to all the work you distribute.
 

@@ -488,7 +488,9 @@ bundle is independent of the person's saved appearance.
   1 KiB limit. Previews must be raster images.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
-  and the built-in wallpaper mapping.
+  and the built-in wallpaper mapping. Its optional `credits` string
+  follows the v2 label limits. A personal copy retains the source
+  palette's credit through subsequent duplication and export.
 
 ### Resolve a local family
 

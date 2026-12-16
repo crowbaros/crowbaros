@@ -657,8 +657,10 @@ draft. The command requires a draft ID and revision or an explicit local
 bundle. All callers supply the destination before review.
 
 The draft retains the public credit for a copied collection palette and
-records which recipes the author generated. Reopening the draft preserves
-both. Updating a copied recipe with identical settings keeps it private.
+records which recipes the author generated. A personal catalog copy
+carries the palette credit in its optional `credits` field. Duplicating
+that copy preserves the credit even if the original is unavailable.
+Updating a copied recipe with identical settings keeps it private.
 The action checks the saved recipe digests and the draft manifest and
 resolves all three tones independently of desktop preferences.
 
