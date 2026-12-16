@@ -22,12 +22,12 @@ fn text_offered(types: Option<Vec<String>>, fallback: impl FnOnce() -> bool) -> 
     types.map_or_else(fallback, |offers| {
         offers
             .iter()
-            .any(|mime| matches!(mime.as_str(), "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING"))
+            .any(|mime| matches!(mime.as_str(), "text/plain;charset=utf-8" | "UTF8_STRING"))
     })
 }
 
 impl Editing {
-    /// Check a Wayland offer without transferring the selection.
+    /// Check for text GPUI can paste without transferring the Wayland selection.
     pub fn can_paste_text(cx: &App) -> bool {
         text_offered(cx.clipboard_mime_types(), || {
             cx.read_from_clipboard()

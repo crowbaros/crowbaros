@@ -161,12 +161,13 @@ mod tests {
     #[test]
     fn spelling_menu_checks_clipboard_offers_without_reading_their_contents() {
         let fallback = || panic!("requested clipboard data");
-        for mime in ["text/plain", "text/plain;charset=utf-8", "UTF8_STRING"] {
+        for mime in ["text/plain;charset=utf-8", "UTF8_STRING"] {
             assert!(super::super::text_offered(
                 Some(vec!["image/png".into(), mime.into()]),
                 fallback
             ));
         }
+        assert!(!super::super::text_offered(Some(vec!["text/plain".into()]), fallback));
         assert!(!super::super::text_offered(Some(vec!["image/png".into()]), fallback));
         assert!(!super::super::text_offered(Some(vec![]), fallback));
         assert!(super::super::text_offered(None, || true));
