@@ -21,6 +21,7 @@ pub(super) struct Composer {
     pub(super) dismissed_suggestions: HashMap<String, u64>,
     pub(super) rechecks: HashMap<String, RecheckDraft>,
     pub(super) drafts: HashMap<String, String>,
+    pub(super) ignored: HashMap<String, crowbar_spelling::IgnoredWords>,
     pub(super) quotes: HashMap<String, Vec<StagedQuote>>,
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
@@ -49,6 +50,7 @@ impl Composer {
     pub(super) fn new() -> Self {
         Self {
             drafts: HashMap::new(),
+            ignored: HashMap::new(),
             dismissed_suggestions: HashMap::new(),
             rechecks: HashMap::new(),
             quotes: HashMap::new(),
@@ -518,6 +520,7 @@ impl Composer {
         let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
         if !has_text && !has_quotes && !has_images && !has_docs {
             self.drafts.remove(key);
+            self.ignored.remove(key);
             self.quotes.remove(key);
             self.attached_images.remove(key);
             self.attached_documents.remove(key);
@@ -618,6 +621,7 @@ impl Composer {
             if text.trim().is_empty() {
                 self.rechecks.remove(thread);
                 self.drafts.remove(thread);
+                self.ignored.remove(thread);
             } else {
                 self.drafts.insert(thread.to_string(), text.to_string());
             }
@@ -628,6 +632,9 @@ impl Composer {
                 Some(id) => id.clone(),
                 None => {
                     let id = self.allocate_unsent();
+                    if let Some(scope) = self.ignored.remove("") {
+                        self.ignored.insert(id.clone(), scope);
+                    }
                     self.active_unsent = Some(id.clone());
                     id
                 }
@@ -652,6 +659,9 @@ impl Composer {
             }
         } else if let Some(id) = self.active_unsent.clone() {
             self.drafts.remove(&id);
+            if text.trim().is_empty() {
+                self.ignored.remove(&id);
+            }
             let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
                 || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
                 || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty());
@@ -664,6 +674,9 @@ impl Composer {
             }
         } else {
             self.drafts.remove("");
+            if text.trim().is_empty() {
+                self.ignored.remove("");
+            }
         }
     }
 
@@ -672,6 +685,7 @@ impl Composer {
         self.retired_unsent.insert(id.to_string());
         self.unsent_threads.retain(|d| d.id != id);
         self.drafts.remove(id);
+        self.ignored.remove(id);
         self.quotes.remove(id);
         self.attached_images.remove(id);
         self.attached_documents.remove(id);

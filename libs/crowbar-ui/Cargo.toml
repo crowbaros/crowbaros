@@ -26,6 +26,7 @@ unicode-segmentation = "1"
 gpui-component = { workspace = true, optional = true }
 
 [dev-dependencies]
+crowbar-spelling = { path = "../crowbar-spelling", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 
 [lints]

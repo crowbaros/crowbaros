@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! A process-local dictionary for writing fields. Apps supply snapshots and own persistence.
 
+mod field;
+mod menu;
+
+pub use field::{Input, Writing, WritingField, underline};
+
+pub use menu::{EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys};
+
 use crowbar_protocol::launcher::{SpellingEdit, SpellingSnapshot};
 use crowbar_spelling::{Checker, Unavailable};
 use gpui::{App, Context, Global};
@@ -32,6 +39,7 @@ pub enum SaveError {
     Failed,
 }
 
+type Load = fn() -> Result<Checker, Unavailable>;
 type Save = Arc<dyn Fn(SpellingEdit) -> Result<(), SaveError> + Send + Sync>;
 
 struct Vocabulary {
@@ -39,6 +47,7 @@ struct Vocabulary {
     checker: Mutex<Option<Checker>>,
     current: AtomicBool,
     save: Save,
+    load: Load,
 }
 
 /// A worker's view of one enabled vocabulary. A settings change retires every copy.
@@ -70,7 +79,7 @@ impl Dictionary {
         if let Some(checker) = slot.as_ref() {
             return Ok(checker.clone());
         }
-        let checker = Checker::load()?.with_personal(self.0.words.iter().map(String::as_str));
+        let checker = (self.0.load)()?.with_personal(self.0.words.iter().map(String::as_str));
         *slot = Some(checker.clone());
         Ok(checker)
     }
@@ -101,7 +110,7 @@ impl Settings {
         }
     }
 
-    fn replace(&mut self, snapshot: Option<SpellingSnapshot>, save: &Save) {
+    fn replace(&mut self, snapshot: Option<SpellingSnapshot>, save: &Save, load: Load) {
         self.retire();
         self.dictionary = snapshot.filter(|s| s.enabled).map(|snapshot| {
             Dictionary(Arc::new(Vocabulary {
@@ -109,6 +118,7 @@ impl Settings {
                 checker: Mutex::default(),
                 current: AtomicBool::new(true),
                 save: save.clone(),
+                load,
             }))
         });
     }
@@ -128,7 +138,32 @@ pub fn install<W: 'static>(
     save: impl Fn(SpellingEdit) -> Result<(), SaveError> + Send + Sync + 'static,
     cx: &mut App,
 ) {
-    let save: Save = Arc::new(save);
+    listen(watch, updates, Arc::new(save), Checker::load, cx);
+}
+
+/// Exercise live field changes against a synthetic vocabulary.
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_for_tests(
+    load: fn() -> Result<Checker, Unavailable>,
+    save: impl Fn(SpellingEdit) -> Result<(), SaveError> + Send + Sync + 'static,
+    cx: &mut App,
+) -> async_channel::Sender<Option<SpellingSnapshot>> {
+    let (sender, updates) = async_channel::bounded(1);
+    let _ = sender.try_send(Some(SpellingSnapshot {
+        enabled: true,
+        words: vec![],
+    }));
+    listen((), updates, Arc::new(save), load, cx);
+    sender
+}
+
+fn listen<W: 'static>(
+    watch: W,
+    updates: async_channel::Receiver<Option<SpellingSnapshot>>,
+    save: Save,
+    load: Load,
+    cx: &mut App,
+) {
     let initial = updates.try_recv().ok().flatten();
     let write = save.clone();
     let subscription = cx.spawn(async move |cx| {
@@ -136,7 +171,7 @@ pub fn install<W: 'static>(
         loop {
             let next = updates.recv().await;
             let disconnected = next.is_err();
-            cx.update(|cx| cx.global_mut::<Settings>().replace(next.ok().flatten(), &save));
+            cx.update(|cx| cx.global_mut::<Settings>().replace(next.ok().flatten(), &save, load));
             if disconnected {
                 break;
             }
@@ -146,7 +181,7 @@ pub fn install<W: 'static>(
         dictionary: None,
         _subscription: subscription,
     };
-    settings.replace(initial, &write);
+    settings.replace(initial, &write, load);
     cx.set_global(settings);
 }
 

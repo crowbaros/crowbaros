@@ -3064,6 +3064,8 @@ mod tests {
 
     #[test]
     fn appearance_watch_is_armed_before_the_first_save_and_leaves_the_only_request_slot_free() {
+        use crowbar_protocol::launcher::{MAX_APPEARANCE_EVENT_BYTES, TrialLock};
+
         let home = Home::new();
         std::fs::remove_dir(home.folder()).unwrap();
         let backlight = TempDir::new().unwrap();
@@ -3075,19 +3077,31 @@ mod tests {
         stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         line::write_json_line(&mut stream, &json!({"op": "watch_appearance"})).unwrap();
         let mut events = io::BufReader::new(stream);
-        let mut next = || {
-            let line = line::read_buffered_bounded_bytes(
-                &mut events,
-                crowbar_protocol::launcher::MAX_APPEARANCE_EVENT_BYTES,
-                false,
-            )
-            .unwrap();
-            serde_json::from_slice::<Value>(&line).unwrap()
+        let mut sequence = 0;
+        let mut expect_revision = |events: &mut io::BufReader<UnixStream>, expected: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let line = line::read_buffered_bounded_bytes(events, MAX_APPEARANCE_EVENT_BYTES, false).unwrap();
+                let notice = serde_json::from_slice::<Value>(&line).unwrap();
+                sequence += 1;
+                let at = |revision: u64| json!({"ok": true, "sequence": sequence, "revision": revision});
+                if expected > 0 && notice == at(expected - 1) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "still waiting for revision {expected}"
+                    );
+                    continue;
+                }
+                assert_eq!(notice, at(expected));
+                break;
+            }
         };
-        assert_eq!(next(), json!({"ok": true, "sequence": 1, "revision": 0}));
+        expect_revision(&mut events, 0);
+        line::write_json_line(events.get_mut(), &TrialLock { locked: false }).unwrap();
+        assert!(!io::BufRead::fill_buf(&mut events).unwrap().is_empty());
         assert!(!home.folder().exists());
         home.save_theme(Theme::Light);
-        assert_eq!(next(), json!({"ok": true, "sequence": 2, "revision": 1}));
+        expect_revision(&mut events, 1);
         let idle = || server.in_flight.active.load(Ordering::Acquire) == 0;
         wait_until(idle, Duration::from_secs(2));
         let snapshot = exchange_json(&socket, &json!({"op": "appearance"}));
@@ -3097,7 +3111,7 @@ mod tests {
         assert_eq!(exchange_json(&socket, &json!({"op": "watch_appearance"}))["ok"], false);
         accept.join().unwrap();
         home.save_wallpaper([0x73; 16]);
-        assert_eq!(next(), json!({"ok": true, "sequence": 3, "revision": 2}));
+        expect_revision(&mut events, 2);
         drop(events);
         wait_until(
             || server.appearance_watch.active.load(Ordering::Acquire) == 0,
