@@ -649,3 +649,143 @@ fn refresh_preserves_the_selected_theme_by_id_and_duplicate_copies_it(cx: &mut T
     assert!(store.get_theme("shoal").is_none());
     assert!(!store.active_path().exists());
 }
+
+#[gpui::test]
+fn a_snapped_editor_shares_the_window_with_the_library_on_demand(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, Toggled, px, size};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_resize(size(px(640.), px(650.)));
+    cx.simulate_keystrokes("ctrl-n d r i f t ctrl-4");
+    cx.run_until_parked();
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Library").is_some());
+    assert!(report.find(Role::Button, "Refresh library").is_none());
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for name in [
+        "Choose image…",
+        "Paper",
+        "Natural",
+        "Monochrome",
+        "Add image…",
+        "Save draft",
+    ] {
+        let rect = report.find(Role::Button, name).unwrap().bounds.unwrap();
+        assert!(rect.x0 >= 4. * scale && rect.x1 <= 636. * scale, "{name} {rect:?}");
+    }
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Back to editor").is_some());
+    assert!(report.find(Role::Button, "Monochrome").is_none());
+    assert!(report.find(Role::Button, "Save draft").is_none());
+    cx.simulate_keystrokes("ctrl-shift-b end");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.library.index + 1, s.library.themes.len());
+        assert!(s.controls.get(&s.library.current()).unwrap().is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let report = assert_window_tree(cx);
+    assert_eq!(
+        report.find(Role::Button, "Monochrome").unwrap().toggled,
+        Some(Toggled::True)
+    );
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
+        assert_eq!(s.name.read(cx).value().as_str(), "drift");
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Save as new theme…")
+            .is_some()
+    );
+    cx.simulate_keystrokes("ctrl-shift-s enter");
+    cx.run_until_parked();
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Select drift").is_some());
+    assert!(report.find(Role::Button, "Apply").is_some());
+    assert!(store.saved_appearance().unwrap().is_none());
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Save draft").is_some());
+    cx.simulate_resize(size(px(1000.), px(650.)));
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Open draft drift").is_some());
+    cx.simulate_resize(size(px(640.), px(650.)));
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Open draft drift").is_some());
+    cx.simulate_keystrokes("enter escape");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Save draft").is_some());
+}
+
+#[gpui::test]
+fn narrow_editors_scroll_to_focused_controls_and_keep_close_choices_visible(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let path = dir.path().join("Dune.png");
+    image::RgbImage::from_pixel(16, 9, image::Rgb([20, 176, 200]))
+        .save(&path)
+        .unwrap();
+    cx.update(init);
+    let (_studio, cx) = window(cx, store, Some(path));
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for (width, height) in [(427., 260.), (320., 200.), (213., 133.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let visible = |cx: &mut gpui::VisualTestContext, name: &str, min_width: f64| {
+            let report = assert_window_tree(cx);
+            let control = report
+                .find(Role::Button, name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let rect = control.bounds.unwrap_or_else(|| panic!("hidden {name} at {width}"));
+            assert!(
+                rect.width() >= min_width * scale && rect.height() >= 26. * scale,
+                "{name} at {width} {rect:?}"
+            );
+            assert!(
+                rect.y0 >= 0.
+                    && rect.y1 <= f64::from(height) * scale
+                    && rect.x0 >= 0.
+                    && rect.x1 <= f64::from(width) * scale,
+                "{name} at {width} {rect:?}"
+            );
+        };
+        for (name, min_width) in [
+            ("Dark", 48.),
+            ("Light", 48.),
+            ("Paper", 48.),
+            ("Accent #14b0c8", 26.),
+            ("Natural", 100.),
+            ("Muted", 100.),
+            ("Vivid", 100.),
+            ("Monochrome", 100.),
+            ("Remove", 26.),
+            ("Add image…", 26.),
+            ("Dune.png", 100.),
+            ("Save draft", 26.),
+        ] {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            visible(cx, name, min_width);
+        }
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        visible(cx, "Keep editing", 60.);
+        visible(cx, "Discard & close", 60.);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}

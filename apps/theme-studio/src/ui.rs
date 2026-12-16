@@ -73,6 +73,7 @@ enum Action {
     Review,
     StepTheme(bool),
     Browse(Section),
+    Back,
     Start(Start),
     Apply(String),
     Delete(String),
@@ -105,6 +106,7 @@ enum StudioControl {
     KeepEditing,
     DiscardClose,
     Accent(u32),
+    Library,
     Section(Section),
     Row(Section, String),
     Duplicate,
@@ -123,6 +125,9 @@ struct Studio {
     active: String,
     studio_mode: bool,
     artwork_scroll: ScrollHandle,
+    editor_scroll: ScrollHandle,
+    library_focus: FocusHandle,
+    browsing: bool,
     name: Entity<InputState>,
     theme_name: Entity<InputState>,
     design: Option<Draft>,
@@ -185,6 +190,9 @@ impl Studio {
             active: active.theme_id,
             studio_mode: active.studio,
             artwork_scroll: ScrollHandle::new(),
+            editor_scroll: ScrollHandle::new(),
+            library_focus: cx.focus_handle(),
+            browsing: false,
             name,
             theme_name,
             design: None,
@@ -229,6 +237,7 @@ impl Studio {
     }
 
     pub(super) fn browse(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
+        self.library.open = true;
         if self.library.section != section {
             let id = match section {
                 Section::Themes => Some(self.active.clone()),
@@ -251,6 +260,7 @@ impl Studio {
             let result = answer.await;
             let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
+                s.library.open = false;
                 let control = if extra {
                     StudioControl::AddBackground
                 } else {
@@ -441,6 +451,14 @@ impl Studio {
         {
             return;
         }
+        if self.library.standalone()
+            && matches!(
+                action,
+                Action::Mode(_) | Action::Study(_) | Action::NameTheme | Action::Save
+            )
+        {
+            self.focus_editor(w, cx);
+        }
         match action {
             Action::Start(start) => {
                 if self.can_leave(Some(start.clone()), w, cx) {
@@ -449,6 +467,7 @@ impl Studio {
             }
             Action::Choose(kind) => self.choose(kind, w, cx),
             Action::Browse(section) => self.browse(section, w, cx),
+            Action::Back => self.focus_editor(w, cx),
             Action::Refresh => self.run_job(Job::Refresh, w, cx),
             Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
             Action::CancelDelete => {
@@ -464,6 +483,7 @@ impl Studio {
                 self.run_job(Job::Delete(id), w, cx);
             }
             Action::Review => {
+                self.library.open = false;
                 if self.review.take().is_none() {
                     let draft = self.design.as_ref().map(|d| (d.variant, d.colors()));
                     self.review = Some(review::Sheet::new(draft));
@@ -543,6 +563,13 @@ impl Studio {
                 _ => !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme,
             };
         let danger = matches!(spec.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
+        let scroll = matches!(
+            spec.key,
+            StudioControl::Extract
+                | StudioControl::AddBackground
+                | StudioControl::Mode(_)
+                | StudioControl::RemoveBackground
+        ) || spec.key == StudioControl::Blank && self.design.is_none();
         let focus = self.controls.handle(spec.key, cx).tab_stop(enabled);
         let entity = cx.entity().downgrade();
         let action = spec.action;
@@ -569,6 +596,7 @@ impl Studio {
         .rounded(px(7.))
         .whitespace_nowrap()
         .flex_shrink_0()
+        .map(|button| crowbar_ui::scroll::target(button, scroll && focus.is_focused(w)))
     }
 }
 struct ControlSpec {
@@ -616,7 +644,7 @@ pub(crate) fn run(initial: Option<PathBuf>) -> std::process::ExitCode {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(780.), px(520.))),
+                    window_min_size: Some(size(px(213.), px(133.))),
                     app_id: Some("com.crowbaros.ThemeStudio".into()),
                     ..Default::default()
                 },

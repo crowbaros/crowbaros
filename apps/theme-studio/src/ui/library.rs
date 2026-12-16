@@ -11,6 +11,8 @@ pub(super) struct Library {
     pub(super) scroll: ScrollHandle,
     pub(super) view: Option<(Pixels, bool)>,
     pub(super) index: usize,
+    pub(super) sidebar: bool,
+    pub(super) open: bool,
 }
 
 impl Default for Library {
@@ -22,11 +24,17 @@ impl Default for Library {
             scroll: ScrollHandle::new(),
             view: None,
             index: 0,
+            sidebar: true,
+            open: false,
         }
     }
 }
 
 impl Library {
+    pub(super) fn standalone(&self) -> bool {
+        self.open && !self.sidebar
+    }
+
     pub(super) fn row_count(&self) -> usize {
         match self.section {
             Section::Themes => self.themes.len(),

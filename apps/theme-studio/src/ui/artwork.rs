@@ -42,6 +42,8 @@ impl Studio {
     }
 
     pub(super) fn focus_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.library.open = false;
+        self.browsing = false;
         if self.design.is_some() {
             self.name.read(cx).focus_handle(cx).focus(w, cx);
         } else {
@@ -66,6 +68,7 @@ impl Studio {
         if let Some(i) = draft.selected() {
             self.artwork_scroll.scroll_to_item(i);
         }
+        self.editor_scroll.set_offset(Default::default());
         let name = draft.name.clone();
         self.design = Some(draft);
         if self.name.read(cx).value().as_str() != name {

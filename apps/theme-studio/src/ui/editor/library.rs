@@ -141,18 +141,25 @@ impl Studio {
             return div();
         };
         let (id, personal) = (theme.id.clone(), !theme.builtin);
+        let small =
+            w.viewport_size().width < px(270.) || self.library.sidebar && self.palette.interface.px(12.) > px(12.);
         let duplicate = self
             .control(
                 ControlSpec::new(
                     "duplicate-theme",
                     Control::Duplicate,
-                    ButtonLabel::leading(Icon::Copy, "Duplicate"),
+                    if small {
+                        ButtonLabel::icon(Icon::Copy, "Duplicate")
+                    } else {
+                        ButtonLabel::leading(Icon::Copy, "Duplicate")
+                    },
                     Action::Start(Start::Duplicate(id.clone())),
                 ),
                 w,
                 cx,
             )
             .px_1()
+            .when(small, |d| d.w(px(32.)))
             .tooltip(|w, cx| Tooltip::new("Duplicate the selected theme · Ctrl+D").build(w, cx));
         let apply = self
             .control(
@@ -192,13 +199,33 @@ impl Studio {
     pub(super) fn library_view(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let height = w.viewport_size().height;
-        let footer = self.confirm_delete.is_some() || self.design.is_some() || !self.message.is_empty();
+        let short = height < px(260.);
+        let small = w.viewport_size().width < px(300.) || self.library.sidebar;
+        let footer =
+            self.confirm_delete.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
         if let Some((old_height, had_footer)) = self.library.view.replace((height, footer))
             && (height < old_height || (footer && !had_footer))
         {
             self.library.scroll.scroll_to_item(self.library.index);
         }
         let mut tabs = div().flex().items_center().gap_1().flex_shrink_0();
+        if short && self.library.standalone() {
+            tabs = tabs.child(
+                self.control(
+                    ControlSpec::new(
+                        "library-back",
+                        Control::Library,
+                        ButtonLabel::icon(Icon::ArrowLeft, "Back to editor"),
+                        Action::Back,
+                    ),
+                    w,
+                    cx,
+                )
+                .w(px(28.))
+                .px_0()
+                .tooltip(|w, cx| Tooltip::new("Back to editor · Esc").build(w, cx)),
+            );
+        }
         for (key, section, title, help) in [
             (
                 "themes-section",
@@ -216,6 +243,7 @@ impl Studio {
                     cx,
                 )
                 .px_2()
+                .when(small, |d| d.px_1().text_size(p.interface.px(12.)))
                 .aria_toggled(toggled(selected))
                 .when(selected, |b| {
                     b.bg(rgb(p.surface_elevated)).text_color(rgb(compact::signal(p)))
@@ -257,13 +285,15 @@ impl Studio {
         }
         div()
             .flex_shrink_0()
-            .w(px(WIDTH))
+            .track_focus(&self.library_focus)
+            .when(self.library.sidebar, |d| d.w(px(WIDTH)))
+            .when(!self.library.sidebar, Styled::w_full)
             .h_full()
             .flex()
             .flex_col()
             .bg(rgb(p.surface))
-            .p_3()
-            .gap_2()
+            .when(short, |d| d.px_1().gap(px(2.)))
+            .when(!short, |d| d.p_3().gap_2())
             .child(tabs.child(div().flex_1()).child(refresh))
             .child(list)
             .when(self.library.section == Section::Themes, |d| {
