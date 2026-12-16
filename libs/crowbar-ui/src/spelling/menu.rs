@@ -317,15 +317,17 @@ impl Global for Bound {}
 fn bind(cx: &mut App) {
     if !cx.has_global::<Bound>() {
         cx.set_global(Bound);
-        cx.bind_keys([
-            KeyBinding::new("up", Previous, Some("WritingMenu")),
-            KeyBinding::new("down", Next, Some("WritingMenu")),
-            KeyBinding::new("enter", Choose, Some("WritingMenu")),
-            KeyBinding::new("shift-enter", Choose, Some("WritingMenu")),
-            KeyBinding::new("ctrl-enter", Choose, Some("WritingMenu")),
-            KeyBinding::new("escape", Dismiss, Some("WritingMenu")),
-            KeyBinding::new("tab", Dismiss, Some("WritingMenu")),
-        ]);
+        cx.bind_keys(["WritingMenu", "WritingMenu > Input"].into_iter().flat_map(|context| {
+            [
+                KeyBinding::new("up", Previous, Some(context)),
+                KeyBinding::new("down", Next, Some(context)),
+                KeyBinding::new("enter", Choose, Some(context)),
+                KeyBinding::new("shift-enter", Choose, Some(context)),
+                KeyBinding::new("ctrl-enter", Choose, Some(context)),
+                KeyBinding::new("escape", Dismiss, Some(context)),
+                KeyBinding::new("tab", Dismiss, Some(context)),
+            ]
+        }));
     }
 }
 
