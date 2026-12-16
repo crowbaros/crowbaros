@@ -127,18 +127,22 @@ pub fn selection_background(ground: u32, focus: u32) -> u32 {
     mix(ground, focus, f64::from(SELECTION_ALPHA) / 255.)
 }
 
-/// Compute WCAG 2.1 relative luminance in `[0.0, 1.0]`.
-pub fn relative_luminance(color: u32) -> f64 {
+pub(crate) fn linear_rgb(color: u32) -> [f64; 3] {
     let (r, g, b) = rgb_components(color);
-    let linearize = |c: u8| {
+    [r, g, b].map(|c| {
         let s = f64::from(c) / 255.0;
         if s <= 0.04045 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
         }
-    };
-    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    })
+}
+
+/// Compute WCAG 2.1 relative luminance in `[0.0, 1.0]`.
+pub fn relative_luminance(color: u32) -> f64 {
+    let [r, g, b] = linear_rgb(color);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Choose dark (`0x080d12`) or light (`0xf4f7f9`) foreground ink for `bg`

@@ -8,6 +8,7 @@ pub mod accessibility;
 pub mod builtin;
 pub mod color;
 pub mod cursor;
+pub mod editing;
 pub mod extract;
 pub mod generators;
 pub mod icons;
