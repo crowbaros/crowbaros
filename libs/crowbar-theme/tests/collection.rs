@@ -1,9 +1,33 @@
 // SPDX-License-Identifier: MIT
 
 use crowbar_theme::{
-    ThemeColors, builtin_theme, contrast_ratio, mix,
+    ThemeColors, builtin_theme, contrast_ratio,
+    editing::{Warmth, measurements},
+    mix,
     review::{self, Status, Syntax},
 };
+
+fn check_warmth(tone: crowbar_theme::Appearance, palette: &ThemeColors) {
+    for locked in [true, false] {
+        let choices = Warmth::ALL.map(|warmth| warmth.colors(tone, palette, locked));
+        for (i, colors) in choices.iter().enumerate() {
+            for pair in measurements(colors) {
+                assert!(pair.contrast.passes(), "{:?} {}", Warmth::ALL[i], pair.contrast);
+            }
+            for other in &choices[..i] {
+                assert_ne!(colors.canvas, other.canvas);
+                assert_ne!(colors.surface, other.surface);
+            }
+        }
+    }
+}
+
+#[test]
+fn warmer_choices_work_without_an_installed_collection() {
+    for theme in crowbar_theme::builtin::builtin_themes() {
+        check_warmth(theme.appearance, &theme.colors);
+    }
+}
 
 fn check_ink(name: &str, c: &ThemeColors, gaps: &mut Vec<String>) {
     let mut check = |(role, foreground), ground, background| {
@@ -161,6 +185,7 @@ mod families {
                     assert_eq!(fallback.on_light.background, fallback.on_dark.background);
                 }
                 check_ink(&name, c, &mut gaps);
+                super::check_warmth(variant.appearance, c);
             }
         })
         .unwrap();
