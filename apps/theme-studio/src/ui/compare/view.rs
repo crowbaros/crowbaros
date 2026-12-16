@@ -507,25 +507,30 @@ impl View<'_> {
                 }
             }))
             .children(SCENES.iter().enumerate().map(|(index, scene)| {
-                div().w_full().flex().gap_3().pb_3().children(
-                    Side::BOTH
-                        .into_iter()
-                        .filter(|side| dual || *side == c.active)
-                        .map(|side| {
-                            let colors = &displays[side as usize].colors;
-                            let mark = change.filter(|d| d.scene == index).map(|d| d.role);
-                            div()
-                                .id((side.label(), index))
-                                .role(Role::Group)
-                                .aria_label(format!("{} · {}", side.label(), scene.title))
-                                .when_some(mark, |d, role| {
-                                    d.aria_description(format!("Underlined · {}", role.label()))
-                                })
-                                .flex_1()
-                                .min_w_0()
-                                .child(review::scene(scene, colors, p, mark, width < px(340.)))
-                        }),
-                )
+                div()
+                    .w_full()
+                    .flex()
+                    .gap_3()
+                    .when(!tight || index + 1 < SCENES.len(), Styled::pb_3)
+                    .children(
+                        Side::BOTH
+                            .into_iter()
+                            .filter(|side| dual || *side == c.active)
+                            .map(|side| {
+                                let colors = &displays[side as usize].colors;
+                                let mark = change.filter(|d| d.scene == index).map(|d| d.role);
+                                div()
+                                    .id((side.label(), index))
+                                    .role(Role::Group)
+                                    .aria_label(format!("{} · {}", side.label(), scene.title))
+                                    .when_some(mark, |d, role| {
+                                        d.aria_description(format!("Underlined · {}", role.label()))
+                                    })
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(review::scene(scene, colors, p, mark, width < px(340.)))
+                            }),
+                    )
             }));
         content.child(scenes)
     }

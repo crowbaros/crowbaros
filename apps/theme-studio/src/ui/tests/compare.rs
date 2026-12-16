@@ -338,6 +338,23 @@ fn switching_between_unsaved_work_and_its_save_keeps_the_last_scene_in_view(cx: 
 }
 
 #[gpui::test]
+fn compact_end_uses_the_last_line_for_the_playback_meter(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, pair);
+    keys(cx, "end");
+    let view = cx.debug_bounds("Comparison viewport").unwrap();
+    let scene = assert_window_tree(cx)
+        .find(Role::Group, "A · mpv")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        (f64::from(f32::from(view.bottom())) * scale - scene.y1).abs() <= scale,
+        "{scene:?} in {view:?}"
+    );
+}
+
+#[gpui::test]
 fn compact_save_guidance_keeps_the_same_scene_area_on_both_sides(cx: &mut TestAppContext) {
     let (_dir, cx) = compact_pair(cx, pair);
     keys(cx, "escape ctrl-l ctrl-shift-c");
