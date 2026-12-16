@@ -44,6 +44,12 @@ impl CommandSender {
         }
     }
 
+    pub(crate) fn flush_drafts(&self) {
+        if let Some(writer) = &self.drafts {
+            writer.flush();
+        }
+    }
+
     pub(crate) fn dispatch(&self, command: AgentCommand) {
         let _ = self.tx.send(command);
     }

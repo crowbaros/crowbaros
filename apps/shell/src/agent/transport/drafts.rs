@@ -36,7 +36,12 @@ fn first_key() -> Option<u128> {
 #[derive(Clone)]
 pub(super) struct DraftWriter {
     pending: Arc<Mutex<Option<Arc<DraftArchive>>>>,
-    wake: mpsc::SyncSender<()>,
+    wake: mpsc::SyncSender<WriteRequest>,
+}
+
+enum WriteRequest {
+    Save,
+    Flush(mpsc::Sender<()>),
 }
 
 impl DraftWriter {
@@ -61,17 +66,19 @@ impl DraftWriter {
                     saved: false,
                 });
             }
-            while rx.recv().is_ok() {
-                let Some(drafts) = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else {
-                    continue;
-                };
-                let saved = path.as_deref().is_some_and(|path| save(path, &drafts));
-                let key = drafts.key().map(str::to_owned);
-                if (healthy != saved || key.is_some()) && events.send(AgentEvent::DraftStorage { key, saved }).is_err()
-                {
-                    break;
+            while let Ok(request) = rx.recv() {
+                let next = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                if let Some(drafts) = next {
+                    let saved = path.as_deref().is_some_and(|path| save(path, &drafts));
+                    let key = drafts.key().map(str::to_owned);
+                    if healthy != saved || key.is_some() {
+                        let _ = events.send(AgentEvent::DraftStorage { key, saved });
+                    }
+                    healthy = saved;
                 }
-                healthy = saved;
+                if let WriteRequest::Flush(done) = request {
+                    let _ = done.send(());
+                }
             }
         });
         (writer, drafts.unwrap_or_default(), seed.unwrap_or_default())
@@ -79,7 +86,14 @@ impl DraftWriter {
 
     pub(super) fn queue(&self, drafts: Arc<DraftArchive>) {
         *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(drafts);
-        let _ = self.wake.try_send(());
+        let _ = self.wake.try_send(WriteRequest::Save);
+    }
+
+    pub(super) fn flush(&self) {
+        let (done, rx) = mpsc::channel();
+        if self.wake.send(WriteRequest::Flush(done)).is_ok() {
+            let _ = rx.recv();
+        }
     }
 }
 
@@ -141,6 +155,24 @@ mod tests {
             0o700
         );
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn shutdown_waits_for_the_last_coalesced_edit_even_after_the_drawer_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shell/drafts-v1.json");
+        let (tx, rx) = crate::channel::channel();
+        let (writer, _, _) = DraftWriter::open(Some(path.clone()), Some(42), tx);
+        let mut drafts = record("Ready");
+        writer.queue(Arc::new(drafts.clone()));
+        drop(rx);
+        drafts.pending = None;
+        for _ in 0..100 {
+            drafts.drafts[0].text.push('!');
+            writer.queue(Arc::new(drafts.clone()));
+        }
+        writer.flush();
+        assert_eq!(load(&path), Some(drafts));
     }
 
     #[test]

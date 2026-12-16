@@ -545,6 +545,7 @@ fn run() -> anyhow::Result<()> {
         });
 
     let (agent_controller, agent_tx) = agent::start_from_env(tx.carrying());
+    let on_exit = agent_tx.clone();
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
         state: agent_controller.state().clone(),
         ..Default::default()
@@ -718,6 +719,9 @@ fn run() -> anyhow::Result<()> {
         .detach();
     });
 
+    if let Some(sender) = on_exit {
+        sender.flush_drafts();
+    }
     log::info!("SHELL exits: it quit, or has no layer left to draw");
     Ok(())
 }
