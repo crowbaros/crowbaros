@@ -53,6 +53,14 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
     )
     .unwrap();
     for person_socket in [false, true] {
+        for project in ["p-book", "p-trip", "p-missing"] {
+            let request = json!({"op":"send","project":project,"cwd":"/book","text":"start"});
+            let outcome = svc.handle_thread_request(2, person_socket, "t-trip", &request, &mut log);
+            assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+            let reply = outcome.reply.unwrap();
+            assert_eq!(reply["code"], "unauthorized", "{request} {reply}");
+            assert_eq!(reply["message"], "Only the person can manage projects.");
+        }
         for id in ["t-book", "t-missing", "crowbar-thread://t-book"] {
             for request in [
                 json!({"op":"list","watch":true,"archived":true}),

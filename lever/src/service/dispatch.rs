@@ -221,12 +221,6 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
-        if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
-            return refusal;
-        }
-        if matches!(request, ClientRequest::Waits { .. } | ClientRequest::EndWait { .. }) {
-            self.load_later_waits(log);
-        }
         if matches!(
             request,
             ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
@@ -246,6 +240,12 @@ impl Service {
             )
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage projects.");
+        }
+        if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
+            return refusal;
+        }
+        if matches!(request, ClientRequest::Waits { .. } | ClientRequest::EndWait { .. }) {
+            self.load_later_waits(log);
         }
         if from_thread
             && matches!(
