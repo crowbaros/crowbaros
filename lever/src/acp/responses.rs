@@ -5,7 +5,7 @@ use super::format::{extract_effort, extract_model_catalog, extract_modes, model_
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
 use crate::format::redact_ids;
-use crate::harness::{HarnessEvent, ModelCatalog, TurnOutcome};
+use crate::harness::{EffortTarget, HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
@@ -166,9 +166,9 @@ impl AcpHarness {
                 session_id,
                 effort,
             } => self.on_set_effort_result(thread_id, turn, session_id, effort, result, events),
-            PendingRpc::ProbeEffortSession { model } => self.on_probe_effort_session_result(model, result, events),
-            PendingRpc::ProbeEffortModel { model, session_id } => {
-                self.on_probe_effort_model_result(model, session_id, result, events);
+            PendingRpc::ProbeEffortSession { target } => self.on_probe_effort_session_result(target, result, events),
+            PendingRpc::ProbeEffortModel { target, session_id } => {
+                self.on_probe_effort_model_result(target, session_id, result, events);
             }
             PendingRpc::Steer { steer, .. } => {
                 events.push(HarnessEvent::SteerAnswered {
@@ -285,18 +285,18 @@ impl AcpHarness {
                     message,
                 });
             }
-            PendingRpc::ProbeEffortSession { model } => {
-                self.probing_efforts.remove(&model);
+            PendingRpc::ProbeEffortSession { target } => {
+                self.probing_efforts.remove(&target);
                 events.push(HarnessEvent::EffortsProbed {
-                    model,
+                    target,
                     result: Err(self.redact_for_thread(None, &raw_msg)),
                 });
             }
-            PendingRpc::ProbeEffortModel { model, session_id } => {
-                self.probing_efforts.remove(&model);
+            PendingRpc::ProbeEffortModel { target, session_id } => {
+                self.probing_efforts.remove(&target);
                 self.close_probe(SessionId::new(session_id));
                 events.push(HarnessEvent::EffortsProbed {
-                    model,
+                    target,
                     result: Err(self.redact_for_thread(None, &raw_msg)),
                 });
             }
@@ -436,7 +436,7 @@ impl AcpHarness {
                 }
                 // The probe session starts on the default Model, so its options also supply that Model's efforts.
                 let efforts = catalog.default_model.clone().map(|model| HarnessEvent::EffortsProbed {
-                    model,
+                    target: EffortTarget::new(&cwd, model),
                     result: Ok(resp
                         .config_options
                         .as_deref()
@@ -830,19 +830,19 @@ impl AcpHarness {
         }
     }
 
-    fn on_probe_effort_session_result(&mut self, model: String, result: Value, events: &mut Vec<HarnessEvent>) {
+    fn on_probe_effort_session_result(&mut self, target: EffortTarget, result: Value, events: &mut Vec<HarnessEvent>) {
         match serde_json::from_value::<NewSessionResponse>(result) {
             Ok(resp) if !resp.session_id.0.is_empty() => {
                 let options = resp.config_options.as_deref().unwrap_or(&[]);
                 let at_model = model_option(options)
-                    .and_then(|(_, select)| (select.current_value.0.as_ref() == model).then_some(()))
+                    .and_then(|(_, select)| (select.current_value.0.as_ref() == target.model).then_some(()))
                     .is_some();
                 if at_model {
                     let efforts = extract_effort(options).map_or_default(|(s, _)| s.options);
-                    self.probing_efforts.remove(&model);
+                    self.probing_efforts.remove(&target);
                     self.close_probe(resp.session_id);
                     events.push(HarnessEvent::EffortsProbed {
-                        model,
+                        target,
                         result: Ok(efforts),
                     });
                 } else {
@@ -855,20 +855,20 @@ impl AcpHarness {
                     let req = SetSessionConfigOptionRequest::new(
                         resp.session_id,
                         SessionConfigId::new(config_id),
-                        model.as_str(),
+                        target.model.as_str(),
                     );
                     let id = self
                         .transport
                         .send_request(AGENT_METHOD_NAMES.session_set_config_option, &req);
                     self.pending
-                        .insert(id, PendingRpc::ProbeEffortModel { model, session_id });
+                        .insert(id, PendingRpc::ProbeEffortModel { target, session_id });
                     let _ = self.transport.process.on_writable();
                 }
             }
             _ => {
-                self.probing_efforts.remove(&model);
+                self.probing_efforts.remove(&target);
                 events.push(HarnessEvent::EffortsProbed {
-                    model,
+                    target,
                     result: Err("The harness returned an invalid session response.".to_string()),
                 });
             }
@@ -877,18 +877,21 @@ impl AcpHarness {
 
     fn on_probe_effort_model_result(
         &mut self,
-        model: String,
+        target: EffortTarget,
         session_id: String,
         result: Value,
         events: &mut Vec<HarnessEvent>,
     ) {
-        self.probing_efforts.remove(&model);
+        self.probing_efforts.remove(&target);
         let outcome = match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => Ok(extract_effort(&resp.config_options).map_or_default(|(s, _)| s.options)),
             Err(_) => Err("The harness returned an invalid configuration response.".to_string()),
         };
         self.close_probe(SessionId::new(session_id));
-        events.push(HarnessEvent::EffortsProbed { model, result: outcome });
+        events.push(HarnessEvent::EffortsProbed {
+            target,
+            result: outcome,
+        });
     }
 
     fn on_prompt_result(&mut self, thread_id: String, turn: u64, result: Value, events: &mut Vec<HarnessEvent>) {

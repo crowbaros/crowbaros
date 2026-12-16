@@ -1670,7 +1670,8 @@ impl Service {
                         self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, None)
                     };
                 if let Some(effort) = parsed.requested_effort
-                    && let Err(outcome) = self.check_effort(Some(&instance_id), desired_model.as_deref(), effort)
+                    && let Err(outcome) =
+                        self.check_effort(Some(&instance_id), &meta.cwd, desired_model.as_deref(), effort)
                 {
                     return Err(outcome);
                 }
@@ -2061,7 +2062,7 @@ impl Service {
             self.check_cached_model(plan.instance_id(), plan.cwd(), model)?;
         }
         if let Some(effort) = parsed.requested_effort {
-            self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)?;
+            self.check_effort(Some(plan.instance_id()), plan.cwd(), plan.desired_model(), effort)?;
         }
 
         let attached = if let Some(pre) = queued_share {

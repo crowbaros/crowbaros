@@ -11,8 +11,8 @@ use common::TempDir;
 use common::fake_harness::{FakeHarnessHandle, FakeSessionDiscoverer, RecordedCall};
 use crowbar_lever::discovery::SessionDiscoverer;
 use crowbar_lever::harness::{
-    EffortOption, EffortSelector, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent,
-    ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
+    EffortOption, EffortSelector, EffortTarget, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig,
+    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
 };
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
@@ -679,7 +679,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     );
     assert!(eff_req.reply.is_none());
     handle.push_event(HarnessEvent::EffortsProbed {
-        model: "acme/deep".into(),
+        target: EffortTarget::new(common::home_dir(), "acme/deep"),
         result: Ok(vec![
             EffortOption {
                 id: "low".into(),
@@ -14846,7 +14846,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
     let first = svc.handle_request(1, true, false, &query, &mut log).reply.unwrap();
     assert_eq!(first["targets"][0]["models"], json!([{"id":"local"}]));
     handle.push_event(HarnessEvent::EffortsProbed {
-        model: "local".into(),
+        target: EffortTarget::new(project, "local"),
         result: Ok(vec![EffortOption {
             id: "high".into(),
             name: "High".into(),
@@ -14901,6 +14901,54 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
         ask(json!({"op":"review-targets","thread":thread,"instance":""}))["code"],
         "invalid-request"
     );
+}
+
+#[test]
+fn effort_probes_and_first_turns_use_the_models_own_directory() {
+    let dir = TempDir::new();
+    let project = dir.0.to_str().unwrap();
+    let home = common::home_dir();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let ask = |cwd: &str| json!({"op":"efforts","model":"shared","cwd":cwd});
+    for (peer, cwd) in [(1, project), (2, &home)] {
+        assert!(
+            svc.handle_request(peer, true, false, &ask(cwd), &mut log)
+                .reply
+                .is_none()
+        );
+    }
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let calls = handle.take_calls();
+    for folder in [project, &home] {
+        assert!(calls.iter().any(|call| matches!(call,
+            RecordedCall::ProbeEfforts{cwd,model} if cwd == folder && model == "shared"
+        )));
+    }
+    for (peer, cwd, level) in [(2, home.as_str(), "low"), (1, project, "high")] {
+        handle.push_event(HarnessEvent::EffortsProbed {
+            target: EffortTarget::new(cwd, "shared"),
+            result: Ok(vec![EffortOption {
+                id: level.into(),
+                name: level.into(),
+            }]),
+        });
+        let replies = svc.on_harness_readable(&mut log).replies;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].peer_id, peer);
+        assert_eq!(replies[0].message["efforts"][0]["id"], level);
+        let cached = svc
+            .handle_request(peer, true, false, &ask(cwd), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(cached["efforts"][0]["id"], level);
+    }
+    for (cwd, invalid) in [(project, "low"), (home.as_str(), "high")] {
+        let send = json!({"op":"send","text":"hello","cwd":cwd,"model":"shared","effort":invalid});
+        let rejected = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(rejected["code"], "invalid-effort", "{rejected}");
+    }
+    assert!(handle.take_calls().is_empty());
 }
 
 #[test]

@@ -485,7 +485,7 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
             result: Ok(one_model_catalog("example")),
         },
         HarnessEvent::EffortsProbed {
-            model: "example".into(),
+            target: EffortTarget::new(common::home_dir(), "example"),
             result: Ok(vec![EffortOption {
                 id: "high".into(),
                 name: "High".into(),
