@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Action, Command, Control, Draft, Group, Link, Studio, Workspace};
+use super::{Action, Command, Control, Draft, Group, Link, Page, Studio, Workspace};
 use crate::ui::{ControlSpec, editor::toggled};
 use crowbar_theme::{
     editing::{ColorFormat, ramp},
@@ -42,7 +42,7 @@ impl Studio {
 
     pub(in crate::ui) fn color_toolbar(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let compact = w.viewport_size().width < px(560.);
-        let cancel = self.colors.pending(cx) || self.colors.role_list(w);
+        let cancel = self.colors.pending(cx) || self.colors.role_list(w) || self.colors.sampling();
         let text = if cancel { "Cancel" } else { "Back to draft" };
         let label = if compact {
             ButtonLabel::icon(Icon::ArrowLeft, text)
@@ -54,6 +54,9 @@ impl Studio {
                 .when(compact, |b| b.w(px(30.)).px_0())
                 .tooltip(move |w, cx| Tooltip::new(format!("{text} · Esc")).build(w, cx)),
         );
+        if self.colors.sampling() {
+            return bar;
+        }
         for (command, icon, name, how) in [
             (Command::Undo, Icon::Undo, "Undo", "Undo · Ctrl+Z"),
             (Command::Redo, Icon::Redo, "Redo", "Redo · Ctrl+Shift+Z"),
@@ -222,6 +225,12 @@ impl Studio {
             .gap_1()
             .child(div().flex_1().min_w_0().child(input))
             .child(
+                self.color_button(Command::Pick, ButtonLabel::icon(Icon::Sample, "Eyedropper"), w, cx)
+                    .w(px(30.))
+                    .px_0()
+                    .tooltip(|w, cx| Tooltip::new("Sample the draft wallpaper or palette").build(w, cx)),
+            )
+            .child(
                 self.color_button(Command::Set, set, w, cx)
                     .when(narrow, |d| d.w(px(30.)).px_0())
                     .tooltip(|w, cx| Tooltip::new("Set this color · Enter").build(w, cx)),
@@ -374,6 +383,9 @@ impl Studio {
 
     pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let Some(draft) = self.design.clone() else { return div() };
+        if let Page::Sample(picker) = self.colors.session.page {
+            return self.eyedropper(&draft, picker, w, cx);
+        }
         let wide = Workspace::wide(w);
         let list = self.colors.role_list(w);
         let mut body = div().flex_1().min_h_0().flex();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
+mod dropper;
 mod view;
+use dropper::Picker;
 
 use super::{Action, Appearance, Draft, Studio, StudioControl as Control, Study};
 use crowbar_actions::appearance::drafts::ColorChange;
@@ -19,6 +21,8 @@ pub(super) enum Command {
     Select(Ink),
     Format(ColorFormat),
     Set,
+    Pick,
+    UseSample,
     Tone(usize),
     Lock,
     Relink,
@@ -33,6 +37,7 @@ enum Page {
     Closed,
     Edit,
     Roles,
+    Sample(Picker),
 }
 
 #[derive(PartialEq, Eq)]
@@ -121,6 +126,10 @@ impl Workspace {
         w.viewport_size().width >= px(680.)
     }
 
+    fn sampling(&self) -> bool {
+        matches!(self.session.page, Page::Sample(_))
+    }
+
     fn role_list(&self, w: &Window) -> bool {
         self.session.page == Page::Roles && !Self::wide(w)
     }
@@ -179,7 +188,9 @@ impl Studio {
     }
 
     pub(super) fn focus_color(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.colors.role_list(w) {
+        if self.colors.sampling() {
+            self.color_focus(Command::UseSample, w, cx);
+        } else if self.colors.role_list(w) {
             self.color_focus(Command::Select(self.colors.role), w, cx);
         } else if self.design.as_ref().is_some_and(|d| self.colors.locked(d)) {
             self.color_focus(Command::Lock, w, cx);
@@ -224,7 +235,7 @@ impl Studio {
     }
 
     pub(super) fn finish_colors(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.accept_input(w, cx) {
+        if self.colors.sampling() || !self.accept_input(w, cx) {
             return false;
         }
         self.colors.session.page = Page::Closed;
@@ -255,6 +266,22 @@ impl Studio {
         self.colors.session.mapped = false;
         let role = self.colors.role;
         let locked = self.colors.locked(draft);
+        if let Page::Sample(picker) = self.colors.session.page {
+            match command {
+                Command::Back | Command::Open => (),
+                Command::UseSample => {
+                    let value = picker.value(draft, self.palette.canvas);
+                    self.change_color(ColorChange::Set {
+                        role,
+                        value: Rgb::from_color(value),
+                    });
+                }
+                _ => return,
+            }
+            self.colors.session.page = Page::Edit;
+            self.sync_color(w, cx);
+            return;
+        }
         match command {
             Command::Back | Command::Open => {
                 if self.colors.pending(cx) || self.colors.role_list(w) {
@@ -295,6 +322,14 @@ impl Studio {
                 cx.notify();
                 return;
             }
+            Command::Pick if !locked => {
+                if let Some(draft) = &self.design {
+                    self.colors.session.page = Page::Sample(Picker::new(draft));
+                    self.focus_color(w, cx);
+                    cx.notify();
+                }
+                return;
+            }
             Command::Select(next) => {
                 self.colors.role = next;
                 self.colors.session.body.set_offset(Default::default());
@@ -323,7 +358,7 @@ impl Studio {
     }
 
     pub(super) fn color_layout(&mut self, w: &Window) {
-        if self.colors.open()
+        if matches!(self.colors.session.page, Page::Edit | Page::Roles)
             && let Some(h) = self.controls.get(&Control::Color(Command::Select(self.colors.role)))
         {
             if h.is_focused(w) {
@@ -335,6 +370,9 @@ impl Studio {
     }
 
     pub(super) fn color_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.colors.sampling() {
+            return;
+        }
         let handle = self.controls.get(&Control::Color(Command::Select(self.colors.role)));
         let on_role = handle.is_some_and(|h| h.is_focused(w));
         let list = self.colors.role_list(w);

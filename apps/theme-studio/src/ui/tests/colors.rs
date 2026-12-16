@@ -197,3 +197,94 @@ fn role_arrows_keep_the_choice_visible_through_a_resize_and_do_not_lose_unfinish
     cx.simulate_keystrokes("escape ctrl-g home right right");
     check(cx, Ink::Accent);
 }
+
+#[gpui::test]
+fn the_eyedropper_samples_only_the_visible_draft_picture_with_the_keyboard_or_pointer(cx: &mut TestAppContext) {
+    use gpui::size;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cove.png");
+    let image = image::RgbaImage::from_fn(10, 6, |x, y| {
+        if x == 0 && y == 0 {
+            image::Rgba([200, 20, 40, 128])
+        } else {
+            image::Rgba([10 + x as u8, 100 + y as u8, 80, 255])
+        }
+    });
+    image.save(&path).unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), Some(path.clone()));
+    std::fs::remove_file(path).unwrap();
+    cx.simulate_keystrokes("ctrl-e");
+    let accent =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| studio.read(cx).design.as_ref().unwrap().colors().accent);
+    let original = accent(cx);
+    click(cx, "Eyedropper");
+    cx.simulate_keystrokes("right down ctrl-l ctrl-s ctrl-o");
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths());
+    assert_eq!(accent(cx), original);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Sample wallpaper").is_some());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(accent(cx), original);
+    click(cx, "Eyedropper");
+    cx.simulate_keystrokes("right down enter");
+    cx.run_until_parked();
+    assert_eq!(accent(cx), 0x106850);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(accent(cx), original);
+    for (width, height) in [(920., 620.), (213., 133.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        click(cx, "Eyedropper");
+        let tree = assert_window_tree(cx);
+        let area = tree.find(Role::Button, "Sample wallpaper").unwrap().bounds.unwrap();
+        let (scale, ground) = cx.update(|w, cx| (f64::from(w.scale_factor()), studio.read(cx).palette.canvas));
+        let center = point(
+            px((f64::midpoint(area.x0, area.x1) / scale) as f32),
+            px((f64::midpoint(area.y0, area.y1) / scale) as f32),
+        );
+        cx.simulate_click(point(px(2.), center.y), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(accent(cx), original);
+        assert!(assert_window_tree(cx).find(Role::Button, "Sample wallpaper").is_some());
+        let at = point(
+            px(((area.x0 + area.width() * 0.05) / scale) as f32),
+            px(((area.y0 + area.height() / 12.) / scale) as f32),
+        );
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.run_until_parked();
+        let mixed = crowbar_theme::mix(ground, 0xc81428, 128. / 255.);
+        let label = format!("Sample {}", crowbar_theme::hex(mixed));
+        assert!(
+            assert_window_tree(cx).find(Role::Status, &label).is_some(),
+            "{label} at {width}"
+        );
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(accent(cx), mixed, "{width}");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(accent(cx), original);
+    }
+    assert!(!store.active_path().exists());
+}
+
+#[gpui::test]
+fn the_blank_draft_eyedropper_can_copy_a_role_without_changing_its_source(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    click(cx, "Eyedropper");
+    assert!(assert_window_tree(cx).find(Role::Button, "Sample palette").is_some());
+    cx.simulate_keystrokes("home enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let d = studio.read(cx).design.as_ref().unwrap();
+        assert_eq!(d.colors().accent, d.colors().canvas);
+        assert_eq!(d.plan.link(d.variant, Ink::Canvas), Link::Linked);
+        assert_eq!(d.plan.link(d.variant, Ink::Accent), Link::Custom);
+    });
+}
