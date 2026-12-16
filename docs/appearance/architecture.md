@@ -626,8 +626,10 @@ reads the saved appearance and a catalog palette under the appearance
 lock. Without an explicit ID it checks that the current catalog entry
 still matches the saved design. It includes the source design's local
 accent and keeps a personal lock separate. [Honey, Clay and Rosewood](../../libs/crowbar-theme/src/editing/warmth.rs)
-tint the surfaces and foregrounds in OKLCH. They retain the tone and
-palette credit. The action takes no picture or window input.
+tint the surfaces and foregrounds in OKLCH. When contrast correction
+has to replace the surfaces, each treatment tints the readable fallback
+and checks contrast again. The designs retain the tone and palette
+credit. The action takes no picture or window input.
 
 The report compares the source and each proposal after applying the
 accent lock and readability corrections, before Studio Mode and high

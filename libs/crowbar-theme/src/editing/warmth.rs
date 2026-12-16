@@ -22,8 +22,24 @@ impl Warmth {
         }
     }
 
-    /// Tint the surfaces and neutral inks, preserving the source's lightness hierarchy.
+    /// Tint the surfaces and neutral inks, using the readable fallback if the surfaces need replacing.
     pub fn colors(self, tone: Appearance, source: &ThemeColors, keep_accent: bool) -> ThemeColors {
+        let readable = |palette: &ThemeColors| {
+            AppearancePreferences::default()
+                .display_colors(tone, palette, Default::default())
+                .colors
+        };
+        let surfaces = |p: &ThemeColors| [p.canvas, p.surface, p.surface_elevated];
+        let proposal = self.tint(tone, source, keep_accent);
+        let displayed = readable(&proposal);
+        if surfaces(&displayed) == surfaces(&proposal) {
+            displayed
+        } else {
+            readable(&self.tint(tone, &displayed, keep_accent))
+        }
+    }
+
+    fn tint(self, tone: Appearance, source: &ThemeColors, keep_accent: bool) -> ThemeColors {
         let (hue, chroma, shift) = match self {
             Self::Honey => (83., 0.037, 0.018),
             Self::Clay => (39., 0.054, -0.008),
@@ -51,8 +67,6 @@ impl Warmth {
             colors.accent = tint(source.accent, 0.14, 0.);
             colors.on_accent = tint(source.on_accent, 0.025, 0.);
         }
-        AppearancePreferences::default()
-            .display_colors(tone, &colors, Default::default())
-            .colors
+        colors
     }
 }

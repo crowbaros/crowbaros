@@ -29,6 +29,40 @@ fn warmer_choices_work_without_an_installed_collection() {
     }
 }
 
+#[test]
+fn warmer_choices_stay_distinct_when_contrast_requires_new_surfaces() {
+    for tone in crowbar_theme::Appearance::ALL {
+        let base = if tone.is_dark() {
+            crowbar_theme::builtin::nord()
+        } else {
+            crowbar_theme::builtin::nullkeel_light()
+        };
+        for flat in [0, 0x777777, 0xffffff] {
+            let palette = ThemeColors {
+                canvas: flat,
+                surface: flat,
+                surface_elevated: flat,
+                text: flat,
+                muted: flat,
+                line: flat,
+                accent: flat,
+                focus: flat,
+                ..base.colors.clone()
+            };
+            check_warmth(tone, &palette);
+        }
+        for [canvas, surface, surface_elevated] in [[0xffffff, 0x909090, 0xffffff], [0, 0xffffff, 0x808080]] {
+            let palette = ThemeColors {
+                canvas,
+                surface,
+                surface_elevated,
+                ..base.colors.clone()
+            };
+            check_warmth(tone, &palette);
+        }
+    }
+}
+
 fn check_ink(name: &str, c: &ThemeColors, gaps: &mut Vec<String>) {
     let mut check = |(role, foreground), ground, background| {
         let pair = review::Contrast {
