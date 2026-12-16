@@ -446,6 +446,66 @@ fn append_entry(out: &mut tar::Builder<Vec<u8>>, name: &str, kind: u8, data: &[u
     out.append_data(&mut header, name, data).unwrap();
 }
 
+#[test]
+fn a_package_directory_can_also_be_the_enclosing_folder() {
+    let home = TempHome::new("enclosing-folder");
+    let path = home.root.join("release.tar.gz");
+    let run = ["theme", "install", path.to_str().unwrap(), "--review", "--json"];
+    let mut family = harbor();
+    let variant = serde_json::to_vec(&family["variants"]["dark"]).unwrap();
+    family["variants"]["dark"] = json!({"file":"theme.json"});
+    let manifest = serde_json::to_vec(&family).unwrap();
+    let check = |entries: &[(&str, u8, &[u8])], accepted: bool| {
+        let mut builder = tar::Builder::new(Vec::new());
+        for &(name, kind, data) in entries {
+            append_entry(&mut builder, name, kind, data);
+        }
+        fs::write(&path, gzip(&builder.into_inner().unwrap())).unwrap();
+        if accepted {
+            assert_eq!(success(&home, &run)["id"], "harbor");
+        } else {
+            refuse(&home, &run, "invalid-input");
+        }
+    };
+    for folder in ["variants", "wallpapers", "backgrounds", "previews", "notices"] {
+        check(
+            &[
+                (&format!("{folder}/"), b'5', b""),
+                (&format!("{folder}/LICENSE.txt"), b'0', b"Example"),
+                (&format!("{folder}/theme.json"), b'0', &manifest),
+                (&format!("{folder}/variants/theme.json"), b'0', &variant),
+            ],
+            true,
+        );
+    }
+    check(
+        &[
+            ("variants/", b'5', b""),
+            ("variants/theme.json", b'0', &variant),
+            ("theme.json", b'0', &manifest),
+        ],
+        true,
+    );
+    check(
+        &[
+            ("notices/", b'5', b""),
+            ("notices/LICENSE.txt", b'0', b"Example"),
+            ("theme.json", b'0', &manifest),
+            ("variants/theme.json", b'0', &variant),
+        ],
+        true,
+    );
+    check(
+        &[
+            ("wallpapers/", b'5', b""),
+            ("wallpapers/theme.json", b'0', &manifest),
+            ("variants/theme.json", b'0', &variant),
+        ],
+        false,
+    );
+    assert!(!home.xdg_config.exists());
+}
+
 fn release_tar(revision: &str, metadata: &str) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     append_entry(&mut builder, "pax_global_header", b'g', metadata.as_bytes());

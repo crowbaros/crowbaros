@@ -15,6 +15,7 @@ pub struct ThemeArchive<'a> {
     package: Package,
     directories: BTreeSet<String>,
     prefix: Option<String>,
+    ambiguous: bool,
     commit: Option<String>,
     cancelled: &'a dyn Fn() -> bool,
 }
@@ -33,6 +34,30 @@ impl ThemeArchive<'_> {
         Ok(())
     }
 
+    fn resolve_root(&mut self, path: &str, directory: bool) -> Result<(), ActionError> {
+        let Some(prefix) = self.prefix.as_deref().filter(|_| self.ambiguous) else {
+            return Ok(());
+        };
+        if let Some(child) = path.strip_prefix(prefix) {
+            if directory || child.contains('/') {
+                self.ambiguous = false;
+                return Ok(());
+            }
+            if child == "theme.json" || package::notice(child) {
+                return Ok(());
+            }
+        }
+        self.directories.insert(prefix.trim_end_matches('/').to_owned());
+        let pending = std::mem::take(&mut self.package);
+        for (name, bytes) in pending.files.into_iter().chain(pending.notices) {
+            self.package
+                .add(&format!("{prefix}{name}"), bytes.len() as u64, &mut bytes.as_slice())?;
+        }
+        self.prefix = Some(String::new());
+        self.ambiguous = false;
+        Ok(())
+    }
+
     /// Check a directory or consume exactly one regular file's declared bytes.
     pub fn entry(&mut self, name: &str, directory: bool, size: u64, reader: &mut dyn Read) -> Result<(), ActionError> {
         if (self.cancelled)() {
@@ -44,18 +69,19 @@ impl ThemeArchive<'_> {
             name
         };
         if self.prefix.is_none() {
-            let wrapper = directory && !package::directory(path);
-            if wrapper
-                && path != "."
-                && (validate_filename(path).is_err() || path.contains(':') || path.contains(char::is_control))
-            {
-                return Err(invalid());
-            }
-            self.prefix = Some(if wrapper { format!("{path}/") } else { String::new() });
-            if wrapper {
+            if directory {
+                if path != "."
+                    && (validate_filename(path).is_err() || path.contains(':') || path.contains(char::is_control))
+                {
+                    return Err(invalid());
+                }
+                self.ambiguous = package::directory(path);
+                self.prefix = Some(format!("{path}/"));
                 return Ok(());
             }
+            self.prefix = Some(String::new());
         }
+        self.resolve_root(path, directory)?;
         let path = path
             .strip_prefix(self.prefix.as_deref().unwrap_or_default())
             .ok_or_else(invalid)?;
@@ -101,6 +127,7 @@ pub(super) fn unpack(
         package: Package::default(),
         directories: BTreeSet::new(),
         prefix: None,
+        ambiguous: false,
         commit: None,
         cancelled,
     };

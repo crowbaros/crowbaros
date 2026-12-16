@@ -23,7 +23,7 @@ fn invalid() -> ActionError {
     ActionError::invalid_input("Use only theme data and plain license notices, without links or executable files.")
 }
 
-fn notice(name: &str) -> bool {
+pub(super) fn notice(name: &str) -> bool {
     matches!(
         name,
         "LICENSE" | "NOTICES" | "MIT.txt" | "LICENSES.txt" | "NOTICES.txt" | "LICENSE.txt" | "README.md"
