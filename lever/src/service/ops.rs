@@ -832,6 +832,9 @@ impl Service {
         request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        let Some(request) = self.wait_for_saved_catalog(client, request) else {
+            return RequestOutcome::default();
+        };
         let cwd = match &request {
             ClientRequest::Send { thread: None, cwd, .. }
             | ClientRequest::Models { cwd, .. }

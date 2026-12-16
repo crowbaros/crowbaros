@@ -14,14 +14,14 @@ use super::wire::{
     ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, ThreadChange, commands_wire, default_cwd, efforts_reply,
     error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated, unix_now,
 };
-use super::{HarnessKey, Service};
+use super::{HarnessKey, SendClient, Service};
 use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog};
 use crate::log::Log;
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, InstanceState,
-    Reply as WireReply, STARTING_MODES, starting_mode,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
+    InstanceState, Reply as WireReply, STARTING_MODES, starting_mode,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -154,7 +154,7 @@ struct InstanceCatalog {
 #[derive(Default)]
 pub(super) struct CatalogState {
     by_instance: HashMap<String, InstanceCatalog>,
-    checking: Vec<cache::SavedQuery>,
+    checking: Vec<(SendClient, ClientRequest)>,
     /// Commands each thread's own session last reported.
     thread_commands: HashMap<String, Vec<HarnessCommand>>,
     pending_set_models: Vec<PendingSetModel>,
@@ -259,7 +259,7 @@ impl CatalogState {
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.stop_lookup(peer_id);
-        self.checking.retain(|query| query.peer != peer_id);
+        self.checking.retain(|(client, _)| client.peer_id != peer_id);
         for pending in &mut self.pending_set_modes {
             if pending.peer_id == Some(peer_id) {
                 pending.peer_id = None;
@@ -1003,9 +1003,6 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if !refresh && self.defer_saved_query(peer_id, &instance_id, &dir, cache::Query::Models { include_hidden }) {
-            return RequestOutcome::default();
-        }
         let probe_key = HarnessKey::Probe(instance_id.clone());
         let empty_cached = self
             .model_catalog(&instance_id, &dir)
@@ -1162,14 +1159,6 @@ impl Service {
             );
         }
         let dir = self.models_dir(&instance_id, cwd);
-        if self.defer_saved_query(
-            peer_id,
-            &instance_id,
-            &dir,
-            cache::Query::Efforts { model: model.into() },
-        ) {
-            return RequestOutcome::default();
-        }
         if let Some(catalog) = self.model_catalog(&instance_id, &dir)
             && catalog.supported
             && !catalog.models.is_empty()

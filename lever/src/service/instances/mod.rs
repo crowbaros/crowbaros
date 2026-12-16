@@ -464,7 +464,7 @@ impl Service {
     /// Collects completed background probe results, updates instance states,
     /// answers any waiting `instances` / `check-instances` peers, and
     /// broadcasts the updated snapshot.
-    pub(super) fn probe_ready(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn collect_instance_probes(&mut self, log: &mut Log) -> Effects {
         let Some(batch) = self.instances.probe_runner.as_mut().and_then(ProbeRunner::take_result) else {
             return Effects::default();
         };
@@ -620,9 +620,6 @@ impl Service {
             if let Ok(instance) = self.resolve_runnable_instance(&id, false, None) {
                 effects.broadcasts.extend(self.catalog.home_models_event(&instance));
             }
-        }
-        if !self.instances.checking() {
-            self.answer_saved_queries(log, &mut effects);
         }
         effects
     }

@@ -7,6 +7,16 @@ use super::{HarnessKey, Service, wire};
 use crate::log::Log;
 
 impl Service {
+    pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
+        let mut effects = self.collect_instance_probes(log);
+        if !self.checking_instances() {
+            for (client, request) in self.take_saved_queries() {
+                effects.push_outcome(Some(client.peer_id), self.route_in_directory(client, request, log));
+            }
+        }
+        effects
+    }
+
     /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
     /// events on Lever's persistent Fulcrum Wayland connection and resolves
     /// any in-turn waits woken by desktop window events.
@@ -203,14 +213,7 @@ impl Service {
                     projects,
                 } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
             };
-            if let (Some(peer_id), Some(message)) = (peer_id, outcome.reply) {
-                effects.replies.push(wire::PeerReply {
-                    peer_id,
-                    message,
-                    subscribe: outcome.subscribe,
-                });
-            }
-            effects.broadcasts.extend(outcome.broadcasts);
+            effects.push_outcome(peer_id, outcome);
         }
         self.match_known_projects(log);
         effects.broadcasts.extend(self.peers.take_broadcasts());

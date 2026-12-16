@@ -1,6 +1,7 @@
+use super::super::SendClient;
 use super::{CatalogState, DirectoryOffers, InstanceCatalog, Log, Service, store_failed};
 use crate::store::Store;
-use crowbar_protocol::lever::HarnessInstanceConfig;
+use crowbar_protocol::lever::{ClientRequest, HarnessInstanceConfig};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -163,61 +164,43 @@ impl Service {
             store_failed(log, &err);
         }
     }
-}
 
-pub(super) enum Query {
-    Models { include_hidden: bool },
-    Efforts { model: String },
-}
-
-pub(super) struct SavedQuery {
-    pub(super) peer: u64,
-    instance: String,
-    dir: String,
-    query: Query,
-}
-
-impl Service {
-    pub(super) fn defer_saved_query(&mut self, peer: u64, instance: &str, dir: &str, query: Query) -> bool {
-        if self.instances.checking()
-            && self
-                .catalog
-                .instance(instance)
-                .is_some_and(|i| i.unverified.contains_key(dir))
-        {
-            self.catalog.checking.push(SavedQuery {
-                peer,
-                instance: instance.to_string(),
-                dir: dir.to_string(),
-                query,
-            });
-            return true;
+    pub(in super::super) fn wait_for_saved_catalog(
+        &mut self,
+        client: SendClient,
+        mut request: ClientRequest,
+    ) -> Option<ClientRequest> {
+        if !self.instances.checking() {
+            return Some(request);
         }
-        false
+        let (ClientRequest::Models {
+            instance,
+            cwd,
+            refresh: false,
+            ..
+        }
+        | ClientRequest::Efforts { instance, cwd, .. }) = &mut request
+        else {
+            return Some(request);
+        };
+        let Ok(inst) = self.resolve_query_instance(instance.as_deref()) else {
+            return Some(request);
+        };
+        let dir = self.models_dir(&inst.id, cwd.as_deref());
+        if self
+            .catalog
+            .instance(&inst.id)
+            .is_some_and(|i| i.unverified.contains_key(&dir))
+        {
+            *instance = Some(inst.id);
+            self.catalog.checking.push((client, request));
+            None
+        } else {
+            Some(request)
+        }
     }
 
-    pub(in super::super) fn answer_saved_queries(&mut self, log: &mut Log, effects: &mut super::Effects) {
-        for SavedQuery {
-            peer,
-            instance,
-            dir,
-            query,
-        } in std::mem::take(&mut self.catalog.checking)
-        {
-            let outcome = match query {
-                Query::Models { include_hidden } => {
-                    self.handle_models(peer, Some(&instance), Some(&dir), false, include_hidden, log)
-                }
-                Query::Efforts { model } => self.handle_efforts(peer, Some(&instance), Some(&dir), &model, log),
-            };
-            effects.broadcasts.extend(outcome.broadcasts);
-            if let Some(message) = outcome.reply {
-                effects.replies.push(super::PeerReply {
-                    peer_id: peer,
-                    message,
-                    subscribe: outcome.subscribe,
-                });
-            }
-        }
+    pub(in super::super) fn take_saved_queries(&mut self) -> Vec<(SendClient, ClientRequest)> {
+        std::mem::take(&mut self.catalog.checking)
     }
 }

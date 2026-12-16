@@ -249,3 +249,105 @@ fn a_model_or_effort_miss_rechecks_an_idle_adapter_before_rejecting_the_choice()
         assert_eq!(handle.spawns(), 2);
     }
 }
+
+fn saved_project(dir: &TempDir, book: &str) -> serde_json::Value {
+    std::fs::create_dir(book).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(dir, full_capabilities(), None);
+    read_catalog(&mut svc, &handle, &mut log, &common::home_dir(), "shared", "low");
+    read_catalog(&mut svc, &handle, &mut log, book, "shared", "high");
+    let open = json!({"op":"open-project","path":book});
+    assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
+    let project = project_reply(&mut svc, &mut log, 1)["project"].clone();
+    assert!(project.is_string());
+    project
+}
+
+#[test]
+fn a_restored_project_catalog_checks_first_turn_choices_in_the_destination() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let project = saved_project(&dir, book.to_str().unwrap());
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    settle_instances(&mut svc, &mut log);
+    let start = json!({"op":"send","project":project,"cwd":book,"text":"write","model":"shared","effort":"high"});
+    for (field, value, code) in [
+        ("model", "missing", "invalid-model"),
+        ("effort", "low", "invalid-effort"),
+        ("mode", "full-access", "invalid-mode"),
+    ] {
+        let mut request = start.clone();
+        request[field] = json!(value);
+        assert!(svc.handle_request(1, false, false, &request, &mut log).reply.is_none());
+        let refused = project_reply(&mut svc, &mut log, 1);
+        assert_eq!(refused["code"], code, "{refused}");
+    }
+    let listed = svc.handle_request(2, true, false, &json!({"op":"list"}), &mut log);
+    assert_eq!(listed.reply.unwrap()["threads"], json!([]));
+    assert_eq!(handle.spawns(), 0);
+    assert!(svc.handle_request(1, false, false, &start, &mut log).reply.is_none());
+    let sent = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(sent["turn"], 1, "{sent}");
+    let listed = svc.handle_request(2, true, false, &json!({"op":"list"}), &mut log);
+    let threads = &listed.reply.unwrap()["threads"];
+    assert_eq!(threads.as_array().unwrap().len(), 1);
+    assert_eq!(threads[0]["project"], project);
+    assert_eq!(threads[0]["cwd"], book.to_str().unwrap());
+    assert_eq!(threads[0]["effort"], "high");
+}
+
+#[test]
+fn a_saved_project_checks_the_folder_only_for_peers_still_waiting_for_choices() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    saved_project(&dir, book.to_str().unwrap());
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    let before = svc.wait_poll_fds().len();
+    let query = json!({"op":"efforts","cwd":book,"model":"shared"});
+    for peer in [1, 2] {
+        assert!(svc.handle_request(peer, true, false, &query, &mut log).reply.is_none());
+    }
+    svc.on_peer_gone(1);
+    settle_instances(&mut svc, &mut log);
+    assert_eq!(svc.wait_poll_fds().len(), before + 1);
+    let levels = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(levels["efforts"][0]["id"], "high", "{levels}");
+    assert_eq!(svc.wait_poll_fds().len(), before);
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_project_replaced_while_verifying_the_saved_catalog_cannot_supply_choices() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    saved_project(&dir, book.to_str().unwrap());
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    let before = svc.wait_poll_fds().len();
+    for (peer, query) in [
+        (1, json!({"op":"models","cwd":book})),
+        (2, json!({"op":"efforts","cwd":book,"model":"shared"})),
+    ] {
+        assert!(svc.handle_request(peer, true, false, &query, &mut log).reply.is_none());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while svc.wait_poll_fds().len() > before {
+        assert!(svc.on_wake(&mut log).replies.is_empty());
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    std::fs::rename(&book, dir.0.join("Original")).unwrap();
+    std::fs::create_dir(&book).unwrap();
+    let mut peers = Vec::new();
+    while peers.len() < 2 {
+        let mut replies = svc.on_probe_ready(&mut log).replies;
+        replies.extend(svc.on_wake(&mut log).replies);
+        for reply in replies {
+            assert_eq!(reply.message["code"], "project-error", "{}", reply.message);
+            peers.push(reply.peer_id);
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    peers.sort_unstable();
+    assert_eq!(peers, [1, 2]);
+    assert_eq!(handle.spawns(), 0);
+}
