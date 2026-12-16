@@ -33,7 +33,7 @@ Choosing an existing project for a new draft must work before the first
 message. It must leave every other thread alone.
 
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
-without a Model. The [copy checks](lever-project-copies-2026-12-16.md)
+without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
 cover current work, clean local Git revisions, exclusions and failed
 preparations. Choosing a copy in the drawer, launching there and bringing
 work back belong to [stage 5](lever-project-issues.md#5-concurrent-work).
