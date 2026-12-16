@@ -15,11 +15,16 @@ fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 
-fn swatches(c: &ThemeColors, width: f32, height: f32) -> Div {
+fn swatches(p: UiPalette, c: &ThemeColors, width: f32, height: f32) -> Div {
     div().flex().gap(px(4.)).children(
         [c.canvas, c.surface, c.text, c.accent, c.danger, c.success]
             .into_iter()
-            .map(|color| div().w(px(width)).h(px(height)).rounded(px(3.)).bg(rgb(color))),
+            .map(|color| {
+                compact::color_sample(p, color)
+                    .w(px(width))
+                    .h(px(height))
+                    .rounded(px(3.))
+            }),
     )
 }
 
@@ -180,7 +185,7 @@ impl Studio {
                             d.child(p.icon(Icon::Check, compact::signal(p), 15.).flex_none())
                         }),
                 )
-                .child(swatches(&theme.colors, 19., 9.));
+                .child(swatches(p, &theme.colors, 19., 9.));
             let target = cx.weak_entity();
             let selected = id.clone();
             let apply = bind_activate(apply, enabled, move |w, cx| {
@@ -336,12 +341,9 @@ impl Studio {
                 })
                 .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
                 .child(
-                    div()
+                    compact::color_sample(p, color)
                         .size_full()
                         .rounded_full()
-                        .bg(rgb(color))
-                        .border_1()
-                        .border_color(rgba((p.text << 8) | 0x2a))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -527,7 +529,7 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(swatches(&self.colors, 14., 14.))
+                    .child(swatches(self.palette, &self.colors, 14., 14.))
                     .child(self.choose_source(false, w, cx)),
             );
         let controls = self.palette_editor(w, cx);

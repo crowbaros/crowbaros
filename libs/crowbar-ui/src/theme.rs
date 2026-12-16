@@ -360,7 +360,13 @@ pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
         theme.colors.ring = rgb(palette.focus).into();
         theme.colors.caret = rgb(palette.focus).into();
         theme.colors.selection = rgba(palette.selection_bg()).into();
-        theme.colors.input = rgb(palette.surface).into();
+        theme.colors.input = rgb(palette.line).into();
+        let config = if palette.is_dark {
+            &theme.dark_theme
+        } else {
+            &theme.light_theme
+        };
+        theme.shadow = palette.contrast != ContrastMode::High && config.shadow.unwrap_or(true);
         theme.colors.muted_foreground = rgb(palette.muted).into();
     });
 }
@@ -761,6 +767,39 @@ mod tests {
 
     #[cfg(feature = "gpui-component")]
     #[gpui::test]
+    fn high_contrast_fields_keep_a_visible_border_and_release_the_shadow_override(cx: &mut gpui::TestAppContext) {
+        use gpui::rgb;
+        use gpui_component::Theme;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let prefs = AppearancePreferences {
+                high_contrast: true,
+                ..Default::default()
+            };
+            for design in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+                let normal = UiPalette::from_theme(&design);
+                sync_component_theme(normal, cx);
+                let shadow = Theme::global(cx).shadow;
+                let high = UiPalette::from_display(&prefs.display_colors(
+                    design.appearance,
+                    &design.colors,
+                    Default::default(),
+                ));
+                sync_component_theme(high, cx);
+                let theme = Theme::global(cx);
+                assert_eq!(theme.colors.input, rgb(high.line).into());
+                assert!(contrast_ratio(high.line, high.canvas) >= 3.);
+                assert_eq!(theme.colors.ring, rgb(high.focus).into());
+                assert!(!theme.shadow);
+                sync_component_theme(normal, cx);
+                assert_eq!(Theme::global(cx).shadow, shadow);
+            }
+        });
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[gpui::test]
     fn sync_component_theme_sets_all_palette_and_font_roles(cx: &mut gpui::TestAppContext) {
         use gpui::{rgb, rgba};
         use gpui_component::Theme;
@@ -778,13 +817,13 @@ mod tests {
             assert_eq!(theme.colors.ring, rgb(light.focus).into());
             assert_eq!(theme.colors.caret, rgb(light.focus).into());
             assert_eq!(theme.colors.selection, rgba(light.selection_bg()).into());
-            assert_eq!(theme.colors.input, rgb(light.surface).into());
+            assert_eq!(theme.colors.input, rgb(light.line).into());
             assert_eq!(theme.colors.muted_foreground, rgb(light.muted).into());
             // The library's `Root` paints its tokens' background, not `colors`.
             let canvas: gpui::Hsla = rgb(light.canvas).into();
             assert_eq!(theme.tokens.background, canvas.into());
-            let surface: gpui::Hsla = rgb(light.surface).into();
-            assert_eq!(theme.tokens.input, surface.into());
+            let line: gpui::Hsla = rgb(light.line).into();
+            assert_eq!(theme.tokens.input, line.into());
             let mut fonts = crowbar_theme::typography::Typography::default();
             crowbar_theme::typography::FontEdits {
                 pairing: Some(crowbar_theme::typography::Pairing::Modern),

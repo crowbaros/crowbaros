@@ -4,7 +4,7 @@ use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crowbar_theme::personalization::Accent;
 use crowbar_ui::{
-    compact::{SWATCHES, accent_caption, focus_ring, signal},
+    compact::{SWATCHES, accent_caption, color_sample, focus_ring, signal},
     toggle_pill,
 };
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
@@ -13,6 +13,19 @@ const OPTIONS: usize = SWATCHES.len() + 1;
 
 fn swatches() -> impl Iterator<Item = (&'static str, Option<Accent>)> {
     std::iter::once(("Default", None)).chain(SWATCHES.into_iter().map(|(name, color)| (name, Some(color))))
+}
+
+fn sample(p: Palette, color: u32, inherited: bool) -> Div {
+    color_sample(p, color)
+        .size(px(19.))
+        .rounded_full()
+        .when(inherited, |d| {
+            let center = crowbar_theme::ensure_contrast(p.surface, color, 3.);
+            d.flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(9.)).rounded_full().bg(rgb(center)))
+        })
 }
 
 pub(super) struct Controls {
@@ -137,18 +150,7 @@ impl Controls {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                div()
-                                    .size(px(19.))
-                                    .rounded_full()
-                                    .bg(rgb(color))
-                                    .when(swatch.is_none(), |d| {
-                                        d.flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(div().size(px(9.)).rounded_full().bg(rgb(p.surface)))
-                                    }),
-                            ),
+                            .child(sample(p, color, swatch.is_none())),
                     )
                 })
                 .child(

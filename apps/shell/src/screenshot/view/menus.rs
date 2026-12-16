@@ -41,12 +41,9 @@ fn swatch(color: u32, editor: &Editor, p: Palette) -> Stateful<Div> {
         .aria_description(format!("#{color:06X}"))
         .when(index < COLORS.len(), |el| el.aria_keyshortcuts((index + 1).to_string()))
         .child(
-            div()
+            crowbar_ui::compact::color_sample(p.ui, color)
                 .size(px(18.))
                 .rounded_full()
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(color))
                 .flex()
                 .items_center()
                 .justify_center()

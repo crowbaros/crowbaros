@@ -33,12 +33,28 @@ pub fn accent_caption(accent: Resolved<Accent>) -> String {
     caption
 }
 
+fn readable_on_panels(p: UiPalette, color: u32, minimum: f64) -> bool {
+    [p.canvas, p.surface, p.surface_elevated].into_iter().all(|bg| {
+        contrast_ratio(color, bg) >= minimum
+            && contrast_ratio(color, crowbar_theme::color::selection_background(bg, p.focus)) >= minimum
+    })
+}
+
+/// Keep the original swatch color and outline it if it blends into the panel or selection.
+pub fn color_sample(p: UiPalette, color: u32) -> Div {
+    div().bg(rgb(color)).when(!readable_on_panels(p, color, 3.), |d| {
+        let edge = if readable_on_panels(p, p.line, 3.) {
+            p.line
+        } else {
+            p.muted
+        };
+        d.border_1().border_color(rgb(edge))
+    })
+}
+
 /// An accent that remains legible against each desktop control surface.
 pub fn signal(p: UiPalette) -> u32 {
-    if [p.canvas, p.surface, p.surface_elevated].into_iter().all(|bg| {
-        contrast_ratio(p.accent, bg) >= 4.5
-            && contrast_ratio(p.accent, crowbar_theme::color::selection_background(bg, p.focus)) >= 4.5
-    }) {
+    if readable_on_panels(p, p.accent, 4.5) {
         p.accent
     } else {
         p.focus
@@ -161,6 +177,27 @@ pub fn search_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_that_blend_into_the_panel_keep_the_original_fill_and_a_visible_edge() {
+        for (name, colors) in crowbar_theme::review::variants() {
+            let p = UiPalette::from_colors(&colors, true);
+            for surface in [p.canvas, p.surface, p.surface_elevated] {
+                for bg in [surface, crowbar_theme::color::selection_background(surface, p.focus)] {
+                    let mut sample = color_sample(p, bg);
+                    let mut raw = div().bg(rgb(bg));
+                    assert_eq!(sample.style().background, raw.style().background, "{name}");
+                    let edge = sample.style().border_color.expect("sample needs an outline");
+                    assert!(
+                        [p.line, p.muted]
+                            .into_iter()
+                            .any(|c| { edge == rgb(c).into() && contrast_ratio(c, bg) >= 3. }),
+                        "{name} {bg:06x}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_selected_tile_uses_one_ring_and_keeps_its_inset_when_focused() {
