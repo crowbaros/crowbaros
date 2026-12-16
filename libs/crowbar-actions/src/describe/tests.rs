@@ -134,7 +134,12 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
     let fields = &entries["items"]["properties"];
     let apply = action("theme", "apply");
     assert_eq!(apply.input_schema["required"], json!(["id"]));
-    assert_eq!(apply.input_schema["properties"]["id"], fields["id"]);
+    let mut selection = fields["id"].clone();
+    selection["description"] = preview.input_schema["properties"]["id"]["description"].clone();
+    assert!(selection["description"].as_str().unwrap().contains("theme drafts"));
+    for command in [preview, apply] {
+        assert_eq!(command.input_schema["properties"]["id"], selection);
+    }
     assert_eq!(fields["id"]["pattern"], "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$");
     assert_eq!(
         apply.input_schema["properties"]["background"],
