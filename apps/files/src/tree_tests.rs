@@ -281,3 +281,36 @@ fn create_theme_is_in_the_menu_for_a_single_picture(cx: &mut gpui::TestAppContex
         cx.simulate_keystrokes("escape");
     }
 }
+
+#[gpui::test]
+fn snapped_lists_keep_the_filename_visible_beside_the_inspector(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Glow.png"), []).unwrap();
+    cx.update(|cx| {
+        bootstrap_app(cx);
+        cx.bind_keys(key_bindings(false));
+    });
+    let state = SavedState {
+        show_inspector: true,
+        ..SavedState::default()
+    };
+    let (_, cx) = cx.add_window_view(|w, cx| FilesApp::new(dir.path().to_owned(), false, None, state, w, cx));
+    for (width, minimum, has_size, has_date) in [
+        (640., 78., false, false),
+        (810., 128., true, false),
+        (1024., 260., true, true),
+        (640., 78., false, false),
+    ] {
+        cx.simulate_resize(size(px(width), px(640.)));
+        cx.run_until_parked();
+        let label = cx.debug_bounds("List filename").unwrap();
+        assert!(label.size.width >= px(minimum), "{width} {label:?}");
+        assert_eq!(cx.debug_bounds("List size").is_some(), has_size);
+        assert_eq!(cx.debug_bounds("List modified").is_some(), has_date);
+    }
+    cx.simulate_keystrokes("ctrl-i");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("List filename").unwrap().size.width >= px(180.));
+    assert!(cx.debug_bounds("List size").is_some() && cx.debug_bounds("List modified").is_some());
+}

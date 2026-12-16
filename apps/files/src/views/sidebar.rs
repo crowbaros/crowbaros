@@ -201,7 +201,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
 
     let help_open = matches!(ctrl.overlay, Some(Overlay::Help));
     div()
-        .w(px(if app.picker.is_some() { 172. } else { 204. }))
+        .w(px(crate::layout::sidebar(app.picker.is_some())))
         .flex_shrink_0()
         .h_full()
         .flex()
