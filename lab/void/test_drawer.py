@@ -45,7 +45,7 @@ class FocusedDrawer(unittest.TestCase):
         partial = [wall] * 900 + [dark] * 60
         away = [wall] * 960
         self.session.agent_view.return_value = {'drawer_up': False}
-        result = self.capture([partial, away, away], terminal='terminal')
+        result = self.capture([partial, partial, away, away], terminal='terminal')
         self.assertEqual(result, [wall[853 * 3:]] * 936)
 
     def test_a_done_turn_with_stop_still_on_screen_is_not_the_finished_answer(self):

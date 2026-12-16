@@ -18,7 +18,7 @@ def frame(session, stage, *, previous=None, terminal=None):
             raise AssertionError(f'{name}.png expected 1280 × 960, got {width} × {height}')
         right = [row[853 * 3:] for row in rows[24:]]
         canvas = canvas_fraction(right, 'dark')
-        visible = 0.50 < canvas < 0.99 if terminal is None else canvas < 0.10
+        visible = 0.50 < canvas < 0.99 if terminal is None else canvas < 0.01
         if not visible or (previous is not None and not frames_differ(previous, right, channels=1500)):
             candidate = None
             return None
