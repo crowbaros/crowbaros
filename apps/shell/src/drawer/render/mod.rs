@@ -73,7 +73,7 @@ use quotes::{
     QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
     quote_lines, scroll_thumb, tray_height, tray_row_frame, tray_stack, tray_window,
 };
-pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
+pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands, quote_preview};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]

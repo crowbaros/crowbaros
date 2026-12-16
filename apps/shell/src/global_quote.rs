@@ -179,11 +179,7 @@ impl Render for GlobalQuotePopover {
             self.source.review_label()
         };
         let agent = &self.model.read(cx).agent;
-        let preview = if self.source.is_native_document() {
-            short_preview(self.text.replace(['\r', '\n'], " "), 220)
-        } else {
-            compact_preview(&self.text, 220)
-        };
+        let preview = drawer::quote_preview(&self.text, Some(&self.source), 220);
         let has_preview = !preview.is_empty();
         let has_images = !self.images.is_empty();
         let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
@@ -552,7 +548,7 @@ fn show_landing_pill(
     display_width: f32,
     cx: &mut App,
 ) {
-    let short = compact_preview(&target_title, 28);
+    let short = drawer::quote_preview(&target_title, None, 28);
     open_right_edge_pill(
         model,
         LandingPillSpec {
@@ -636,20 +632,6 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
         });
     })
     .detach();
-}
-
-fn compact_preview(text: &str, max_chars: usize) -> String {
-    let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    short_preview(single, max_chars)
-}
-
-fn short_preview(single: String, max_chars: usize) -> String {
-    if single.chars().nth(max_chars).is_none() {
-        return single;
-    }
-    let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 /// Handles a Fulcrum `Super+Q` quote gesture.

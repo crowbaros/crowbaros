@@ -9,6 +9,7 @@ from scenarios.agent_threads import StubModelSession
 
 ROOT = '/tmp/crowbar-project-desktop'
 ATLAS = ROOT + '/Atlas'
+FILES = (ATLAS + '/A  B.txt', ATLAS + '/chapter.txt')
 MAPS = ROOT + '/Field Maps'
 BEACON = ROOT + '/Beacon'
 NOTES = BEACON + '/field  notes.txt'
@@ -38,7 +39,8 @@ def fixture(stub):
 from pathlib import Path
 for directory in ({ATLAS!r}, {MAPS!r}, {BEACON!r}):
     Path(directory).mkdir()
-Path({ATLAS!r}, 'chapter.txt').write_text({stub.clipboard_secret!r})
+for path in {FILES!r}:
+    Path(path).write_text({stub.clipboard_secret!r})
 Path({NOTES!r}).write_text({PASSAGE!r} + '\\n' + {REVISION!r} + '\\n' + {stub.clipboard_secret!r})
 """, stub.person)
     apps.write_viewer_fixtures(session, MAPS)
@@ -162,6 +164,10 @@ def turns(stub):
     return [r for r in stub.stub_requests() if r['has_tools']]
 
 
+def quoted_only(message, excerpt):
+    return [line for line in message.splitlines() if line.startswith('>')] == ['> ' + line for line in excerpt.splitlines()]
+
+
 def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, pointer=False):
     session = stub.session
     before = len(turns(stub))
@@ -180,6 +186,14 @@ def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, p
     session.check('review keeps the selected project and sends nothing',
                   before == len(turns(stub)) and (at_destination(reviewed, folder, projects[folder]) if thread else not prior))
     capture(session, stage + 'b-review')
+    if app == 'Files':
+        row = next(c['id'] for c in reviewed['controls'] if c['id'].startswith('staged-quote:'))
+        click(stub, row)
+        session.wait('the quote opens for review', lambda: not stub.control(session.agent_view(), row))
+        capture(session, stage + 'c-paths')
+        session.key('esc')
+        session.wait('Escape keeps the quote staged', lambda: stub.control(session.agent_view(), row))
+        session.check('inspecting selected paths sends nothing', before == len(turns(stub)))
     if pointer:
         click(stub, 'send')
     else:
@@ -194,7 +208,7 @@ def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, p
                   len(requests) == 1 and f'app_id: com.crowbaros.{app}' in message
                   and f'window id: {source}' in message
                   and (app != 'Editor' or f'file: {NOTES}:' in message)
-                  and [line for line in message.splitlines() if line.startswith('>')] == ['> ' + excerpt]
+                  and quoted_only(message, excerpt)
                   and message in requests[0]['prompt'] and not sent['state']['turns'][-1].get('shares'))
     return sent['state']['thread']
 
@@ -304,8 +318,9 @@ def exercise(stub, projects):
     capture(session, '02-project')
     files = open_folder(stub, atlas, 0, 'files', ATLAS, keyboard=True)
     session.key('home')
+    session.key('shift', 'down')
     capture(session, '03-files')
-    tid = quote(stub, projects, ATLAS, files, 'Files', ATLAS + '/chapter.txt', '04', pointer=True)
+    tid = quote(stub, projects, ATLAS, files, 'Files', '\n'.join(FILES), '04', pointer=True)
     reply = stub.lever_surface({'op': 'rename', 'thread': tid, 'title': TITLE})
     session.check('the Files thread has a distinct name', reply['reply'] == 'ok')
     session.wait('the drawer lists the named Files thread',

@@ -132,6 +132,14 @@ class ProjectDesktop(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'exactly the quoted material'):
                 self.drive_quote(**change)
 
+    def test_the_files_quote_preserves_each_path_and_only_the_selected_paths(self):
+        first, second = projects.FILES
+        excerpt = '\n'.join(projects.FILES)
+        message = f'From Files\n> {first}\n> {second}\n\nReview'
+        self.assertTrue(projects.quoted_only(message, excerpt))
+        for changed in [message.replace('  ', ' '), message.replace('\n> ', ' '), message + '\n> Unselected']:
+            self.assertFalse(projects.quoted_only(changed, excerpt))
+
     def test_the_move_is_sent_by_pointer_once_typing_has_stopped(self):
         view = self.review()
         view['draft'] = ''

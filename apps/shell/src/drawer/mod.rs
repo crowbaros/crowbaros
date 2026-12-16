@@ -24,6 +24,7 @@ pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mar
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
 #[cfg(all(test, feature = "gallery"))]
 pub(crate) use render::TRAY_ROWS;
+pub(crate) use render::quote_preview;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_project, open_to_target, put_agent_surface_away, put_drawer_away, reconcile_drawer_window,
