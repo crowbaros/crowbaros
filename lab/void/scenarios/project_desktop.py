@@ -1,5 +1,6 @@
 import json
 import shlex
+import time
 
 import guest
 from desktop_session import drawer_reached_lever_idle, frames_differ
@@ -214,7 +215,11 @@ def act(stub, tid, message, *, refuse=None):
     session.check('the Agent acts in the chosen thread', initial['state']['thread'] == tid and not initial['draft'])
     session.type(message)
     session.wait('the composer holds the requested act', lambda: session.agent_view()['draft'] == message)
-    session.key('ret')
+    if message == MOVE:
+        time.sleep(5)
+        click(stub, 'send')
+    else:
+        session.key('ret')
     answered = set()
 
     def finish():

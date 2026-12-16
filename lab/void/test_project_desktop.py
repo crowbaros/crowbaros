@@ -132,6 +132,20 @@ class ProjectDesktop(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'exactly the quoted material'):
                 self.drive_quote(**change)
 
+    def test_the_move_is_sent_by_pointer_once_typing_has_stopped(self):
+        view = self.review()
+        view['draft'] = ''
+        sent = copy.deepcopy(view)
+        sent['state']['turns'].append(dict(state=dict(kind='done')))
+        self.session.agent_view.side_effect = [view, dict(view, draft=projects.MOVE), sent]
+        actions = Mock()
+        with patch('time.sleep') as pause:
+            actions.attach_mock(pause, 'pause')
+            actions.attach_mock(self.stub.click_control, 'click')
+            projects.act(self.stub, 'one', projects.MOVE)
+        self.session.key.assert_not_called()
+        self.assertEqual(actions.mock_calls, [call.pause(5), call.click('send', click=self.session.click)])
+
     def test_refusal_needs_a_real_denial_and_no_private_data_in_any_request(self):
         share = dict(state='answered', kind='use_window', target='terminal', answer='no')
         turn = dict(share_requests=[share])

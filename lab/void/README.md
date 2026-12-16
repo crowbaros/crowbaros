@@ -233,6 +233,10 @@ them with `results.json`.
 | Ask the Agent to open Atlas and move Editor. Click **Not now** on the terminal share request. | 11–13 | The Agent has its own Files window. The terminal request names the right window. The answer reports a refusal. |
 | Click the thread's workspace button, return to the source and reopen the saved draft. | 14–16 | Check the Agent's Files window, the same Editor on workspace two and the original Beacon draft with no added quotes. |
 
+Before requesting the window move, stop typing for five seconds and
+click **Send**. Fulcrum leaves the keyboard where it is while the
+person types.
+
 The check matches the saved project IDs and working folders, counts
 requests before and after Send, and checks every scripted Model request
 for the unshared terminal line and unselected file contents. It also
