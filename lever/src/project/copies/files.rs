@@ -19,40 +19,44 @@ fn character_class(chars: &mut std::str::Chars<'_>) -> Option<()> {
     if chars.as_str().starts_with(['!', '^']) {
         chars.next();
     }
-    if chars.as_str().starts_with(']') {
-        chars.next();
-    }
-    let mut previous = None;
+    let mut first = true;
     while let Some(member) = chars.next() {
         match member {
-            ']' => return Some(()),
+            ']' if !first => return Some(()),
+            '-' if !first && !chars.as_str().starts_with(']') => return None,
             '\\' => return None,
             '[' if chars.as_str().starts_with(':') => {
                 let (name, tail) = chars.as_str()[1..].split_once(":]")?;
-                if previous == Some('-')
-                    || !matches!(
-                        name,
-                        "alnum"
-                            | "alpha"
-                            | "blank"
-                            | "cntrl"
-                            | "digit"
-                            | "graph"
-                            | "lower"
-                            | "print"
-                            | "punct"
-                            | "space"
-                            | "upper"
-                            | "xdigit"
-                    )
-                {
+                if !matches!(
+                    name,
+                    "alnum"
+                        | "alpha"
+                        | "blank"
+                        | "cntrl"
+                        | "digit"
+                        | "graph"
+                        | "lower"
+                        | "print"
+                        | "punct"
+                        | "space"
+                        | "upper"
+                        | "xdigit"
+                ) {
                     return None;
                 }
                 *chars = tail.chars();
             }
+            _ if !member.is_ascii() => return None,
+            _ if chars.as_str().starts_with('-') && !chars.as_str().starts_with("-]") => {
+                chars.next();
+                let end = chars.next()?;
+                if !end.is_ascii() || end < member || matches!(end, '\\' | '[' | '-') {
+                    return None;
+                }
+            }
             _ => {}
         }
-        previous = Some(member);
+        first = false;
     }
     None
 }

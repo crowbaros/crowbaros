@@ -2873,9 +2873,9 @@ also apply to tracked files. Local `.gitignore` files and Git's
 `info/exclude` filter untracked work. A symbolic link, hard link or separate
 mount at `.gitignore` blocks a current copy. Use a regular local file
 of up to 64 KiB. Lever stops if an ignore pattern has an unclosed
-character class, an escape inside a class or an unsupported POSIX
-class. Rewrite the pattern before copying. Name checks cannot detect
-every secret.
+character class, a chained or ambiguous range, an escape or non-ASCII
+character inside a class, or an unsupported POSIX class. Rewrite the
+pattern before copying. Name checks cannot detect every secret.
 Use `exclude` for up to 32 additional relative paths totaling
 4 KiB. Lever records these as `requested_exclusions`.
 

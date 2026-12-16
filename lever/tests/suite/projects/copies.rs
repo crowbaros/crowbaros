@@ -1008,7 +1008,7 @@ fn ignore_patterns_match_literal_braces_and_keep_the_files_named_inside_them() {
     repo(&source);
     fs::write(
         source.join(".gitignore"),
-        "report{draft,final}.txt\nescaped\\{x,y\\}\nclass[{}]\n",
+        "report{draft,final}.txt\nescaped\\{x,y\\}\nclass[{}]\nleading[-[:digit:]]\ntrailing[[:alpha:]-]\nranges[a-cA-C0-9_-]\n",
     )
     .unwrap();
     fs::write(source.join(".git/info/exclude"), "copy{a,b}\nnumber[[:digit:]{}]\n").unwrap();
@@ -1020,6 +1020,13 @@ fn ignore_patterns_match_literal_braces_and_keep_the_files_named_inside_them() {
         "class}",
         "number}",
         "number5",
+        "leading-",
+        "leading5",
+        "trailing-",
+        "trailingb",
+        "rangesC",
+        "ranges8",
+        "ranges-",
     ];
     let kept = [
         "reportdraft.txt",
@@ -1027,6 +1034,9 @@ fn ignore_patterns_match_literal_braces_and_keep_the_files_named_inside_them() {
         "copya",
         "copyb",
         "escapedx",
+        "leadingb",
+        "trailing5",
+        "rangesD",
         "class\\",
         "number\\",
     ];
@@ -1086,6 +1096,15 @@ fn current_work_refuses_ambiguous_ignore_classes_without_publishing_any_files() 
         (".gitignore", "draft[1{a,b}", "draft[1a", false),
         (".gitignore", "[[:a]{x,y}", "a{x,y}", true),
         (".gitignore", "[[:unknown:]]{1,2}", "z1", false),
+        (".gitignore", "draft[0-9-_].txt", "draft-.txt", true),
+        (".gitignore", "draft[0-9-_].txt", "draftA.txt", false),
+        (".git/info/exclude", "x[a-c-e]", "x-", true),
+        (".git/info/exclude", "x[a-c-e]", "xd", false),
+        (".gitignore", "key[[:alpha:]-b]", "keyc", true),
+        (".gitignore", "key[[:alpha:]-b]", "key-", true),
+        (".gitignore", "key[[:digit:]-z]", "keyA", false),
+        (".gitignore", "key[[:digit:]-z]", "key-", true),
+        (".gitignore", "note[é]", "noteé", false),
     ] {
         fs::write(source.join(rules), pattern).unwrap();
         fs::write(source.join(file), "draft").unwrap();
