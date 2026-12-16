@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Frame, SCENES, Sample, Scene, Status, Syntax};
-use crate::{ThemeColors, editing::Role};
+use super::Role;
+use crate::{
+    ThemeColors,
+    review::{Frame, SCENES, Sample, Scene, Status, Syntax},
+};
 
 /// A changed authored color and the first scene that demonstrates its use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

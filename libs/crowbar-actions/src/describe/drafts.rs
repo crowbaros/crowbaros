@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionDescriptor, ActionId, settings};
+use super::{ActionDescriptor, ActionId};
 use crate::appearance::{THEME_PAGE_LIMIT, drafts::PICTURE_LIMIT};
 use crowbar_theme::{Appearance, editing::Role, extract::Study};
 use serde_json::{Value, json};
 
 pub(super) fn draft_id() -> Value {
-    let mut schema = settings::theme_id_schema();
+    let mut schema = super::theme_id_schema();
     schema["description"] = json!("Stable ID from theme drafts.");
     schema
 }
@@ -110,7 +110,7 @@ pub(super) fn create(id: ActionId) -> ActionDescriptor {
         "Create an editable Theme Studio draft.",
         "Start blank, duplicate one catalog variant with from, or sample one local image offline. Store the draft and copies of its pictures privately. The source, catalog and desktop stay unchanged.",
         json!({"type":"object","additionalProperties":false,"required":["name"],
-            "properties":{"name":name(),"from":settings::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent()}}),
+            "properties":{"name":name(),"from":super::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent()}}),
         info(),
     )
 }
@@ -136,6 +136,6 @@ pub(super) fn save(id: ActionId) -> ActionDescriptor {
         json!({"type":"object","additionalProperties":false,"required":["id","expected_revision"],
             "properties":{"id":draft_id(),"expected_revision":revision(),"name":name()}}),
         json!({"type":"object","additionalProperties":false,"required":["id","name"],
-            "properties":{"id":settings::theme_id_schema(),"name":name()}}),
+            "properties":{"id":super::theme_id_schema(),"name":name()}}),
     )
 }

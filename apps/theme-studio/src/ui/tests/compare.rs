@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ThemeStore, init, window};
+use crowbar_actions::appearance::{
+    AppearancePaths,
+    drafts::{ColorChange, Draft, open_draft, save_draft, summaries},
+};
+use crowbar_theme::{Appearance, color::Rgb, editing::Role as Ink};
+use crowbar_ui::assert_window_tree;
+use gpui::{Role, TestAppContext, Toggled, VisualTestContext, px, size};
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+fn pair(paths: &AppearancePaths) {
+    let mut draft = Draft::blank();
+    draft.name = "Brook".into();
+    save_draft(paths, &draft).unwrap();
+    draft.name = "River".into();
+    draft
+        .change_color(ColorChange::Set {
+            role: Ink::Keyword,
+            value: Rgb::from_color(0xffb877),
+        })
+        .unwrap();
+    draft
+        .change_color(ColorChange::Set {
+            role: Ink::Ansi11,
+            value: Rgb::from_color(0xff9988),
+        })
+        .unwrap();
+    save_draft(paths, &draft).unwrap();
+}
+
+fn selected(cx: &mut VisualTestContext, name: &str) {
+    let tree = assert_window_tree(cx);
+    let button = tree.find(Role::Button, name).unwrap_or_else(|| {
+        panic!(
+            "no {name} in {:?}",
+            tree.controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+        )
+    });
+    assert_eq!(button.toggled, Some(Toggled::True), "{name}");
+}
+
+fn status(cx: &mut VisualTestContext, text: &str) {
+    let tree = assert_window_tree(cx);
+    let descriptions = tree
+        .controls
+        .iter()
+        .filter(|c| c.role == Role::Status)
+        .map(|c| c.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        descriptions.iter().any(|name| name.contains(text)),
+        "missing {text} in {descriptions:?}"
+    );
+}
+
+#[gpui::test]
+fn comparison_uses_the_same_scenes_and_changes_one_tone_without_touching_the_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    pair(&paths);
+    let before = summaries(&paths).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    assert!(assert_window_tree(cx).find(Role::Button, "Compare drafts").is_some());
+    keys(cx, "ctrl-shift-c");
+    selected(cx, "A · Brook · Dark");
+    status(cx, "Keyword · Editor");
+    status(cx, "#ffb877");
+    keys(cx, "right n");
+    selected(cx, "B · River · Dark");
+    status(cx, "11 · Bright yellow · Terminal");
+    keys(cx, "p ctrl-l");
+    selected(cx, "B · River · Light");
+    keys(cx, "left");
+    selected(cx, "A · Brook · Dark");
+    keys(cx, "ctrl-s ctrl-shift-s ctrl-n ctrl-r ctrl-o ctrl-4 ctrl-e");
+    assert!(!cx.did_prompt_for_paths());
+    selected(cx, "A · Brook · Dark");
+    keys(cx, "right ctrl-b home enter");
+    selected(cx, "B · Brook · Dark");
+    status(cx, "Same colors");
+    keys(cx, "ctrl-t");
+    status(cx, "launcher");
+    keys(cx, "escape");
+    keys(cx, "enter");
+    selected(cx, "A · Brook · Dark");
+    keys(cx, "escape");
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        let draft = s.design.as_ref().unwrap();
+        assert_eq!(draft.variant, Appearance::Dark);
+        assert!(draft.unchanged() && !s.draft.is_dirty());
+        assert_eq!(draft.id(), Some("brook"));
+    });
+    assert_eq!(summaries(&paths).unwrap(), before);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn unsaved_work_compares_to_its_last_save_and_narrow_switching_preserves_edits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    pair(&paths);
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b end enter");
+    keys(cx, "ctrl-l ctrl-shift-c");
+    selected(cx, "A · River · Light · Unsaved");
+    status(cx, "Save draft");
+    keys(cx, "ctrl-t ctrl-s right");
+    selected(cx, "B · River · Dark");
+    cx.simulate_resize(size(px(330.), px(400.)));
+    keys(cx, "pagedown left");
+    selected(cx, "A · River · Light · Unsaved");
+    keys(cx, "right ctrl-b escape");
+    selected(cx, "B · River · Dark");
+    keys(cx, "escape");
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty());
+        let draft = s.design.as_ref().unwrap();
+        assert_eq!(draft.variant, Appearance::Light);
+        assert_eq!(draft.name, "River");
+    });
+    assert_eq!(open_draft(&paths, "river").unwrap().variant, Appearance::Dark);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_window_close(cx: &mut TestAppContext) {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        os::unix::net::UnixListener,
+        time::Duration,
+    };
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let socket = dir.path().join("service");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let paths = AppearancePaths::from(&store).with_launcher_socket(socket);
+    pair(&paths);
+    let before = summaries(&paths).unwrap();
+    let review = before
+        .iter()
+        .find(|d| d.info.id == "river")
+        .unwrap()
+        .review(Appearance::Light)
+        .unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.clone()));
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-l ctrl-shift-c right ctrl-b end enter ctrl-l");
+    for finish in ["pending", "escape", "ctrl-t", "expire", "ctrl-q"] {
+        selected(cx, "B · River · Light");
+        keys(cx, "ctrl-t");
+        status(cx, "Starting desktop preview");
+        let (mut owner, _) = listener.accept().unwrap();
+        owner.set_nonblocking(false).unwrap();
+        owner.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&owner).read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({
+                "op":"theme_trial", "command":{"action":"preview_draft","review":review,"connected":true}
+            })
+        );
+        if finish != "pending" {
+            writeln!(
+                owner,
+                "{}",
+                serde_json::json!({
+                    "ok":true,"trial_id":"d".repeat(32),"theme_id":review.preview_id(),"background":null,
+                    "sequence":4,"base_revision":8,"draft":review.choice,"keeps_photo":true,"expires_in_seconds":90
+                })
+            )
+            .unwrap();
+            cx.condition(&studio, |s, _| {
+                s.comparison
+                    .as_ref()
+                    .unwrap()
+                    .status()
+                    .is_some_and(|m| m.starts_with("Trying B"))
+            })
+            .await;
+            cx.run_until_parked();
+            status(cx, "Keeping your photo");
+        }
+        keys(cx, "left ctrl-b ctrl-l ctrl-s ctrl-shift-s");
+        selected(cx, "B · River · Light");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Cancel desktop preview")
+                .is_some()
+        );
+        if finish == "expire" {
+            drop(owner);
+            cx.condition(&studio, |s, _| {
+                s.comparison.as_ref().unwrap().status().as_deref() == Some("Desktop preview ended.")
+            })
+            .await;
+            cx.run_until_parked();
+            status(cx, "Desktop preview ended.");
+        } else {
+            keys(cx, if finish == "pending" { "escape" } else { finish });
+            assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+            if finish == "ctrl-q" {
+                assert!(assert_window_tree(cx).find(Role::Button, "Keep editing").is_some());
+                keys(cx, "escape");
+            } else {
+                status(cx, "Desktop preview canceled.");
+            }
+        }
+        assert_eq!(summaries(&paths).unwrap(), before);
+        assert!(store.saved_appearance().unwrap().is_none());
+        cx.update(|_, cx| {
+            let s = studio.read(cx);
+            assert!(s.draft.is_dirty());
+            let work = s.design.as_ref().unwrap();
+            assert_eq!(work.id(), Some("brook"));
+            assert_eq!(work.variant, Appearance::Light);
+        });
+    }
+}

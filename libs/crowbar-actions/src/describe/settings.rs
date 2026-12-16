@@ -1,4 +1,4 @@
-use super::{ActionDescriptor, ActionId, drafts};
+use super::{ActionDescriptor, ActionId, drafts, theme_id_schema};
 use crate::appearance::{Theme, Wallpaper};
 use crate::input::{
     MAX_LAYOUT_LEN, POINTER_SPEED_MAX, POINTER_SPEED_MIN, REPEAT_DELAY_MAX, REPEAT_DELAY_MIN, REPEAT_RATE_MAX,
@@ -20,13 +20,6 @@ pub(super) enum Action {
 
 pub(super) fn theme_slugs() -> Vec<&'static str> {
     Theme::ALL.iter().copied().map(Theme::slug).collect()
-}
-
-pub(super) fn theme_id_schema() -> Value {
-    json!({
-        "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
-        "description": "Catalog ID from theme list. It must start and end with a letter or digit."
-    })
 }
 
 pub(super) fn trial_id_schema() -> Value {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod artwork;
 mod colors;
+mod compare;
 mod editor;
 mod library;
 mod review;
@@ -10,12 +11,13 @@ mod work;
 
 use artwork::Artwork;
 use colors::Command as ColorCommand;
+use compare::Command as CompareCommand;
 use crowbar_actions::appearance::drafts::{Draft, PictureUse as Pick};
 use crowbar_actions::appearance::{
     AppearancePaths,
     drafts::{self, PICTURE_LIMIT},
 };
-use crowbar_theme::{Appearance, ThemeStore, extract::Study, personalization::Accent};
+use crowbar_theme::{Appearance, extract::Study, personalization::Accent};
 use crowbar_ui::{
     ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
     bootstrap_component_app, watch_component_theme,
@@ -40,6 +42,8 @@ actions!(
         ChooseImage,
         AddImage,
         EditColors,
+        CompareDrafts,
+        TryDraft,
         UndoColor,
         RedoColor,
         BrowseColors,
@@ -97,6 +101,7 @@ enum Action {
     Study(Study),
     Accent(Accent),
     Color(ColorCommand),
+    Compare(CompareCommand),
     Remove,
 }
 
@@ -116,6 +121,7 @@ enum StudioControl {
     DiscardClose,
     Accent(u32),
     Color(ColorCommand),
+    Compare(CompareCommand),
     Library,
     Section(Section),
     Row(Section, String),
@@ -130,16 +136,19 @@ enum StudioControl {
 }
 
 fn draft_display(draft: &Draft, palette: UiPalette, studio_mode: bool) -> crowbar_theme::accessibility::DisplayColors {
-    let preferences = crowbar_theme::preferences::AppearancePreferences {
+    display_preferences(palette, studio_mode).display_colors(draft.variant, &draft.colors(), Default::default())
+}
+
+fn display_preferences(palette: UiPalette, studio_mode: bool) -> crowbar_theme::preferences::AppearancePreferences {
+    crowbar_theme::preferences::AppearancePreferences {
         studio: studio_mode,
         high_contrast: palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
         ..Default::default()
-    };
-    preferences.display_colors(draft.variant, &draft.colors(), Default::default())
+    }
 }
 
 struct Studio {
-    store: ThemeStore,
+    paths: AppearancePaths,
     library: Library,
     active: String,
     studio_mode: bool,
@@ -154,6 +163,7 @@ struct Studio {
     design: Option<Draft>,
     previews: Vec<Arc<RenderImage>>,
     review: Option<review::Sheet>,
+    comparison: Option<compare::Comparison>,
     colors: colors::Workspace,
     palette: UiPalette,
     message: String,
@@ -171,7 +181,7 @@ struct Studio {
 }
 
 impl Studio {
-    fn new(store: ThemeStore, initial: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(paths: AppearancePaths, initial: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Theme Studio");
         let (active, palette) = watch_component_theme(cx, |s, active, palette, cx| {
             s.active.clone_from(&active.theme_id);
@@ -208,7 +218,7 @@ impl Studio {
         let mut s = Self {
             draft: DraftGuard::default(),
             _subscriptions: [edits, create],
-            store,
+            paths,
             library: Library::default(),
             active: active.theme_id,
             studio_mode: active.studio,
@@ -223,6 +233,7 @@ impl Studio {
             design: None,
             previews: Vec::new(),
             review: None,
+            comparison: None,
             colors: colors::Workspace::new(w, cx),
             palette,
             message: String::new(),
@@ -317,7 +328,7 @@ impl Studio {
     }
 
     pub(super) fn run_job(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.clone();
+        let store = self.paths.theme_store();
         let saving_draft = matches!(job, Job::Save(_));
         let initial = self.library.themes.is_empty();
         let refresh = initial || matches!(job, Job::Refresh | Job::Delete(_) | Job::Save(_) | Job::Create(_));
@@ -446,6 +457,7 @@ impl Studio {
         if self.busy {
             return false;
         }
+        self.comparison = None;
         if self
             .draft
             .request_close_if(self.draft.is_dirty() || self.colors.pending(cx))
@@ -497,6 +509,30 @@ impl Studio {
         Some(result)
     }
 
+    fn compare_command(&mut self, command: CompareCommand, w: &mut Window, cx: &mut Context<Self>) {
+        let target = if let Some(view) = &mut self.comparison {
+            let Some(target) = view.command(command, &self.paths, w, cx) else {
+                return;
+            };
+            if target == CompareCommand::Open {
+                self.comparison = None;
+                self.controls
+                    .retain(|key| !matches!(key, StudioControl::Compare(CompareCommand::Pick(_))));
+            }
+            target
+        } else if command == CompareCommand::Open
+            && let Some(work) = &self.design
+        {
+            self.library.open = false;
+            self.comparison = Some(compare::Comparison::new(work, &self.library.drafts));
+            CompareCommand::Select(compare::Side::A)
+        } else {
+            return;
+        };
+        self.controls.handle(StudioControl::Compare(target), cx).focus(w, cx);
+        cx.notify();
+    }
+
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -537,6 +573,16 @@ impl Studio {
         {
             return;
         }
+        if let Some(view) = &self.comparison {
+            let command = match action {
+                Action::Compare(command) => command,
+                Action::Mode(_) => CompareCommand::Tone,
+                Action::Browse(Section::Drafts) => CompareCommand::Choose(view.active()),
+                _ => return,
+            };
+            self.compare_command(command, w, cx);
+            return;
+        }
         if let Action::Color(command) = action {
             if command == ColorCommand::Open && self.design.is_some() {
                 self.library.open = false;
@@ -572,6 +618,7 @@ impl Studio {
             Action::Choose(kind) => self.choose(kind, w, cx),
             Action::Browse(section) => self.browse(section, w, cx),
             Action::Back => self.focus_editor(w, cx),
+            Action::Compare(command) => self.compare_command(command, w, cx),
             Action::Refresh => self.run_job(Job::Refresh, w, cx),
             Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
             Action::CancelDelete => {
@@ -688,6 +735,7 @@ impl Studio {
                 | StudioControl::Mode(_)
                 | StudioControl::RemoveBackground
                 | StudioControl::Color(_)
+                | StudioControl::Compare(CompareCommand::Open)
         ) || spec.key == StudioControl::Blank && self.design.is_none();
         spec.enabled(enabled)
             .draw(&mut self.controls, self.palette, scroll, w, cx)
@@ -765,8 +813,8 @@ impl ControlSpec {
     }
 }
 pub(crate) fn run(initial: Option<PathBuf>) -> std::process::ExitCode {
-    let store = match ThemeStore::for_user() {
-        Ok(store) => store,
+    let paths = match AppearancePaths::for_user() {
+        Ok(paths) => paths,
         Err(error) => {
             eprintln!("{error}");
             return std::process::ExitCode::FAILURE;
@@ -786,7 +834,7 @@ pub(crate) fn run(initial: Option<PathBuf>) -> std::process::ExitCode {
                     ..Default::default()
                 },
                 move |w, cx| {
-                    let studio = cx.new(|cx| Studio::new(store, initial, w, cx));
+                    let studio = cx.new(|cx| Studio::new(paths, initial, w, cx));
                     cx.new(|cx| Root::new(studio, w, cx))
                 },
             )
@@ -813,6 +861,8 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-3", Vivid, Some("ThemeStudio")),
         KeyBinding::new("ctrl-4", Monochrome, Some("ThemeStudio")),
         KeyBinding::new("ctrl-e", EditColors, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-c", CompareDrafts, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-t", TryDraft, Some("ThemeStudioCompare")),
         KeyBinding::new("ctrl-z", UndoColor, Some("ThemeStudioColors")),
         KeyBinding::new("ctrl-shift-z", RedoColor, Some("ThemeStudioColors")),
         KeyBinding::new("ctrl-y", RedoColor, Some("ThemeStudioColors")),

@@ -351,7 +351,10 @@ fn first_boot_foot_colors_match_the_generated_default() {
 
 #[test]
 fn every_authored_color_has_a_repeatable_example_in_the_desktop_scenes() {
-    use crate::{color::Rgb, editing::Role};
+    use crate::{
+        color::Rgb,
+        editing::{Role, differences},
+    };
 
     let a = builtin::nullkeel_dark().colors;
     assert_eq!(differences(&a, &a).count(), 0);
@@ -392,7 +395,10 @@ fn every_authored_color_has_a_repeatable_example_in_the_desktop_scenes() {
 
 #[test]
 fn changes_include_linked_uses_and_distinguish_tokens_and_button_states() {
-    use crate::{color::Rgb, editing::Role};
+    use crate::{
+        color::Rgb,
+        editing::{Role, differences},
+    };
 
     let a = builtin::nullkeel_dark().colors;
     let mut b = a.clone();

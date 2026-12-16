@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Static desktop specimens and the color pairs to check before visual review.
-mod comparison;
 mod scenes;
-
-pub use comparison::{Difference, differences};
 
 pub use crate::details::Syntax;
 pub use scenes::{Frame, NOTIFICATION, SCENES, Sample, Scene};

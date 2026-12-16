@@ -20,6 +20,13 @@ mod vendor_apps;
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 
+fn theme_id_schema() -> Value {
+    json!({
+        "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+        "description": "Catalog ID from theme list. It must start and end with a letter or digit."
+    })
+}
+
 /// Exhaustive registry of every OS action offered by `crowbar-actions`.
 ///
 /// Every variant here must have an index in [`Self::index`], an entry in

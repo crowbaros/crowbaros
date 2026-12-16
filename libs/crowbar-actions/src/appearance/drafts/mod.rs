@@ -7,7 +7,6 @@ mod pictures;
 mod storage;
 mod trial;
 pub(super) use storage::summary;
-pub(super) use trial::StagedDraft;
 #[cfg(test)]
 mod tests;
 

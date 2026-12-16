@@ -5,8 +5,15 @@ use super::{
     Theme, revision, wallpaper,
 };
 
-use crate::appearance::{AppearanceRevision, drafts::StagedDraft};
-use crowbar_protocol::launcher::{DraftChoice, DraftReview};
+use crate::appearance::AppearanceRevision;
+use crowbar_protocol::launcher::DraftChoice;
+
+struct StagedDraft {
+    choice: DraftChoice,
+    expected: AppearanceRevision,
+    theme: Theme,
+    pixels: Option<Vec<u8>>,
+}
 
 enum Source {
     Catalog(PreparedTheme),
@@ -34,9 +41,18 @@ impl ThemeTrial {
         Self::from_prepared(prepared)
     }
 
-    /// Try one verified draft tone without creating a catalog entry or acquiring the writer.
-    pub fn stage_draft(paths: &AppearancePaths, review: &DraftReview) -> Result<Self, ActionError> {
-        Self::new(Source::Draft(StagedDraft::stage(paths, review)?))
+    pub(in crate::appearance) fn from_draft(
+        choice: DraftChoice,
+        expected: AppearanceRevision,
+        theme: Theme,
+        pixels: Option<Vec<u8>>,
+    ) -> Result<Self, ActionError> {
+        Self::new(Source::Draft(StagedDraft {
+            choice,
+            expected,
+            theme,
+            pixels,
+        }))
     }
 
     fn from_prepared(prepared: PreparedTheme) -> Result<Self, AppearanceError> {

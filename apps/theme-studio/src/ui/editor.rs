@@ -3,9 +3,9 @@ mod footer;
 mod library;
 use super::{
     Action, AddImage, Appearance, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose, ChooseImage,
-    ColorCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted, Natural, Pick, Quit, RedoColor,
-    RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio, StudioControl as Control, Study, Tab,
-    ToggleMode, UndoColor, Vivid, toggled,
+    ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted, Natural, Pick,
+    Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio, StudioControl as Control,
+    Study, Tab, ToggleMode, UndoColor, Vivid, toggled,
 };
 use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
 use crowbar_theme::{
@@ -39,7 +39,7 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
 
 impl Studio {
     pub(super) fn drop_picture(&mut self, files: &ExternalPaths, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.interactive() || self.review.is_some() || self.colors.open() {
+        if !self.interactive() || self.review.is_some() || self.comparison.is_some() || self.colors.open() {
             return;
         }
         let [path] = files.paths() else {
@@ -528,6 +528,30 @@ impl Studio {
             .child(strip)
     }
 
+    fn compare_button(&mut self, width: f32, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let small = width < 274.;
+        let label = if small {
+            ButtonLabel::icon(Icon::Columns, "Compare drafts")
+        } else {
+            ButtonLabel::leading(Icon::Columns, "Compare")
+        };
+        self.control(
+            ControlSpec::new(
+                "compare-drafts",
+                Control::Compare(CompareCommand::Open),
+                label,
+                Action::Compare(CompareCommand::Open),
+            ),
+            w,
+            cx,
+        )
+        .px_2()
+        .when(small, |button| button.w(px(32.)).px_0())
+        .aria_label("Compare drafts")
+        .aria_keyshortcuts("Control+Shift+C")
+        .tooltip(|w, cx| Tooltip::new("Compare drafts · Ctrl+Shift+C").build(w, cx))
+    }
+
     fn draft_editor(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Self>) -> Div {
         let space = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
         let width = (space - if space < 500. { 16. } else { 48. }).clamp(1., 920.);
@@ -572,7 +596,8 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(self.choose_source(self.previews.is_empty(), w, cx)),
+                    .child(self.choose_source(self.previews.is_empty(), w, cx))
+                    .child(self.compare_button(scene_width, w, cx)),
             );
         let controls = self.palette_editor(draft, panel_width, w, cx);
         div().w_full().flex().flex_col().items_center().py_4().child(
@@ -600,7 +625,7 @@ impl Studio {
         } else {
             ("Expand", "Full screen")
         };
-        let tiny = self.colors.open() && !single && w.viewport_size().width < px(340.);
+        let tiny = (self.colors.open() || self.comparison.is_some()) && !single && w.viewport_size().width < px(340.);
         let label = if tiny {
             ButtonLabel::icon(Icon::Display, name)
         } else {
@@ -708,6 +733,7 @@ impl Render for Studio {
             }
         }
         let reviewing = self.review.is_some();
+        let comparing = self.comparison.is_some();
         let prompting = self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme;
         if self.colors.open() {
             self.with_colors(|e| e.color_layout(w));
@@ -735,7 +761,7 @@ impl Render for Studio {
             Action::Review,
         );
         let mut toolbar = div().flex().items_center().gap_1();
-        if !editing_colors && !reviewing && !sidebar {
+        if !comparing && !editing_colors && !reviewing && !sidebar {
             let (icon, title, action) = if back {
                 (Icon::ArrowLeft, "Back to editor", Action::Back)
             } else {
@@ -758,7 +784,7 @@ impl Render for Studio {
                 }),
             );
         }
-        if !editing_colors && !reviewing && self.design.is_some() {
+        if !comparing && !editing_colors && !reviewing && self.design.is_some() {
             toolbar = toolbar.child(
                 self.control(
                     ControlSpec::new(
@@ -775,7 +801,12 @@ impl Render for Studio {
             );
         }
         let mut color_panel = None;
-        if editing_colors
+        let mut comparison = None;
+        if !single && let Some(view) = &self.comparison {
+            let (bar, panel) = view.view(&mut self.controls, self.palette, self.studio_mode, w, cx);
+            toolbar = bar;
+            comparison = Some(panel);
+        } else if editing_colors
             && !minimal
             && !single
             && let Some((bar, panel)) = self.with_colors(|e| e.color_workspace(w, cx))
@@ -819,6 +850,8 @@ impl Render for Studio {
                     .child(self.footer(w, cx))
                     .into_any_element(),
             )
+        } else if let Some(panel) = comparison {
+            ("Compare drafts".into(), panel.into_any_element())
         } else if let Some(panel) = color_panel {
             ("Theme Studio · Colors".into(), panel.into_any_element())
         } else if let Some(sheet) = &self.review {
@@ -835,11 +868,19 @@ impl Render for Studio {
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
             .when(w.is_fullscreen(), |d| d.py(px(2.)))
-            .key_context(if editing_colors && !minimal && !single {
+            .key_context(if comparing && !single {
+                "ThemeStudio ThemeStudioCompare"
+            } else if editing_colors && !minimal && !single {
                 "ThemeStudio ThemeStudioColors"
             } else {
                 "ThemeStudio"
             })
+            .on_action(cx.listener(|s, _: &super::CompareDrafts, w, cx| {
+                s.execute(Action::Compare(CompareCommand::Open), w, cx);
+            }))
+            .on_action(
+                cx.listener(|s, _: &super::TryDraft, w, cx| s.execute(Action::Compare(CompareCommand::Try), w, cx)),
+            )
             .on_action(cx.listener(|s, _: &EditColors, w, cx| s.execute(Action::Color(ColorCommand::Open), w, cx)))
             .on_action(cx.listener(|s, _: &UndoColor, w, cx| s.execute(Action::Color(ColorCommand::Undo), w, cx)))
             .on_action(cx.listener(|s, _: &RedoColor, w, cx| s.execute(Action::Color(ColorCommand::Redo), w, cx)))
@@ -888,6 +929,8 @@ impl Render for Studio {
                     s.execute(Action::CancelDelete, w, cx);
                 } else if s.colors.open() {
                     s.execute(Action::Color(ColorCommand::Back), w, cx);
+                } else if s.comparison.is_some() {
+                    s.execute(Action::Compare(CompareCommand::Back), w, cx);
                 } else if s.review.is_some() {
                     s.execute(Action::Review, w, cx);
                 } else if s.library.standalone() {
@@ -896,7 +939,17 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
-                if s.colors.open() && s.interactive() {
+                if let Some(view) = &s.comparison
+                    && s.interactive()
+                {
+                    if let Some(command) = view.key(event) {
+                        s.execute(Action::Compare(command), w, cx);
+                    } else if !view.scroll(event) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if s.colors.open() && s.interactive() {
                     s.with_colors(|e| e.color_key(event, w, cx));
                 } else if s.interactive()
                     && s.review.is_none()

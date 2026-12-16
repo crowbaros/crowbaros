@@ -36,7 +36,7 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
                         "type": "object", "additionalProperties": false,
                         "required": ["id", "name", "theme", "personal_theme", "favorite", "recent_rank", "backgrounds"],
                         "properties": {
-                            "id": settings::theme_id_schema(),
+                            "id": super::theme_id_schema(),
                             "name": { "type": "string", "maxLength": 128 },
                             "theme": { "type": "string", "enum": settings::theme_slugs() },
                             "personal_theme": { "type": "boolean" },
@@ -65,7 +65,7 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
 }
 
 pub(super) fn preview(id: ActionId) -> ActionDescriptor {
-    let mut selection = settings::theme_id_schema();
+    let mut selection = super::theme_id_schema();
     selection["description"] = json!("ID from theme list, or from theme drafts when draft is present.");
     ActionDescriptor {
         thing: id.thing().into(),
@@ -110,7 +110,7 @@ pub(super) fn apply(id: ActionId) -> ActionDescriptor {
         "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A new theme keeps a pinned picture unless you specify a background. Otherwise it recalls its last background or chooses the first. Studio Mode, high contrast and reduced motion stay as saved.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
-            "properties": { "id": settings::theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }
+            "properties": { "id": super::theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }
         }),
     )
 }
@@ -224,12 +224,12 @@ pub(super) fn favorite(id: ActionId) -> ActionDescriptor {
         needs_root: false,
         input_schema: json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
-            "properties": {"id": settings::theme_id_schema(), "remove": {"type": "boolean"}}
+            "properties": {"id": super::theme_id_schema(), "remove": {"type": "boolean"}}
         }),
         output_schema: json!({
             "type": "object", "additionalProperties": false, "required": ["id", "personal_theme", "favorite"],
             "properties": {
-                "id": settings::theme_id_schema(),
+                "id": super::theme_id_schema(),
                 "personal_theme": {"type":"boolean"},
                 "favorite": {"type":"boolean"}
             }

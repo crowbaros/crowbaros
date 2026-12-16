@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 mod colors;
-use super::{Root, Studio, ThemeStore, init};
+mod compare;
+use super::{Root, Studio, init};
+use crowbar_theme::ThemeStore;
 use gpui::{AppContext, Focusable, TestAppContext};
 
 #[gpui::test]
@@ -19,7 +21,7 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     cx.update(init);
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store.clone(), None, w, cx));
+        let view = cx.new(|cx| Studio::new((&store).into(), None, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });
@@ -197,7 +199,7 @@ fn the_current_library_row_survives_a_smaller_window(cx: &mut TestAppContext) {
     cx.update(init);
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store, None, w, cx));
+        let view = cx.new(|cx| Studio::new((&store).into(), None, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });
@@ -233,7 +235,7 @@ fn keyboard_focus_reaches_every_wallpaper_and_stays_in_the_close_prompt(cx: &mut
     cx.update(init);
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store, None, w, cx));
+        let view = cx.new(|cx| Studio::new((&store).into(), None, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });
@@ -396,7 +398,7 @@ fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying
     let paths = AppearancePaths::from(&store);
     cx.update(init);
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store.clone(), None, w, cx));
+        let view = cx.new(|cx| Studio::new((&store).into(), None, w, cx));
         Root::new(view, w, cx)
     });
     cx.simulate_resize(size(px(780.), px(520.)));
@@ -448,7 +450,7 @@ fn window(
 ) -> (gpui::Entity<Studio>, &mut gpui::VisualTestContext) {
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store, picture, w, cx));
+        let view = cx.new(|cx| Studio::new((&store).into(), picture, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });

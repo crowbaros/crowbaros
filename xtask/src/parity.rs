@@ -667,8 +667,19 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Theme Studio drafts",
-        actions: &["ThemeDrafts", "ThemeCreate", "ThemeEdit", "ThemeSave"],
+        actions: &[
+            "ThemeDrafts",
+            "ThemeCreate",
+            "ThemeEdit",
+            "ThemeSave",
+            "ThemePreview",
+            "ThemeCancel",
+        ],
         required_calls: &[
+            (
+                "apps/theme-studio/src/ui/compare/trial.rs",
+                &["crowbar_actions::appearance::connect_draft_trial"],
+            ),
             (
                 "apps/theme-studio/src/ui.rs",
                 &["crowbar_actions::appearance::drafts::summaries"],

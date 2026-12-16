@@ -3,10 +3,11 @@ use super::{Draft, Section, StudioControl as Control};
 use crowbar_actions::appearance::drafts::DraftSummary;
 use crowbar_theme::Theme;
 use gpui::{Pixels, ScrollHandle};
+use std::sync::Arc;
 
 pub(super) struct Library {
     pub(super) themes: Vec<Theme>,
-    pub(super) drafts: Vec<DraftSummary>,
+    pub(super) drafts: Vec<Arc<DraftSummary>>,
     drafts_available: bool,
     pub(super) section: Section,
     pub(super) scroll: ScrollHandle,
@@ -87,7 +88,7 @@ impl Library {
         self.drafts_available = drafts.is_ok();
         let warning = match drafts {
             Ok(list) => {
-                self.drafts = list;
+                self.drafts = list.into_iter().map(Arc::new).collect();
                 None
             }
             Err(reason) => Some(reason),

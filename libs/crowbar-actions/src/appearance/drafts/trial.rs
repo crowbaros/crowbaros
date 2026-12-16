@@ -3,7 +3,7 @@
 use super::{DraftSummary, storage};
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, AppearanceRevision, WallpaperOrigin, load_for_edit, pictures},
+    appearance::{AppearancePaths, ThemeTrial, WallpaperOrigin, load_for_edit, pictures},
 };
 use crowbar_protocol::launcher::{DraftChoice, DraftReview};
 use crowbar_theme::{Appearance, SCHEMA_VERSION, Theme, images};
@@ -35,15 +35,9 @@ impl DraftSummary {
     }
 }
 
-pub(in crate::appearance) struct StagedDraft {
-    pub choice: DraftChoice,
-    pub expected: AppearanceRevision,
-    pub theme: Theme,
-    pub pixels: Option<Vec<u8>>,
-}
-
-impl StagedDraft {
-    pub(in crate::appearance) fn stage(paths: &AppearancePaths, review: &DraftReview) -> Result<Self, ActionError> {
+impl ThemeTrial {
+    /// Try one verified draft tone without creating a catalog entry or acquiring the writer.
+    pub fn stage_draft(paths: &AppearancePaths, review: &DraftReview) -> Result<Self, ActionError> {
         let tone = Appearance::ALL
             .into_iter()
             .find(|v| v.as_str() == review.choice.variant)
@@ -75,11 +69,6 @@ impl StagedDraft {
             root_dir: None,
             builtin: false,
         };
-        Ok(Self {
-            choice: review.choice.clone(),
-            expected,
-            theme,
-            pixels,
-        })
+        Self::from_draft(review.choice.clone(), expected, theme, pixels)
     }
 }
