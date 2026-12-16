@@ -260,6 +260,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         power_paths: power_paths.as_ref(),
         fulcrum: &fulcrum,
         windows: &windows,
+        theme_packages: Some(&crowbar_vendor_apps::Engine),
         vendor_apps: &crowbar_vendor_apps::Engine,
         root_helper_socket: &socket,
     };

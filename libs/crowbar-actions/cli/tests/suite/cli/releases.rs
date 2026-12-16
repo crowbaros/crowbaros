@@ -196,3 +196,57 @@ fn invalid_files_and_malformed_pins_cannot_change_an_installed_or_active_design(
     }
     assert_eq!(success(&home, &["theme", "list", "--json"]), before);
 }
+
+fn tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, bytes) in entries {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        builder.append_data(&mut header, name, *bytes).unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(bytes).unwrap();
+    gzip.finish().unwrap()
+}
+
+#[test]
+fn local_archives_pin_the_original_bytes_and_preserve_legacy_background_order() {
+    use sha2::{Digest, Sha256};
+    let home = TempHome::new("legacy-tar");
+    let legacy = json!({"id":"jetty","name":"Jetty","appearance":"warm-paper",
+        "colors":harbor()["variants"]["dark"]["colors"], "backgrounds":["z.png","a.png"]});
+    let manifest = serde_json::to_vec(&legacy).unwrap();
+    let png = picture(&home);
+    let data = tar(&[
+        ("theme.json", &manifest),
+        ("backgrounds/a.png", &png),
+        ("backgrounds/z.png", &png),
+    ]);
+    let store = home.appearance_paths().theme_store();
+    for (file, id, bytes) in [
+        ("folder.tar", "jetty", data.clone()),
+        ("folder.tar.gz", "jetty-copy", gzip(&data)),
+    ] {
+        let path = home.root.join(file);
+        fs::write(&path, &bytes).unwrap();
+        let path = path.to_str().unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let args = ["theme", "install", path, "--as", id, "--sha256", &digest, "--json"];
+        let report = success(&home, &args);
+        assert_eq!(report["sha256"], digest);
+        assert_eq!(report["variants"], json!({"warm-paper":id}));
+        assert!(report["version"].is_null());
+        let theme = store.get_theme(id).unwrap();
+        assert_eq!(theme.backgrounds, ["z.png", "a.png"]);
+        assert_eq!(
+            fs::read(store.resolve_background_path(&theme, None).unwrap()).unwrap(),
+            png
+        );
+        assert!(!store.active_path().exists());
+    }
+}

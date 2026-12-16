@@ -19,7 +19,7 @@ pub(super) fn install(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Install a theme without applying it.".into(),
-        description: "Use an absolute folder path. Review first with review=true, then pass its sha256. Choose an unused alias on collision. Apply a listed ID separately.".into(),
+        description: "Use an absolute path to a folder, tar or tar.gz. Review first with review=true, then pass its sha256. Choose an unused alias on collision. Apply a listed ID separately.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({

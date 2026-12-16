@@ -62,6 +62,7 @@ pub struct DispatchContext<'a> {
     pub power_paths: Option<&'a PowerPaths>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
+    pub theme_packages: Option<&'a dyn install::ThemePackagesPort>,
     pub vendor_apps: &'a dyn VendorAppsPort,
     pub root_helper_socket: &'a Path,
 }
@@ -108,6 +109,7 @@ pub(crate) fn run_json(
             power_paths: Some(&power_paths),
             fulcrum: &fulcrum,
             windows: &windows,
+            theme_packages: None,
             vendor_apps: &tests::NoVendorApps,
             root_helper_socket: &socket,
         },
@@ -255,7 +257,12 @@ pub fn run_json_streaming_in(
         ActionId::ThemeInstall => {
             let parsed: ThemeInstallArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme install: {e}")))?;
-            serde_json::json!(install::install(appearance_paths()?, &parsed, ctx.cancelled)?)
+            serde_json::json!(install::install(
+                appearance_paths()?,
+                &parsed,
+                ctx.theme_packages,
+                ctx.cancelled
+            )?)
         }
         ActionId::ThemeExport => {
             let parsed: ThemeExportArgs = serde_json::from_value(args)

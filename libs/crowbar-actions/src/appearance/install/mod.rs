@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+mod archive;
 mod package;
 mod publish;
 
 use super::{AppearancePaths, revision};
 use crate::ActionError;
+pub use archive::{MAX_ARCHIVE_BYTES, ThemeArchive, ThemePackagesPort};
 use crowbar_theme::{
     SCHEMA_VERSION, Theme, ThemeStore,
     store::releases::{INDEX, Release, choice_id},
@@ -81,10 +83,18 @@ fn check_ids(store: &ThemeStore, release: &Release) -> Result<(), ActionError> {
     Ok(())
 }
 
+fn verify_digest(expected: Option<&str>, digest: &str) -> Result<(), ActionError> {
+    if expected.is_some_and(|pin| pin != digest) {
+        return Err(ActionError::conflict("The SHA-256 digest does not match the release."));
+    }
+    Ok(())
+}
+
 /// Inspect or install a release without changing the saved appearance.
 pub fn install(
     paths: &AppearancePaths,
     args: &ThemeInstallArgs,
+    port: Option<&dyn ThemePackagesPort>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<InstallReport, ActionError> {
     if args.sha256.as_ref().is_some_and(|pin| !super::hex(pin, 64)) {
@@ -96,11 +106,18 @@ pub fn install(
         return Err(ActionError::invalid_input("Choose a valid catalog ID."));
     }
     let store = paths.theme_store();
-    let package = Package::folder(Path::new(&args.source))?;
-    let sha256 = package.digest();
-    if args.sha256.as_ref().is_some_and(|pin| pin != &sha256) {
-        return Err(ActionError::conflict("The SHA-256 digest does not match the release."));
+    let path = Path::new(&args.source);
+    if !path.is_absolute() || args.source.contains('\0') {
+        return Err(ActionError::invalid_input("Choose an absolute local theme path."));
     }
+    let (package, sha256) = if path.is_file() && !path.ends_with("theme.json") {
+        archive::unpack(&archive::read_archive(path)?, args.sha256.as_deref(), port, cancelled)?
+    } else {
+        let package = Package::folder(path)?;
+        let digest = package.digest();
+        verify_digest(args.sha256.as_deref(), &digest)?;
+        (package, digest)
+    };
     let resolved =
         resolve_package(&package.files, &LocalCatalog::new()).map_err(|e| ActionError::invalid_input(e.to_string()))?;
     let report = resolved.report;

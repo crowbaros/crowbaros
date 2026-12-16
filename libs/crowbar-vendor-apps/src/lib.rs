@@ -29,6 +29,7 @@ mod store;
     reason = "a pre_exec hook is unsafe by signature, and sigaction, signal, raise, and _exit have no safe call"
 )]
 mod sys;
+mod theme;
 mod version;
 mod void;
 
