@@ -227,7 +227,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   holds a draw until an adaptive margin before the next blank (at least 1 ms,
   widened on a missed blank), drawing immediately when the needed margin
   exceeds half a refresh, when the deadline has passed, or when no paced blank
-  is reported. Frame callbacks are answered after each draw, or one
+  is reported. When the wait includes a fraction of a millisecond, the
+  loop uses `ppoll` on its `epoll` descriptor so rounding the wait up
+  cannot use up the margin. Frame callbacks are answered after each draw, or one
   frame later when a draw changes nothing.
 - **Layer shell** for the shell's bar, dock, launcher, and wallpaper: layers
   placed by anchors and margins, exclusive zones that make the usable area
@@ -450,9 +452,19 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   not, or `FULCRUM_RENDERER=cpu` says so, the CPU renderer draws into dumb
   buffers. Both draw the same scene: what each output shows, back to front.
   The GPU draws only what changed: each frame's scene beside the last one
-  gives its damage, and a buffer is brought up to date with the damage of
-  every frame since it was last drawn. EGL, GLES, and GBM are loaded at run
-  time, so building Fulcrum needs none of them.
+  gives its damage. Fulcrum compares the elements in order and checks each
+  surface's commits for damage. A change of viewport or copied pixel format
+  refreshes the whole surface, even if its size stays the same.
+  When elements move, appear, or go away, it
+  counts matching elements between the first and last differences and checks
+  their drawing order. A buffer is brought up to date with the damage of
+  every frame since it was last drawn. For each damaged rectangle, the
+  renderer skips what lies behind a solid colour or an opaque surface that
+  covers the rectangle. XRGB8888 buffers are opaque. For other buffers the
+  client must mark the whole surface opaque and leave the source uncropped.
+  Filtering can sample transparent pixels just outside a crop.
+  EGL, GLES, and GBM are loaded at run time, so building Fulcrum needs
+  none of them.
 - **The nested backend**, for development: the desktop in a window on a host
   session. Only in a build with `--features nested`, which Base never is.
 - **A headless backend** that draws each output with the CPU renderer, and

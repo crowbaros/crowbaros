@@ -305,12 +305,13 @@ impl State {
                 }
             },
             Source::Dmabuf { file } => file,
-            Source::Gpu { texture, .. } => {
+            Source::Gpu { texture, fourcc, .. } => {
                 buffer.held += 1;
                 return Ok(Content::Gpu(Rc::new(GpuContent {
                     texture: texture.clone(),
                     size: (width, height),
                     buffer: buffer_id,
+                    opaque: *fourcc == fulcrum_sys::drm::FORMAT_XRGB8888,
                     release: release.take(),
                 })));
             }
@@ -1000,6 +1001,7 @@ mod tests {
         let Content::Gpu(surface_ref) = content else {
             panic!("expected GPU content");
         };
+        assert!(surface_ref.opaque);
         let frame1_ref = surface_ref.clone();
         let frame2_ref = surface_ref.clone();
         assert_eq!(state.buffers[&buffer_id].held, 1);

@@ -308,12 +308,22 @@ impl State {
         let Some(surface) = self.surface(id) else {
             return Ok(());
         };
-        let before = (
-            surface.current.content.is_some(),
-            surface.current.size(),
-            surface.current.scale,
-            surface.current.transform,
-        );
+        let mapping = |current: &super::Current| {
+            let copied_format = match &current.content {
+                Some(Content::Copied(_, format)) => Some(*format),
+                _ => None,
+            };
+            (
+                current.content.is_some(),
+                current.size(),
+                current.scale,
+                current.transform,
+                current.source,
+                current.destination,
+                copied_format,
+            )
+        };
+        let before = mapping(&surface.current);
         let object = surface.object;
         let scale = state.scale.unwrap_or(surface.current.scale);
         let next_transform = state.transform.unwrap_or(surface.current.transform);
@@ -427,7 +437,6 @@ impl State {
             return Err(error);
         }
         let surface = self.surface_mut(id);
-        let viewport_changed = surface.current.source != source || surface.current.destination != destination;
         surface.current.source = source;
         surface.current.destination = destination;
         if let Some(content) = content {
@@ -462,12 +471,7 @@ impl State {
         surface.current.transform = next_transform;
         surface.current.scale = scale;
         surface.commits += 1;
-        let after = (
-            surface.current.content.is_some(),
-            surface.current.size(),
-            surface.current.scale,
-            surface.current.transform,
-        );
+        let after = mapping(&surface.current);
         let viewport = surface.current.source.is_some() || surface.current.destination.is_some();
         // Size/scale/mapping changes or damageless attaches invalidate the whole surface; viewports invalidate buffer damage.
         let whole = before != after
@@ -526,7 +530,6 @@ impl State {
         }
         let visual_commit = attached
             || before != after
-            || viewport_changed
             || subsurface_layout_changed
             || !surface_damage.is_empty()
             || !buffer_damage.is_empty();

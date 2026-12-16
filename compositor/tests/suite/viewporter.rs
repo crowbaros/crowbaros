@@ -18,7 +18,7 @@ const BLUE: u32 = 0xff00_00ff;
 /// Where the first window opens on the test output.
 const AT: i32 = 48;
 
-fn viewport(client: &mut Client, surface: u32) -> u32 {
+pub(super) fn viewport(client: &mut Client, surface: u32) -> u32 {
     let viewporter = client.bind(wp_viewporter::NAME, 1).unwrap();
     let viewport = client.new_id(wp_viewport::NAME);
     client
@@ -33,7 +33,7 @@ fn viewport(client: &mut Client, surface: u32) -> u32 {
     viewport.0
 }
 
-fn set_source(client: &mut Client, viewport: u32, source: (f64, f64, f64, f64)) {
+pub(super) fn set_source(client: &mut Client, viewport: u32, source: (f64, f64, f64, f64)) {
     client
         .request(
             viewport,
@@ -47,7 +47,7 @@ fn set_source(client: &mut Client, viewport: u32, source: (f64, f64, f64, f64)) 
         .unwrap();
 }
 
-fn set_destination(client: &mut Client, viewport: u32, size: (i32, i32)) {
+pub(super) fn set_destination(client: &mut Client, viewport: u32, size: (i32, i32)) {
     client
         .request(
             viewport,

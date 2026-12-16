@@ -18,7 +18,7 @@ use std::{
 };
 
 use rustix::{
-    event::{EventfdFlags, Timespec, epoll, eventfd},
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, epoll, eventfd, poll},
     io::Errno,
 };
 
@@ -166,6 +166,29 @@ pub struct TimerId(u64);
 
 /// What one wait found: the ready descriptors, and the timers that ran out.
 pub type Woken = (Vec<(Token, Readiness)>, Vec<TimerKey>);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Wait {
+    Epoll(Option<Timespec>),
+    Poll(Timespec),
+}
+
+impl Wait {
+    fn for_timeout(timeout: Option<Duration>) -> Self {
+        let Some(timeout) = timeout else {
+            return Self::Epoll(None);
+        };
+        let time = Timespec {
+            tv_sec: timeout.as_secs() as _,
+            tv_nsec: i64::from(timeout.subsec_nanos()) as _,
+        };
+        if time.tv_nsec % 1_000_000 == 0 {
+            Self::Epoll(Some(time))
+        } else {
+            Self::Poll(time)
+        }
+    }
+}
 
 pub struct EventLoop {
     epoll: OwnedFd,
@@ -345,6 +368,26 @@ impl EventLoop {
         None
     }
 
+    fn wait_for_events(&mut self, timeout: Option<Duration>) -> rustix::io::Result<()> {
+        self.events.clear();
+        let timespec = match Wait::for_timeout(timeout) {
+            Wait::Epoll(time) => time,
+            Wait::Poll(time) => {
+                let mut ready = [PollFd::new(&self.epoll, PollFlags::IN)];
+                if poll(&mut ready, Some(&time))? == 0 {
+                    return Ok(());
+                }
+                Some(Timespec::default())
+            }
+        };
+        epoll::wait(
+            &self.epoll,
+            rustix::buffer::spare_capacity(&mut self.events),
+            timespec.as_ref(),
+        )?;
+        Ok(())
+    }
+
     /// Waits for descriptors or a timer, for at most `limit`. Returns the
     /// ready descriptors and the timers that ran out.
     pub fn wait(&mut self, limit: Option<Duration>) -> io::Result<Woken> {
@@ -356,19 +399,8 @@ impl EventLoop {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let timespec = timeout.map(|timeout| Timespec {
-            tv_sec: timeout.as_secs() as _,
-            tv_nsec: i64::from(timeout.subsec_nanos()) as _,
-        });
-        self.events.clear();
-        // epoll::wait writes into `self.events` spare capacity and sets its length.
-        match epoll::wait(
-            &self.epoll,
-            rustix::buffer::spare_capacity(&mut self.events),
-            timespec.as_ref(),
-        ) {
-            Ok(_) => {}
-            Err(Errno::INTR) => {}
+        match self.wait_for_events(timeout) {
+            Ok(()) | Err(Errno::INTR) => {}
             Err(errno) => return Err(errno.into()),
         }
         let mut ready = Vec::with_capacity(self.events.len());
@@ -415,12 +447,14 @@ mod tests {
         event_loop.add(b.as_fd(), Token::Client(9), false).unwrap();
         use std::io::Write;
         (&a).write_all(b"x").unwrap();
-        let (ready, _) = event_loop.wait(Some(Duration::from_secs(1))).unwrap();
-        assert!(
-            ready
-                .iter()
-                .any(|(token, readiness)| *token == Token::Client(9) && readiness.readable)
-        );
+        for timeout in [Duration::from_secs(1), Duration::from_micros(500)] {
+            let (ready, _) = event_loop.wait(Some(timeout)).unwrap();
+            assert!(
+                ready
+                    .iter()
+                    .any(|(token, readiness)| *token == Token::Client(9) && readiness.readable)
+            );
+        }
     }
 
     #[test]
@@ -466,6 +500,20 @@ mod tests {
         let (ready, timers) = event_loop.wait(Some(Duration::from_millis(30))).unwrap();
         assert!(ready.is_empty() && timers.is_empty());
         assert!(started.elapsed() >= Duration::from_millis(25));
+    }
+
+    #[test]
+    fn only_fractional_millisecond_waits_need_poll() {
+        assert_eq!(Wait::for_timeout(None), Wait::Epoll(None));
+        for time in [Duration::ZERO, Duration::from_millis(1001)] {
+            assert_eq!(
+                Wait::for_timeout(Some(time)),
+                Wait::Epoll(Some(time.try_into().unwrap()))
+            );
+        }
+        for time in [Duration::from_micros(250), Duration::from_micros(1_001_250)] {
+            assert_eq!(Wait::for_timeout(Some(time)), Wait::Poll(time.try_into().unwrap()));
+        }
     }
 
     #[test]

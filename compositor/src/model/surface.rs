@@ -73,6 +73,7 @@ pub(crate) struct GpuContent {
     pub texture: Rc<Texture>,
     pub size: (i32, i32),
     pub buffer: BufferId,
+    pub opaque: bool,
     /// Explicit sync's release point, signalled when the last holder lets go.
     pub release: Option<crate::model::timeline::Point>,
 }
@@ -302,17 +303,19 @@ impl Surface {
 
     /// Whether its last commit changed what it shows.
     pub(crate) fn damaged_by_last_commit(&self) -> bool {
-        self.current
-            .damage_log
-            .back()
-            .is_some_and(|(made, _)| *made == self.commits)
+        self.has_damage_since(self.commits.saturating_sub(1))
+    }
+
+    pub(crate) fn has_damage_since(&self, commits: u64) -> bool {
+        commits < self.current.damage_logged_after
+            || self.current.damage_log.back().is_some_and(|(made, _)| *made > commits)
     }
 
     /// What its commits after the first `commits` damaged, in surface
     /// coordinates. None for all of it: when a commit damaged all of it, or
     /// when the log does not reach back that far.
     pub(crate) fn damage_since(&self, commits: u64) -> Option<Vec<Rect>> {
-        if commits >= self.commits {
+        if !self.has_damage_since(commits) {
             return Some(Vec::new());
         }
         if commits < self.current.damage_logged_after {
