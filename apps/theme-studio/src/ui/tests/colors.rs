@@ -310,7 +310,7 @@ fn the_working_example_and_pair_measurements_follow_the_selected_role_and_simula
     };
     for vision in crowbar_theme::editing::Vision::ALL {
         check(cx, Ink::Accent, vision);
-        click(cx, vision.label());
+        click(cx, &format!("Vision · {}", vision.label()));
     }
     for (keys, role) in [
         ("home right", Ink::Text),
@@ -468,4 +468,36 @@ fn keeping_a_color_edit_after_paging_reveals_the_field_again(cx: &mut TestAppCon
         "{bounds:?}"
     );
     assert_eq!(field.value.as_deref(), Some("#789abc"));
+}
+
+#[gpui::test]
+fn the_tone_ramp_is_one_tab_stop_with_arrow_navigation(cx: &mut TestAppContext) {
+    use crowbar_theme::editing::ramp;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    cx.run_until_parked();
+    let accent =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| studio.read(cx).design.as_ref().unwrap().colors().accent);
+    let initial = accent(cx);
+    for (keys, index) in [("right", 5), ("home right", 1), ("end left", 7)] {
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_keystrokes(keys);
+        assert_eq!(accent(cx), initial);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(accent(cx), ramp(initial)[index], "{keys}");
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(accent(cx), initial);
+    }
+    cx.simulate_keystrokes("tab tab left tab enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let draft = studio.read(cx).design.as_ref().unwrap();
+        assert_eq!(draft.variant, Appearance::Light);
+        assert_eq!(draft.plan.link(draft.variant, Ink::Accent), Link::Linked);
+    });
 }

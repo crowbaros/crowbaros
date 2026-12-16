@@ -190,7 +190,7 @@ impl super::Editor<'_> {
                 d.child(
                     self.color_button(
                         Command::Vision,
-                        ButtonLabel::leading(Icon::ChevronRight, vision.label()),
+                        ButtonLabel::leading(Icon::ChevronRight, format!("Vision · {}", vision.label())),
                         w,
                         cx,
                     )
@@ -227,7 +227,7 @@ fn measurement(p: UiPalette, contrast: Contrast, index: usize, small: bool) -> S
     let pass = contrast.passes();
     let label = format!("{} on {}", contrast.role, contrast.ground);
     let ratio = (contrast.ratio() * 100.).floor() / 100.;
-    let score = format!("{ratio:.2} / {:.1}", contrast.minimum);
+    let score = format!("{ratio:.2}:1 / {:.1}:1", contrast.minimum);
     let badge = if pass {
         p.icon(Icon::Check, compact::signal(p), 14.)
     } else {
@@ -297,7 +297,7 @@ impl super::Editor<'_> {
         let preview = original && !correcting && failures > 0;
         let repair = preview && draft.correction().is_some();
         let columns = width >= if p.interface.px(12.) > px(12.) { 740. } else { 650. };
-        let small = width < 320.;
+        let small = width < if p.interface.px(12.) > px(12.) { 368. } else { 320. };
         let header = div()
             .flex()
             .items_center()

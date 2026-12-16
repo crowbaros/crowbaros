@@ -459,6 +459,14 @@ impl Editor<'_> {
         }
     }
 
+    fn current_tone(&self, w: &Window) -> Option<usize> {
+        (0..9).find(|&i| {
+            self.controls
+                .get(&Control::Color(Command::Tone(i)))
+                .is_some_and(|h| h.is_focused(w))
+        })
+    }
+
     pub(super) fn color_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Studio>) {
         self.colors.session.browsing = false;
         if self.colors.sampling() {
@@ -469,6 +477,21 @@ impl Editor<'_> {
                 cx.stop_propagation();
                 cx.notify();
             }
+            return;
+        }
+        if !event.keystroke.modifiers.modified()
+            && let Some(index) = self.current_tone(w)
+        {
+            let next = match event.keystroke.key.as_str() {
+                "left" => index.saturating_sub(1),
+                "right" => (index + 1).min(8),
+                "home" => 0,
+                "end" => 8,
+                _ => return,
+            };
+            self.color_focus(Command::Tone(next), w, cx);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let handle = self.controls.get(&Control::Color(Command::Select(self.colors.role)));

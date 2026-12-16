@@ -178,15 +178,18 @@ impl super::Editor<'_> {
     fn color_ramp(&mut self, color: u32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let mut row = div().flex().w_full().items_center();
-        for (i, rgb_value) in ramp(color).into_iter().enumerate() {
+        let tones = ramp(color);
+        let current = self.current_tone(w).unwrap_or(tones.len() / 2);
+        for (i, rgb_value) in tones.into_iter().enumerate() {
             let command = Command::Tone(i);
-            let h = self.controls.handle(Control::Color(command), cx);
+            let h = self.controls.handle(Control::Color(command), cx).tab_stop(i == current);
             let focused = h.is_focused(w);
             let name = format!("Tone {} · {}", (i + 1) * 10, hex(rgb_value));
             let tone = div()
                 .id(("tone", i))
                 .role(Role::Button)
                 .aria_label(name.clone())
+                .aria_description("Choose a tone with Left or Right. Enter sets the color.")
                 .track_focus(&h)
                 .flex_1()
                 .min_w_0()
