@@ -43,6 +43,7 @@ impl Service {
     pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
         let mut fds = self.wait_source_fds();
         fds.extend(self.project_check_fds());
+        fds.extend(self.copy_fds());
         fds
     }
 
@@ -69,6 +70,7 @@ impl Service {
             departure,
             self.next_held_start_wait(),
             self.next_project_check(),
+            self.next_copy_deadline(),
             self.next_compaction_wait(),
         ]
         .into_iter()
@@ -119,6 +121,7 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
+        effects.replies.extend(self.advance_copies(log));
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;

@@ -703,6 +703,8 @@ fn lever_speaks_every_message_documented_in_readme() {
             [
                 "answer",
                 "archive",
+                "cancel-project-copy",
+                "create-project-copy",
                 "delete",
                 "commands",
                 "efforts",
@@ -710,6 +712,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "make-project",
                 "models",
                 "promote",
+                "project-copies",
                 "read-text",
                 "read-turns",
                 "research",
@@ -752,6 +755,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "model-set",
                 "models",
                 "ok",
+                "project-copy",
+                "project-copies",
                 "project-made",
                 "queued",
                 "research-accepted",
@@ -1169,6 +1174,30 @@ fn lever_speaks_every_message_documented_in_readme() {
     let results = crate::codex::tool_results(&mut caller, &parent_id, n);
     let group_receipt = &results["replies"][0];
     assert_eq!(group_receipt["reply"], "review-accepted", "{results}");
+    let book = TempDir::new();
+    std::fs::create_dir(book.0.join("notes")).unwrap();
+    std::fs::write(book.0.join("notes/private"), "skip").unwrap();
+    std::fs::write(book.0.join("text"), "draft").unwrap();
+    let mut person = handshake(&lever.person);
+    let opened = ask_lever(&mut person, json!({"op":"open-project","path":book.0}));
+    for op in ["project-copies", "create-project-copy", "cancel-project-copy"] {
+        let mut request = blocks.iter().find(|block| block["op"] == op).unwrap().clone();
+        request["project"] = opened["project"].clone();
+        let reply = ask_lever(&mut person, request);
+        match op {
+            "project-copies" => assert_eq!(reply["copies"], json!([])),
+            "create-project-copy" => {
+                let example = blocks.iter().find(|block| block["reply"] == "project-copy").unwrap();
+                let mut actual = reply["copy"].clone();
+                for field in ["id", "project", "source", "working", "created_at"] {
+                    actual[field] = example["copy"][field].clone();
+                }
+                assert_eq!(actual, example["copy"]);
+            }
+            _ => assert_eq!(reply["code"], "refused"),
+        }
+        record(reply, &mut seen_replies, &mut seen_events);
+    }
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     assert_eq!(seen_reply_names, doc_replies);

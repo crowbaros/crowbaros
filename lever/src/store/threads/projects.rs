@@ -1,3 +1,5 @@
+mod copies;
+
 use super::{HistoryAccess, Store};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::sys;

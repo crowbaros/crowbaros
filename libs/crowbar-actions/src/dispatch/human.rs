@@ -1,6 +1,6 @@
 mod history;
 
-use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme};
+use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
 
 use crate::appearance::{
     AppReport, Appearance, HistoryPage, HistoryResult, PinResult, RemovalResult, ThemeList, TrialCanceled, TrialInfo,
@@ -24,7 +24,7 @@ use crate::windows::{
 use serde_json::Value;
 
 fn draft(info: &DraftInfo) -> String {
-    format!(
+    let mut text = format!(
         "{}  {} · revision {} · {} · {} · {} · {} pictures",
         info.id,
         info.name.escape_debug(),
@@ -33,7 +33,57 @@ fn draft(info: &DraftInfo) -> String {
         info.study.label(),
         info.accent,
         info.pictures
-    )
+    );
+    if let Some(request) = &info.suggestion {
+        text.push_str(" · suggestion ");
+        text.push_str(request);
+    }
+    text
+}
+
+fn suggestions(reply: SuggestionResult) -> String {
+    let report = match reply {
+        SuggestionResult::Canceled { dismissed, .. } => {
+            return format!("Dismissed {dismissed} suggestions. Saved edits and desktop unchanged.");
+        }
+        SuggestionResult::Prepared(report) => report,
+    };
+    let mut lines = vec![
+        format!(
+            "Warmer versions of {} · {} · Desktop unchanged at revision {}",
+            report.from,
+            report.variant.label(),
+            report.appearance_revision
+        ),
+        format!("Keep interface font · {}", report.typography.interface),
+        format!("Keep monospace font · {}", report.typography.monospace),
+    ];
+    if report.wallpaper_pinned {
+        lines.push("Keep pinned wallpaper.".into());
+    }
+    if let Some(color) = report.locked_accent {
+        lines.push(format!("Keep locked accent · {color}"));
+    }
+    if report.studio || report.high_contrast {
+        lines.push("Showing design colors before Studio Mode and high contrast.".into());
+    }
+    for choice in &report.choices {
+        lines.push(format!(
+            "\n{} · {} · revision {}",
+            choice.name.escape_debug(),
+            choice.id,
+            choice.revision
+        ));
+        for (role, [source, proposed]) in &choice.changes {
+            lines.push(format!("  {:<18} {source} → {proposed}", role.label()));
+        }
+    }
+    lines.push("\nOpen Drafts in Theme Studio to edit or compare.".into());
+    lines.push(format!(
+        "Dismiss unsaved suggestions with crowbar theme suggest --cancel {}",
+        report.request
+    ));
+    lines.join("\n")
 }
 
 fn preview(info: &TrialInfo) -> String {
@@ -180,6 +230,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             |_| output.to_string(),
             |info| format!("Saved draft {}. Desktop unchanged.", draft(&info)),
         ),
+        ActionId::ThemeSuggest => {
+            serde_json::from_value::<SuggestionResult>(output.clone()).map_or_else(|_| output.to_string(), suggestions)
+        }
         ActionId::ThemeExport => serde_json::from_value::<crate::appearance::export::ExportReport>(output.clone())
             .map_or_else(|_| output.to_string(), |report| export_summary(&report)),
         ActionId::ThemeSave => serde_json::from_value::<SavedTheme>(output.clone()).map_or_else(

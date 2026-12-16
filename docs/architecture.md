@@ -527,8 +527,12 @@ The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
 renders the shared review scenes with two palettes. Browsing the scenes
 works without a running desktop. A live preview is a separate request for a
 verified, saved draft and tone. It never acquires the appearance writer.
-Catalog publication and desktop activation are separate writes. See
-[editable drafts](appearance/architecture.md#editable-drafts).
+The [suggestion action](appearance/architecture.md#warmer-suggestions)
+prepares three editable drafts from a palette without reading pictures
+or changing the desktop. A catalog save leaves activation separate.
+Applying a chosen draft checks its saved design and the reviewed desktop
+revision under the same writer lock, then installs the personal theme and
+publishes one appearance change. See [editable drafts](appearance/architecture.md#editable-drafts).
 
 [Portable export](appearance/architecture.md#portable-export) uses
 `crowbar-theme` for resolving local parents, flattening palettes and
@@ -828,6 +832,16 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **Lever prepares its own [managed copies](../lever/README.md#create-project-copy-project-copies-cancel-project-copy).**
+  The person chooses one registered folder. A bounded worker verifies
+  its identity and builds a private directory in Lever's state. Ordinary
+  files use copy-on-write where available. Git copies have independent
+  worktrees, indexes and filtered object stores. Preparation leaves
+  source refs and worktree registrations alone and runs no project code.
+  The service records the project, request key, starting choices and
+  both folder identities before the worker publishes by a rename that
+  cannot replace another entry. A copy ID grants no authority. A later
+  launch must recheck the source and destination and their rules.
 - **Resolve the destination before acting.** Match known roots by path
   components and verified folder identity, accounting for aliases and
   nested or overlapping roots. Ambiguity needs a choice. Recheck the

@@ -136,7 +136,7 @@ pub(super) fn srgb(linear: [f64; 3]) -> u32 {
     from_rgb(r, g, b)
 }
 
-fn oklch(rgb: u32) -> [f64; 3] {
+pub(super) fn oklch(rgb: u32) -> [f64; 3] {
     let [r, g, b] = linear_rgb(rgb);
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
     let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
@@ -152,7 +152,7 @@ fn oklch(rgb: u32) -> [f64; 3] {
     }
 }
 
-fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
+pub(super) fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
     let (sin, cos) = hue.to_radians().sin_cos();
     let linear = |c: f64| {
         let (a, b) = (c * cos, c * sin);

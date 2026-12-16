@@ -229,7 +229,7 @@ pub(super) struct Editor<'a> {
     pub(super) draft: &'a mut Draft,
     pub(super) colors: &'a mut Workspace,
     pub(super) palette: UiPalette,
-    pub(super) studio_mode: bool,
+    pub(super) samples: super::Samples,
     pub(super) previews: &'a [Arc<RenderImage>],
     pub(super) controls: &'a mut FocusPool<Control>,
     pub(super) focus: &'a FocusHandle,

@@ -1,3 +1,7 @@
+mod copies;
+
+pub(super) use copies::PendingCopy;
+
 use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};

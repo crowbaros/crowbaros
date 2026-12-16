@@ -5,6 +5,7 @@
 //! formatting helpers.
 
 mod access;
+mod copies;
 mod desktop;
 mod directory;
 mod harness;
@@ -21,6 +22,7 @@ mod words;
 mod tests;
 
 pub use access::*;
+pub use copies::*;
 pub use desktop::*;
 pub use directory::DirectoryIdentity;
 pub use harness::*;

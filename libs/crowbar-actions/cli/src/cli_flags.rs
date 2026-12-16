@@ -77,6 +77,19 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::ThemeUndo => parse_history_flags(id, flags),
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
         ActionId::ThemeExport => parse_theme_export_flags(flags),
+        ActionId::ThemeSuggest => {
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            let (flag, value) = match flags {
+                [] => return Ok(json!({})),
+                [flag, value] => (flag.as_str(), value.as_str()),
+                [flag] => flag.split_once('=').ok_or_else(usage)?,
+                _ => return Err(usage()),
+            };
+            match flag {
+                "--from" | "--cancel" => Ok(json!({(&flag[2..]):value})),
+                _ => Err(usage()),
+            }
+        }
         ActionId::ThemeFavorite => match flags {
             [id] if !id.starts_with('-') => Ok(json!({"id": id})),
             [id, remove] if !id.starts_with('-') && remove == "--remove" => Ok(json!({"id": id, "remove": true})),
@@ -105,7 +118,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             };
             Ok(json!({"offset": offset.parse::<usize>().map_err(|_| usage())?}))
         }
-        ActionId::ThemePreview if flags.first().is_some_and(|arg| arg.starts_with("--")) => {
+        ActionId::ThemePreview | ActionId::ThemeApply if flags.first().is_some_and(|arg| arg.starts_with("--")) => {
             parse_draft_flags(id, flags)
         }
         ActionId::ThemePreview | ActionId::ThemeApply => {
@@ -657,7 +670,11 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 .ok_or_else(usage)
         };
         let (key, argument) = match (id, flag) {
-            (ActionId::ThemePreview, "--draft") => ("id", Value::from(value()?)),
+            (ActionId::ThemePreview | ActionId::ThemeApply, "--draft") => ("id", Value::from(value()?)),
+            (ActionId::ThemeApply, "--expected-appearance") => (
+                "expected_appearance",
+                Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
+            ),
             (ActionId::ThemePreview, "--variant") => ("variant", Value::from(value()?)),
             (ActionId::ThemeCreate, "--from") => ("from", Value::from(value()?)),
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--image") | (ActionId::ThemeEdit, "--add") => {
@@ -688,14 +705,22 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 (&flag[2..], Value::from(value()?.parse::<usize>().map_err(|_| usage())?))
             }
             (ActionId::ThemeEdit | ActionId::ThemeSave, "--name") => ("name", Value::from(value()?)),
-            (ActionId::ThemeEdit | ActionId::ThemeSave | ActionId::ThemePreview, "--expected-revision") => (
+            (
+                ActionId::ThemeEdit | ActionId::ThemeSave | ActionId::ThemePreview | ActionId::ThemeApply,
+                "--expected-revision",
+            ) => (
                 "expected_revision",
                 Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
             ),
-            _ if id != ActionId::ThemePreview && !word.starts_with('-') && !word.is_empty() => (
-                if id == ActionId::ThemeCreate { "name" } else { "id" },
-                Value::from(word),
-            ),
+            _ if matches!(id, ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave)
+                && !word.starts_with('-')
+                && !word.is_empty() =>
+            {
+                (
+                    if id == ActionId::ThemeCreate { "name" } else { "id" },
+                    Value::from(word),
+                )
+            }
             _ => return Err(usage()),
         };
         let target = match key {
@@ -713,11 +738,12 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
         args.insert("generate".into(), Value::Object(generation));
     }
     if id == ActionId::ThemeCreate && !args.contains_key("name")
+        || id == ActionId::ThemeApply && !args.contains_key("expected_appearance")
         || id != ActionId::ThemeCreate && (!args.contains_key("id") || !args.contains_key("expected_revision"))
     {
         return Err(usage());
     }
-    if id == ActionId::ThemePreview {
+    if matches!(id, ActionId::ThemePreview | ActionId::ThemeApply) {
         let draft = args.remove("id").ok_or_else(usage)?;
         return Ok(json!({"id":draft,"draft":args}));
     }

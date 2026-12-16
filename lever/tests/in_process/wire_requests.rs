@@ -57,6 +57,9 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
         | ClientRequest::Projects { .. }
+        | ClientRequest::CreateProjectCopy(_)
+        | ClientRequest::ProjectCopies(_)
+        | ClientRequest::CancelProjectCopy(_)
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
         | ClientRequest::ChooseProject { .. }
@@ -207,6 +210,23 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Seen { thread: thread() },
         ClientRequest::Transcript { thread: thread() },
         ClientRequest::Projects { watch: true },
+        ClientRequest::CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy {
+            project: "p-book".into(),
+            key: "draft".into(),
+            folder: None,
+            start: Default::default(),
+            branch: None,
+            exclude: vec![],
+        }),
+        ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
+            project: "p-book".into(),
+            before: None,
+            id: None,
+        }),
+        ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
+            project: "p-book".into(),
+            key: "draft".into(),
+        }),
         ClientRequest::OpenProject {
             expected_identity: None,
             path: folder.display().to_string(),

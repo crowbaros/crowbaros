@@ -3,6 +3,38 @@
 use crowbar_theme::editing::ColorFormat;
 
 #[test]
+fn warmer_nord_choices_remain_distinct_with_the_same_accent_and_keep_readable_ink() {
+    use crowbar_theme::{
+        Appearance, builtin,
+        editing::{Warmth, measurements},
+        rgb_components,
+    };
+
+    let nord = builtin::nord().colors;
+    for locked in [false, true] {
+        let choices = Warmth::ALL.map(|style| style.colors(Appearance::Dark, &nord, locked));
+        for (index, colors) in choices.iter().enumerate() {
+            assert_eq!(colors.accent == nord.accent, locked);
+            assert_eq!(colors.success, nord.success);
+            let (r, g, b) = rgb_components(colors.canvas);
+            assert!(r > b, "{colors:?}");
+            assert!(
+                measurements(colors).iter().all(|pair| pair.contrast.passes()),
+                "{colors:?}"
+            );
+            for other in &choices[..index] {
+                let (rr, gg, bb) = rgb_components(other.canvas);
+                assert!(u32::from(r.abs_diff(rr)) + u32::from(g.abs_diff(gg)) + u32::from(b.abs_diff(bb)) >= 18);
+                assert_ne!(colors.surface, other.surface);
+                if !locked {
+                    assert_ne!(colors.accent, other.accent);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn precise_color_entry_and_round_trips_use_the_same_srgb_swatch() {
     use ColorFormat::{Hex, Hsl, Oklch, Rgb};
 

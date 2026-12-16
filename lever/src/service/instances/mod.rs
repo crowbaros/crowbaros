@@ -35,6 +35,7 @@ pub(super) struct InstanceCoordinator {
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
     projects: Vec<projects::PendingProject>,
+    copies: Vec<projects::PendingCopy>,
     match_projects: bool,
     /// Most recent probe generation completed.
     completed_gen: u64,
@@ -116,6 +117,7 @@ impl InstanceCoordinator {
             probed,
             pending_checks: Vec::new(),
             projects: Vec::new(),
+            copies: Vec::new(),
             match_projects: true,
             completed_gen: 0,
             requested_gen,
@@ -130,6 +132,9 @@ impl InstanceCoordinator {
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
         for job in &mut self.projects {
+            job.forget(peer_id);
+        }
+        for job in &mut self.copies {
             job.forget(peer_id);
         }
     }

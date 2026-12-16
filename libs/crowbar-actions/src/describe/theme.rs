@@ -64,19 +64,24 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
     }
 }
 
-pub(super) fn preview(id: ActionId) -> ActionDescriptor {
+fn selection_id() -> Value {
     let mut selection = super::theme_id_schema();
-    selection["description"] = json!("ID from theme list, or from theme drafts when draft is present.");
+    selection["description"] =
+        json!("Use an ID from theme list. With draft, use a draft ID from theme drafts or theme suggest.");
+    selection
+}
+
+pub(super) fn preview(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: format!("Try a theme on the desktop for up to {} seconds.", ONE_SHOT_TRIAL.as_secs()),
-        description: "Preview a catalog theme or a saved draft in the shell, frames and participating apps. Supply draft with the expected revision and optional tone to try its selected picture. A draft cannot take a background argument or be applied. A pinned photo stays unless you name a catalog background. Studio Mode stays neutral. The same terminal or Agent thread can replace or cancel its trial. No preferences, history or external app settings are written.".into(),
+        description: "Preview a catalog theme or a saved draft in the shell, frames and participating apps. Supply draft with the expected revision and optional tone to try its selected picture. Draft previews cannot take a background argument or be kept. A pinned photo stays unless you name a catalog background. Studio Mode stays neutral. The same terminal or Agent thread can replace or cancel its trial. No preferences, history or external app settings are written.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
             "type":"object", "additionalProperties":false, "required":["id"],
-            "properties":{"id":selection,"background":background_schema(),
+            "properties":{"id":selection_id(),"background":background_schema(),
                 "draft":{"type":"object","additionalProperties":false,"required":["expected_revision"],
                     "properties":{"expected_revision":drafts::revision(),"variant":drafts::variant()}}}
         }),
@@ -106,11 +111,14 @@ pub(super) fn cancel(id: ActionId) -> ActionDescriptor {
 pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     change(
         id,
-        "Apply a theme by catalog ID.",
-        "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A new theme keeps a pinned picture unless you specify a background. Otherwise it recalls its last background or chooses the first. Studio Mode, high contrast and reduced motion stay as saved.",
+        "Apply a catalog theme or add and apply a chosen draft.",
+        "For a catalog ID, keep this caller's matching preview or select a theme. Supply trial_id to refuse a stale or missing trial. An explicit background replaces a pinned picture. Otherwise keep a pin or recall the last picture or the first. For a draft ID, only after the person chooses it, end any preview and pass draft with its saved revision and the desktop revision from appearance get or theme suggest. Omit trial_id and background. Add a new personal theme using its selected picture and keep fonts, icons, cursor and locks. Studio Mode, high contrast and reduced motion stay as saved. Use theme undo with the returned revision to restore the desktop. The new theme stays in the library.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
-            "properties": { "id": super::theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }
+            "properties": { "id": selection_id(), "background": background_schema(), "trial_id": settings::trial_id_schema(),
+                "draft":{"type":"object","additionalProperties":false,"required":["expected_revision","expected_appearance"],
+                    "properties":{"expected_revision":drafts::revision(),"expected_appearance":{"type":"integer","minimum":0,"maximum":u64::MAX}}}
+            }
         }),
     )
 }

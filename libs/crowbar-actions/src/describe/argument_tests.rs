@@ -1,5 +1,5 @@
 use super::*;
-use crate::appearance::drafts::{ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs};
+use crate::appearance::drafts::{ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs};
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
@@ -96,6 +96,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeEdit => args_type::<ThemeEditArgs>(),
         ActionId::ThemeSave => args_type::<ThemeSaveArgs>(),
         ActionId::ThemeExport => args_type::<ThemeExportArgs>(),
+        ActionId::ThemeSuggest => args_type::<ThemeSuggestArgs>(),
         ActionId::ThemeFavorite => args_type::<ThemeFavoriteArgs>(),
         ActionId::ThemeApply => args_type::<ThemeApplyArgs>(),
         ActionId::ThemePreview => args_type::<ThemePreviewArgs>(),
@@ -348,6 +349,7 @@ fn value_for(id: ActionId, schema: &Value, fill: Fill, at: &str) -> Value {
                     "required",
                     "additionalProperties",
                     "minProperties",
+                    "maxProperties",
                 ],
             );
             let required = required(map, at);
@@ -395,9 +397,21 @@ fn smallest_objects(id: ActionId, schema: &Value) -> Vec<Value> {
             "required",
             "additionalProperties",
             "minProperties",
+            "maxProperties",
         ],
     );
     let held = smallest.as_object().map_or(0, Map::len);
+    if let Some(most) = count(map, "maxProperties", "") {
+        assert!(held <= most, "more required properties than allowed");
+        assert_eq!(most, 1);
+        assert_eq!(held, 0);
+        assert_eq!(count(map, "minProperties", "").unwrap_or(0), 0);
+        let mut inputs = vec![smallest];
+        for (name, schema) in properties(map, "") {
+            inputs.push(json!({(name): value_for(id, schema, Fill::Required, name)}));
+        }
+        return inputs;
+    }
     match count(map, "minProperties", "").unwrap_or(0) {
         least if least <= held => vec![smallest],
         least if least == held + 1 => properties(map, "")

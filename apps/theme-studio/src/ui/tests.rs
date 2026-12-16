@@ -2,6 +2,7 @@
 mod colors;
 mod compare;
 mod export;
+mod suggestions;
 mod wallpapers;
 use super::{Root, Studio, init};
 use crowbar_theme::ThemeStore;
@@ -1025,7 +1026,7 @@ fn deletion_identifies_the_replacement_and_stops_when_the_desktop_changes(cx: &m
             studio
                 .read(cx)
                 .controls
-                .get(&super::StudioControl::CancelDelete)
+                .get(&super::StudioControl::CancelDecision)
                 .unwrap()
                 .is_focused(w)
         );

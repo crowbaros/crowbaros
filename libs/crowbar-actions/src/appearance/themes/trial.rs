@@ -142,9 +142,9 @@ impl ThemeTrial {
                 personalization.accents(self.design())
             }
             Source::Draft(_) => {
-                active.typography.locked = saved.typography().locked;
-                active.icons.locked = saved.icons().locked;
-                active.cursor.locked = saved.cursor().locked;
+                active.typography = saved.typography();
+                active.icons = saved.icons();
+                active.cursor = saved.cursor();
                 crowbar_theme::personalization::Accents {
                     locked: personalization.locked_accent,
                     adjustment: None,

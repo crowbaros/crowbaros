@@ -36,10 +36,15 @@ On a new account, choose **Ember** for its dark palette and Open Vein.
 [Theme Studio](../../apps/theme-studio/README.md) starts from a blank design,
 an installed theme or a picture. [Edit linked colors](../../apps/theme-studio/README.md#edit-colors),
 generate a companion and review the contrast in your design.
+[Try three warmer versions](../../apps/theme-studio/README.md#compare-warmer-versions)
+of a theme with your fonts. The same [suggestions](../../libs/crowbar-actions/README.md#warmer-suggestions)
+are available through the action catalog.
 [Compare two drafts](../../apps/theme-studio/README.md#compare-drafts)
 in the same scenes or try a saved draft on the desktop for up to two
 minutes. Save a private draft, reopen it and add a copy to the library
-without changing the desktop. The [shell](../../apps/shell/README.md) and
+without changing the desktop. [Apply a draft](../../apps/theme-studio/README.md#apply-a-draft)
+to add it to the library and select it in one reversible desktop change.
+The [shell](../../apps/shell/README.md) and
 [appearance actions](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
 can switch installed themes and cycle backgrounds. Use `crowbar theme list`
 to find a theme and its pictures. `crowbar appearance get` shows the saved

@@ -1,3 +1,4 @@
+pub(crate) mod copies;
 mod folders;
 
 pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget};
@@ -12,6 +13,7 @@ pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 /// folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectError {
+    Cancelled,
     Invalid(String),
     Filesystem(String),
     Storage(String),
@@ -20,6 +22,7 @@ pub(crate) enum ProjectError {
 impl ProjectError {
     pub(crate) fn code(&self) -> ErrorCode {
         match self {
+            Self::Cancelled => ErrorCode::Cancelled,
             Self::Storage(_) => ErrorCode::StorageError,
             Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::Filesystem(_) => ErrorCode::ProjectError,
@@ -28,6 +31,7 @@ impl ProjectError {
 
     pub(crate) fn message(&self) -> &str {
         match self {
+            Self::Cancelled => "The copy was cancelled. The original is unchanged.",
             Self::Invalid(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
         }
     }

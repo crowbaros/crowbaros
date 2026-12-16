@@ -613,11 +613,57 @@ can keep its work as a separately named draft.
 **Save as new theme…** validates the opened manifest and copied images
 before adding a separate personal bundle of the current tone. The
 private draft keeps both sides of the pair. Neither store edit changes
-desktop history or managed applications. **Apply** follows the normal
-catalog path. When deleting a personal design, the action prepares the
+desktop history or managed applications. **Apply** in **Themes** follows
+the catalog path. When deleting a personal design, the action prepares the
 replacement for review. Under the lock it verifies the design, each
 personal wallpaper's digest or absence, and which theme is active before
 removing anything. Canceling keeps the library and desktop intact.
+
+### Warmer suggestions
+
+The [shared action](../../libs/crowbar-actions/src/appearance/drafts/suggestions.rs)
+reads the saved appearance and a catalog palette under the appearance
+lock. Without an explicit ID it checks that the current catalog entry
+still matches the saved design. It includes the source design's local
+accent and keeps a personal lock separate. [Honey, Clay and Rosewood](../../libs/crowbar-theme/src/editing/warmth.rs)
+tint the surfaces and foregrounds in OKLCH. When contrast correction
+has to replace the surfaces, each treatment tints the readable fallback
+and checks contrast again. The designs retain the tone and palette
+credit. The action takes no picture or window input.
+
+The report compares the source and each proposal after applying the
+accent lock and readability corrections, before Studio Mode and high
+contrast. It resolves the original palette with the lock taking precedence
+over the local accent. The editable draft keeps that local accent underneath
+the lock. The report names the display settings and desktop revision.
+The editor's swatches and color measurements show the designs. Its
+sample scenes also apply the desktop fonts, lock and display settings.
+
+One [private file](../../libs/crowbar-actions/src/appearance/drafts/storage/requests.rs)
+under `theme-drafts/` publishes the three revision 1 records together.
+Each ID combines a random request key and its position. The set stays
+available across restarts. Saving a suggestion writes a regular draft
+directory at the same ID with the next revision. It takes precedence
+over the temporary record. Dismissing the set removes only the request
+file. Both operations use the same lock and check the saved state.
+
+### Applying a saved draft
+
+[Apply draft](../../apps/theme-studio/README.md#apply-a-draft) is an
+explicit choice outside a trial. Studio checks the opened snapshot
+and reviews the current appearance. The command checks the supplied
+draft revision and requires a desktop revision. The action refuses
+unsaved edits and an active trial owned by the caller.
+
+The [catalog writer](../../libs/crowbar-actions/src/appearance/themes/catalog.rs)
+stages the personal theme with the selected picture first. Under the
+appearance lock it checks the desktop revision, complete saved draft,
+staged theme and image digests. It refuses an existing name. It carries
+the current fonts, icons and cursor into the new design and keeps locks
+and any pinned picture. If publishing the selection fails, the writer
+tries to move the theme back to staging. A successful selection records
+one appearance revision. Undo restores the desktop and leaves the personal
+theme available. The draft remains independent of both.
 
 ### Comparing drafts
 
@@ -637,8 +683,8 @@ saved choices, color plan, original palette, ordered picture names and
 digests, and that tone. The launcher verifies the fingerprint, checks
 the selected picture against its digest and rechecks the manifest after
 decoding. A pinned photo takes precedence and skips decoding. The trial
-honors desktop locks without taking adjustments from a catalog entry of
-the same name. The owner receives the draft identity. The shell and
+keeps the desktop fonts, icons, cursor and locks without taking adjustments
+from a catalog entry of the same name. The owner receives the draft identity. The shell and
 native watchers get a temporary identity and generic labels.
 
 The editor owns the connection while the launcher prepares and displays
@@ -646,7 +692,7 @@ the trial. Escape, Cancel and closing the editor release it, even during
 staging. A late reply belongs only to the comparison that opened it.
 The [desktop trial rules](#apply-preview-and-recovery) govern expiry,
 lock and restoration. A private trial cannot publish a theme or a desktop
-revision. To keep the design, publish a catalog copy and apply it separately.
+revision. To keep the design, end the trial and [apply the saved draft](#applying-a-saved-draft).
 
 ### Portable export
 
@@ -693,6 +739,10 @@ drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
 `theme preview --draft ID --expected-revision N [--variant TONE]`
 tries a private draft with its selected picture. Only a catalog preview
 can be kept. `appearance get` includes the caller's trial when one is active.
+`theme suggest [--from ID]` prepares three editable drafts.
+`theme suggest --cancel REQUEST` dismisses the remaining temporary drafts.
+`theme apply --draft ID --expected-revision N --expected-appearance M`
+adds and selects the reviewed design.
 `wallpaper set BACKGROUND` and `wallpaper next` use the active design.
 `wallpaper pin PATH` pins a local picture. `wallpaper follow` releases it.
 An explicit wallpaper selection also releases it. `appearance get`
@@ -716,7 +766,8 @@ Update the command, generated catalog and readers together.
 | `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
-| `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |
+| [`theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions) | Optional catalog ID, or a request ID to dismiss | Three private draft choices with changed colors, fonts, locks and desktop revision, or a dismissal count |
+| `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
 | `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
 | `appearance history` | Optional older-page cursor | Local changes and the next cursor |
