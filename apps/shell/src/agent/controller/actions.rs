@@ -177,36 +177,8 @@ impl AgentController {
                 if !self.state.connected() {
                     return false;
                 }
-                self.composer.put_away_blank(&self.state);
-                self.asks.put_away(&mut self.composer.drafts);
-                self.in_hand.leave_thread();
-                self.shares.close_share_menu();
                 self.project.close();
-                self.composer.active_unsent = None;
-                self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
-                let thread = Some(t);
-                if self.state.select_thread(thread.clone()) {
-                    // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
-                    self.in_hand.wait_until_opened();
-                    if self.state.configured() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
-                    }
-                }
-                let draft = self
-                    .composer
-                    .drafts
-                    .get(&self.composer.active_key(&self.state))
-                    .cloned()
-                    .unwrap_or_default();
-                self.set_composer_text(draft, effects);
-                self.sync_pending_question(effects);
-                self.unfolded.fold_all();
-                self.fetches.forget_commands();
-                self.slash_menu.provider = None;
-                self.slash_menu.effort_after = None;
-                effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::ScrollToBottom);
+                self.show_thread(t, effects);
                 effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
             }
             ThreadAction::OpenDraft(draft_id) => {
@@ -711,6 +683,37 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    pub(super) fn show_thread(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
+        self.composer.put_away_blank(&self.state);
+        self.asks.put_away(&mut self.composer.drafts);
+        self.in_hand.leave_thread();
+        self.shares.close_share_menu();
+        self.composer.active_unsent = None;
+        self.composer.sticky_quote_target = None;
+        self.composer.attachment_notice = None;
+        let thread = Some(thread);
+        if self.state.select_thread(thread.clone()) {
+            self.in_hand.wait_until_opened();
+            if self.state.configured() {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
+            }
+        }
+        let draft = self
+            .composer
+            .drafts
+            .get(&self.composer.active_key(&self.state))
+            .cloned()
+            .unwrap_or_default();
+        self.set_composer_text(draft, effects);
+        self.sync_pending_question(effects);
+        self.unfolded.fold_all();
+        self.fetches.forget_commands();
+        self.slash_menu.provider = None;
+        self.slash_menu.effort_after = None;
+        effects.push(AgentEffect::ResetScroll);
+        effects.push(AgentEffect::ScrollToBottom);
     }
 
     fn read_turn(&mut self, thread: String, turn: u64, effects: &mut Vec<AgentEffect>) {

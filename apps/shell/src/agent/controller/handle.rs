@@ -106,7 +106,10 @@ impl AgentController {
             && !self.state.list_view();
         if let Some(thread) = thread {
             self.acknowledge_message(&thread, false);
-            if active {
+            if active && self.project_form_open() && !self.project.picking_destination() {
+                self.show_thread(thread, &mut effects);
+                self.reconcile_ui(&mut effects);
+            } else if active {
                 self.apply_action(ThreadAction::Open(thread), &mut effects);
             } else if self.composer_visible()
                 && self.state.thread() == Some(&thread)

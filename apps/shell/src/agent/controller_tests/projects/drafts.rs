@@ -281,6 +281,77 @@ fn a_harness_command_gets_a_receipt_when_sent_from_an_empty_composer() {
 }
 
 #[test]
+fn an_unsubmitted_project_draft_survives_clone_edits_and_restart_without_saving_the_form() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check the chapter".into()));
+    let owner = active(&ctrl);
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::CloneProject);
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged(
+        "https://name:private@example.org/Reading.git".into(),
+    ));
+    ctrl.handle_intent(AgentIntent::ProjectFolderChanged("~/Reading".into()));
+    no_replay(&ctrl.handle_event(AgentEvent::Disconnected));
+    assert!(ctrl.project().clone_request().is_err());
+    let saved = archive(&ctrl.handle_intent(attachment(owner.clone(), "Chapter.pdf")));
+    let bytes = serde_json::to_string(&saved).unwrap();
+    assert!(!bytes.contains("private") && !bytes.contains("Reading"));
+    let mut ctrl = AgentController::restore(saved, 101);
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    let effects = ctrl.handle_event(connected(true));
+    no_replay(&effects);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, AgentEffect::CloneRepository(_)))
+    );
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::OpenProject { .. }
+    )));
+    assert!(!ctrl.project_form_open());
+    assert_eq!(active(&ctrl), owner);
+    assert_eq!(ctrl.current_draft(), "Check the chapter");
+    assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    assert_eq!(ctrl.render_snapshot().staged_documents[0].name, "Chapter.pdf");
+}
+
+#[test]
+fn a_late_receipt_neither_cancels_a_clone_nor_takes_the_keyboard_from_its_form() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Original\nKeep this".into()));
+    ctrl.handle_event(connected(true));
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::CloneProject);
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Reading.git".into()));
+    act(&mut ctrl, ThreadAction::ReviewClone);
+    let job = act(&mut ctrl, ThreadAction::ConfirmClone)
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::CloneRepository(job) => Some(job),
+            _ => None,
+        })
+        .unwrap();
+    let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: Some("t-1".into()),
+    });
+    no_replay(&settled);
+    assert!(!job.cancelled());
+    assert!(ctrl.project_form_open());
+    assert!(!settled.iter().any(|e| matches!(e, AgentEffect::Focus(_))));
+    assert_eq!(archive(&settled).followups["t-1"], "Keep this");
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "Keep this");
+    act(&mut ctrl, ThreadAction::CancelClone);
+    assert!(job.cancelled());
+}
+
+#[test]
 fn a_lost_acknowledgement_reconciles_exactly_once_without_replaying_or_restoring_grants() {
     let mut ctrl = restored();
     let drafts = start(&mut ctrl, true);
