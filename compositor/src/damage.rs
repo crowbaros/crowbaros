@@ -76,9 +76,9 @@ impl DamageTracker {
 fn commits_of(state: &State, element: &Element) -> u64 {
     match element {
         Element::Surface { surface, .. } => state.surface(*surface).map_or(0, |surface| surface.commits),
+        Element::Cursor { .. } => state.cursor_serial(),
         Element::Solid { .. }
         | Element::Frame { .. }
-        | Element::Cursor { .. }
         | Element::Icon { .. }
         | Element::AgentPointer { .. }
         | Element::Scrim { .. }

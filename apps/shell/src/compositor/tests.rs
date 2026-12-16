@@ -709,6 +709,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                 &glass.colors,
                 glass.visuals.resolve(false),
                 Some(crowbar_theme::icons::Treatment::Outline),
+                Some(glass.cursor.selection()),
             )
             .unwrap();
         compositor.lock(true).unwrap();
@@ -813,7 +814,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"frame_capabilities"}"#,
             concat!(
                 r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","##,
-                r#""border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline"}"#,
+                r#""border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline","cursor_family":"outline","cursor_size":24}"#,
             ),
             r#"{"op":"lock"}"#,
             r#"{"op":"unlock"}"#,
@@ -1219,18 +1220,18 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     let (caps, closed) = run_reply("frame_capabilities.reply.json", |c| {
         let caps = c.frame_capabilities()?;
         Ok(format!(
-            "{} {} {} {}",
-            caps.version, caps.blur, caps.shadows, caps.icons
+            "{} {} {} {} {}",
+            caps.version, caps.blur, caps.shadows, caps.icons, caps.cursor
         ))
     });
     assert!(!closed);
-    assert_eq!(caps.unwrap(), "1 false true true");
+    assert_eq!(caps.unwrap(), "1 false true true true");
     covered.insert("frame_capabilities.reply.json".to_string());
 
     let ack_cases: [(&str, ReplyCall); 28] = [
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
-            c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None)
+            c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None, None)
                 .map(|()| String::new())
         }),
         ("window_icon.reply.json", |c| {

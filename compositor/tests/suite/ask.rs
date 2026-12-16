@@ -2315,6 +2315,16 @@ fn frame_materials_cannot_change_an_open_ask_or_its_confirmation() {
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(rh.try_recv(Duration::from_millis(60)).is_none());
     let ready = wait_for_ask_ready(&compositor);
+    let with_pointer = || compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    let steady = compositor.wait_until_still();
+    let protected = with_pointer();
+    let cursor = request
+        .replace("cursor_family\": \"outline", "cursor_family\": \"solid")
+        .replace("cursor_size\": 24", "cursor_size\": 48");
+    assert_ne!(cursor, request);
+    assert_eq!(control_reply(&mut control, &cursor), r#"{"reply":"ok"}"#);
+    assert_eq!(compositor.wait_until_still(), steady);
+    assert_eq!(with_pointer(), protected);
     let before = compositor.screen(0);
     let light = r##"{"op":"set_frame_style","version":1,"focused":"#ee1144","unfocused":"#666666",
         "background":"#eeeeee","border":0,"radius":14,"shadow":12,"opacity":100}"##;

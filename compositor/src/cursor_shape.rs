@@ -102,6 +102,12 @@ impl State {
         self.set_cursor_theme(crate::xcursor::CursorTheme::from_environment());
     }
 
+    pub(crate) fn set_cursor_style(&mut self, style: crate::xcursor::CursorStyle) {
+        if self.cursor_theme.desktop.style() != Some(style) {
+            self.set_cursor_theme(crate::xcursor::CursorTheme::bundled(style));
+        }
+    }
+
     fn output_scales(&self) -> Vec<u32> {
         let mut scales: Vec<u32> = self.outputs().iter().map(|output| output.scale_120).collect();
         scales.push(crate::model::output::SCALE_ONE);
@@ -112,7 +118,10 @@ impl State {
 
     fn load_cursor_shape(&mut self, shape: u32) {
         for scale in self.output_scales() {
-            self.cursor_theme.load_at_scale(shape, scale);
+            self.cursor_theme.desktop.load_at_scale(shape, scale);
+            if self.cursor_protected() {
+                self.cursor_theme.trusted.load_at_scale(shape, scale);
+            }
         }
     }
 
@@ -121,16 +130,24 @@ impl State {
             Some(Cursor::Shape(shape)) => Some(shape),
             _ => None,
         };
-        for scale in self.output_scales() {
+        let scales = self.output_scales();
+        if theme.style().is_none()
+            && scales.iter().any(|&scale| {
+                theme.load_at_scale(crate::xcursor::DEFAULT_SHAPE, scale);
+                theme.image_at_scale(crate::xcursor::DEFAULT_SHAPE, scale).is_none()
+            })
+        {
+            theme = crate::xcursor::CursorTheme::bundled(crate::xcursor::CursorStyle::default());
+        }
+        for scale in scales {
             theme.load_scale(scale);
             if let Some(shape) = active_shape {
                 theme.load_at_scale(shape, scale);
             }
         }
-        if theme.image(crate::xcursor::DEFAULT_SHAPE).is_none() {
-            crate::log::info!("no cursor theme: the pointer is the compositor's own square");
+        self.cursor_theme.replace(theme);
+        if !self.cursor_protected() {
+            self.queue_redraw_all();
         }
-        self.cursor_theme = theme;
-        self.queue_redraw_all();
     }
 }

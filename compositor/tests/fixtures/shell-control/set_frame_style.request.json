@@ -8,5 +8,7 @@
   "radius": 10,
   "shadow": 8,
   "opacity": 100,
+  "cursor_family": "outline",
+  "cursor_size": 24,
   "icons": "outline"
 }

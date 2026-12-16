@@ -74,7 +74,10 @@ impl Renderer {
                 Ok(texture) => {
                     self.cursors.insert(key, (image, texture));
                 }
-                Err(error) => crate::log::warning!("could not upload a cursor: {error}"),
+                Err(error) => {
+                    self.cursors.remove(&key);
+                    crate::log::warning!("could not upload a cursor: {error}");
+                }
             }
         }
         for element in &scene.elements {
@@ -285,9 +288,16 @@ impl Renderer {
                         frame.clear((inside.x, inside.y, inside.width, inside.height), *colour);
                     }
                     Element::Cursor { shape, scale_120, rect } => {
-                        let Some((_, texture)) =
-                            self.cursors.get(&(*shape, *scale_120)).filter(|_| rect.overlaps(clip))
-                        else {
+                        if !rect.overlaps(clip) {
+                            continue;
+                        }
+                        let Some((_, texture)) = self.cursors.get(&(*shape, *scale_120)) else {
+                            if let Some(cursor) = state.cursor_image_at_scale(*shape, *scale_120) {
+                                for (area, ink) in cursor.fallback(*rect) {
+                                    let part = area.intersection(clip);
+                                    frame.clear((part.x, part.y, part.width, part.height), ink);
+                                }
+                            }
                             continue;
                         };
                         frame.draw(
@@ -485,6 +495,52 @@ pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Render
 mod tests {
     use super::*;
     use crate::model::{frame::HEIGHT, scene::FrameStyle};
+
+    #[test]
+    fn a_stationary_pointer_damages_only_its_pixels_when_the_family_changes() {
+        use crate::{
+            model::{damage::DamageTracker, icons::IconTreatment},
+            xcursor::CursorStyle,
+        };
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (600, 450), 60_000);
+        state.set_output_scale(output, 180).unwrap();
+        state.pointer_moved(100., 100.);
+        let target = renderer.gles.offscreen(600, 450).unwrap();
+        let mut tracker = DamageTracker::default();
+        let mut last = None;
+        for family in [IconTreatment::Outline, IconTreatment::Solid, IconTreatment::Duotone] {
+            let style = CursorStyle::new(family, 32).unwrap();
+            state.set_cursor_style(style);
+            let scene = state.scene_with_cursor(output).unwrap();
+            assert!(tracker.changes(&state, &scene));
+            let damage = tracker.damage(&state, &scene, 1);
+            if last.is_some() {
+                assert_eq!(damage, [Rect::new(144, 146, 48, 48)]);
+            }
+            renderer.draw(&state, &scene, &target, &damage);
+            let gpu = renderer.read(&target);
+            let cpu = state.render_output_with_cursor(output).unwrap();
+            assert_ne!(last.as_ref(), Some(&gpu));
+            for (&a, &b) in gpu.pixels.iter().zip(&cpu.pixels) {
+                assert!(
+                    a.to_be_bytes()
+                        .into_iter()
+                        .zip(b.to_be_bytes())
+                        .all(|(x, y)| x.abs_diff(y) <= 1),
+                    "{family:?} {a:08x} {b:08x}"
+                );
+            }
+            last = Some(gpu);
+            state.set_cursor_style(style);
+            assert!(!tracker.changes(&state, &state.scene_with_cursor(output).unwrap()));
+        }
+    }
 
     #[test]
     fn alternating_outputs_reuse_their_frame_textures_until_the_last_user_leaves() {

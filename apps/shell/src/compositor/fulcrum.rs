@@ -132,6 +132,7 @@ impl Compositor {
         colors: &crowbar_theme::ThemeColors,
         style: crowbar_theme::style::SurfaceStyle,
         icons: Option<crowbar_theme::icons::Treatment>,
+        cursor: Option<crowbar_theme::cursor::Selection>,
     ) -> Result<()> {
         let reply = self.request(&ControlRequest::SetFrameStyle {
             version: 1,
@@ -141,6 +142,8 @@ impl Compositor {
             shadow: style.shadow,
             opacity: style.opacity.value,
             icons,
+            cursor_family: cursor.map(|c| c.family),
+            cursor_size: cursor.map(|c| c.size),
         })?;
         Self::frame_ack(reply)
     }
@@ -245,7 +248,8 @@ impl Adapter for Compositor {
                 style.shadow = 0;
             }
             let icons = caps.icons.then(|| theme.icons.resolve(theme.studio).treatment.value);
-            if self.set_frame_style(&theme.colors, style, icons).is_ok() {
+            let cursor = caps.cursor.then(|| theme.cursor.selection());
+            if self.set_frame_style(&theme.colors, style, icons, cursor).is_ok() {
                 return Ok(());
             }
         }

@@ -38,10 +38,30 @@ pub(crate) fn scale_coord(logical: i32, scale_120: u32) -> i32 {
 }
 
 impl State {
+    pub(crate) fn cursor_protected(&self) -> bool {
+        self.locked() || self.ask_takes_pointer()
+    }
+
+    fn active_cursor_theme(&self) -> &crate::xcursor::CursorTheme {
+        if self.cursor_protected() {
+            &self.cursor_theme.trusted
+        } else {
+            &self.cursor_theme.desktop
+        }
+    }
+
+    pub(crate) fn cursor_serial(&self) -> u64 {
+        if self.cursor_protected() {
+            0
+        } else {
+            self.cursor_theme.serial
+        }
+    }
+
     /// The theme's image of a shape as loaded at scale 1, or else the arrow's.
     /// `None` where the theme has neither.
     pub(crate) fn cursor_image(&self, shape: u32) -> Option<std::rc::Rc<crate::xcursor::CursorImage>> {
-        self.cursor_theme.image(shape)
+        self.active_cursor_theme().image(shape)
     }
 
     /// The theme's image of a shape as loaded at `scale_120`, or else the
@@ -51,7 +71,7 @@ impl State {
         shape: u32,
         scale_120: u32,
     ) -> Option<std::rc::Rc<crate::xcursor::CursorImage>> {
-        self.cursor_theme.image_at_scale(shape, scale_120)
+        self.active_cursor_theme().image_at_scale(shape, scale_120)
     }
 
     pub(crate) fn own_cursor_shape(&self) -> u32 {
@@ -86,7 +106,9 @@ impl State {
             Some(Cursor::Hidden) => return PointerImage::None,
             Some(Cursor::Surface { .. }) => return PointerImage::Composited,
         };
-        let cursor = self.cursor_theme.image_or_square_at_scale(shape, output.scale_120);
+        let cursor = self
+            .active_cursor_theme()
+            .image_or_square_at_scale(shape, output.scale_120);
         let (x, y) = self.pointer_at();
         let at = (
             scale_coord((x as i32).saturating_sub(output.position.0), output.scale_120)
@@ -104,7 +126,18 @@ impl State {
 
     /// Loads cached cursor shapes and the fallback square for `scale_120`.
     pub(crate) fn load_cursors_for_scale(&mut self, scale_120: u32) {
-        self.cursor_theme.load_scale(scale_120);
+        let desktop = &mut self.cursor_theme.desktop;
+        let has_arrow = desktop.image(crate::xcursor::DEFAULT_SHAPE).is_some();
+        desktop.load_scale(scale_120);
+        if has_arrow
+            && desktop
+                .image_at_scale(crate::xcursor::DEFAULT_SHAPE, scale_120)
+                .is_none()
+        {
+            self.set_cursor_style(crate::xcursor::CursorStyle::default());
+            self.cursor_theme.desktop.load_scale(scale_120);
+        }
+        self.cursor_theme.trusted.load_scale(scale_120);
     }
 
     /// The client's cursor surface lost the pointer, or is gone: the
