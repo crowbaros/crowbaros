@@ -56,9 +56,17 @@ fn export_uses_the_picker_and_needs_a_separate_confirmation_after_review(cx: &mu
     keys(cx, "enter");
     status(cx, "public credit");
     assert!(!cx.did_prompt_for_new_path());
+    keys(cx, "space");
+    status(cx, "public credit");
     keys(
         cx,
         "b a y ctrl-s ctrl-shift-s ctrl-o ctrl-l ctrl-shift-c ctrl-e ctrl-shift-g ctrl-n",
+    );
+    assert!(
+        !assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|node| node.role == Role::Status && node.name.contains("public credit"))
     );
     assert!(!cx.did_prompt_for_paths());
     assert_eq!(

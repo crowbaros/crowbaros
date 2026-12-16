@@ -8,7 +8,7 @@ use super::{Action, ControlSpec, Draft, Studio, StudioControl as Control, toggle
 use crowbar_actions::appearance::export::{ExportReport, ExportSource, ThemeExportArgs};
 use crowbar_ui::{FocusPool, scroll};
 use gpui::{prelude::*, *};
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,13 +27,19 @@ struct Review {
     report: ExportReport,
 }
 
+enum Failure {
+    MissingCredit,
+    Export(String),
+}
+
 pub(super) struct Workspace {
     author: Entity<InputState>,
+    _credit: Subscription,
     zero: bool,
     generated: usize,
     include: bool,
     review: Option<Box<Review>>,
-    error: String,
+    error: Option<Failure>,
     scroll: ScrollHandle,
 }
 
@@ -90,14 +96,25 @@ impl Workspace {
                 .placeholder("Public credit")
                 .validate(|s, _| s.chars().count() <= 128)
         });
+        let credit = cx.subscribe_in(&author, w, |s, field, event, _, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(page) = &mut s.export
+                && matches!(page.error, Some(Failure::MissingCredit))
+                && !field.read(cx).value().trim().is_empty()
+            {
+                page.error = None;
+                cx.notify();
+            }
+        });
         author.read(cx).focus_handle(cx).focus(w, cx);
         Self {
             author,
+            _credit: credit,
             zero: false,
             generated,
             include: false,
             review: None,
-            error: String::new(),
+            error: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -136,11 +153,11 @@ impl Workspace {
             Command::Choose => {
                 let author = self.author.read(cx).value().trim().to_owned();
                 if author.is_empty() {
-                    self.error = "Enter a public credit for the design.".into();
+                    self.error = Some(Failure::MissingCredit);
                     self.author.read(cx).focus_handle(cx).focus(w, cx);
                     return Outcome::Stay;
                 }
-                self.error.clear();
+                self.error = None;
                 let source = ExportSource::Draft {
                     draft: saved.info.id.clone(),
                     expected_revision: saved.info.revision,
@@ -204,7 +221,7 @@ impl Workspace {
                     Err(reason) => {
                         page.scroll = ScrollHandle::new();
                         page.review = None;
-                        page.error = reason;
+                        page.error = Some(Failure::Export(reason));
                         Command::Back
                     }
                 };

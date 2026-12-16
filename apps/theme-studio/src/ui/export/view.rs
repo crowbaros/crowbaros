@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, Command, Control, ControlSpec, Draft, Review, Studio, Workspace, toggled};
+use super::{Action, Command, Control, ControlSpec, Draft, Failure, Review, Studio, Workspace, toggled};
 use crate::ui::swatches;
 use crowbar_theme::Appearance;
 use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, scroll};
@@ -164,7 +164,16 @@ impl View<'_> {
             .flex_col()
             .gap_1()
             .w_full()
-            .child(div().font_weight(p.interface.emphasis()).child("Credit the designer"))
+            .map(|d| {
+                if matches!(page.error, Some(Failure::MissingCredit)) {
+                    d.child(
+                        self.status("export-credit-error", "Enter a public credit.".into())
+                            .text_color(rgb(p.danger)),
+                    )
+                } else {
+                    d.child(div().font_weight(p.interface.emphasis()).child("Credit the designer"))
+                }
+            })
             .child(
                 div()
                     .w_full()
@@ -204,11 +213,12 @@ impl View<'_> {
             .flex()
             .flex_col()
             .gap_3()
-            .when(!page.error.is_empty(), |d| {
-                d.child(
-                    self.status("export-error", page.error.clone())
-                        .text_color(rgb(p.danger)),
-                )
+            .map(|d| {
+                if let Some(Failure::Export(reason)) = &page.error {
+                    d.child(self.status("export-error", reason.clone()).text_color(rgb(p.danger)))
+                } else {
+                    d
+                }
             })
             .child(self.title(format!("Export “{}”", self.draft.name)))
             .child(self.tones())
