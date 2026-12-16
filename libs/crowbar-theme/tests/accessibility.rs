@@ -274,3 +274,56 @@ fn a_protected_value_outranks_high_contrast_and_keeps_the_lower_choice() {
     assert_eq!(motion.source, Source::Protected);
     assert!(!motion.value && motion.choice);
 }
+
+#[test]
+fn an_unreadable_palette_uses_same_tone_defaults_without_losing_the_author_or_locked_accent() {
+    use crowbar_theme::{
+        accessibility::ContrastMode,
+        personalization::{Field, Source},
+        preferences::AppearancePreferences,
+    };
+
+    let prefs = AppearancePreferences::default();
+    for palette in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+        let tone = palette.appearance;
+        let fill = if tone.is_dark() { 0 } else { 0xffffff };
+        let source = ThemeColors {
+            canvas: fill,
+            surface: fill,
+            surface_elevated: fill,
+            text: fill,
+            muted: fill,
+            line: fill,
+            accent: fill,
+            on_accent: fill,
+            focus: fill,
+            danger: fill,
+            warning: fill,
+            success: fill,
+            ansi: [fill; 16],
+        };
+        let live = prefs.display_colors(tone, &source, Field::default());
+        assert_eq!(live.contrast, ContrastMode::Adjusted);
+        assert_eq!(live.colors, palette.colors);
+        readable(&live.colors);
+        assert!(contrast_ratio(live.colors.text, live.colors.canvas) >= 7.);
+        assert_eq!(live.accent.choice_source, Source::Author);
+        assert_eq!(live.accent.choice.rgb(), fill);
+        assert_eq!(live.accent.source, Source::Accessibility);
+        assert_eq!(live.accent.value.rgb(), live.colors.accent);
+
+        let locked = if tone.is_dark() { "#ffbf55" } else { "#6a083a" }.parse().unwrap();
+        let custom = prefs.display_colors(
+            tone,
+            &source,
+            Field {
+                locked: Some(locked),
+                ..Default::default()
+            },
+        );
+        assert_eq!(custom.colors.canvas, palette.colors.canvas);
+        assert_eq!(custom.accent.choice_source, Source::Locked);
+        assert_eq!(custom.colors.accent, locked.rgb());
+        readable(&custom.colors);
+    }
+}

@@ -75,7 +75,12 @@ impl AppearancePreferences {
             if requested.accent != colors.accent {
                 requested.on_accent = ensure_contrast(colors.on_accent, requested.accent, 4.5);
             }
-            match repair(requested.clone()) {
+            let repaired = if colors.has_visible_ink() {
+                repair(requested.clone())
+            } else {
+                None
+            };
+            match repaired {
                 Some(fixed) if fixed == requested => (fixed, ContrastMode::Standard),
                 Some(fixed) => (fixed, ContrastMode::Adjusted),
                 None => {
@@ -85,8 +90,11 @@ impl AppearancePreferences {
                         builtin::nullkeel_light()
                     }
                     .colors;
-                    safe.accent = accent.choice.readable(&safe).rgb();
-                    safe.on_accent = ensure_contrast(safe.on_accent, safe.accent, 4.5);
+                    let readable = accent.choice.readable(&safe);
+                    if accent.choice_source != Source::Author || readable == accent.choice {
+                        safe.accent = readable.rgb();
+                        safe.on_accent = ensure_contrast(safe.on_accent, safe.accent, 4.5);
+                    }
                     (safe, ContrastMode::Adjusted)
                 }
             }
@@ -108,6 +116,13 @@ impl AppearancePreferences {
 }
 
 impl ThemeColors {
+    fn has_visible_ink(&self) -> bool {
+        let inks = [self.text, self.muted, self.accent, self.focus, self.line];
+        [self.canvas, self.surface, self.surface_elevated]
+            .into_iter()
+            .any(|ground| inks.iter().any(|&ink| contrast_ratio(ink, ground) >= 3.))
+    }
+
     pub fn high_contrast(appearance: Appearance, studio: bool) -> Self {
         let dark = studio || appearance.is_dark();
         let mut palette = if dark {
