@@ -131,6 +131,7 @@ fn status_reply_accepts_object_partial_object_and_string_harnesses() {
 #[test]
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
+        draft_key: None,
         project: None,
         thread: Some("t-1".into()),
         text: "hello".into(),
@@ -151,6 +152,7 @@ fn client_request_and_reply_roundtrip() {
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
 
     let img_req = ClientRequest::Send {
+        draft_key: None,
         project: None,
         thread: Some("t-1".into()),
         text: "look".into(),

@@ -221,6 +221,14 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
+        if (is_person || from_thread)
+            && matches!(
+                request,
+                ClientRequest::Send { draft_key: Some(_), .. } | ClientRequest::ResolveDraft { .. }
+            )
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
+        }
         if matches!(
             request,
             ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
@@ -343,6 +351,7 @@ impl Service {
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
+            ClientRequest::ResolveDraft { key } => self.resolve_draft(key),
             ClientRequest::Send { .. }
             | ClientRequest::Resume { .. }
             | ClientRequest::Models { .. }
@@ -537,7 +546,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "remove-instance-secret"
         | "set-new-thread"
         | "terminal-text" => is_person,
-        "notified" | "review-parent" | "review-evidence" | "recheck" => !is_person,
+        "notified" | "review-parent" | "review-evidence" | "recheck" | "resolve-draft" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
     }

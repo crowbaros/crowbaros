@@ -259,7 +259,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             data_base64,
         }),
         WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
-        WireReply::TitleModel { .. }
+        WireReply::DraftResolved { .. }
+        | WireReply::TitleModel { .. }
         | WireReply::ProjectCopy { .. }
         | WireReply::ProjectCopies { .. }
         | WireReply::Tasks(_)

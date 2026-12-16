@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 29;
+pub(super) const SCHEMA_VERSION: u32 = 30;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -540,6 +540,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS copies_by_project ON project_copies(project,sequence);",
         )
         .map_err(|e| format!("could not prepare project copies: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS draft_sends (
+                 key TEXT PRIMARY KEY NOT NULL,
+                 thread_id TEXT UNIQUE
+             );",
+        )
+        .map_err(|e| format!("could not prepare draft receipts: {e}"))?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(

@@ -360,6 +360,7 @@ pub(super) fn start_with_stream_clone(
                     images,
                     documents,
                 } => ClientRequest::Send {
+                    draft_key: None,
                     cwd: project.as_ref().map(|p| p.primary.clone()),
                     project: project.map(|p| p.id),
                     thread,
