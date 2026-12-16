@@ -134,6 +134,15 @@ pub(crate) fn inspect(copy: ProjectCopy) -> ProjectCopyStatus {
     }
 }
 
+pub(crate) fn verify_launch(copy: &ProjectCopy) -> Result<()> {
+    verify(&copy.source)?;
+    verify(&copy.working)?;
+    if let Some(git) = &copy.git {
+        git::verify_branch(Path::new(&copy.working.path), &git.branch)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn create(
     request: &CreateProjectCopy,
     source: CopyFolder,

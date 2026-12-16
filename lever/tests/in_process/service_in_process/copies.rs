@@ -229,3 +229,87 @@ fn failed_publication_releases_the_saved_key_and_preserves_the_occupied_destinat
     assert_eq!(fs::read(root.0.join("text")).unwrap(), b"original");
     assert_eq!(handle.spawns(), 0);
 }
+
+fn prepare_launch(svc: &mut Service, log: &mut Log, project: &Value) {
+    let start = json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},
+        "message":"Check the copy","request_id":"work"});
+    let pending = request(svc, log, 1, &start);
+    assert!(pending.is_none(), "{pending:?}");
+    wait_for_copy_step(svc);
+    let effects = svc.on_wake(log);
+    assert!(effects.replies.is_empty());
+    wait_for_copy_step(svc);
+}
+
+#[test]
+fn stop_cancel_and_disconnect_before_publication_leave_no_copy_launch_or_prompt() {
+    for action in ["stop", "cancel", "disconnect", "occupied"] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+        let idle = svc.wait_poll_fds().len();
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        prepare_launch(&mut svc, &mut log, &project);
+        let folder = state.0.join("copies");
+        let staging = fs::read_dir(&folder).unwrap().next().unwrap().unwrap().file_name();
+        let id = staging.to_str().unwrap().strip_prefix(".preparing-").unwrap();
+        let db = rusqlite::Connection::open(path).unwrap();
+        let rows = || {
+            db.query_row(
+                "SELECT (SELECT count(*) FROM project_copies),
+            (SELECT count(*) FROM launch_requests),(SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(rows(), (0, 0, 0));
+        let list = request(&mut svc, &mut log, 2, &json!({"op":"projects"})).unwrap();
+        assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+        let cancel = json!({"op":"cancel-project-copy","project":project,"key":"work"});
+        match action {
+            "stop" => {
+                let stopped = request(&mut svc, &mut log, 2, &json!({"op":"stop-all"})).unwrap();
+                assert_eq!(stopped["stopped"], json!([]));
+            }
+            "cancel" => assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["reply"], "ok"),
+            "disconnect" => svc.on_peer_gone(1),
+            _ => {
+                fs::write(folder.join(id), "other").unwrap();
+                assert!(svc.on_wake(&mut log).replies.is_empty());
+                assert_eq!(rows(), (1, 1, 0));
+                assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["code"], "refused");
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut replies = Vec::new();
+        while svc.wait_poll_fds().len() > idle {
+            replies.extend(svc.on_wake(&mut log).replies);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(replies.len(), usize::from(action != "disconnect"), "{action}");
+        for reply in replies {
+            assert_eq!(reply.peer_id, 1);
+            assert_eq!(
+                reply.message["code"],
+                match action {
+                    "stop" => "refused",
+                    "cancel" => "cancelled",
+                    _ => "project-error",
+                }
+            );
+        }
+        assert_eq!(rows(), (0, 0, 0));
+        assert_eq!(handle.spawns(), 0);
+        assert_eq!(fs::read(root.0.join("text")).unwrap(), b"original");
+        assert_eq!(
+            fs::read_dir(&folder).unwrap().count(),
+            usize::from(action == "occupied")
+        );
+        if action == "occupied" {
+            assert_eq!(fs::read(folder.join(id)).unwrap(), b"other");
+        }
+    }
+}

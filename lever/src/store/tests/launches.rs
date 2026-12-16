@@ -195,6 +195,9 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
         ..Default::default()
     };
     let mut receipt = ThreadLaunch {
+        copy: None,
+        copy_start: None,
+        copy_exclusions: Default::default(),
         thread_id: "t-abc".into(),
         title: "Check the ending".into(),
         link: thread_link("t-abc", "Check the ending").unwrap(),
@@ -359,7 +362,13 @@ fn only_a_current_verified_root_confers_project_membership() {
 }
 
 #[test]
-fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_of_choices() {
+fn upgrading_versions_32_through_34_keeps_catalogs_root_receipts_and_project_choices() {
+    for version in 32..=34 {
+        upgrade_launch_schema(version);
+    }
+}
+
+fn upgrade_launch_schema(version: u32) {
     use crowbar_protocol::lever::{ProjectStart, SetProjectStart};
 
     let store = store_in_temp("project-start-upgrade");
@@ -381,6 +390,9 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
         ..Default::default()
     };
     let receipt = ThreadLaunch {
+        copy: None,
+        copy_start: None,
+        copy_exclusions: Default::default(),
         thread_id: "t-draft".into(),
         title: "Draft".into(),
         link: thread_link("t-draft", "Draft").unwrap(),
@@ -407,14 +419,25 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             2,
         )
         .unwrap();
+    if version == 32 {
+        store
+            .conn
+            .execute_batch("ALTER TABLE thread_launches DROP COLUMN project_baseline;")
+            .unwrap();
+    }
     store
         .conn
         .execute_batch(
-            "ALTER TABLE thread_launches DROP COLUMN project_baseline;
-         UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
-            default_mode='workspace-write', default_workspace='copy';
-         UPDATE meta SET value='32' WHERE key='schema_version';",
+            "DROP INDEX copy_owner;
+             ALTER TABLE threads DROP COLUMN copy_id;
+             ALTER TABLE launch_requests DROP COLUMN preparing_copy;
+             UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
+               default_mode='workspace-write', default_workspace='copy';",
         )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", [version])
         .unwrap();
     store.close().unwrap();
     let mut start = ProjectStart {
@@ -433,7 +456,7 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             .unwrap();
         let version = version.parse::<u32>().unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
-        assert!(version >= 33);
+        assert!(version >= 35);
         assert!(store.draft_settled("closed").unwrap());
         assert_eq!(store.resolve_draft("closed").unwrap(), None);
         assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
@@ -446,6 +469,10 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             )
             .unwrap();
         assert_eq!(copy, "chapter");
+        assert_eq!(
+            store.saved_workspace(None, &request).unwrap(),
+            Some(crowbar_protocol::lever::LaunchWorkspace::Root {})
+        );
         let mut catalogs = Vec::new();
         store
             .catalogs()

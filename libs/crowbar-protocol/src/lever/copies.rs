@@ -100,3 +100,23 @@ pub struct ProjectCopyStatus {
     pub source_available: bool,
     pub working_available: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadCopy {
+    pub copy_id: String,
+    pub copy_path: String,
+    pub copy_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_branch: Option<String>,
+}
+
+impl From<&ProjectCopy> for ThreadCopy {
+    fn from(copy: &ProjectCopy) -> Self {
+        Self {
+            copy_id: copy.id.clone(),
+            copy_path: copy.working.path.clone(),
+            copy_source: copy.source.path.clone(),
+            copy_branch: copy.git.as_ref().map(|git| git.branch.clone()),
+        }
+    }
+}

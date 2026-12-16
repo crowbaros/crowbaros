@@ -12,6 +12,7 @@ use git2::{
 use objects::Objects;
 use source::GitSource;
 pub(in crate::project) use source::info_exclude;
+pub(super) use source::verify_branch;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;

@@ -59,6 +59,10 @@ struct ListThreadsRequest {
 
 #[derive(Debug, Clone, Serialize)]
 struct ReadThreadResponse {
+    #[serde(flatten)]
+    copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     thread_id: String,
     title: String,
     cwd: String,
@@ -231,6 +235,10 @@ struct ListThreadsResponse {
 
 #[derive(Debug, Clone, Serialize)]
 struct ThreadListItem {
+    #[serde(flatten)]
+    copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     thread_id: String,
     title: String,
     cwd: String,
@@ -273,6 +281,8 @@ pub(crate) fn read_thread(
     };
 
     let mut response = ReadThreadResponse {
+        copy: record.copy.clone(),
+        project_id: record.project.clone(),
         thread_id: record.id.clone(),
         title: crate::fulcrum::strip_share_fences(&record.title),
         cwd: record.cwd.clone(),
@@ -565,6 +575,8 @@ fn derive_thread_state(record: &ThreadRecord) -> ThreadState {
 
 fn thread_list_item(summary: &ThreadSummary) -> ThreadListItem {
     ThreadListItem {
+        copy: summary.copy.clone(),
+        project_id: summary.project.clone(),
         thread_id: summary.id.clone(),
         title: crate::fulcrum::strip_share_fences(&summary.title),
         cwd: summary.cwd.clone(),

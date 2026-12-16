@@ -3,10 +3,13 @@ use crate::project::{ProjectError, expand_tilde_candidate};
 use crate::service::requests::can_record_scope;
 use crate::service::titles::MAX_TITLE_CHARS;
 use crate::service::wire::initial_title;
-use crowbar_protocol::lever::{ProjectStart, ThreadLaunch, ThreadState, thread_link};
+use crowbar_protocol::lever::{
+    CopyExclusion, CreateProjectCopy, LaunchWorkspace, ProjectCopy, ProjectStart, ThreadLaunch, ThreadState,
+    thread_link,
+};
 use std::path::Path;
 
-fn label(text: &str) -> bool {
+pub(super) fn label(text: &str) -> bool {
     !text.trim().is_empty() && !text.contains(crate::mcp::unsafe_launch_character) && can_record_scope(text)
 }
 
@@ -19,10 +22,13 @@ pub(super) fn validate(args: &LaunchThread) -> Result<(), RequestOutcome> {
     if args.create_folder {
         return Err(invalid("Launch cannot create folders. Open the project first."));
     }
-    if args.workspace.as_ref().is_some_and(|w| w.kind != "root") {
-        return Err(invalid(
-            "Only the project folder is supported. A separate copy cannot be launched here.",
-        ));
+    if args.plain_talk
+        && matches!(
+            args.workspace,
+            Some(LaunchWorkspace::Copy(_) | LaunchWorkspace::ExistingCopy { .. })
+        )
+    {
+        return Err(invalid("Choose a registered project folder for a separate copy."));
     }
     if args
         .title
@@ -67,6 +73,50 @@ pub(super) fn project_error(error: ProjectError) -> RequestOutcome {
         ProjectError::Storage(_) => storage(),
         _ => super::error_outcome(error.code(), error.message()),
     }
+}
+
+fn detail_text(detail: String) -> Result<String, RequestOutcome> {
+    if detail.len() > 16 * 1024 || !can_record_scope(&detail) {
+        return Err(refused(
+            "Shorten the message so the full launch fits on the approval card.",
+        ));
+    }
+    Ok(detail)
+}
+
+fn first_message(args: &LaunchThread) -> String {
+    args.message.as_ref().map_or_else(
+        || "Leave the new thread idle.".into(),
+        |s| format!("First message\n    {}", s.replace('\n', "\n    ")),
+    )
+}
+
+fn copy_detail(copy: &ProjectCopy) -> String {
+    let mut lines = vec![
+        format!("Source folder    {}", copy.source.path),
+        format!("Separate copy    {}", copy.working.path),
+        format!("Starting files    {}", crate::mcp::copy_start_label(&copy.start)),
+    ];
+    if let Some(git) = &copy.git {
+        lines.push(format!("Git branch    {}", git.branch));
+        if let Some(revision) = &git.source_revision {
+            lines.push(format!("Source revision    {revision}"));
+        }
+    }
+    for excluded in &copy.exclusions {
+        let reason = match excluded.reason {
+            CopyExclusion::Sensitive => "sensitive names",
+            CopyExclusion::Generated => "generated files",
+            CopyExclusion::Requested => "requested exclusions",
+            CopyExclusion::GitMetadata => "Git metadata",
+            CopyExclusion::Ignored => "ignored files",
+            CopyExclusion::Link => "links",
+            CopyExclusion::Special => "special files",
+            CopyExclusion::Submodule => "submodules",
+        };
+        lines.push(format!("Excluded    {} ({reason})", excluded.count));
+    }
+    lines.join("\n")
 }
 
 impl Destination {
@@ -124,7 +174,12 @@ impl Destination {
         self.project.as_ref().map_or_default(|p| p.defaults.clone())
     }
 
-    pub(super) fn receipt(&self, args: &LaunchThread, choice: LaunchChoice) -> Result<ThreadLaunch, RequestOutcome> {
+    pub(super) fn receipt(
+        &self,
+        args: &LaunchThread,
+        choice: LaunchChoice,
+        copy: Option<&ProjectCopy>,
+    ) -> Result<ThreadLaunch, RequestOutcome> {
         let thread_id = format!("t-{}", crate::sys::random_hex(12));
         let title = args
             .title
@@ -136,7 +191,14 @@ impl Destination {
             title,
             thread_id,
             project_id: self.project_id().map(str::to_owned),
-            cwd: self.cwd.clone(),
+            cwd: copy.map_or(&self.cwd, |copy| &copy.working.path).clone(),
+            copy: copy.map(|copy| Box::new(copy.into())),
+            copy_start: copy.map(|copy| copy.start.clone()),
+            copy_exclusions: copy
+                .into_iter()
+                .flat_map(|c| &c.exclusions)
+                .map(|e| (e.reason, e.count))
+                .collect(),
             instance: choice.instance,
             harness_name: choice.name,
             model: choice.model,
@@ -151,7 +213,34 @@ impl Destination {
         })
     }
 
-    pub(super) fn detail(&self, args: &LaunchThread, choice: &LaunchChoice) -> Result<String, RequestOutcome> {
+    pub(super) fn prepare_detail(
+        &self,
+        args: &LaunchThread,
+        request: &CreateProjectCopy,
+    ) -> Result<String, RequestOutcome> {
+        let project = self.project.as_ref().ok_or_else(|| refused(super::CHANGED))?;
+        let start = crate::mcp::copy_start_label(&request.start);
+        let branch = request.branch.as_deref().unwrap_or("Automatic for Git");
+        let exclude = request
+            .exclude
+            .iter()
+            .map(|path| format!("\nExclude    {path}"))
+            .collect::<String>();
+        detail_text(format!(
+            "Prepare and keep a writable copy. Lever skips sensitive and generated files. No thread will start until you approve its folder and harness choices.\nProject    {} ({})\nSource folder    {}\nStarting files    {start}\nNew branch    {branch}{exclude}\n\n{}",
+            project.name,
+            project.id,
+            self.cwd,
+            first_message(args)
+        ))
+    }
+
+    pub(super) fn detail(
+        &self,
+        args: &LaunchThread,
+        choice: &LaunchChoice,
+        copy: Option<&ProjectCopy>,
+    ) -> Result<String, RequestOutcome> {
         let project = self
             .project
             .as_ref()
@@ -167,19 +256,11 @@ impl Destination {
             }
         }
         let title = args.title.as_deref().unwrap_or("Automatic");
-        let action = args.message.as_ref().map_or_else(
-            || "Leave the new thread idle.".into(),
-            |s| format!("First message\n    {}", s.replace('\n', "\n    ")),
-        );
-        let detail = format!(
-            "The new thread runs independently. It receives no conversation, shares or allowances.\nProject    {project}\nFolder    {}\nHarness    {name} ({id})\nModel    {model}\nEffort    {effort}\nMode    {mode} ({})\nTitle    {title}\n\n{action}",
-            self.cwd, choice.mode
-        );
-        if detail.len() > 16 * 1024 || !can_record_scope(&detail) {
-            return Err(refused(
-                "Shorten the message so the full launch fits on the approval card.",
-            ));
-        }
-        Ok(detail)
+        let action = first_message(args);
+        let folder = copy.map_or_else(|| format!("Folder    {}", self.cwd), copy_detail);
+        detail_text(format!(
+            "The new thread runs independently. It receives no conversation, shares or allowances.\nProject    {project}\n{folder}\nHarness    {name} ({id})\nModel    {model}\nEffort    {effort}\nMode    {mode} ({})\nTitle    {title}\n\n{action}",
+            choice.mode
+        ))
     }
 }

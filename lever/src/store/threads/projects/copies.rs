@@ -1,8 +1,9 @@
 use super::Store;
-use crate::project::ProjectError;
 use crate::project::copies::{CopyPage, CopyPlan};
+use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy};
 use rusqlite::{OptionalExtension, params};
+use std::path::Path;
 
 const PAGE_SIZE: usize = 16;
 
@@ -19,12 +20,12 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
 }
 
 impl Store {
-    fn copy_source(&self, request: &CreateProjectCopy) -> Result<CopyFolder, ProjectError> {
+    fn copy_source(&self, project: &str, folder: Option<&str>) -> Result<CopyFolder, ProjectError> {
         self.conn
             .query_row(
                 "SELECT path,identity FROM project_folders
              WHERE project=?1 AND ((?2 IS NULL AND main=1) OR path=?2)",
-                params![request.project, request.folder],
+                params![project, folder],
                 |row| {
                     Ok(CopyFolder {
                         path: row.get(0)?,
@@ -37,7 +38,7 @@ impl Store {
     }
 
     pub(crate) fn copy_plan(&self, request: &CreateProjectCopy) -> Result<CopyPlan, ProjectError> {
-        let source = self.copy_source(request)?;
+        let source = self.copy_source(&request.project, request.folder.as_deref())?;
         let saved = self
             .conn
             .query_row(
@@ -77,7 +78,7 @@ impl Store {
     }
 
     pub(crate) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
-        if self.copy_source(request)? != copy.source {
+        if self.copy_source(&request.project, request.folder.as_deref())? != copy.source {
             return Err(invalid(
                 "The project's folders changed. Check the source before trying again.",
             ));
@@ -96,6 +97,80 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn managed_copy(&self, project: &str, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
+        let unavailable = || invalid("Choose a managed copy listed for this project.");
+        let details = self
+            .conn
+            .query_row(
+                "SELECT details FROM project_copies WHERE project=?1 AND id=?2",
+                params![project, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(unavailable)?;
+        let copy = read_copy(&details)?;
+        let state = self.path().parent().ok_or_else(unavailable)?;
+        if copy.id != id
+            || copy.project != project
+            || Path::new(id).file_name().and_then(|name| name.to_str()) != Some(id)
+            || std::path::absolute(state)?.join("copies").join(id) != Path::new(&copy.working.path)
+            || self.copy_source(project, Some(&copy.source.path))? != copy.source
+            || copy.source.identity == copy.working.identity
+        {
+            return Err(unavailable());
+        }
+        Ok(Box::new(copy))
+    }
+
+    pub(crate) fn copy_in_use(&self, id: &str) -> Result<bool, ProjectError> {
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1)", [id], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub(super) fn copy_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<Option<bool>, ProjectError> {
+        let fingerprint = FolderFingerprint::checked(folders);
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT t.project_state='chosen' AND t.cwd=?2 AND l.folder_fingerprint=?3
+             FROM threads t JOIN thread_launches l ON l.thread=t.id
+             WHERE t.id=?1 AND t.copy_id IS NOT NULL",
+                params![thread, folders.first().map(|folder| &folder.path), fingerprint.bytes()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
+        let Some((id, project, cwd, identity)) = self
+            .conn
+            .query_row(
+                "SELECT t.copy_id,t.project_id,t.cwd,l.folder_identity FROM threads t
+             LEFT JOIN thread_launches l ON l.thread=t.id WHERE t.id=?1 AND t.copy_id IS NOT NULL",
+                [thread],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let copy = self.managed_copy(&project, &id)?;
+        if copy.working.path != cwd || copy.working.identity != identity {
+            return Err(invalid("The thread no longer matches its copy. Check its location."));
+        }
+        Ok(Some(copy))
     }
 
     pub(crate) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {

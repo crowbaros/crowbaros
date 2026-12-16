@@ -17,6 +17,18 @@ use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlV
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowbar_protocol::lever::ThreadCopy>>> {
+    let Some(copy_id) = row.get("copy_id")? else {
+        return Ok(None);
+    };
+    Ok(Some(Box::new(crowbar_protocol::lever::ThreadCopy {
+        copy_id,
+        copy_path: row.get("cwd")?,
+        copy_source: row.get("copy_source")?,
+        copy_branch: row.get("copy_branch")?,
+    })))
+}
+
 struct SnapshotColumns {
     harness_name: Option<String>,
     kind: Option<String>,
@@ -2348,13 +2360,15 @@ impl Store {
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
                         t.project_id, t.project_choices, t.rowid AS list_order,
-                        EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued
+                        EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
+                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source
                  FROM threads t
                  LEFT JOIN promotions p ON p.child_thread=t.id
                  LEFT JOIN tasks a ON p.child_thread IS NULL AND a.child_thread=t.id AND a.child_turn=(
                      SELECT MAX(child_turn) FROM tasks WHERE child_thread=t.id
                  )
                  LEFT JOIN task_groups g ON g.id=a.group_id
+                 LEFT JOIN project_copies c ON c.id=t.copy_id
                  WHERE {filter} \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
                  LIMIT ? OFFSET ?"
@@ -2373,6 +2387,7 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    copy: thread_copy_row(r)?,
                     order: r.get("list_order")?,
                     queued: r.get("has_queued")?,
                     project: r.get("project_id")?,
@@ -2548,6 +2563,8 @@ impl Store {
         let first = i64::try_from(first).unwrap_or(i64::MAX);
         let last = i64::try_from(last).unwrap_or(i64::MAX);
         struct ThreadHeaderRow {
+            copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
+            project: Option<String>,
             id: String,
             title: String,
             cwd: String,
@@ -2564,14 +2581,18 @@ impl Store {
         let row: Option<ThreadHeaderRow> = self
             .conn
             .query_row(
-                "SELECT id, title, cwd, harness_instance, session_instance, harness_name, \
+                "SELECT t.id, title, cwd, harness_instance, session_instance, harness_name, \
                         model, mode, created_at, updated_at, effort, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
-                        pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened \
-                 FROM threads WHERE id = ?1",
+                        pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
+                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
+                        CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner \
+                 FROM threads t LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
                     Ok(ThreadHeaderRow {
+                        copy: thread_copy_row(r)?,
+                        project: r.get("owner")?,
                         id: r.get(0)?,
                         title: r.get(1)?,
                         cwd: r.get(2)?,
@@ -2813,6 +2834,8 @@ impl Store {
                 .iter()
                 .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
+            copy: header.copy,
+            project: header.project,
             parent: self.task_parent(thread_id)?,
             id: header.id,
             title: header.title,

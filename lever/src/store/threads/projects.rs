@@ -286,6 +286,9 @@ impl Store {
     }
 
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        if let Some(matches) = self.copy_folder_matches(thread, folders)? {
+            return Ok(matches);
+        }
         let current = Membership::read(&self.conn, thread)?;
         match (current.owner, current.choices) {
             (Some(project), _) => Ok(candidates(&self.conn, folders)?.contains(&project)),
@@ -348,7 +351,7 @@ impl Store {
                     p.default_mode,p.default_workspace
              FROM projects p JOIN project_folders f ON p.id=f.project
              WHERE ((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
-                    AND f.main=1) OR f.path=?2 LIMIT 2",
+                    AND ((?2 IS NULL AND f.main=1) OR f.path=?2)) OR (?1 IS NULL AND f.path=?2) LIMIT 2",
         )?;
         let mut rows = query.query(params![project, path])?;
         let Some(row) = rows.next()? else {
@@ -371,6 +374,13 @@ impl Store {
                 "Several projects match. Choose one by its project ID.".into(),
             ));
         }
+        if let Some(state) = self.path().parent()
+            && Path::new(&start.folder.path).starts_with(std::path::absolute(state)?.join("copies"))
+        {
+            return Err(ProjectError::Invalid(
+                "Choose a managed copy through the project it came from.".into(),
+            ));
+        }
         Ok(start)
     }
 
@@ -386,6 +396,9 @@ impl Store {
         let Some((id, state)) = self.stored_project(thread, cwd)? else {
             return Ok(None);
         };
+        if let Some(matches) = self.copy_folder_matches(thread, folders)? {
+            return Ok((state == "chosen" && matches).then_some(id));
+        }
         let current = candidates(&self.conn, folders)?;
         Ok((current.contains(&id) && (state == "chosen" || current.len() == 1)).then_some(id))
     }
@@ -458,7 +471,7 @@ impl Store {
                 .map_err(ProjectError::Storage)?;
         }
         tx.execute(
-            "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4 WHERE id=?1",
+            "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4,copy_id=NULL WHERE id=?1",
             params![thread, next_state, project, choices],
         )?;
         let saved = projects(&tx)?;

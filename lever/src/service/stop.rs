@@ -16,7 +16,7 @@ impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
-        self.cancel_launches();
+        self.cancel_launches(None, None);
         let mut broadcasts = self.cancel_thread_actions(log);
         self.cancel_saved_starts();
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
@@ -98,6 +98,7 @@ impl Service {
         let scoped = requested_turn.is_some() && requested_turn != current;
         let returns_from = requested_turn.filter(|_| scoped);
         self.cancel_reviews(Some(thread_id), returns_from);
+        self.cancel_launches(Some(thread_id), returns_from);
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));

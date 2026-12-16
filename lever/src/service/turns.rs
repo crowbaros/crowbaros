@@ -106,7 +106,7 @@ pub(super) struct LaunchStart {
     pub(super) project_baseline: Option<String>,
     pub(super) instance: String,
     pub(super) cwd: String,
-    pub(super) session: crate::harness::LaunchSession,
+    pub(super) session: Option<crate::harness::LaunchSession>,
     pub(super) fingerprint: crate::project::FolderFingerprint,
     pub(super) revision: u64,
 }
@@ -1789,7 +1789,7 @@ impl Service {
         if let Some((access, launch)) = self.turns.working_turn(thread_id).and_then(|active| {
             Some((
                 active.access.clone()?,
-                active.launch.as_ref().map(|launch| launch.session.clone()),
+                active.launch.as_ref().and_then(|launch| launch.session.clone()),
             ))
         }) && let Some(harness) = self.thread_harness_mut(thread_id)
         {

@@ -589,6 +589,11 @@ fn a_thread_cannot_use_either_client_socket_to_launch_as_the_person() {
 
 #[test]
 fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_history_bridge() {
+    check_launch_card("root", "Start an independent thread?");
+    check_launch_card("copy", "Prepare a separate project copy?");
+}
+
+fn check_launch_card(workspace: &str, title: &str) {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_with_config(
         &dir,
@@ -629,7 +634,7 @@ fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_histor
     wait_for_project_prompt(&mut svc, &handle, &mut log, thread, 1);
     let (auth, token) = mcp_credentials(&handle, thread);
     let launch = json!({"op":"mcp-call","auth":auth,"session":token,"meta_session":"main","tool":"launch_thread",
-        "arguments":{"project":project,"instance":"fake","model":"example","mode":"ask-first","message":"Private first message"}});
+        "arguments":{"project":project,"workspace":{"type":workspace},"instance":"fake","model":"example","mode":"ask-first","message":"Private first message"}});
     let pending = svc.handle_request(2, false, true, &launch, &mut log);
     assert!(pending.reply.is_none(), "{:?}", pending.reply);
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -646,7 +651,7 @@ fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_histor
         assert!(std::time::Instant::now() < deadline, "missing launch approval");
         std::thread::sleep(Duration::from_millis(1));
     };
-    assert_eq!(card["title"], "Start an independent thread?");
+    assert_eq!(card["title"], title);
     assert!(card["detail"].as_str().unwrap().contains("Private first message"));
     let link = json!({"thread":thread,"turn":1,"request":card["request"]});
     for person in [true, false] {
@@ -701,7 +706,7 @@ fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_histor
     let result = svc.handle_request(4, false, true, &history, &mut log).reply.unwrap();
     assert_eq!(result["ok"], true, "{result}");
     let text = result["text"].as_str().unwrap();
-    assert!(text.contains("Start an independent thread?"));
+    assert!(text.contains(title));
     assert!(!text.contains("Private first message"));
     svc.shutdown(&mut log).unwrap();
 }

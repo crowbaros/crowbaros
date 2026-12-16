@@ -717,7 +717,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::Research(task)
         }
         "launch-thread" => {
-            if value.as_object().is_none_or(|obj| obj.values().any(Value::is_null)) {
+            if !crate::mcp::launch_fields_present(value) {
                 return refused("Omit launch options you have not chosen.");
             }
             let Ok(ClientRequest::LaunchThread(launch)) = serde_json::from_value(value.clone()) else {
@@ -1476,7 +1476,7 @@ mod tests {
                 model: Some("writer".into()),
                 effort: Some("high".into()),
                 mode: Some("ask-first".into()),
-                workspace: Some(crowbar_protocol::lever::LaunchWorkspace { kind: "root".into() }),
+                workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Root {}),
                 request_id: Some("ending".into()),
                 ..Default::default()
             }),

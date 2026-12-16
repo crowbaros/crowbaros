@@ -53,7 +53,7 @@ fn git_output(root: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(crate) fn git(root: &Path, args: &[&str]) -> String {
     let out = git_output(root, args);
     assert!(
         out.status.success(),
@@ -63,7 +63,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
-fn repo(root: &Path) -> String {
+pub(crate) fn repo(root: &Path) -> String {
     fs::create_dir_all(root).unwrap();
     git(root, &["init", "-b", "main"]);
     fs::write(root.join("text"), "original").unwrap();
