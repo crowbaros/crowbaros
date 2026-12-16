@@ -439,3 +439,58 @@ fn discard_cancels_only_this_artworks_active_desktop_preview() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_free_model_in_the_calling_harness_can_offer_its_generator_without_sign_in() {
+    let home = TempHome::new("art-free");
+    let query = |replies: &[Value]| {
+        success(&invoke(
+            &home,
+            Some("current"),
+            replies,
+            &["theme", "artwork", "--json"],
+        ))
+    };
+    let mut replies = available();
+    replies[0]["harnesses"][0]["state"] = json!("not-signed-in");
+    replies[0]["harnesses"][0]["kind"] = json!("opencode");
+    replies[2]["commands"] = json!([{"name":"generate-image"}]);
+    assert_eq!(query(&replies[..1])["status"], "unavailable");
+    replies[0]["free_hosted_models"] = json!(true);
+    assert_eq!(query(&replies)["status"], "offered");
+    let other = json!({"id":"elsewhere","kind":"opencode","name":"Elsewhere","state":"ready"});
+    replies[0]["harnesses"].as_array_mut().unwrap().push(other);
+    assert_eq!(query(&replies[..2])["status"], "unavailable");
+    replies[0]["harnesses"][0]["kind"] = json!("codex");
+    assert_eq!(query(&replies[..2])["status"], "unavailable");
+    assert!(!home.xdg_config.exists());
+}
+
+#[test]
+fn the_catalog_distinguishes_reviewing_artwork_from_keeping_and_applying_it() {
+    let home = TempHome::new("art-actions");
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let action = |name: &str| {
+        catalog
+            .actions
+            .iter()
+            .find(|a| a.thing == "theme" && a.act == name)
+            .unwrap()
+    };
+    let artwork = action("artwork");
+    assert!(artwork.mutates && !artwork.needs_root);
+    assert_eq!(artwork.input_schema["maxProperties"], 1);
+    assert_eq!(artwork.input_schema["additionalProperties"], false);
+    let args = &artwork.input_schema["properties"];
+    assert_eq!(args.as_object().unwrap().len(), 3);
+    assert_eq!(args["returned"]["required"], json!(["image", "offer"]));
+    assert_eq!(args["returned"]["additionalProperties"], false);
+    for name in ["keep", "cancel"] {
+        assert_eq!(args[name]["pattern"], "^art-[0-9a-f]{24}$");
+    }
+    for command in ["preview", "apply"] {
+        let description = &action(command).input_schema["properties"]["id"]["description"];
+        assert!(description.as_str().unwrap().contains("theme artwork"), "{description}");
+    }
+    assert!(action("apply").description.contains("keep the artwork"));
+}

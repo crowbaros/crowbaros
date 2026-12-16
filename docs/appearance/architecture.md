@@ -635,6 +635,9 @@ removing anything. Canceling keeps the library and desktop intact.
 The [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
 checks on demand. It gives the same-user Lever connection two seconds
 for the handshake and requests. `status` checks Model availability.
+It accepts a ready or signed-in harness. A signed-out instance qualifies
+only if the free hosted Model flag is on and just one enabled harness
+can use it.
 `list` locates the working, unarchived thread named by
 `CROWBAR_THREAD_ID`. It reads thread metadata locally and returns none
 of the titles, paths or identities. With no calling thread, Studio

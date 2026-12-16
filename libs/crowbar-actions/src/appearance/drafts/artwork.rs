@@ -7,7 +7,9 @@ use crate::{
     root_helper::thread_id_from_env,
 };
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
-use crowbar_protocol::lever::{ClientRequest, CommandKind, InstanceState, Reply, ThreadState, read_reply};
+use crowbar_protocol::lever::{
+    ClientRequest, CommandKind, HarnessInfo, HarnessKind, InstanceState, Reply, ThreadState, read_reply,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -157,7 +159,7 @@ impl ArtworkResult {
             Self::NoModel => "No Model is available for this request.",
             Self::AskAgent => "Ask the Agent in a thread to check for image generation.",
             Self::Unknown => "The Agent could not confirm image generation. Try again.",
-            Self::Unsupported => "This thread does not advertise image generation.",
+            Self::Unsupported => "This thread offers no image generator.",
             Self::Offered { offer } => return format!("Check the image generator in this turn. Offer {offer}"),
             Self::Review { id, name, revision } => {
                 return format!(
@@ -197,8 +199,13 @@ fn check(socket: &std::path::Path, thread: Option<&str>) -> Result<ArtworkResult
     if !status.models_chosen || status.harnesses.is_empty() {
         return Ok(Status::NoModel);
     }
-    let ready = |state| matches!(state, Some(InstanceState::Ready | InstanceState::SignedIn));
-    if !status.harnesses.iter().any(|h| ready(h.state)) {
+    let supports_free = |h: &HarnessInfo| h.kind.is_some_and(HarnessKind::supports_free_hosted_models);
+    let free = status.free_hosted_models && status.harnesses.iter().filter(|h| supports_free(h)).count() == 1;
+    let ready = |h: &HarnessInfo| {
+        matches!(h.state, Some(InstanceState::Ready | InstanceState::SignedIn))
+            || (h.state == Some(InstanceState::NotSignedIn) && free && supports_free(h))
+    };
+    if !status.harnesses.iter().any(ready) {
         return Ok(Status::Unavailable);
     }
     let Some(thread) = thread.filter(|_| status.harness_started) else {
@@ -223,7 +230,7 @@ fn check(socket: &std::path::Path, thread: Option<&str>) -> Result<ArtworkResult
     let Some(instance) = active.instance.as_deref().filter(|id| !id.is_empty()) else {
         return Ok(Status::Unknown);
     };
-    if !status.harnesses.iter().any(|h| h.id == instance && ready(h.state)) {
+    if !status.harnesses.iter().any(|h| h.id == instance && ready(h)) {
         return Ok(Status::Unavailable);
     }
     let Reply::Commands {

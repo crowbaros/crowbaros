@@ -156,8 +156,10 @@ impl Job {
             Self::CheckArtwork => {
                 let status = drafts::artwork_offer(paths);
                 let detail = match status {
-                    drafts::ArtworkResult::AskAgent | drafts::ArtworkResult::Offered { .. } =>
+                    drafts::ArtworkResult::AskAgent =>
                         "Ask the Agent in a thread to check image generation. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
+                    drafts::ArtworkResult::Offered { .. } =>
+                        "This thread lists an image generator. Ask the Agent to check access. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
                     reason => reason.message(),
                 };
                 Outcome::Decision(Decision {

@@ -138,7 +138,7 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "List private Theme Studio drafts.",
-        "Read saved choices and revisions. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Neither report renders artwork.",
+        "Read saved choices and revisions. Artwork marked true awaits review. Use theme artwork to keep or discard it. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Neither report renders artwork.",
         json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX},"colors":draft_id(),"wallpapers":draft_id()}}),
         json!({"type":"object","additionalProperties":false,"required":["drafts","next_offset"],
             "properties":{"colors":color_report(),"wallpapers":wallpapers(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
@@ -151,8 +151,8 @@ pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
     let offer = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     action(
         id,
-        "Check this thread with {}. Only on request with an offer and a working native image generator, use the chosen brief or shared image. Return one result for review. Ask before keeping.",
-        "Check first. An offer names an advertised command, not proof of access. Use local Generate when unavailable. Pass the returned image and offer in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Keeping saves a private draft. Applying it is a separate decision.",
+        "Check this thread with {}. Only on request with an offer and a working native image generator, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
+        "Check first. The harness advertises a command. Confirm access in this turn and offer local Generate when unavailable. Pass the returned image and offer in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Keeping saves a private draft. Applying it is a separate decision.",
         json!({"type":"object","additionalProperties":false,"maxProperties":1,"properties":{
             "returned":{"type":"object","required":["image","offer"],"additionalProperties":false,
                 "properties":{"image":image(),"offer":offer}},
