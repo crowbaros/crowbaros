@@ -227,7 +227,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   holds a draw until an adaptive margin before the next blank (at least 1 ms,
   widened on a missed blank), drawing immediately when the needed margin
   exceeds half a refresh, when the deadline has passed, or when no paced blank
-  is reported. Frame callbacks are answered after each draw, or one
+  is reported. When the wait includes a fraction of a millisecond, the
+  loop uses `ppoll` on its `epoll` descriptor so rounding the wait up
+  cannot use up the margin. Frame callbacks are answered after each draw, or one
   frame later when a draw changes nothing.
 - **Layer shell** for the shell's bar, dock, launcher, and wallpaper: layers
   placed by anchors and margins, exclusive zones that make the usable area

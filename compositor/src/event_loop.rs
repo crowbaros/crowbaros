@@ -18,7 +18,7 @@ use std::{
 };
 
 use rustix::{
-    event::{EventfdFlags, Timespec, epoll, eventfd},
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, epoll, eventfd, poll},
     io::Errno,
 };
 
@@ -345,6 +345,29 @@ impl EventLoop {
         None
     }
 
+    fn wait_for_events(&mut self, timeout: Option<Duration>) -> rustix::io::Result<()> {
+        self.events.clear();
+        let mut timespec = timeout.map(|timeout| Timespec {
+            tv_sec: timeout.as_secs() as _,
+            tv_nsec: i64::from(timeout.subsec_nanos()) as _,
+        });
+        if let Some(wait) = &mut timespec
+            && wait.tv_nsec % 1_000_000 != 0
+        {
+            let mut ready = [PollFd::new(&self.epoll, PollFlags::IN)];
+            if poll(&mut ready, Some(wait))? == 0 {
+                return Ok(());
+            }
+            *wait = Timespec::default();
+        }
+        epoll::wait(
+            &self.epoll,
+            rustix::buffer::spare_capacity(&mut self.events),
+            timespec.as_ref(),
+        )?;
+        Ok(())
+    }
+
     /// Waits for descriptors or a timer, for at most `limit`. Returns the
     /// ready descriptors and the timers that ran out.
     pub fn wait(&mut self, limit: Option<Duration>) -> io::Result<Woken> {
@@ -356,19 +379,8 @@ impl EventLoop {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let timespec = timeout.map(|timeout| Timespec {
-            tv_sec: timeout.as_secs() as _,
-            tv_nsec: i64::from(timeout.subsec_nanos()) as _,
-        });
-        self.events.clear();
-        // epoll::wait writes into `self.events` spare capacity and sets its length.
-        match epoll::wait(
-            &self.epoll,
-            rustix::buffer::spare_capacity(&mut self.events),
-            timespec.as_ref(),
-        ) {
-            Ok(_) => {}
-            Err(Errno::INTR) => {}
+        match self.wait_for_events(timeout) {
+            Ok(()) | Err(Errno::INTR) => {}
             Err(errno) => return Err(errno.into()),
         }
         let mut ready = Vec::with_capacity(self.events.len());
@@ -415,7 +427,7 @@ mod tests {
         event_loop.add(b.as_fd(), Token::Client(9), false).unwrap();
         use std::io::Write;
         (&a).write_all(b"x").unwrap();
-        let (ready, _) = event_loop.wait(Some(Duration::from_secs(1))).unwrap();
+        let (ready, _) = event_loop.wait(Some(Duration::from_micros(500))).unwrap();
         assert!(
             ready
                 .iter()
@@ -466,6 +478,27 @@ mod tests {
         let (ready, timers) = event_loop.wait(Some(Duration::from_millis(30))).unwrap();
         assert!(ready.is_empty() && timers.is_empty());
         assert!(started.elapsed() >= Duration::from_millis(25));
+    }
+
+    #[test]
+    fn a_draw_deadline_can_wake_the_loop_in_less_than_a_millisecond() {
+        let mut event_loop = EventLoop::new().unwrap();
+        let mut fastest = Duration::MAX;
+        for generation in 0..16 {
+            let key = TimerKey::DrawDeadline(1, generation);
+            let start = Instant::now();
+            event_loop.set_timer(start + Duration::from_micros(250), key);
+            loop {
+                let (ready, timers) = event_loop.wait(None).unwrap();
+                assert!(ready.is_empty());
+                if !timers.is_empty() {
+                    fastest = fastest.min(start.elapsed());
+                    assert_eq!(timers, [key]);
+                    break;
+                }
+            }
+        }
+        assert!(fastest < Duration::from_millis(1), "shortest wait was {fastest:?}");
     }
 
     #[test]
