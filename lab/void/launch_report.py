@@ -63,8 +63,6 @@ def format_summary(report):
 def read_reports(args):
     paths = [args.before, args.after]
     if args.repeat:
-        if any(args.repeat.samefile(path) for path in paths):
-            raise ValueError('use a separate baseline run for --repeat')
         paths.append(args.repeat)
     return [json.loads(path.read_text(encoding='utf-8')) for path in paths]
 
@@ -72,6 +70,8 @@ def read_reports(args):
 def comparison_sources(before, after, repeat):
     result = {'before': source(before), 'after': source(after)}
     if repeat is not None:
+        if repeat in (before, after):
+            raise ValueError('use a separate baseline run for --repeat')
         if not before['revision'] or before['revision'] != repeat['revision'] or any(
                 data['dirty'] is not False or data.get('build') != 'fresh' for data in (before, repeat)):
             raise ValueError('baseline and repeat must be fresh clean builds of the same revision')

@@ -175,6 +175,15 @@ class Reports(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 report.compare(before, before, repeat | bad)
 
+    def test_output_copy_cannot_stand_in_for_a_second_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ('interaction-timing.json', 'after.json', 'output.json')]
+            for path, data in zip(paths, (fixture(), fixture() | {'revision': 'candidate'}, fixture())):
+                path.write_text(json.dumps(data))
+            with redirect_stderr(io.StringIO()) as error, redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main(['compare', str(paths[0]), str(paths[1]), '--repeat', str(paths[2])])
+            self.assertIn('separate baseline run', error.getvalue())
+
     def test_offline_comparison_recomputes_deltas_from_raw_events(self):
         changed = fixture()
         changed['trace']['keys'][0]['polls_ms'].append(45)
