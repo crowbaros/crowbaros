@@ -65,7 +65,7 @@ fn right_click_targets_the_field_and_undo_stays_in_the_label(cx: &mut TestAppCon
     assert!(offers(&mut win, "installation"));
     win.simulate_keystrokes("escape");
     check_edit(&mut win, "instalation", 0);
-    right(&mut win, field.center());
+    right(&mut win, point(field.center().x, field.bottom() - px(1.)));
     assert!(offers(&mut win, "Select All"));
     assert!(!offers(&mut win, "Ignore"));
     win.simulate_keystrokes("escape");
