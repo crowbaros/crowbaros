@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
 
 /// The reason for a selected or displayed appearance value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

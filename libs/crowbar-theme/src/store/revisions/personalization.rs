@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+mod cursor;
 mod fonts;
+mod scoped;
+pub use cursor::CursorChange;
+pub(super) use cursor::CursorChanges;
+use scoped::Scoped;
 mod icons;
 pub use icons::IconChange;
 pub(super) use icons::IconChanges;
@@ -21,7 +26,7 @@ use std::{collections::BTreeMap, fmt, io};
 
 const LIMIT: usize = 128;
 
-/// The origin and ID shared by a design's accent, font and icon adjustments.
+/// The origin and ID shared by a design's personal adjustments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesignKey(String);
 
@@ -58,8 +63,10 @@ fn valid(key: &str) -> bool {
 pub struct Personalization {
     #[serde(default, skip_serializing_if = "StyleSettings::is_default")]
     pub visuals: StyleSettings,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    fonts: BTreeMap<String, FontPair>,
+    #[serde(default, skip_serializing_if = "Scoped::is_empty")]
+    fonts: Scoped<FontPair>,
+    #[serde(default, skip_serializing_if = "Scoped::is_empty")]
+    cursors: Scoped<crate::cursor::Choices>,
     #[serde(default, skip_serializing_if = "StoredIcons::is_empty")]
     icons: StoredIcons,
     pub locked_accent: Option<Accent>,
@@ -73,6 +80,7 @@ pub struct PersonalizationDraft {
     retained: AccentChanges,
     retained_style: StyleEdits,
     retained_fonts: FontChanges,
+    retained_cursors: CursorChanges,
     retained_icons: IconChanges,
     pub values: Personalization,
 }
@@ -106,6 +114,7 @@ impl PersonalizationDraft {
             || !self.retained.is_empty()
             || !self.retained_style.is_empty()
             || !self.retained_fonts.is_empty()
+            || !self.retained_cursors.is_empty()
             || !self.retained_icons.is_empty()
     }
 
@@ -123,10 +132,13 @@ impl PersonalizationDraft {
         let mut fields = Vec::new();
         let mut edits = self.edits();
         let mut fonts = self.font_edits();
+        let mut cursors = self.cursor_edits();
         if !reset {
             fonts.retain_shared(&FontChanges::between(&self.reviewed, latest.personalization()));
+            cursors.retain_shared(&CursorChanges::between(&self.reviewed, latest.personalization()));
         }
         fields.extend(fonts.fields());
+        fields.extend(cursors.fields());
         fields.extend(self.overlapping_icons(latest.personalization(), reset).fields());
         if (reset && !edits.is_empty())
             || edits.exclude_overlaps(&AccentChanges::between(&self.reviewed, latest.personalization()))
@@ -175,6 +187,7 @@ impl PersonalizationDraft {
             })
             .collect::<Vec<_>>();
         labels.extend(self.font_conflicts(latest.personalization(), &selected));
+        labels.extend(self.cursor_conflicts(latest.personalization(), &selected));
         labels.extend(self.icon_conflicts(latest.personalization(), &selected));
         if let Some((edited, saved)) = edits.lock.zip(updates.lock) {
             labels.push(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
@@ -211,6 +224,7 @@ impl PersonalizationDraft {
 
     pub fn follow(&mut self, latest: &Personalization) {
         self.follow_fonts(latest);
+        self.follow_cursors(latest);
         self.follow_icons(latest);
         let mut visuals = StyleEdits::between(self.reviewed.visuals, latest.visuals);
         visuals.exclude_overlaps(self.visual_edits());
@@ -232,6 +246,7 @@ impl Personalization {
             retained: AccentChanges::default(),
             retained_style: StyleEdits::default(),
             retained_fonts: FontChanges::default(),
+            retained_cursors: CursorChanges::default(),
             retained_icons: IconChanges::default(),
             values: self.clone(),
         }
@@ -241,12 +256,14 @@ impl Personalization {
         self.visuals.is_default()
             && self.icons.is_empty()
             && self.fonts.is_empty()
+            && self.cursors.is_empty()
             && self.locked_accent.is_none()
             && self.accents.is_empty()
     }
 
     pub(super) fn check_capacity(&self) -> io::Result<()> {
-        if self.accents.len() > LIMIT || !self.icons.in_bounds() || !self.fonts_in_bounds() {
+        if self.accents.len() > LIMIT || !self.icons.in_bounds() || !self.fonts.in_bounds() || !self.cursors.in_bounds()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Clear an adjustment before customizing another theme.",
@@ -256,7 +273,12 @@ impl Personalization {
     }
 
     pub(super) fn validate(&self) -> io::Result<()> {
-        self.validate_fonts()?;
+        if !self.fonts.valid() {
+            return Err(invalid("Invalid saved font choices."));
+        }
+        if !self.cursors.valid() {
+            return Err(invalid("Invalid saved cursor choices."));
+        }
         self.icons.validate()?;
         if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
             return Err(invalid("Invalid saved theme adjustments."));
@@ -408,6 +430,7 @@ impl AppearanceLock {
         }
         let mut next = self.current.personalization.clone();
         draft.font_edits().apply(&mut next);
+        draft.cursor_edits().apply(&mut next);
         draft.icon_edits().apply(&mut next);
         draft.edits().apply(&mut next);
         draft.visual_edits().apply(&mut next.visuals);

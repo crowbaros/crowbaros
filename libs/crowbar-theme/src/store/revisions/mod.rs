@@ -19,7 +19,9 @@ pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
-pub use personalization::{AccentChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft};
+pub use personalization::{
+    AccentChange, CursorChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft,
+};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -41,6 +43,8 @@ pub enum AppearanceField {
     IconTreatment,
     FolderColor,
     IconLock,
+    CursorFamily,
+    CursorSize,
     Wallpaper,
     Studio,
     ReducedMotion,
@@ -58,6 +62,8 @@ impl AppearanceField {
             Self::IconTreatment => "icon treatment",
             Self::FolderColor => "folder color",
             Self::IconLock => "icon lock",
+            Self::CursorFamily => "cursor family",
+            Self::CursorSize => "cursor size",
             Self::Wallpaper => "wallpaper",
             Self::Studio => "Studio Mode",
             Self::ReducedMotion => "reduced motion",
@@ -280,6 +286,7 @@ impl SavedAppearance {
             visuals: self.personalization.visuals,
             typography: self.typography(),
             icons: self.icons(),
+            cursor: self.cursor(),
             generation: self.generation,
         }
     }

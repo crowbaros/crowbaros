@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceField, DesignKey, LIMIT, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid, valid,
+    AppearanceField, DesignKey, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid,
+    scoped::{self, Edits, LOCKED, PairChange, label},
 };
 use crate::typography::{Font, FontEdits, FontPair, Interface, Monospace, Typography};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt, io,
-};
-
-const LOCKED: &str = "locked";
+use std::{fmt, io};
 
 impl SavedAppearance {
     pub fn typography(&self) -> Typography {
@@ -20,112 +16,45 @@ impl SavedAppearance {
 
 impl Personalization {
     pub fn typography(&self, design: impl Into<DesignKey>) -> Typography {
-        self.fonts_for(&design.into().0)
+        Typography {
+            adjustment: self.fonts.get(&design.into().0),
+            locked: self.fonts.get(LOCKED),
+        }
     }
 
     pub fn set_typography(&mut self, design: impl Into<DesignKey>, choices: Typography) {
-        self.set_fonts(design.into().0, choices);
-    }
-
-    fn fonts_for(&self, design: &str) -> Typography {
-        Typography {
-            adjustment: self.fonts.get(design).copied().unwrap_or_default(),
-            locked: self.fonts.get(LOCKED).copied().unwrap_or_default(),
-        }
-    }
-
-    fn set_fonts(&mut self, design: String, fonts: Typography) {
-        self.set_pair(design, fonts.adjustment);
-        self.set_pair(LOCKED.to_owned(), fonts.locked);
-    }
-
-    fn set_pair(&mut self, scope: String, pair: FontPair) {
-        if pair == FontPair::default() {
-            self.fonts.remove(&scope);
-        } else {
-            self.fonts.insert(scope, pair);
-        }
-    }
-
-    pub(super) fn fonts_in_bounds(&self) -> bool {
-        self.fonts.len() <= LIMIT + usize::from(self.fonts.contains_key(LOCKED))
-    }
-
-    pub(super) fn validate_fonts(&self) -> io::Result<()> {
-        if !self.fonts_in_bounds()
-            || self
-                .fonts
-                .iter()
-                .any(|(scope, pair)| (scope != LOCKED && !valid(scope)) || *pair == FontPair::default())
-        {
-            return Err(invalid("Invalid saved font choices."));
-        }
-        Ok(())
+        self.fonts.set(design.into().0, choices.adjustment);
+        self.fonts.set(LOCKED.to_owned(), choices.locked);
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in super::super) struct FontChanges {
-    interface: BTreeMap<String, Option<Font<Interface>>>,
-    monospace: BTreeMap<String, Option<Font<Monospace>>>,
+    interface: Edits<Font<Interface>>,
+    monospace: Edits<Font<Monospace>>,
 }
 
 impl FontChanges {
     pub(in super::super) fn describe(&self, from: &Personalization) -> Vec<FontChange> {
-        let scopes = self
-            .interface
-            .keys()
-            .chain(self.monospace.keys())
-            .collect::<BTreeSet<_>>();
-        scopes
-            .into_iter()
-            .filter_map(|scope| {
-                let prior = from.fonts.get(scope).copied().unwrap_or_default();
-                let mut before = FontPair::default();
-                let mut after = FontPair::default();
-                if let Some(value) = self.interface.get(scope) {
-                    before.interface = prior.interface;
-                    after.interface = *value;
-                }
-                if let Some(value) = self.monospace.get(scope) {
-                    before.monospace = prior.monospace;
-                    after.monospace = *value;
-                }
-                if scope == LOCKED {
-                    return Some(FontChange::Lock { before, after });
-                }
-                let (origin, id) = scope.split_once(':')?;
-                Some(FontChange::Theme {
-                    theme_id: id.to_owned(),
-                    personal_theme: origin == "personal",
-                    before,
-                    after,
-                })
-            })
-            .collect()
+        scoped::describe(
+            &from.fonts,
+            &self.interface,
+            &self.monospace,
+            |pair| (pair.interface, pair.monospace),
+            |interface, monospace| FontPair { interface, monospace },
+        )
     }
 
     pub(in super::super) fn between(from: &Personalization, to: &Personalization) -> Self {
-        let mut changes = Self::default();
-        for scope in from.fonts.keys().chain(to.fonts.keys()) {
-            let before = from.fonts.get(scope).copied().unwrap_or_default();
-            let after = to.fonts.get(scope).copied().unwrap_or_default();
-            if before.interface != after.interface {
-                changes.interface.insert(scope.clone(), after.interface);
-            }
-            if before.monospace != after.monospace {
-                changes.monospace.insert(scope.clone(), after.monospace);
-            }
+        Self {
+            interface: from.fonts.changes(&to.fonts, |pair| pair.interface),
+            monospace: from.fonts.changes(&to.fonts, |pair| pair.monospace),
         }
-        changes
     }
 
     pub(in super::super) fn validate(&self) -> io::Result<()> {
-        let mut scopes = self.interface.keys().chain(self.monospace.keys());
-        if self.interface.len().max(self.monospace.len()) > LIMIT * 2 + 1
-            || !scopes.all(|scope| scope == LOCKED || valid(scope))
-        {
+        if !self.interface.valid() || !self.monospace.valid() {
             return Err(invalid("Invalid previous font choices."));
         }
         Ok(())
@@ -145,29 +74,31 @@ impl FontChanges {
     }
 
     pub(in super::super) fn apply(&self, target: &mut Personalization) {
-        for scope in self.interface.keys().chain(self.monospace.keys()) {
-            let mut pair = target.fonts.get(scope).copied().unwrap_or_default();
-            if let Some(value) = self.interface.get(scope) {
-                pair.interface = *value;
-            }
-            if let Some(value) = self.monospace.get(scope) {
-                pair.monospace = *value;
-            }
-            target.set_pair(scope.clone(), pair);
-        }
+        target
+            .fonts
+            .apply(&self.interface, |pair, value| pair.interface = value);
+        target
+            .fonts
+            .apply(&self.monospace, |pair, value| pair.monospace = value);
     }
 
     pub(super) fn retain_shared(&mut self, other: &Self) {
-        self.interface.retain(|key, _| other.interface.contains_key(key));
-        self.monospace.retain(|key, _| other.monospace.contains_key(key));
+        self.interface.retain_shared(&other.interface);
+        self.monospace.retain_shared(&other.monospace);
     }
 
     pub(in super::super) fn exclude_overlaps(&mut self, other: &Self) -> Vec<AppearanceField> {
-        let mut shared = self.clone();
-        shared.retain_shared(other);
-        self.interface.retain(|key, _| !other.interface.contains_key(key));
-        self.monospace.retain(|key, _| !other.monospace.contains_key(key));
-        shared.fields().collect()
+        [
+            self.interface
+                .exclude_overlaps(&other.interface)
+                .then_some(AppearanceField::InterfaceFont),
+            self.monospace
+                .exclude_overlaps(&other.monospace)
+                .then_some(AppearanceField::MonospaceFont),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
@@ -176,24 +107,28 @@ impl PersonalizationDraft {
         if edits.is_empty() {
             return;
         }
-        let scope = DesignKey::selected(saved, theme).0;
-        let mut fonts = self.values.fonts_for(&scope);
-        let locks = fonts.locked;
-        edits.apply(&mut fonts);
+        let key = DesignKey::selected(saved, theme);
+        let mut choices = self.values.typography(key.clone());
+        let locks = choices.locked;
+        edits.apply(&mut choices);
         let retained = &mut self.retained_fonts;
-        if edits.edits_interface() || (edits.lock_interface == Some(true) && locks.interface.is_none()) {
-            retained.interface.insert(scope.clone(), fonts.adjustment.interface);
-        }
-        if edits.edits_monospace() || (edits.lock_monospace == Some(true) && locks.monospace.is_none()) {
-            retained.monospace.insert(scope.clone(), fonts.adjustment.monospace);
-        }
-        if edits.lock_interface.is_some() {
-            retained.interface.insert(LOCKED.to_owned(), fonts.locked.interface);
-        }
-        if edits.lock_monospace.is_some() {
-            retained.monospace.insert(LOCKED.to_owned(), fonts.locked.monospace);
-        }
-        self.values.set_fonts(scope, fonts);
+        retained.interface.capture(
+            &key.0,
+            edits.edits_interface(),
+            choices.adjustment.interface,
+            edits.lock_interface,
+            locks.interface.is_some(),
+            choices.locked.interface,
+        );
+        retained.monospace.capture(
+            &key.0,
+            edits.edits_monospace(),
+            choices.adjustment.monospace,
+            edits.lock_monospace,
+            locks.monospace.is_some(),
+            choices.locked.monospace,
+        );
+        self.values.set_typography(key, choices);
     }
 
     pub(super) fn font_edits(&self) -> FontChanges {
@@ -213,63 +148,20 @@ impl PersonalizationDraft {
     }
 
     pub(super) fn font_conflicts(&self, latest: &Personalization, selected: &str) -> Vec<String> {
-        let mut edits = self.font_edits();
+        let edits = self.font_edits();
         let updates = FontChanges::between(&self.reviewed, latest);
-        edits.retain_shared(&updates);
         let mut labels = Vec::new();
-        let mut describe = |role: &str, scope: &str, saved: String, draft: String| {
-            let subject = if scope == LOCKED {
-                format!("{role} lock")
-            } else {
-                format!("{role} for {}", scope.replace(':', " "))
-            };
-            let message = format!("{subject} · Saved {saved} · Draft {draft}");
-            if scope == selected || scope == LOCKED {
-                labels.insert(0, message);
-            } else {
-                labels.push(message);
-            }
-        };
-        for (key, value) in edits.interface {
-            describe(
-                "Interface",
-                &key,
-                label(updates.interface[&key], key == LOCKED),
-                label(value, key == LOCKED),
-            );
-        }
-        for (key, value) in edits.monospace {
-            describe(
-                "Monospace",
-                &key,
-                label(updates.monospace[&key], key == LOCKED),
-                label(value, key == LOCKED),
-            );
-        }
+        edits
+            .interface
+            .conflicts(&updates.interface, "Interface", selected, &mut labels);
+        edits
+            .monospace
+            .conflicts(&updates.monospace, "Monospace", selected, &mut labels);
         labels
     }
 }
 
-fn label<F: fmt::Display>(font: Option<Font<F>>, locked: bool) -> String {
-    let empty = if locked { "unlocked" } else { "inherited" };
-    font.map_or_else(|| empty.to_owned(), |font| font.to_string())
-}
-
-/// Only roles affected by this operation are present in either pair.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "scope", rename_all = "lowercase")]
-pub enum FontChange {
-    Lock {
-        before: FontPair,
-        after: FontPair,
-    },
-    Theme {
-        theme_id: String,
-        personal_theme: bool,
-        before: FontPair,
-        after: FontPair,
-    },
-}
+pub type FontChange = PairChange<FontPair>;
 
 impl fmt::Display for FontChange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
