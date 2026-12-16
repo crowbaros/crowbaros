@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Draft, DraftInfo, DraftSummary, PICTURE_LIMIT, pictures::Asset};
+use crate::{
+    ActionError,
+    appearance::{AppearancePaths, revision},
+};
+use crowbar_theme::{slugify, validate_slug};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
+const DIRECTORY: &str = "theme-drafts";
+const MANIFEST: &str = "draft.json";
+const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    schema_version: u32,
+    design: DraftInfo,
+    assets: Vec<Asset>,
+    original: Option<super::Original>,
+}
+
+impl Record {
+    fn summary(self) -> DraftSummary {
+        let info = self.design;
+        let colors = super::palette(info.study, info.variant, info.accent, self.original.as_ref());
+        DraftSummary {
+            info,
+            result_accent: super::sample(colors.accent),
+            assets: self.assets,
+            original: self.original,
+        }
+    }
+}
+
+fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
+    let root = paths.config_dir().join(DIRECTORY);
+    crowbar_fs::refuse_symlink_ancestors(&root).map_err(revision::store_error)?;
+    Ok(root)
+}
+
+pub(super) fn name_id(name: &str) -> Result<String, ActionError> {
+    let name = name.trim();
+    if name.contains("..") {
+        return Err(ActionError::invalid_input("Remove consecutive dots."));
+    }
+    let slug = slugify(name);
+    if name.len() > 80
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+        || validate_slug(&slug).is_err()
+    {
+        return Err(ActionError::invalid_input(
+            "Use a name up to 80 bytes with letters or digits and no path separators.",
+        ));
+    }
+    Ok(slug)
+}
+
+fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
+    validate_slug(id).map_err(|_| ActionError::invalid_input("Invalid draft ID."))?;
+    let file = root.join(id).join(MANIFEST);
+    crowbar_fs::refuse_symlink_ancestors(&file).map_err(revision::store_error)?;
+    let invalid = || ActionError::corrupt_state("This draft is damaged or uses an unsupported format.");
+    let bytes = crowbar_fs::read_regular_bounded(&file, 32 * 1024).map_err(|err| match err {
+        crowbar_fs::ReadError::NotFound(_) => ActionError::unavailable("Draft not found."),
+        crowbar_fs::ReadError::PermissionDenied(_) => {
+            ActionError::permission_denied("No permission to read this draft.")
+        }
+        crowbar_fs::ReadError::Io(_) => ActionError::io("Could not read this draft. Try again."),
+        crowbar_fs::ReadError::TooLarge { .. } | crowbar_fs::ReadError::NotRegularFile => invalid(),
+    })?;
+    let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let info = &record.design;
+    if record.schema_version != VERSION
+        || info.id != id
+        || info.revision == 0
+        || name_id(&info.name).is_err()
+        || !(1..=8).contains(&info.samples.len())
+        || info.pictures != record.assets.len()
+        || info.pictures > PICTURE_LIMIT
+        || match info.selected {
+            None => info.pictures != 0,
+            Some(i) => i >= info.pictures,
+        }
+    {
+        return Err(invalid());
+    }
+    Ok(record)
+}
+
+fn entries(root: &Path) -> Result<impl Iterator<Item = Record> + '_, ActionError> {
+    let entries = match fs::read_dir(root) {
+        Ok(dir) => Some(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(revision::store_error(e)),
+    };
+    Ok(entries.into_iter().flatten().filter_map(|entry| {
+        let name = entry.ok()?.file_name();
+        let id = name.to_str()?;
+        record(root, id).ok()
+    }))
+}
+
+/// Read saved choices and the resulting swatch without opening the pictures.
+pub fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftSummary>, ActionError> {
+    let mut designs: Vec<_> = entries(&directory(paths)?)?.map(Record::summary).collect();
+    designs.sort_by_cached_key(|row| (row.info.name.to_lowercase(), row.info.id.clone()));
+    Ok(designs)
+}
+
+pub(super) fn check_current(paths: &AppearancePaths, expected: &DraftSummary) -> Result<(), ActionError> {
+    let current = record(&directory(paths)?, &expected.info.id)?;
+    if current.summary() != *expected {
+        return Err(ActionError::conflict("This draft changed. Reopen it or save a copy."));
+    }
+    Ok(())
+}
+
+fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -> Result<(), ActionError> {
+    if draft.saved.as_ref().is_some_and(|row| slugify(&row.info.name) == slug) {
+        return Ok(());
+    }
+    if paths.theme_store().get_theme(slug).is_some() {
+        return Err(ActionError::conflict("Name already used."));
+    }
+    for other in entries(root)?.map(|record| record.design) {
+        if Some(other.id.as_str()) == draft.id() {
+            continue;
+        }
+        if slugify(&other.name) == slug {
+            return Err(ActionError::conflict("Name already used."));
+        }
+        if other.id == slug {
+            return Err(ActionError::conflict(format!("Name reserved by “{}”.", other.name)));
+        }
+    }
+    Ok(())
+}
+
+/// Reopen a private design without applying it or reading the active appearance.
+pub fn open_draft(paths: &AppearancePaths, id: &str) -> Result<Draft, ActionError> {
+    open_record(paths, record(&directory(paths)?, id)?.summary())
+}
+
+pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<Draft, ActionError> {
+    let info = &row.info;
+    let dir = directory(paths)?.join(&info.id);
+    let pictures = row
+        .assets
+        .iter()
+        .enumerate()
+        .map(|(i, asset)| asset.open(&dir, i))
+        .collect::<Result<_, _>>();
+    check_current(paths, &row)?;
+    Ok(Draft {
+        original: row.original.clone(),
+        name: info.name.clone(),
+        variant: info.variant,
+        study: info.study,
+        accent: info.accent,
+        samples: info.samples.clone(),
+        selected: info.selected.unwrap_or(0),
+        pictures: pictures?,
+        saved: Some(Box::new(row)),
+    })
+}
+
+/// Save a complete private copy. The caller keeps the working draft if saving fails.
+pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
+    let name = draft.name.trim();
+    let slug = name_id(name)?;
+    let info = DraftInfo {
+        id: draft.id().unwrap_or(&slug).to_owned(),
+        revision: draft
+            .revision()
+            .checked_add(1)
+            .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?,
+        name: name.into(),
+        variant: draft.variant,
+        study: draft.study,
+        accent: draft.accent,
+        samples: draft.samples.clone(),
+        selected: draft.selected(),
+        pictures: draft.pictures.len(),
+    };
+    let root = directory(paths)?;
+    crowbar_fs::ensure_dir(&root, 0o700).map_err(revision::store_error)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".draft-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&root)
+        .map_err(revision::store_error)?;
+    let target = root.join(&info.id);
+    let mut saved = draft.clone();
+    let assets = saved
+        .pictures
+        .iter_mut()
+        .enumerate()
+        .map(|(i, picture)| picture.stage(staging.path(), &target, i))
+        .collect::<Result<_, _>>()?;
+    let record = Record {
+        assets,
+        original: saved.original.clone(),
+        schema_version: VERSION,
+        design: info,
+    };
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|_| ActionError::internal("Could not encode the draft."))?;
+    crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
+    let _lock = revision::lock(paths)?;
+    draft.check_saved(paths)?;
+    let flags = if draft.saved.is_some() {
+        RenameFlags::EXCHANGE
+    } else {
+        RenameFlags::NOREPLACE
+    };
+    check_name(paths, &root, draft, &slug)?;
+    renameat_with(CWD, staging.path(), CWD, &target, flags).map_err(|e| {
+        if e == rustix::io::Errno::EXIST {
+            ActionError::conflict("Name already used.")
+        } else {
+            revision::store_error(e.into())
+        }
+    })?;
+    if draft.saved.is_none() {
+        let _ = staging.keep();
+    }
+    let _ = crowbar_fs::sync_parent_dir(&target);
+    Ok(Draft {
+        name: record.design.name.clone(),
+        saved: Some(Box::new(record.summary())),
+        ..saved
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{
+        drafts::PictureUse,
+        tests::{ONE_BLUE_PIXEL_PNG, ONE_ORANGE_PIXEL_PNG},
+    };
+
+    #[test]
+    fn a_concurrent_picture_replacement_is_a_revision_conflict_and_not_a_damaged_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+        let image = dir.path().join("Sky.png");
+        fs::write(&image, ONE_BLUE_PIXEL_PNG).unwrap();
+        let mut draft = Draft::blank();
+        draft.name = "Dawn".into();
+        draft.picture(&image, PictureUse::Study).unwrap();
+        let mut writer = save_draft(&paths, &draft).unwrap();
+        let root = directory(&paths).unwrap();
+        let opened = record(&root, "dawn").unwrap().summary();
+        fs::write(&image, ONE_ORANGE_PIXEL_PNG).unwrap();
+        writer.picture(&image, PictureUse::Study).unwrap();
+        let newer = save_draft(&paths, &writer).unwrap();
+        let error = open_record(&paths, opened).unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::Conflict);
+        let current = open_draft(&paths, "dawn").unwrap();
+        assert_eq!(current.revision(), 2);
+        assert_eq!(current.pictures()[0].preview(), newer.pictures()[0].preview());
+
+        fs::write(root.join("dawn/0/Sky.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+        assert_eq!(
+            open_draft(&paths, "dawn").unwrap_err().kind,
+            crate::ErrorKind::CorruptState
+        );
+    }
+}

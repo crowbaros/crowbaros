@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: MIT
 mod artwork;
 mod editor;
+mod library;
 mod review;
 #[cfg(test)]
 mod tests;
+mod work;
 
-use artwork::{Artwork, Pick};
-use crowbar_actions::appearance::{self, AppearancePaths};
-use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract};
+use artwork::Artwork;
+use crowbar_actions::appearance::drafts::{Draft, PictureUse as Pick};
+use crowbar_actions::appearance::{
+    AppearancePaths,
+    drafts::{self, PICTURE_LIMIT},
+};
+use crowbar_theme::{Appearance, ThemeStore, extract::Study, personalization::Accent};
 use crowbar_ui::{
     ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
     bootstrap_component_app, watch_component_theme,
@@ -17,6 +23,9 @@ use gpui_component::{
     Root,
     input::{InputEvent, InputState},
 };
+use library::Library;
+use std::{path::PathBuf, sync::Arc};
+use work::{Job, Outcome};
 
 actions!(
     studio,
@@ -25,405 +34,265 @@ actions!(
         Tab,
         BackTab,
         CancelClose,
+        FullScreen,
         ChooseImage,
         AddImage,
+        SaveDraft,
         SaveTheme,
         ToggleMode,
-        RefreshThemes
+        RefreshThemes,
+        StartBlank,
+        Duplicate,
+        BrowseDrafts,
+        BrowseThemes,
+        Natural,
+        Muted,
+        Vivid,
+        Monochrome
     ]
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Section {
+    Themes,
+    Drafts,
+}
+
+#[derive(Clone)]
+enum Start {
+    Blank,
+    Duplicate(String),
+    Open(String),
+}
+
 #[derive(Clone)]
 enum Action {
     Close,
     KeepEditing,
-    DiscardClose,
+    Discard,
     Refresh,
     Review,
     StepTheme(bool),
+    Browse(Section),
+    Back,
+    Start(Start),
     Apply(String),
     Delete(String),
+    ConfirmDelete,
     Choose(Pick),
     Show(usize),
     CancelDelete,
     Save,
+    EditCopy,
+    NameTheme,
+    CreateTheme,
+    CancelTheme,
     Mode(Appearance),
-    Accent(u32),
-    Remove(usize),
+    Study(Study),
+    Accent(Accent),
+    Remove,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum StudioControl {
     Extract,
     AddBackground,
     Mode(Appearance),
+    Study(Study),
     Refresh,
     Review,
     StepTheme(bool),
-    Save,
+    DraftAction,
+    CreateTheme,
+    CancelTheme,
     KeepEditing,
     DiscardClose,
     Accent(u32),
-    ApplyTheme(String),
-    DeleteTheme(String),
+    Library,
+    Section(Section),
+    Row(Section, String),
+    Duplicate,
+    Apply,
+    Delete,
+    Blank,
     RemoveBackground,
     Wallpaper(usize),
     CancelDelete,
     ConfirmDelete,
 }
+
 struct Studio {
     store: ThemeStore,
-    themes: Vec<Bundle>,
+    library: Library,
     active: String,
     studio_mode: bool,
-    library_scroll: ScrollHandle,
-    library_view: Option<(Pixels, bool)>,
     artwork_scroll: ScrollHandle,
-    library_index: usize,
+    editor_scroll: ScrollHandle,
+    library_focus: FocusHandle,
+    fullscreen: FocusHandle,
+    compact_focus: Option<FocusHandle>,
+    browsing: bool,
     name: Entity<InputState>,
-    appearance: Appearance,
-    candidates: Vec<u32>,
-    colors: ThemeColors,
-    chosen_accent: u32,
-    backgrounds: Vec<Artwork>,
-    selected: usize,
+    theme_name: Entity<InputState>,
+    design: Option<Draft>,
+    previews: Vec<Arc<RenderImage>>,
     review: Option<review::Sheet>,
     palette: UiPalette,
     message: String,
+    copy_notice: Option<&'static str>,
     error: bool,
     busy: bool,
-    confirm_delete: Option<String>,
+    confirm_delete: Option<Box<crowbar_actions::appearance::ThemeRemoval>>,
+    naming_theme: bool,
+    pending: Option<Start>,
     focus: FocusHandle,
     window_controls_focus: WindowControlFocus,
     controls: FocusPool<StudioControl>,
     draft: DraftGuard,
-    _name_subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
+
 impl Studio {
-    fn new(store: ThemeStore, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(store: ThemeStore, initial: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Theme Studio");
         let (active, palette) = watch_component_theme(cx, |s, active, palette, cx| {
-            if s.active != active.theme_id {
-                s.active.clone_from(&active.theme_id);
-                s.reveal_active();
-            }
+            s.active.clone_from(&active.theme_id);
             s.studio_mode = active.studio;
             s.palette = palette;
             cx.notify();
         });
-        let name = cx.new(|cx| {
-            InputState::new(w, cx)
-                .placeholder("Name your theme")
-                .validate(|s, _| s.len() <= 80)
-        });
-        let name_subscription = cx.subscribe_in(&name, w, |s: &mut Self, _, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
+        let field = |w: &mut Window, cx: &mut Context<Self>, placeholder| {
+            cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(placeholder)
+                    .validate(|s, _| s.len() <= 80)
+            })
+        };
+        let name = field(w, cx, "Name your draft");
+        let theme_name = field(w, cx, "Name your theme");
+        let edits = cx.subscribe_in(&name, w, |s: &mut Self, _, event, _, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(draft) = &mut s.design
+                && draft.name != s.name.read(cx).value().as_str()
+            {
+                draft.name = s.name.read(cx).value().to_string();
                 s.edit_draft();
+                cx.notify();
+            }
+        });
+        let create = cx.subscribe_in(&theme_name, w, |s: &mut Self, _, event, _, cx| {
+            if s.naming_theme && !s.busy && s.error && matches!(event, InputEvent::Change) {
+                s.error = false;
+                s.message.clear();
                 cx.notify();
             }
         });
         let mut s = Self {
             draft: DraftGuard::default(),
-            _name_subscription: name_subscription,
+            _subscriptions: [edits, create],
             store,
-            themes: vec![],
+            library: Library::default(),
             active: active.theme_id,
             studio_mode: active.studio,
-            library_scroll: ScrollHandle::new(),
-            library_view: None,
             artwork_scroll: ScrollHandle::new(),
-            library_index: 0,
+            editor_scroll: ScrollHandle::new(),
+            library_focus: cx.focus_handle(),
+            fullscreen: cx.focus_handle().tab_stop(true),
+            compact_focus: None,
+            browsing: false,
             name,
-            appearance: Appearance::Dark,
-            candidates: vec![],
-            colors: extract::palette_from_accent(0x49d7e8, Appearance::Dark),
-            chosen_accent: 0x49d7e8,
-            backgrounds: vec![],
-            selected: 0,
+            theme_name,
+            design: None,
+            previews: Vec::new(),
             review: None,
             palette,
             message: String::new(),
+            copy_notice: None,
             error: false,
             busy: false,
             confirm_delete: None,
+            naming_theme: false,
+            pending: None,
             focus: cx.focus_handle(),
             window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
         };
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
-            weak.update(cx, |s, cx| {
-                if s.busy {
-                    return false;
-                }
-                if s.draft.request_close() {
-                    true
-                } else {
-                    s.review = None;
-                    s.confirm_delete = None;
-                    s.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
-                    cx.notify();
-                    false
-                }
-            })
-            .unwrap_or(true)
+            weak.update(cx, |s, cx| s.can_leave(None, w, cx)).unwrap_or(true)
         });
         s.controls.handle(StudioControl::Extract, cx).focus(w, cx);
-        s.execute(Action::Refresh, w, cx);
+        s.run_job(
+            initial.map_or(Job::Refresh, |path| Job::Picture(path, Pick::Study)),
+            w,
+            cx,
+        );
         s
     }
-    fn edit_draft(&mut self) {
-        self.draft.changed();
-        if !self.busy {
-            self.message.clear();
-            self.error = false;
-        }
+
+    fn interactive(&self) -> bool {
+        !self.busy && !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme
     }
+
+    fn superseded(&self) -> bool {
+        self.design.as_ref().is_some_and(|draft| self.library.needs_copy(draft))
+    }
+
+    fn offer_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.naming_theme = false;
+        if !self.error {
+            self.message.clear();
+        }
+        self.error = true;
+        self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
+    }
+
     fn preview_palette(&self) -> UiPalette {
+        let Some(draft) = &self.design else { return self.palette };
         let preferences = crowbar_theme::preferences::AppearancePreferences {
             studio: self.studio_mode,
             high_contrast: self.palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
             ..Default::default()
         };
-        UiPalette::from_display(&preferences.display_colors(self.appearance, &self.colors, Default::default()))
+        UiPalette::from_display(&preferences.display_colors(draft.variant, &draft.colors(), Default::default()))
     }
 
-    fn reveal_active(&mut self) {
-        self.library_index = self
-            .themes
-            .iter()
-            .position(|theme| theme.id == self.active)
-            .unwrap_or(0);
-        self.library_scroll
-            .scroll_to_top_of_item(self.library_index.saturating_sub(2));
+    pub(super) fn browse(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
+        self.library.open = true;
+        if self.library.section != section {
+            let id = match section {
+                Section::Themes => Some(self.active.clone()),
+                Section::Drafts => self.design.as_ref().and_then(|d| d.id()).map(str::to_owned),
+            };
+            self.library.reveal(section, id.as_deref());
+        }
+        self.controls.handle(self.library.current(), cx).focus(w, cx);
     }
-    fn focus_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.backgrounds.is_empty() {
-            self.controls.handle(StudioControl::Extract, cx).focus(w, cx);
-        } else {
-            self.name.read(cx).focus_handle(cx).focus(w, cx);
-        }
-    }
-    fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        match action {
-            Action::Close => {
-                if self.busy {
-                    self.message = "Wait for the current operation to finish before closing.".into();
-                } else if self.draft.request_close() {
-                    w.remove_window();
-                    return;
-                } else {
-                    self.review = None;
-                    self.confirm_delete = None;
-                    self.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
-                }
-                cx.notify();
-                return;
-            }
-            Action::KeepEditing => {
-                self.draft.keep_editing();
-                self.focus_editor(w, cx);
-                cx.notify();
-                return;
-            }
-            Action::DiscardClose => {
-                w.remove_window();
-                return;
-            }
-            _ => (),
-        }
-        if self.busy || self.draft.confirming_close {
+
+    pub(super) fn choose(&mut self, kind: Pick, w: &mut Window, cx: &mut Context<Self>) {
+        let extra = kind == Pick::Add;
+        if extra && (self.design.is_none() || self.previews.len() >= PICTURE_LIMIT) {
             return;
         }
-        if self.review.is_some() && !matches!(action, Action::Review | Action::StepTheme(_)) {
-            return;
-        }
-        if self.confirm_delete.is_some() && !matches!(action, Action::CancelDelete | Action::Delete(_)) {
-            return;
-        }
-        match action {
-            Action::Choose(kind) => {
-                self.choose(kind, w, cx);
-                return;
-            }
-            Action::Show(index) => {
-                if index < self.backgrounds.len() && index != self.selected {
-                    self.selected = index;
-                    self.draft.changed();
-                    self.message = "This picture will be the first wallpaper.".into();
-                    self.error = false;
-                    self.artwork_scroll.scroll_to_item(index);
-                    cx.notify();
-                }
-                return;
-            }
-            Action::CancelDelete => {
-                if let Some(id) = self.confirm_delete.take() {
-                    self.controls.handle(StudioControl::DeleteTheme(id), cx).focus(w, cx);
-                }
-                cx.notify();
-                return;
-            }
-            Action::Review => {
-                if self.review.take().is_none() {
-                    let draft = (!self.candidates.is_empty()).then(|| (self.appearance, self.colors.clone()));
-                    self.review = Some(review::Sheet::new(draft));
-                }
-                self.controls.handle(StudioControl::Review, cx).focus(w, cx);
-                cx.notify();
-                return;
-            }
-            Action::StepTheme(forward) => {
-                if let Some(sheet) = &mut self.review {
-                    sheet.step(forward);
-                    cx.notify();
-                }
-                return;
-            }
-            Action::Mode(mode) => {
-                if self.backgrounds.is_empty() || self.appearance == mode {
-                    return;
-                }
-                self.edit_draft();
-                self.appearance = mode;
-                self.colors = extract::palette_from_accent(self.chosen_accent, mode);
-                cx.notify();
-                return;
-            }
-            Action::Accent(color) => {
-                if self.chosen_accent == color {
-                    return;
-                }
-                self.edit_draft();
-                self.chosen_accent = color;
-                self.colors = extract::palette_from_accent(color, self.appearance);
-                cx.notify();
-                return;
-            }
-            Action::Remove(index) => {
-                if index < self.backgrounds.len() && self.backgrounds.len() > 1 {
-                    let removed = self.backgrounds.remove(index);
-                    let _ = w.drop_image(removed.preview);
-                    self.selected = index.min(self.backgrounds.len() - 1);
-                    self.update_title(w);
-                    self.artwork_scroll.scroll_to_item(self.selected);
-                    self.controls
-                        .handle(StudioControl::Wallpaper(self.selected), cx)
-                        .focus(w, cx);
-                    self.message = "Wallpaper removed. The palette stays the same.".into();
-                    self.error = false;
-                    self.draft.changed();
-                }
-                cx.notify();
-                return;
-            }
-            Action::Delete(ref id) if self.confirm_delete.as_ref() != Some(id) => {
-                if let Some(i) = self.themes.iter().position(|t| &t.id == id) {
-                    self.library_index = i;
-                }
-                self.confirm_delete = Some(id.clone());
-                self.controls.handle(StudioControl::CancelDelete, cx).focus(w, cx);
-                cx.notify();
-                return;
-            }
-            _ => (),
-        }
-        let store = self.store.clone();
-        let name = self.name.read(cx).value().to_string();
-        if matches!(action, Action::Save) && (self.backgrounds.is_empty() || !self.draft.is_dirty()) {
-            self.focus_editor(w, cx);
-            return;
-        }
-        if matches!(action, Action::Save) && name.trim().is_empty() {
-            self.name.read(cx).focus_handle(cx).focus(w, cx);
-            self.message = "Name your theme before saving.".into();
-            self.error = true;
-            cx.notify();
-            return;
-        }
-        let colors = self.colors.clone();
-        let mode = self.appearance;
-        let mut sources = self
-            .backgrounds
-            .iter()
-            .map(|item| item.file.clone())
-            .collect::<Vec<_>>();
-        if self.selected > 0 {
-            sources[..=self.selected].rotate_right(1);
-        }
-        let saving_revision = matches!(action, Action::Save).then_some(self.draft.revision());
         self.busy = true;
-        self.error = false;
-        self.message = "Working…".into();
-        self.confirm_delete = None;
+        let answer = crowbar_ui::choose_file(if extra { "Add" } else { "Choose" }, cx);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let result = (|| -> Result<String, String> {
-                let message = match action {
-                    Action::Refresh => String::new(),
-                    Action::Apply(id) => crowbaros_theme_studio::saved_message(
-                        crowbaros_theme_studio::apply_theme(&store, &id, None),
-                        |active| format!("Applied {}", active.theme_name),
-                    )?,
-                    Action::Delete(id) => crowbaros_theme_studio::saved_message(
-                        appearance::delete_custom_theme(&AppearancePaths::from(&store), &id),
-                        |()| "Theme deleted.".into(),
-                    )?,
-                    Action::Save => {
-                        let mut backgrounds = Vec::with_capacity(sources.len());
-                        for source in sources {
-                            source
-                                .verify()
-                                .map_err(|_| "A picture changed. Choose it again before saving.")?;
-                            backgrounds.push(source.path().to_path_buf());
-                        }
-                        let theme = appearance::save_custom_theme(
-                            &AppearancePaths::from(&store),
-                            &name,
-                            colors,
-                            mode,
-                            &backgrounds,
-                            true,
-                        );
-                        crowbaros_theme_studio::saved_message(theme, |theme| {
-                            format!("Saved and applied {}", theme.name)
-                        })?
-                    }
-                    _ => unreachable!(),
-                };
-                Ok(message)
-            })();
-            (result, store.list_themes().into_iter().take(128).collect::<Vec<_>>())
-        });
-        cx.spawn_in(w, async move |entity, cx| {
-            let (result, themes) = task.await;
-            let _ = entity.update_in(cx, |s, w, cx| {
+        cx.spawn_in(w, async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
-                let first_load = s.themes.is_empty();
-                s.themes = themes;
-                if first_load || saving_revision.is_some() || s.library_index >= s.themes.len() {
-                    s.reveal_active();
-                }
-                if !s.focus.contains_focused(w, cx) {
-                    s.focus_editor(w, cx);
-                }
-                s.controls.retain(|key| match key {
-                    StudioControl::ApplyTheme(id) | StudioControl::DeleteTheme(id) => {
-                        s.themes.iter().any(|t| &t.id == id)
-                    }
-                    StudioControl::Accent(color) => s.candidates.contains(color),
-                    _ => true,
-                });
+                s.library.open = false;
+                let control = if extra {
+                    StudioControl::AddBackground
+                } else {
+                    StudioControl::Extract
+                };
+                s.controls.handle(control, cx).focus(w, cx);
                 match result {
-                    Ok(mut message) => {
-                        if let Some(revision) = saving_revision {
-                            s.draft.saved(revision);
-                            if s.draft.is_dirty() {
-                                message.push_str(". Further edits are unsaved.");
-                            }
-                        }
-                        s.message = message;
-                    }
-                    Err(error) => {
-                        s.message = error;
+                    Ok(Some(path)) => s.run_job(Job::Picture(path, kind), w, cx),
+                    Ok(None) => (),
+                    Err(reason) => {
+                        reason.clone_into(&mut s.message);
                         s.error = true;
                     }
                 }
@@ -432,15 +301,322 @@ impl Studio {
         })
         .detach();
     }
+
+    pub(super) fn run_job(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let saving_draft = matches!(job, Job::Save(_));
+        let initial = self.library.themes.is_empty();
+        let refresh = initial || matches!(job, Job::Refresh | Job::Delete(_) | Job::Save(_) | Job::Create(_));
+        let current = self.design.clone();
+        self.busy = true;
+        self.error = false;
+        self.copy_notice = None;
+        self.message = match job {
+            Job::Picture(..) => "Reading picture…",
+            Job::Duplicate(_) | Job::Open(_) => "Opening design…",
+            Job::Save(_) | Job::Create(_) => "Saving…",
+            _ => "",
+        }
+        .into();
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let result = job.perform(&store, current);
+            let library = (refresh || matches!(result, Ok(Outcome::Opened(_)))).then(|| {
+                (
+                    store.list_themes(),
+                    drafts::summaries(&AppearancePaths::from(&store)).map_err(|e| e.message),
+                )
+            });
+            (result, library)
+        });
+        cx.spawn_in(w, async move |entity, cx| {
+            let (result, library) = task.await;
+            let _ = entity.update_in(cx, |s, w, cx| {
+                s.busy = false;
+                let mut warning = None;
+                let mut restore_row = false;
+                if let Some((themes, drafts)) = library {
+                    let old = s.library.current();
+                    warning = s.library.refresh(themes, drafts, &s.active);
+                    restore_row = !s.library.contains(&old) && s.controls.get(&old).is_some_and(|h| h.is_focused(w));
+                    s.controls.retain(|key| s.library.contains(key));
+                }
+                if restore_row {
+                    s.controls.handle(s.library.current(), cx).focus(w, cx);
+                } else if !s.focus.contains_focused(w, cx) {
+                    s.focus_editor(w, cx);
+                }
+                match result {
+                    Ok(outcome) => {
+                        s.complete(outcome, w, cx);
+                        if let Some(reason) = warning {
+                            s.message = format!("{} Could not refresh drafts. {reason}", s.message);
+                            s.error = true;
+                        }
+                    }
+                    Err(error) => {
+                        s.message = error.message;
+                        s.error = true;
+                        if refresh && s.superseded() {
+                            s.copy_notice = error.brief;
+                            if s.naming_theme || saving_draft {
+                                s.offer_copy(w, cx);
+                            }
+                        } else if s.naming_theme || saving_draft {
+                            let name = if s.naming_theme { &s.theme_name } else { &s.name };
+                            name.update(cx, |field, cx| {
+                                field.focus(w, cx);
+                                field.select_all(w, cx);
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn complete(&mut self, outcome: Outcome, w: &mut Window, cx: &mut Context<Self>) {
+        match outcome {
+            Outcome::Message(message) => self.message = message,
+            Outcome::Removal(review) => {
+                self.confirm_delete = Some(review);
+                self.controls.handle(StudioControl::CancelDelete, cx).focus(w, cx);
+            }
+            Outcome::Opened(artwork) => {
+                let duplicate = artwork.draft.id().is_none();
+                self.set_design(artwork, duplicate, w, cx);
+                if duplicate {
+                    self.name.update(cx, |field, cx| field.select_all(w, cx));
+                }
+            }
+            Outcome::Picture(artwork, kind) => {
+                self.set_design(artwork, true, w, cx);
+                if kind == Pick::Add {
+                    let control = if self.previews.len() < PICTURE_LIMIT {
+                        StudioControl::AddBackground
+                    } else {
+                        StudioControl::Wallpaper(self.previews.len() - 1)
+                    };
+                    self.controls.handle(control, cx).focus(w, cx);
+                    self.message = "Wallpaper added. The selected picture will appear first.".into();
+                }
+            }
+            Outcome::Saved(mut draft, revision) => {
+                self.draft.saved(revision);
+                self.message = if self.draft.is_dirty() {
+                    draft.name = self.name.read(cx).value().to_string();
+                    "Draft saved. Further edits are unsaved."
+                } else {
+                    "Draft saved. Desktop unchanged."
+                }
+                .into();
+                self.library.reveal(Section::Drafts, draft.id());
+                self.show_draft(draft, w, cx);
+            }
+            Outcome::Created(theme) => {
+                self.naming_theme = false;
+                self.library.reveal(Section::Themes, Some(&theme.id));
+                self.browse(Section::Themes, w, cx);
+                self.message = format!("Saved “{}” as a personal theme. Desktop unchanged.", theme.name);
+            }
+        }
+    }
+}
+
+impl Studio {
+    fn can_leave(&mut self, pending: Option<Start>, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            return false;
+        }
+        if self.draft.request_close() {
+            return true;
+        }
+        self.pending = pending;
+        self.review = None;
+        self.confirm_delete = None;
+        self.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
+        cx.notify();
+        false
+    }
+
+    fn begin(&mut self, start: Start, w: &mut Window, cx: &mut Context<Self>) {
+        match start {
+            Start::Blank => self.set_design(Artwork::blank(), false, w, cx),
+            Start::Duplicate(id) => self.run_job(Job::Duplicate(id), w, cx),
+            Start::Open(id) => self.run_job(Job::Open(id), w, cx),
+        }
+    }
+
+    fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        match action {
+            Action::Close => {
+                if self.can_leave(None, w, cx) {
+                    w.remove_window();
+                }
+                return;
+            }
+            Action::KeepEditing => {
+                self.pending = None;
+                self.draft.keep_editing();
+                self.focus_editor(w, cx);
+                cx.notify();
+                return;
+            }
+            Action::Discard => {
+                self.draft.keep_editing();
+                if let Some(start) = self.pending.take() {
+                    self.begin(start, w, cx);
+                } else {
+                    w.remove_window();
+                }
+                return;
+            }
+            _ => (),
+        }
+        if self.draft.confirming_close
+            || self.review.is_some() && !matches!(action, Action::Review | Action::StepTheme(_))
+            || self.confirm_delete.is_some() && !matches!(action, Action::CancelDelete | Action::ConfirmDelete)
+            || self.naming_theme && !matches!(action, Action::CreateTheme | Action::CancelTheme)
+        {
+            return;
+        }
+        if self.library.standalone()
+            && matches!(
+                action,
+                Action::Mode(_) | Action::Study(_) | Action::NameTheme | Action::Save
+            )
+        {
+            self.focus_editor(w, cx);
+        }
+        match action {
+            Action::Start(start) => {
+                if self.can_leave(Some(start.clone()), w, cx) {
+                    self.begin(start, w, cx);
+                }
+            }
+            Action::Choose(kind) => self.choose(kind, w, cx),
+            Action::Browse(section) => self.browse(section, w, cx),
+            Action::Back => self.focus_editor(w, cx),
+            Action::Refresh => self.run_job(Job::Refresh, w, cx),
+            Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
+            Action::CancelDelete => {
+                self.confirm_delete = None;
+                self.controls.handle(StudioControl::Delete, cx).focus(w, cx);
+            }
+            Action::Delete(id) => self.run_job(Job::ReviewDelete(id), w, cx),
+            Action::ConfirmDelete => {
+                if let Some(review) = self.confirm_delete.take() {
+                    self.controls.handle(self.library.current(), cx).focus(w, cx);
+                    self.run_job(Job::Delete(review), w, cx);
+                }
+            }
+            Action::Review => {
+                self.library.open = false;
+                if self.review.take().is_none() {
+                    let draft = self.design.as_ref().map(|d| (d.variant, d.colors()));
+                    self.review = Some(review::Sheet::new(draft));
+                }
+                self.controls.handle(StudioControl::Review, cx).focus(w, cx);
+            }
+            Action::StepTheme(forward) => {
+                if let Some(sheet) = &mut self.review {
+                    sheet.step(forward);
+                }
+            }
+            Action::Save | Action::NameTheme if self.superseded() => self.offer_copy(w, cx),
+            Action::EditCopy if self.superseded() => {
+                if let Some(draft) = &mut self.design {
+                    draft.edit_copy();
+                    let name = draft.name.clone();
+                    self.name.update(cx, |field, cx| {
+                        field.set_value(name, w, cx);
+                        field.focus(w, cx);
+                        field.select_all(w, cx);
+                    });
+                    self.edit_draft();
+                    self.update_title(w);
+                }
+            }
+            Action::Save if self.draft.is_dirty() => {
+                if self.name.read(cx).value().trim().is_empty() {
+                    self.focus_editor(w, cx);
+                    self.message = "Name your draft before saving.".into();
+                    self.error = true;
+                } else {
+                    self.run_job(Job::Save(self.draft.revision()), w, cx);
+                }
+            }
+            Action::NameTheme if !self.draft.is_dirty() => {
+                if let Some(draft) = &self.design
+                    && draft.id().is_some()
+                {
+                    self.naming_theme = true;
+                    self.error = false;
+                    self.message.clear();
+                    self.theme_name.update(cx, |field, cx| {
+                        field.set_value(draft.name.clone(), w, cx);
+                        field.focus(w, cx);
+                        field.select_all(w, cx);
+                    });
+                }
+            }
+            Action::CancelTheme => {
+                self.naming_theme = false;
+                self.error = false;
+                self.message.clear();
+                self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
+            }
+            Action::CreateTheme if self.naming_theme => {
+                self.run_job(Job::Create(self.theme_name.read(cx).value().to_string()), w, cx);
+            }
+            Action::Show(index) => {
+                if let Some(d) = &mut self.design
+                    && d.selected() != Some(index)
+                    && d.select(index).is_ok()
+                {
+                    self.edit_draft();
+                    self.message = "This picture will be the first wallpaper.".into();
+                    self.artwork_scroll.scroll_to_item(index);
+                }
+            }
+            Action::Remove => self.remove_picture(w, cx),
+            Action::Mode(_) | Action::Study(_) | Action::Accent(_) => {
+                if let Some(draft) = &mut self.design {
+                    match action {
+                        Action::Mode(mode) if draft.variant != mode => draft.variant = mode,
+                        Action::Study(study) if draft.study != study => draft.study = study,
+                        Action::Accent(accent) if draft.accent != accent => draft.accent = accent,
+                        _ => return,
+                    }
+                    self.edit_draft();
+                }
+            }
+            _ => (),
+        }
+        cx.notify();
+    }
     fn control(&mut self, spec: ControlSpec, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let enabled = spec.enabled
             && !self.busy
             && match spec.key {
                 StudioControl::KeepEditing | StudioControl::DiscardClose => self.draft.confirming_close,
                 StudioControl::CancelDelete | StudioControl::ConfirmDelete => self.confirm_delete.is_some(),
-                _ => !self.draft.confirming_close && self.confirm_delete.is_none(),
+                StudioControl::CreateTheme | StudioControl::CancelTheme => self.naming_theme,
+                _ => !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme,
             };
         let danger = matches!(spec.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
+        let scroll = matches!(
+            spec.key,
+            StudioControl::Extract
+                | StudioControl::AddBackground
+                | StudioControl::Mode(_)
+                | StudioControl::RemoveBackground
+        ) || spec.key == StudioControl::Blank && self.design.is_none();
         let focus = self.controls.handle(spec.key, cx).tab_stop(enabled);
         let entity = cx.entity().downgrade();
         let action = spec.action;
@@ -467,6 +643,7 @@ impl Studio {
         .rounded(px(7.))
         .whitespace_nowrap()
         .flex_shrink_0()
+        .map(|button| crowbar_ui::scroll::target(button, scroll && focus.is_focused(w)))
     }
 }
 struct ControlSpec {
@@ -497,7 +674,7 @@ impl ControlSpec {
         self
     }
 }
-pub(crate) fn run() -> std::process::ExitCode {
+pub(crate) fn run(initial: Option<PathBuf>) -> std::process::ExitCode {
     let store = match ThemeStore::for_user() {
         Ok(store) => store,
         Err(error) => {
@@ -514,12 +691,12 @@ pub(crate) fn run() -> std::process::ExitCode {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(780.), px(520.))),
+                    window_min_size: Some(size(px(213.), px(133.))),
                     app_id: Some("com.crowbaros.ThemeStudio".into()),
                     ..Default::default()
                 },
                 move |w, cx| {
-                    let studio = cx.new(|cx| Studio::new(store, w, cx));
+                    let studio = cx.new(|cx| Studio::new(store, initial, w, cx));
                     cx.new(|cx| Root::new(studio, w, cx))
                 },
             )
@@ -531,10 +708,20 @@ pub(crate) fn run() -> std::process::ExitCode {
 fn init(cx: &mut App) {
     bootstrap_component_app(cx);
     cx.bind_keys([
+        KeyBinding::new("f11", FullScreen, Some("ThemeStudio")),
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
-        KeyBinding::new("ctrl-s", SaveTheme, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-n", StartBlank, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-b", BrowseDrafts, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-b", BrowseThemes, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-d", Duplicate, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-s", SaveDraft, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-s", SaveTheme, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-1", Natural, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-2", Muted, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-3", Vivid, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-4", Monochrome, Some("ThemeStudio")),
         KeyBinding::new("ctrl-l", ToggleMode, Some("ThemeStudio")),
         KeyBinding::new("ctrl-r", RefreshThemes, Some("ThemeStudio")),
         KeyBinding::new("escape", CancelClose, Some("ThemeStudio")),

@@ -11,7 +11,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
     let in_trash = ctrl.pane().location.is_trash();
 
     let mut panel = div()
-        .w(px(280.))
+        .w(px(crate::layout::INSPECTOR))
         .flex_shrink_0()
         .h_full()
         .flex()

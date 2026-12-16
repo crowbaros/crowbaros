@@ -329,6 +329,19 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                     this.open_quick_preview_for(e_preview.clone(), cx);
                 })),
             )
+            .when_some(ctrl.theme_picture(app.picker.is_some()), |menu, shown| {
+                menu.child(
+                    row("ctx-theme", "Create theme…", "Ctrl+Shift+P")
+                        .role(gpui::Role::Button)
+                        .aria_label("Create theme…")
+                        .aria_keyshortcuts("Control+Shift+P")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.controller.theme_picture(this.picker.is_some()).as_ref() == Some(&shown) {
+                                this.create_theme(cx);
+                            }
+                        })),
+                )
+            })
             .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
             .child(
                 row("ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
@@ -731,6 +744,7 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("Ctrl+P", "Pin or unpin folder"),
         ("Ctrl+H", "Show or hide dotfiles"),
         ("Ctrl+I", "Toggle inspector pane"),
+        ("Ctrl+Shift+P", "Create theme from selected picture"),
         ("Ctrl+Shift+W", "Pin selected picture as wallpaper"),
         ("Ctrl+Alt+W", "Follow theme wallpaper"),
         ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),

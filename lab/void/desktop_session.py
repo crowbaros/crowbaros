@@ -476,7 +476,7 @@ if active.get('schema_version') != 2 or choice.get('schema_version') != 2:
 if choice['revision'] != active['revision']:
     raise ValueError('The appearance revision does not match its reference')
 design = choice['design']
-print(json.dumps({{'theme_id': design['theme_id'], 'colors': design['colors'],
+print(json.dumps({{'revision': choice['revision'], 'theme_id': design['theme_id'], 'colors': design['colors'],
                   'background': choice['background']['filename']}}))
 """, person))
 

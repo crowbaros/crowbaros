@@ -369,17 +369,70 @@ class StudioPicker(unittest.TestCase):
         session.snapshot.side_effect = [
             {'active': {'class': kind, 'title': title}} for kind, title in [
                 (studio, 'Theme Studio'), (files, 'Open File'),
-                (studio, 'Theme Studio'), (studio, '1 wallpaper — Theme Studio'),
-                (studio, '1 wallpaper — Theme Studio'), (files, 'Open File'),
-                (studio, '1 wallpaper — Theme Studio'), (studio, '2 wallpapers — Theme Studio'),
+                (studio, 'Theme Studio'), (studio, 'Untitled — Theme Studio'),
+                (studio, 'Untitled — Theme Studio'), (files, 'Open File'),
+                (studio, 'Untitled — Theme Studio'), (studio, 'Native Palette — Theme Studio'),
             ]
         ]
         apps.choose_studio_pictures(session, '/pictures/Day.png', '/pictures/Night sky.png')
         self.assertEqual(actions, [
             'ctrl+o', 'ready', 'ctrl+l', '/pictures/Day.png', 'ret', 'ready',
-            'ctrl+shift+o', 'ready', 'ctrl+l', '/pictures/Night sky.png', 'ret', 'ready',
+            'Native Palette', 'ctrl+shift+o', 'ready', 'ctrl+l', '/pictures/Night sky.png', 'ret', 'ready',
         ])
         session.click.assert_not_called()
+
+    def save_palette(self, appearance, *, early=None, reversed_pictures=False):
+        session = Mock(spec=desktop_session.DesktopSession)
+        session.person.return_value = ('person', '/tmp/profile')
+        session.snapshot.return_value = {'active': {'class': 'com.crowbaros.ThemeStudio'}}
+        steps = []
+        session.key.side_effect = lambda *keys: steps.append('+'.join(keys))
+        session.check.side_effect = lambda name, ok: self.assertTrue(ok, name)
+        draft = {'id': 'native-palette', 'revision': 1, 'variant': appearance, 'pictures': 2, 'selected': 1}
+        pictures = ['nightwatch.png', 'wallpaper.png']
+        theme = {'id': 'native-palette', 'appearance': appearance, 'colors': {'canvas': '#123456'},
+                 'backgrounds': pictures[::-1] if reversed_pictures else pictures}
+        before = {'revision': 6, 'theme_id': 'lab-palette'}
+        after = {'revision': 7, 'theme_id': 'native-palette', 'background': pictures[0], 'colors': theme['colors']}
+
+        def run(command):
+            self.assertTrue(command.startswith('chpst -u person env HOME=/tmp/profile '))
+            if command.endswith('crowbar theme drafts --json'):
+                self.assertEqual(steps[-1], 'ctrl+s')
+                return json.dumps({'drafts': [draft]})
+            self.assertTrue(command.endswith('crowbaros-theme-studio --list-themes'))
+            return json.dumps([theme] if 'ctrl+shift+s' in steps else [])
+
+        def read():
+            stage = 'apply' if 'tab' in steps else 'theme' if 'ctrl+shift+s' in steps else 'draft'
+            steps.append('read-' + stage)
+            if stage == early:
+                return {**before, 'revision': 7}
+            return after if stage == 'apply' else before
+
+        session.wait.side_effect = lambda name, probe: probe()
+        session.run.side_effect = run
+        session.published_theme.side_effect = read
+        apps.save_studio_palette(session, appearance, before)
+        return steps
+
+    def test_both_saves_leave_the_desktop_alone_until_apply(self):
+        for appearance in ('dark', 'light'):
+            with self.subTest(appearance=appearance):
+                self.assertEqual(self.save_palette(appearance), [
+                    *(['ctrl+l'] if appearance == 'light' else []), 'ctrl+q', 'esc',
+                    'ctrl+s', 'read-draft', 'ctrl+shift+s', 'ret', 'read-theme',
+                    'tab', 'tab', 'ret', 'read-apply',
+                ])
+
+    def test_detects_an_early_revision_even_when_the_active_theme_id_stays_the_same(self):
+        for stage in ('draft', 'theme'):
+            with self.subTest(stage=stage), self.assertRaisesRegex(AssertionError, 'desktop'):
+                self.save_palette('dark', early=stage)
+
+    def test_rejects_a_theme_that_leads_with_the_unselected_picture(self):
+        with self.assertRaisesRegex(AssertionError, 'selected picture'):
+            self.save_palette('light', reversed_pictures=True)
 
 
 class BaseBootChecks(unittest.TestCase):
@@ -533,13 +586,13 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
 
             with patch.object(session, 'python', side_effect=as_person):
                 publish(None)
-                self.assertEqual(session.published_theme(), {**design, 'background': None})
+                self.assertEqual(session.published_theme(), {**design, 'revision': 2, 'background': None})
                 for version in (1, 3):
                     publish('first.png', version)
                     with self.assertRaisesRegex(ValueError, 'Unsupported appearance version'):
                         session.published_theme()
                 published, head = publish('first.png')
-                self.assertEqual(session.published_theme(), {**design, 'background': 'first.png'})
+                self.assertEqual(session.published_theme(), {**design, 'revision': 2, 'background': 'first.png'})
                 data = published.read_bytes()
                 published.write_bytes(data + b' ')
                 with self.assertRaisesRegex(ValueError, 'Damaged appearance record'):

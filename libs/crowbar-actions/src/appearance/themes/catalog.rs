@@ -4,7 +4,7 @@ use super::{
     AppearanceError, AppearanceField, AppearancePaths, Background, PreparedTheme, applied, finish, load_for_edit,
     revision,
 };
-use crate::ActionError;
+use crate::{ActionError, appearance::pictures::PictureFile};
 use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, images};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
@@ -56,7 +56,18 @@ pub fn save_custom_theme(
     sources: &[PathBuf],
     apply: bool,
 ) -> Result<Theme, AppearanceError> {
-    PersonalDesign::prepare(paths, name, colors, mode, sources, apply)?.commit(paths)
+    PersonalDesign::prepare(paths, name, colors, mode, sources, apply)?.commit(paths, |_| Ok(()))
+}
+
+pub(in crate::appearance) fn save_reviewed_design(
+    paths: &AppearancePaths,
+    name: &str,
+    colors: ThemeColors,
+    mode: Appearance,
+    sources: &[PathBuf],
+    verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
+) -> Result<Theme, AppearanceError> {
+    PersonalDesign::prepare(paths, name, colors, mode, sources, false)?.commit(paths, verify)
 }
 
 struct PersonalDesign {
@@ -107,7 +118,11 @@ impl PersonalDesign {
         })
     }
 
-    fn commit(self, paths: &AppearancePaths) -> Result<Theme, AppearanceError> {
+    fn commit(
+        self,
+        paths: &AppearancePaths,
+        verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
+    ) -> Result<Theme, AppearanceError> {
         let Self {
             staging,
             mut theme,
@@ -119,8 +134,9 @@ impl PersonalDesign {
         let source = scratch.user_themes_dir().join(&theme.id);
         let target = store.user_themes_dir().join(&theme.id);
         let mut lock = revision::lock(paths)?;
+        verify(&other_images)?;
         if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
-            return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
+            return Err(ActionError::conflict("Name already used.").into());
         }
         if scratch.get_theme(&theme.id).as_ref() != Some(&theme)
             || !other_images.iter().all(|(path, digest)| {
@@ -156,6 +172,50 @@ impl PersonalDesign {
 /// Remove a personal design. An active override gives way to the system
 /// design with the same ID, or to the default if that ID is personal only.
 pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), AppearanceError> {
+    delete_reviewed_theme(paths, review_theme_removal(paths, id)?)
+}
+
+/// A personal design and the exact desktop replacement prepared before confirmation.
+pub struct ThemeRemoval {
+    target: Theme,
+    artwork: Vec<Option<[u8; 32]>>,
+    replacement: Option<PreparedTheme>,
+}
+
+impl ThemeRemoval {
+    pub fn name(&self) -> &str {
+        &self.target.name
+    }
+
+    pub fn replacement_name(&self) -> Option<&str> {
+        self.replacement
+            .as_ref()
+            .map(|replacement| replacement.theme.name.as_str())
+    }
+}
+
+fn personal_artwork(folder: &Path, theme: &Theme) -> Result<Vec<Option<[u8; 32]>>, ActionError> {
+    crowbar_fs::refuse_symlink_ancestors(folder).map_err(revision::store_error)?;
+    theme
+        .backgrounds
+        .iter()
+        .map(|name| {
+            let path = Path::new("backgrounds").join(name);
+            match PictureFile::open(folder, &path).and_then(|file| file.read()) {
+                Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+                Err(crowbar_fs::ReadError::NotFound(_)) => Ok(None),
+                Err(_) => Err(ActionError::io("Could not verify this theme’s wallpapers.")),
+            }
+        })
+        .collect()
+}
+
+fn selected(choice: &super::AppearanceRevision, id: &str) -> bool {
+    choice.theme_id() == id && choice.choice().personal_theme()
+}
+
+/// Find the design and prepare its replacement without modifying the catalog.
+pub fn review_theme_removal(paths: &AppearancePaths, id: &str) -> Result<ThemeRemoval, AppearanceError> {
     let store = paths.theme_store();
     let folder = store.user_themes_dir().join(id);
     let target = store
@@ -163,8 +223,7 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         .filter(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&folder))
         .ok_or_else(|| ActionError::invalid_input("Choose an installed custom theme."))?;
     let (expected, _) = load_for_edit(paths)?;
-    let selected = |choice: &super::AppearanceRevision| choice.theme_id() == id && choice.choice().personal_theme();
-    let replacement = if selected(&expected) {
+    let replacement = if selected(&expected, id) {
         let theme = store
             .installed_theme(id)
             .or_else(|| store.get_theme("nullkeel-dark"))
@@ -179,16 +238,36 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
     } else {
         None
     };
+    let artwork = personal_artwork(&folder, &target)?;
+    Ok(ThemeRemoval {
+        target,
+        artwork,
+        replacement,
+    })
+}
+
+/// Delete the reviewed design only if its identity and effect on the desktop still match.
+pub fn delete_reviewed_theme(paths: &AppearancePaths, removal: ThemeRemoval) -> Result<(), AppearanceError> {
+    let ThemeRemoval {
+        target,
+        artwork,
+        replacement,
+    } = removal;
+    let id = target.id.as_str();
+    let store = paths.theme_store();
+    let folder = store.user_themes_dir().join(id);
     let mut lock = revision::lock(paths)?;
     let (current, before) = revision::read_locked(paths, &lock);
-    if store.get_theme(id).as_ref() != Some(&target) || selected(&current) != replacement.is_some() {
+    if store.get_theme(id).as_ref() != Some(&target)
+        || selected(&current, id) != replacement.is_some()
+        || personal_artwork(&folder, &target).as_ref().ok() != Some(&artwork)
+    {
         return Err(AppearanceError::Conflict {
             fields: vec![AppearanceField::Theme],
             latest: Box::new(current),
         });
     }
     if let Some(replacement) = replacement {
-        crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| ActionError::io(e.to_string()))?;
         let staging = staging(&store)?;
         let pending = staging.path().join(id);
         let ((), removed) = move_folder(staging, &folder, &pending, || {
@@ -234,7 +313,7 @@ mod tests {
             )
             .unwrap();
             fs::write(design.theme.root_dir.as_ref().unwrap().join(file), b"damaged").unwrap();
-            let error = design.commit(&paths).unwrap_err();
+            let error = design.commit(&paths, |_| Ok(())).unwrap_err();
             assert_eq!(error.kind(), crate::ErrorKind::Conflict, "{file}");
             assert!(!paths.theme_store().user_themes_dir().join("study").exists());
             assert!(!paths.theme_store().active_path().exists());

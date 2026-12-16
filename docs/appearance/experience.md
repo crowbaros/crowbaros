@@ -176,11 +176,17 @@ An explicit schedule can run unattended. The Agent never invents one.
 ## Create
 
 Open **Theme Studio** from the switcher, Appearance, Files or the launcher.
-Start empty, duplicate a theme, choose an image with a picker, drop one
-from Files or open an Agent draft. An image yields four local studies.
+[Start blank](../../apps/theme-studio/README.md#start-a-draft), duplicate a
+theme, choose an image with the picker, drop one from Files or use
+**Create theme…** in Files. An image yields four local studies.
 **Natural** follows its colors, **Muted** reduces saturation, **Vivid**
 emphasizes accents and **Monochrome** explores tone. Pick a study, change
-the accent, generate a companion variant and name the result.
+the accent and choose Dark, Light or Paper. Name the result and choose
+**Save draft**. Reopen it from **Drafts**. **Save as new theme…** copies
+the design to **Themes**, where **Apply** is a separate action.
+
+The rest of the creation plan includes Agent drafts, companion variants
+and these tools.
 
 - The simulator uses representative Files, terminal, Editor, Settings,
   notification, desktop and Agent scenes. Compare variants side by side

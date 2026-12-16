@@ -511,6 +511,15 @@ Reset theme affects only the draft and keeps global settings. Saving a
 catalog choice, wallpaper, accent edits and switches together publishes
 one revision.
 
+[Theme Studio](../apps/theme-studio/README.md) and the
+[theme draft actions](../libs/crowbar-actions/README.md#editable-theme-drafts)
+share a private, revisioned design store. Drafts have no active desktop
+reference. The Files context action uses the normal app launcher with
+one local file. The editor takes that path, a file drop or a picker
+result through the same bounded decoder. Catalog publication and
+desktop activation are separate writes. See
+[editable drafts](appearance/architecture.md#editable-drafts).
+
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,
 catalog and wallpaper header together on a separate request. The launcher
@@ -1455,15 +1464,16 @@ the programs a crate starts is
 - **Runtime names.** A runtime path under `/run/crowbar` or an environment
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
-  in (`active.json`, `appearance.lock`, `input.json`, `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
+  in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
+  `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
   `lever.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
   `crowbar-fs`), the system's themes folder and the shell's assets folder
-  (named by `crowbar-theme`), the shipped recipes' folder (named by
-  `crowbar-actions`) and the spelling dictionary folder (named by
-  `crowbar-spelling`) are held the same way.
+  (named by `crowbar-theme`), the shipped recipes and private `theme-drafts`
+  folders (named by `crowbar-actions`) and the spelling dictionary folder
+  (named by `crowbar-spelling`) are held the same way.
 - **Words that carry a meaning between programs**: the words the root helper
   reports a no at Fulcrum's ask with, which only `crowbar-ipc` writes and
   reads, and the prefix of the names a harness calls the Agent's tools by,

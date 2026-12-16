@@ -16,6 +16,7 @@ pub mod draft;
 pub mod focus;
 pub mod harness_marks;
 mod icons;
+pub mod scroll;
 pub mod spelling;
 pub mod text_buffer;
 pub mod text_input;

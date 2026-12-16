@@ -193,8 +193,8 @@ pub const SCENES: &[Scene] = &[
         &[
             Text("Create a theme"),
             Selected("Harbor blue"),
-            Muted("2 backgrounds"),
-            Disabled("Save & apply"),
+            Muted("2 wallpapers"),
+            Disabled("Save draft"),
         ],
     ),
     scene(

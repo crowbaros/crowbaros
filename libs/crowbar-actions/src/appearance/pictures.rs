@@ -7,7 +7,29 @@ use super::{
 use crate::ActionError;
 use crowbar_theme::{images, store::WallpaperEdit};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, os::unix::fs::FileExt, path::Path, sync::Arc};
+
+#[derive(Clone, Debug)]
+pub(super) struct PictureFile(Arc<fs::File>);
+
+impl PictureFile {
+    pub(super) fn open(root: &Path, name: &Path) -> Result<Self, crowbar_fs::ReadError> {
+        let (file, _) = crowbar_fs::open_regular_beneath_nofollow(root, name, Some(images::MAX_FILE))?;
+        Ok(Self(Arc::new(file)))
+    }
+
+    pub(super) fn read(&self) -> Result<Vec<u8>, crowbar_fs::ReadError> {
+        let size = self.0.metadata()?.len();
+        if size > images::MAX_FILE {
+            return Err(crowbar_fs::ReadError::TooLarge {
+                max_bytes: images::MAX_FILE,
+            });
+        }
+        let mut bytes = vec![0; size as usize];
+        self.0.read_exact_at(&mut bytes, 0)?;
+        Ok(bytes)
+    }
+}
 
 /// A bounded local preview and the fingerprint of its source file.
 #[derive(Clone, PartialEq, Eq)]
@@ -29,7 +51,10 @@ impl std::fmt::Debug for BackgroundPreview {
 
 impl BackgroundPreview {
     pub(super) fn file(source: &Path) -> Result<Self, ActionError> {
-        let bytes = images::read(source).map_err(ActionError::io)?;
+        Self::image(images::read(source).map_err(ActionError::io)?)
+    }
+
+    pub(super) fn image(bytes: Vec<u8>) -> Result<Self, ActionError> {
         let digest = Sha256::digest(&bytes).into();
         let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
         Ok(Self {

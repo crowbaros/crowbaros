@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: MIT
+use super::super::{Action, ButtonLabel, ControlSpec, Section, Start, Studio, StudioControl as Control};
+use super::{swatches, toggled};
+use crowbar_ui::{Icon, bind_activate, compact};
+use gpui::{prelude::*, *};
+use gpui_component::tooltip::Tooltip;
+
+pub(super) const WIDTH: f32 = 218.;
+
+impl Studio {
+    pub(super) fn duplicate_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.library.section == Section::Themes
+            && let Some(theme) = self.library.themes.get(self.library.index)
+        {
+            self.execute(Action::Start(Start::Duplicate(theme.id.clone())), w, cx);
+        }
+    }
+
+    fn library_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.interactive() || self.library.row_count() == 0 || e.keystroke.modifiers.modified() {
+            return;
+        }
+        let last = self.library.row_count() - 1;
+        self.library.index = match e.keystroke.key.as_str() {
+            "up" => self.library.index.saturating_sub(1),
+            "down" => (self.library.index + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        self.library.scroll.scroll_to_item(self.library.index);
+        self.browse(self.library.section, w, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn row(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let enabled = self.interactive();
+        let current = self.library.index == i;
+        let (id, name, caption, active) = match self.library.section {
+            Section::Themes => {
+                let theme = &self.library.themes[i];
+                (
+                    theme.id.clone(),
+                    theme.name.clone(),
+                    swatches(p, &theme.colors, 19., 9.),
+                    theme.id == self.active,
+                )
+            }
+            Section::Drafts => {
+                let summary = &self.library.drafts[i];
+                let info = &summary.info;
+                let caption = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        compact::color_sample(p, summary.result_accent.rgb())
+                            .size(px(10.))
+                            .rounded_full(),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(p.interface.px(12.))
+                            .text_color(rgb(p.muted))
+                            .child(format!("{} · {}", info.study.label(), info.variant.label())),
+                    );
+                (
+                    info.id.clone(),
+                    info.name.clone(),
+                    caption,
+                    self.design.as_ref().and_then(|d| d.id()) == Some(&info.id),
+                )
+            }
+        };
+        let key = Control::Row(self.library.section, id.clone());
+        let handle = self.controls.handle(key, cx).tab_stop(enabled && current);
+        let focused = handle.is_focused(w);
+        let label = match self.library.section {
+            Section::Themes if active => format!("{name} · Active"),
+            Section::Themes => format!("Select {name}"),
+            Section::Drafts => format!("Open draft {name}"),
+        };
+        let row = div()
+            .id(("library-choice", i))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .when(self.library.section == Section::Drafts, |d| {
+                let row = &self.library.drafts[i];
+                d.aria_value(format!(
+                    "{} · {} · {}",
+                    row.info.study.label(),
+                    row.info.variant.label(),
+                    row.result_accent
+                ))
+            })
+            .aria_toggled(toggled(current))
+            .aria_disabled(!enabled)
+            .track_focus(&handle)
+            .w_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(5.))
+            .px_2()
+            .h(px(54.))
+            .rounded(px(8.))
+            .when(current, |d| d.bg(rgba(p.selection_bg())))
+            .border_2()
+            .border_color(if focused {
+                rgb(p.focus).into()
+            } else {
+                transparent_black()
+            })
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .when(!current, |d| d.hover(move |h| h.bg(rgb(p.surface_elevated))))
+            })
+            .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(p.interface.emphasis())
+                            .child(name),
+                    )
+                    .when(active, |d| {
+                        d.child(p.icon(Icon::Check, compact::signal(p), 15.).flex_none())
+                    }),
+            )
+            .child(caption);
+        let target = cx.weak_entity();
+        bind_activate(row, enabled, move |w, cx| {
+            let _ = target.update(cx, |s, cx| {
+                s.library.index = i;
+                handle.focus(w, cx);
+                if s.library.section == Section::Drafts {
+                    s.execute(Action::Start(Start::Open(id.clone())), w, cx);
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    fn theme_actions(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(theme) = self.library.themes.get(self.library.index) else {
+            return div();
+        };
+        let (id, personal) = (theme.id.clone(), !theme.builtin);
+        let small =
+            w.viewport_size().width < px(270.) || self.library.sidebar && self.palette.interface.px(12.) > px(12.);
+        let duplicate = self
+            .control(
+                ControlSpec::new(
+                    "duplicate-theme",
+                    Control::Duplicate,
+                    if small {
+                        ButtonLabel::icon(Icon::Copy, "Duplicate")
+                    } else {
+                        ButtonLabel::leading(Icon::Copy, "Duplicate")
+                    },
+                    Action::Start(Start::Duplicate(id.clone())),
+                ),
+                w,
+                cx,
+            )
+            .px_1()
+            .when(small, |d| d.w(px(32.)))
+            .tooltip(|w, cx| Tooltip::new("Duplicate the selected theme · Ctrl+D").build(w, cx));
+        let apply = self
+            .control(
+                ControlSpec::new("apply-theme", Control::Apply, "Apply", Action::Apply(id.clone()))
+                    .enabled(self.active != id),
+                w,
+                cx,
+            )
+            .px_2();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(duplicate)
+            .child(apply)
+            .when(personal, |d| {
+                d.child(
+                    self.control(
+                        ControlSpec::new(
+                            "delete-theme",
+                            Control::Delete,
+                            ButtonLabel::icon(Icon::Trash, "Delete selected theme"),
+                            Action::Delete(id),
+                        ),
+                        w,
+                        cx,
+                    )
+                    .w(px(28.))
+                    .px_0()
+                    .tooltip(|w, cx| Tooltip::new("Delete theme…").build(w, cx)),
+                )
+            })
+    }
+
+    pub(super) fn library_view(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let height = w.viewport_size().height;
+        let short = height < px(260.);
+        let small = w.viewport_size().width < px(300.) || self.library.sidebar;
+        let footer =
+            self.confirm_delete.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
+        if let Some((old_height, had_footer)) = self.library.view.replace((height, footer))
+            && (height < old_height || (footer && !had_footer))
+        {
+            self.library.scroll.scroll_to_item(self.library.index);
+        }
+        let mut tabs = div().flex().items_center().gap_1().flex_shrink_0();
+        if short && self.library.standalone() {
+            tabs = tabs.child(
+                self.control(
+                    ControlSpec::new(
+                        "library-back",
+                        Control::Library,
+                        ButtonLabel::icon(Icon::ArrowLeft, "Back to editor"),
+                        Action::Back,
+                    ),
+                    w,
+                    cx,
+                )
+                .w(px(28.))
+                .px_0()
+                .tooltip(|w, cx| Tooltip::new("Back to editor · Esc").build(w, cx)),
+            );
+        }
+        for (key, section, title, help) in [
+            (
+                "themes-section",
+                Section::Themes,
+                "Themes",
+                "Installed themes · Ctrl+Shift+B",
+            ),
+            ("drafts-section", Section::Drafts, "Drafts", "Saved drafts · Ctrl+B"),
+        ] {
+            let selected = section == self.library.section;
+            tabs = tabs.child(
+                self.control(
+                    ControlSpec::new(key, Control::Section(section), title, Action::Browse(section)),
+                    w,
+                    cx,
+                )
+                .px_2()
+                .when(small, |d| d.px_1().text_size(p.interface.px(12.)))
+                .aria_toggled(toggled(selected))
+                .when(selected, |b| {
+                    b.bg(rgb(p.surface_elevated)).text_color(rgb(compact::signal(p)))
+                })
+                .tooltip(move |w, cx| Tooltip::new(help).build(w, cx)),
+            );
+        }
+        let refresh = self
+            .control(
+                ControlSpec::new(
+                    "refresh-themes",
+                    Control::Refresh,
+                    ButtonLabel::icon(Icon::Refresh, "Refresh library"),
+                    Action::Refresh,
+                ),
+                w,
+                cx,
+            )
+            .w(px(30.))
+            .px_0()
+            .tooltip(|w, cx| Tooltip::new("Refresh library · Ctrl+R").build(w, cx));
+        let mut list = div()
+            .id("library")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.library.scroll)
+            .on_key_down(cx.listener(Self::library_key));
+        for i in 0..self.library.row_count() {
+            list = list.child(self.row(i, w, cx));
+        }
+        if self.library.section == Section::Drafts && self.library.drafts.is_empty() {
+            list = list.child(
+                div()
+                    .p_2()
+                    .text_color(rgb(p.muted))
+                    .child("Your saved drafts will appear here."),
+            );
+        }
+        div()
+            .flex_shrink_0()
+            .track_focus(&self.library_focus)
+            .when(self.library.sidebar, |d| d.w(px(WIDTH)))
+            .when(!self.library.sidebar, Styled::w_full)
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.surface))
+            .when(short, |d| d.px_1().gap(px(2.)))
+            .when(!short, |d| d.p_3().gap_2())
+            .child(tabs.child(div().flex_1()).child(refresh))
+            .child(list)
+            .when(self.library.section == Section::Themes, |d| {
+                d.child(self.theme_actions(w, cx))
+            })
+    }
+}

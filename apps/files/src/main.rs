@@ -62,6 +62,7 @@ actions!(
         DeletePermanent,
         NewFolder,
         TogglePin,
+        CreateTheme,
         PinWallpaper,
         FollowThemeWallpaper,
         ToggleHidden,
@@ -178,6 +179,8 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
             KeyBinding::new("shift-delete", DeletePermanent, Some("FilesBrowser")),
             KeyBinding::new("ctrl-shift-n", NewFolder, Some("FilesBrowser")),
             KeyBinding::new("ctrl-p", TogglePin, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-shift-p", CreateTheme, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-shift-p", CreateTheme, Some("FilesOverlay")),
             KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("FilesBrowser")),
             KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("FilesBrowser")),
             KeyBinding::new("ctrl-shift-t", OpenTerminal, Some("FilesBrowser")),
@@ -292,9 +295,9 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_shortcuts_belong_to_the_browser_and_stay_out_of_pickers() {
+    fn picture_shortcuts_belong_to_the_browser_and_stay_out_of_pickers() {
         for picking in [false, true] {
-            for key in ["ctrl-shift-w", "ctrl-alt-w"] {
+            for key in ["ctrl-shift-w", "ctrl-alt-w", "ctrl-shift-p"] {
                 assert_eq!(
                     key_bindings(picking).iter().any(|binding| binding
                         .predicate()

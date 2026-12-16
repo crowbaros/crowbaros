@@ -32,6 +32,8 @@ fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
     let rows: Vec<_> = SCENES.iter().flat_map(|scene| scene.rows.iter().copied()).collect();
     assert!(rows.iter().any(|row| matches!(row, Sample::Hover(_))));
     assert!(rows.iter().any(|row| matches!(row, Sample::Disabled(_))));
+    let editor = SCENES.iter().find(|scene| scene.title == "Theme Studio").unwrap();
+    assert!(editor.rows.contains(&Sample::Disabled("Save draft")));
     assert!(rows.iter().any(|row| matches!(row, Sample::Focused(_))));
     assert!(
         rows.iter()

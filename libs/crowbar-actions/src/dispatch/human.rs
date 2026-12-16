@@ -1,5 +1,7 @@
 mod history;
 
+use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme};
+
 use crate::appearance::{
     AppReport, Appearance, HistoryPage, HistoryResult, PinResult, RemovalResult, ThemeList, TrialCanceled, TrialInfo,
 };
@@ -20,6 +22,19 @@ use crate::windows::{
     WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
 };
 use serde_json::Value;
+
+fn draft(info: &DraftInfo) -> String {
+    format!(
+        "{}  {} · revision {} · {} · {} · {} · {} pictures",
+        info.id,
+        info.name.escape_debug(),
+        info.revision,
+        info.variant.label(),
+        info.study.label(),
+        info.accent,
+        info.pictures
+    )
+}
 
 fn preview(info: &TrialInfo) -> String {
     let picture = if info.keeps_photo {
@@ -149,6 +164,34 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     }
                 },
             ),
+        ActionId::ThemeCreate | ActionId::ThemeEdit => serde_json::from_value::<DraftInfo>(output.clone()).map_or_else(
+            |_| output.to_string(),
+            |info| format!("Saved draft {}. Desktop unchanged.", draft(&info)),
+        ),
+        ActionId::ThemeSave => serde_json::from_value::<SavedTheme>(output.clone()).map_or_else(
+            |_| output.to_string(),
+            |theme| {
+                format!(
+                    "Saved personal theme {} ({}). Desktop unchanged.",
+                    theme.name.escape_debug(),
+                    theme.id
+                )
+            },
+        ),
+        ActionId::ThemeDrafts => serde_json::from_value::<DraftPage>(output.clone()).map_or_else(
+            |_| output.to_string(),
+            |page| {
+                let mut lines = page.drafts.iter().map(draft).collect::<Vec<_>>();
+                if let Some(offset) = page.next_offset {
+                    lines.push(format!("More drafts · crowbar theme drafts --offset {offset}"));
+                }
+                if lines.is_empty() {
+                    "No saved drafts.".into()
+                } else {
+                    lines.join("\n")
+                }
+            },
+        ),
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(

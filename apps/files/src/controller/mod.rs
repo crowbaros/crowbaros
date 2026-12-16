@@ -849,6 +849,35 @@ impl FilesController {
         }
     }
 
+    pub(crate) fn theme_picture(&self, picking: bool) -> Option<ThemePicture> {
+        let pane = self.pane();
+        if picking
+            || self.quit_requested
+            || self.active_operation.is_some()
+            || self.prompt.is_some()
+            || pane.location.is_trash()
+            || pane.loading
+        {
+            return None;
+        }
+        let selected = pane.single_selection()?;
+        match &self.overlay {
+            None => (),
+            Some(Overlay::ContextMenu(shown)) if shown == selected => (),
+            _ => return None,
+        }
+        ThemePicture::selected(selected, self.image_probe.verified_fingerprint(&selected.path))
+    }
+
+    pub(crate) fn create_theme(&mut self, picture: ThemePicture) -> LaunchJob {
+        self.clear_notices();
+        self.dismiss_overlay();
+        LaunchJob {
+            launcher: Arc::clone(&self.launcher),
+            kind: LaunchKind::CreateTheme(picture),
+        }
+    }
+
     pub(crate) fn open_terminal_here(&mut self) -> LaunchJob {
         let dir = self
             .pane()

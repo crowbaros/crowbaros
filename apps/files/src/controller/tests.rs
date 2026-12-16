@@ -6,6 +6,7 @@ use std::{fs, sync::Mutex};
 enum LaunchCall {
     File(PathBuf),
     Terminal(PathBuf),
+    Theme(String, Vec<String>),
 }
 
 struct MockLauncher {
@@ -34,6 +35,17 @@ impl MockLauncher {
 }
 
 impl ExternalLauncher for MockLauncher {
+    fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(LaunchCall::Theme(args.id.clone(), args.files.clone()));
+        match &self.fail_with {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+
     fn open_file(&self, path: &Path) -> Result<(), String> {
         self.calls.lock().unwrap().push(LaunchCall::File(path.to_path_buf()));
         match &self.fail_with {
@@ -1266,4 +1278,71 @@ fn a_wallpaper_request_belongs_to_one_selected_picture_and_revision() {
     assert!(ctrl.pane().selected_entry().unwrap().is_symlink);
     assert!(ctrl.wallpaper_job(Some(source), false, false).is_none());
     assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}
+
+#[test]
+fn create_theme_uses_one_local_picture_even_without_a_wallpaper_or_preview() {
+    let (dir, mut ctrl, paths) = picture_browser();
+    let path = ctrl.pane().selected_entry().unwrap().path.clone();
+    let request = ctrl.theme_picture(false).unwrap().launch_args().unwrap();
+    assert_eq!(request.id, "com.crowbaros.ThemeStudio.desktop");
+    assert_eq!(request.files, [path.to_str().unwrap()]);
+    assert!(request.link.is_none() && request.start_for.is_none());
+    assert!(ctrl.theme_picture(true).is_none());
+    let mut other = ctrl.pane().entries[0].clone();
+    other.path = dir.path().join("two.png");
+    ctrl.pane_mut().entries.push(other);
+    ctrl.pane_mut().select(0, false, false);
+    ctrl.pane_mut().select(1, false, true);
+    assert!(ctrl.theme_picture(false).is_none());
+    ctrl.pane_mut().select(0, false, false);
+    ctrl.active_operation = Some("Moving…");
+    assert!(ctrl.theme_picture(false).is_none());
+    ctrl.active_operation = None;
+    ctrl.pane_mut().loading = true;
+    assert!(ctrl.theme_picture(false).is_none());
+    ctrl.pane_mut().loading = false;
+    ctrl.pane_mut().entries[0].is_symlink = true;
+    assert!(ctrl.theme_picture(false).is_none());
+    ctrl.pane_mut().entries[0].is_symlink = false;
+    ctrl.pane_mut().location = Location::Trash;
+    assert!(ctrl.theme_picture(false).is_none());
+    assert!(!paths.theme_store().active_path().exists());
+}
+
+#[test]
+fn creating_a_theme_rechecks_the_picture_from_the_menu_before_launch() {
+    for replace in [true, false] {
+        let (dir, mut ctrl, _) = picture_browser();
+        let original = ctrl.pane().selected_entry().unwrap().clone();
+        ctrl.show_context_menu(original.clone());
+        let menu = ctrl.theme_picture(false).unwrap();
+        if replace {
+            fs::rename(&original.path, dir.path().join("old.png")).unwrap();
+        }
+        image::RgbaImage::new(7, 5).save(&original.path).unwrap();
+        assert!(menu.launch_args().is_err());
+    }
+}
+
+#[test]
+fn the_theme_job_uses_the_launcher_and_reports_a_refusal_without_changing_the_selection() {
+    let (_dir, mut ctrl, _) = picture_browser();
+    let selected = ctrl.pane().single_selection().unwrap().clone();
+    let mock = MockLauncher::failing("Could not open Theme Studio.");
+    ctrl.launcher = mock.clone();
+    ctrl.show_context_menu(selected.clone());
+    let picture = ctrl.theme_picture(false).unwrap();
+    let job = ctrl.create_theme(picture);
+    assert!(ctrl.overlay.is_none() && mock.calls().is_empty());
+    ctrl.apply_launch_result(job.run());
+    assert_eq!(
+        mock.calls(),
+        [LaunchCall::Theme(
+            "com.crowbaros.ThemeStudio.desktop".into(),
+            vec![selected.path.to_str().unwrap().into()]
+        )]
+    );
+    assert_eq!(ctrl.error.as_deref(), Some("Could not open Theme Studio."));
+    assert_eq!(ctrl.pane().single_selection(), Some(&selected));
 }

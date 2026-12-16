@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: MIT
+mod footer;
+mod library;
 use super::{
-    Action, AddImage, Appearance, BackTab, CancelClose, ChooseImage, ControlSpec, Pick, Quit, RefreshThemes, SaveTheme,
-    Studio, StudioControl as Control, Tab, ThemeColors, ToggleMode,
+    Action, AddImage, Appearance, BackTab, BrowseDrafts, BrowseThemes, CancelClose, ChooseImage, ControlSpec, Draft,
+    Duplicate, Job, Monochrome, Muted, Natural, Pick, Quit, RefreshThemes, SaveDraft, SaveTheme, Section, Start,
+    StartBlank, Studio, StudioControl as Control, Study, Tab, ToggleMode, Vivid,
 };
-use crowbar_ui::{
-    ButtonLabel, Icon, UiPalette, bind_activate, compact, confirm_bar, desktop_scene, status_footer, window_controls,
-};
+use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
+use crowbar_theme::ThemeColors;
+use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
+use library::WIDTH as LIBRARY_WIDTH;
 
-const LIBRARY_WIDTH: f32 = 222.;
-
-fn toggled(on: bool) -> Toggled {
+pub(super) fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 
-fn swatches(p: UiPalette, c: &ThemeColors, width: f32, height: f32) -> Div {
+pub(super) fn swatches(p: UiPalette, c: &ThemeColors, width: f32, height: f32) -> Div {
     div().flex().gap(px(4.)).children(
         [c.canvas, c.surface, c.text, c.accent, c.danger, c.success]
             .into_iter()
@@ -36,11 +38,30 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
 }
 
 impl Studio {
-    fn interactive(&self) -> bool {
-        !self.busy && !self.draft.confirming_close && self.confirm_delete.is_none()
+    pub(super) fn drop_picture(&mut self, files: &ExternalPaths, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.interactive() || self.review.is_some() {
+            return;
+        }
+        let [path] = files.paths() else {
+            self.message = "Drop one picture at a time. Your draft is unchanged.".into();
+            self.error = true;
+            cx.notify();
+            return;
+        };
+        self.run_job(Job::Picture(path.clone(), Pick::Study), w, cx);
     }
 
     fn tab(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.naming_theme {
+            let fields = [
+                self.theme_name.read(cx).focus_handle(cx),
+                self.controls.handle(Control::CancelTheme, cx),
+                self.controls.handle(Control::CreateTheme, cx),
+            ];
+            let index = fields.iter().position(|h| h.is_focused(w)).unwrap_or(0);
+            fields[(index + if backwards { 2 } else { 1 }) % 3].focus(w, cx);
+            return;
+        }
         let prompt = if self.draft.confirming_close {
             Some((Control::KeepEditing, Control::DiscardClose))
         } else if self.confirm_delete.is_some() {
@@ -63,184 +84,15 @@ impl Studio {
             w.focus_next(cx);
         }
         let focused = |key| self.controls.get(&key).is_some_and(|h| h.is_focused(w));
-        if let Some(i) = (0..self.backgrounds.len()).find(|&i| focused(Control::Wallpaper(i))) {
+        if let Some(i) = (0..self.previews.len()).find(|&i| focused(Control::Wallpaper(i))) {
             self.artwork_scroll.scroll_to_item(i);
         }
-        if let Some(i) = self.themes.iter().position(|theme| {
-            focused(Control::ApplyTheme(theme.id.clone()))
-                || (!theme.builtin && focused(Control::DeleteTheme(theme.id.clone())))
-        }) {
-            self.library_scroll.scroll_to_item(i);
-        }
-    }
-
-    fn library_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.interactive() || self.themes.is_empty() || e.keystroke.modifiers.modified() {
-            return;
-        }
-        let last = self.themes.len() - 1;
-        let i = match e.keystroke.key.as_str() {
-            "up" => self.library_index.saturating_sub(1),
-            "down" => (self.library_index + 1).min(last),
-            "home" => 0,
-            "end" => last,
-            _ => return,
-        };
-        self.library_index = i;
-        self.library_scroll.scroll_to_item(i);
-        self.controls
-            .handle(Control::ApplyTheme(self.themes[i].id.clone()), cx)
-            .focus(w, cx);
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    fn library(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let height = w.viewport_size().height;
-        let footer = self.confirm_delete.is_some() || !self.backgrounds.is_empty() || !self.message.is_empty();
-        if let Some((old_height, had_footer)) = self.library_view.replace((height, footer))
-            && (height < old_height || (footer && !had_footer))
-        {
-            self.library_scroll.scroll_to_item(self.library_index);
-        }
-        let enabled = self.interactive();
-        let refresh = self
-            .control(
-                ControlSpec::new(
-                    "refresh-themes",
-                    Control::Refresh,
-                    ButtonLabel::icon(Icon::Refresh, "Refresh themes"),
-                    Action::Refresh,
-                ),
-                w,
-                cx,
-            )
-            .w(px(32.))
-            .px_0()
-            .tooltip(|w, cx| Tooltip::new("Refresh themes · Ctrl+R").build(w, cx));
-        let mut list = div()
-            .id("themes")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.library_scroll)
-            .on_key_down(cx.listener(Self::library_key));
-        for i in 0..self.themes.len() {
-            let theme = &self.themes[i];
-            let id = theme.id.clone();
-            let name = theme.name.clone();
-            let active = id == self.active;
-            let key = Control::ApplyTheme(id.clone());
-            let handle = self
-                .controls
-                .handle(key, cx)
-                .tab_stop(enabled && i == self.library_index);
-            let focused = handle.is_focused(w);
-            let label = if active {
-                format!("{name} · Active")
-            } else {
-                format!("Apply {name}")
-            };
-            let apply = div()
-                .id(("theme-apply", i))
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .aria_disabled(!enabled)
-                .track_focus(&handle)
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(5.))
-                .px_2()
-                .h(px(56.))
-                .rounded(px(8.))
-                .when(active, |d| d.bg(rgba(p.selection_bg())))
-                .border_2()
-                .border_color(if focused {
-                    rgb(p.focus).into()
-                } else {
-                    transparent_black()
-                })
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(move |h| h.bg(rgb(p.surface_elevated)))
-                })
-                .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .font_weight(p.interface.emphasis())
-                                .child(name),
-                        )
-                        .when(active, |d| {
-                            d.child(p.icon(Icon::Check, compact::signal(p), 15.).flex_none())
-                        }),
-                )
-                .child(swatches(p, &theme.colors, 19., 9.));
-            let target = cx.weak_entity();
-            let selected = id.clone();
-            let apply = bind_activate(apply, enabled, move |w, cx| {
-                let _ = target.update(cx, |s, cx| {
-                    s.library_index = i;
-                    handle.focus(w, cx);
-                    s.execute(Action::Apply(selected.clone()), w, cx);
-                });
-            });
-            let mut row = div().flex().items_center().gap_1().pb_1().child(apply);
-            if !theme.builtin {
-                let remove = self
-                    .control(
-                        ControlSpec::new(
-                            ("theme-delete", i),
-                            Control::DeleteTheme(id.clone()),
-                            ButtonLabel::icon(Icon::Trash, format!("Delete {}", self.themes[i].name)),
-                            Action::Delete(id),
-                        ),
-                        w,
-                        cx,
-                    )
-                    .w(px(28.))
-                    .px_0()
-                    .tooltip(|w, cx| Tooltip::new("Delete theme…").build(w, cx));
-                row = row.child(remove);
-            }
-            list = list.child(row);
-        }
-        div()
-            .flex_shrink_0()
-            .w(px(LIBRARY_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.surface))
-            .px_3()
-            .pt_3()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pl_2()
-                    .child(heading(p, "Installed themes"))
-                    .child(refresh),
-            )
-            .child(list)
     }
 
     fn choose_source(&mut self, empty: bool, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let title = if empty { "Choose image…" } else { "Change image…" };
         self.control(
-            ControlSpec::new("extract-colors", Control::Extract, title, Action::Choose(Pick::Source)).primary(empty),
+            ControlSpec::new("extract-colors", Control::Extract, title, Action::Choose(Pick::Study)).primary(empty),
             w,
             cx,
         )
@@ -249,50 +101,156 @@ impl Studio {
 
     fn start(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let width = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
+        let short = w.viewport_size().height < px(320.);
         div()
-            .size_full()
+            .min_h_full()
+            .w_full()
+            .p_2()
+            .text_center()
             .flex()
             .flex_col()
             .justify_center()
             .items_center()
             .gap_3()
-            .child(div().mb_2().child(desktop_scene(None, p, 252.)))
+            .when(!short, |d| {
+                d.child(div().mb_2().child(desktop_scene(None, p, 252_f32.min(width - 24.))))
+            })
+            .when(!short, |d| {
+                d.child(
+                    div()
+                        .text_size(p.interface.px(23.))
+                        .font_weight(p.interface.emphasis())
+                        .child("Create a theme"),
+                )
+            })
+            .when(!short, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("Drop a picture here or duplicate a theme from the library."),
+                )
+            })
             .child(
                 div()
-                    .text_size(p.interface.px(23.))
-                    .font_weight(p.interface.emphasis())
-                    .child("Start with a picture"),
-            )
-            .child(
-                div()
-                    .text_color(rgb(p.muted))
-                    .child("Choose an image to build a palette from its colors."),
-            )
-            .child(
-                div()
-                    .mt_2()
+                    .when(!short, Styled::mt_2)
                     .flex()
+                    .when(width < 320., Styled::flex_col)
                     .gap_3()
                     .items_center()
                     .child(self.choose_source(true, w, cx))
-                    .child(compact::keycap("Ctrl+O", p)),
+                    .child(
+                        self.control(
+                            ControlSpec::new(
+                                "start-blank",
+                                Control::Blank,
+                                "Start blank",
+                                Action::Start(Start::Blank),
+                            ),
+                            w,
+                            cx,
+                        )
+                        .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
+                    ),
             )
-            .child(
-                div()
-                    .text_color(rgb(p.muted))
-                    .text_size(p.interface.px(12.))
-                    .child("PNG, JPEG, WebP, GIF, BMP or TIFF"),
-            )
+            .when(!short, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .text_size(p.interface.px(12.))
+                        .child("PNG, JPEG, WebP, GIF, BMP or TIFF"),
+                )
+            })
     }
 
-    fn palette_editor(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn studies(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut modes = div().flex().gap_1().rounded(px(9.)).p(px(3.)).bg(rgb(p.surface));
-        for (id, mode, text) in [
-            ("mode-dark", Appearance::Dark, "Dark"),
-            ("mode-light", Appearance::Light, "Light"),
-        ] {
-            let active = mode == self.appearance;
+        let enabled = self.interactive();
+        let tile_width = if p.interface.px(12.) > px(12.) { 148. } else { 126. };
+        let columns = if width >= 4. * tile_width + 24. {
+            4
+        } else if width >= 2. * tile_width + 8. {
+            2
+        } else {
+            1
+        };
+        let mut row = div().grid().grid_cols(columns).w_full().gap_2();
+        for (i, study) in Study::ALL.into_iter().enumerate() {
+            let selected = draft.study == study;
+            let handle = self.controls.handle(Control::Study(study), cx).tab_stop(enabled);
+            let focused = handle.is_focused(w);
+            let mut sample = draft.clone();
+            sample.study = study;
+            let colors = sample.colors();
+            let shortcut = format!("{} · Ctrl+{}", study.label(), i + 1);
+            let tile = div()
+                .id(("study", i))
+                .role(Role::Button)
+                .aria_label(study.label())
+                .aria_toggled(toggled(selected))
+                .aria_disabled(!enabled)
+                .track_focus(&handle)
+                .map(|d| scroll::target(d, focused))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .py_2()
+                .gap_1()
+                .rounded(px(8.))
+                .border_2()
+                .border_color(if focused {
+                    rgb(p.focus).into()
+                } else {
+                    transparent_black()
+                })
+                .when(focused, Styled::border_dashed)
+                .when(selected, |b| b.bg(rgba(p.selection_bg())))
+                .when(enabled, |b| {
+                    b.cursor_pointer()
+                        .when(!selected, |b| b.hover(move |h| h.bg(rgb(p.surface))))
+                })
+                .tooltip(move |w, cx| Tooltip::new(shortcut.clone()).build(w, cx))
+                .child(swatches(p, &colors, 12., 11.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(p.interface.px(12.))
+                        .when(selected, |d| {
+                            d.font_weight(p.interface.emphasis())
+                                .child(p.icon(Icon::Check, compact::signal(p), 14.).flex_none())
+                        })
+                        .child(study.label()),
+                );
+            let target = cx.weak_entity();
+            row = row.child(bind_activate(tile, enabled, move |w, cx| {
+                let _ = target.update(cx, |s, cx| s.execute(Action::Study(study), w, cx));
+            }));
+        }
+        row
+    }
+
+    fn palette_editor(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let narrow = width < 244.;
+        let mut modes = div()
+            .flex()
+            .when(narrow, Styled::flex_col)
+            .gap_1()
+            .rounded(px(9.))
+            .p(px(3.))
+            .bg(rgb(p.surface));
+        for (i, mode) in Appearance::ALL.into_iter().enumerate() {
+            let text = if mode == Appearance::WarmPaper {
+                "Paper"
+            } else {
+                mode.label()
+            };
+            let id = ("mode", i);
+            let active = mode == draft.variant;
             let label = if active {
                 ButtonLabel::leading(Icon::Check, text)
             } else {
@@ -306,7 +264,7 @@ impl Studio {
                 )
                 .aria_toggled(toggled(active))
                 .px_1()
-                .w(p.interface.px(72.))
+                .when(!narrow, |d| d.flex_1().min_w_0())
                 .when(active, |b| {
                     b.bg(rgba(p.selection_bg())).text_color(rgb(compact::signal(p)))
                 })
@@ -314,10 +272,15 @@ impl Studio {
             );
         }
         let mut accents = div().flex().flex_wrap().gap(px(3.));
-        for (i, color) in self.candidates.iter().copied().enumerate() {
+        let mut samples = draft.samples().to_vec();
+        if !samples.contains(&draft.accent) {
+            samples.insert(0, draft.accent);
+        }
+        for (i, accent) in samples.into_iter().enumerate() {
+            let color = accent.rgb();
             let enabled = self.interactive();
             let handle = self.controls.handle(Control::Accent(color), cx).tab_stop(enabled);
-            let selected = color == self.chosen_accent;
+            let selected = accent == draft.accent;
             let focused = handle.is_focused(w);
             let description = format!("Accent {}", crowbar_theme::hex(color));
             let swatch = div()
@@ -327,6 +290,7 @@ impl Studio {
                 .aria_toggled(toggled(selected))
                 .aria_disabled(!enabled)
                 .track_focus(&handle)
+                .map(|d| scroll::target(d, focused))
                 .size(px(28.))
                 .p(px(2.))
                 .rounded_full()
@@ -354,25 +318,27 @@ impl Studio {
                 );
             let target = cx.weak_entity();
             accents = accents.child(bind_activate(swatch, enabled, move |w, cx| {
-                let _ = target.update(cx, |s, cx| s.execute(Action::Accent(color), w, cx));
+                let _ = target.update(cx, |s, cx| s.execute(Action::Accent(accent), w, cx));
             }));
         }
+        let result = draft.colors().accent;
+        let naming = self.name.read(cx).focus_handle(cx).is_focused(w);
         div()
-            .flex_1()
-            .min_w_0()
+            .w(px(width))
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .child(heading(p, "Theme name"))
-            .child(crowbar_ui::component_input(&self.name, w, cx))
-            .child(
+            .gap(px(9.))
+            .child(scroll::target(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(heading(p, "Appearance"))
-                    .child(modes),
-            )
+                    .flex_col()
+                    .gap(px(if w.viewport_size().height < px(180.) { 1. } else { 9. }))
+                    .child(heading(p, "Draft name").line_height(px(21.)))
+                    .child(crowbar_ui::component_input(&self.name, w, cx).disabled(!self.interactive())),
+                naming,
+            ))
+            .child(modes)
             .child(
                 div()
                     .flex()
@@ -381,51 +347,74 @@ impl Studio {
                     .child(heading(p, "Accent"))
                     .child(
                         div()
+                            .id("resulting-accent")
+                            .role(Role::Status)
+                            .aria_label(format!("Theme accent {}", crowbar_theme::hex(result)))
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(compact::color_sample(p, result).size(px(14.)).rounded_full())
                             .font(p.mono.font())
                             .text_size(p.mono.px(12.))
                             .text_color(rgb(p.muted))
-                            .child(crowbar_theme::hex(self.colors.accent)),
+                            .child(crowbar_theme::hex(result))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Theme accent after the study and contrast adjustments").build(w, cx)
+                            }),
                     ),
             )
             .child(accents)
     }
 
-    fn wallpapers(&mut self, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn wallpapers(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let count = self.backgrounds.len();
+        let count = self.previews.len();
+        let narrow = width < 402.;
         let enabled = self.interactive();
         let add = self
             .control(
                 ControlSpec::new(
                     "add-background",
                     Control::AddBackground,
-                    "Add image…",
-                    Action::Choose(Pick::Extra),
+                    if narrow {
+                        ButtonLabel::icon(Icon::Plus, "Add image…")
+                    } else {
+                        "Add image…".into()
+                    },
+                    Action::Choose(Pick::Add),
                 )
-                .enabled(count < 16),
+                .enabled(count < PICTURE_LIMIT),
                 w,
                 cx,
             )
-            .tooltip(|w, cx| Tooltip::new("Add a wallpaper · Ctrl+Shift+O").build(w, cx));
+            .when(narrow, |d| d.w(px(32.)).px_0())
+            .tooltip(|w, cx| Tooltip::new("Add a wallpaper without changing colors · Ctrl+Shift+O").build(w, cx));
         let header = div()
             .flex()
             .items_center()
             .gap_2()
             .child(heading(p, "Wallpapers"))
-            .child(div().text_color(rgb(p.muted)).child(format!("{count} / 16")))
+            .when(width >= 260., |d| {
+                d.child(div().text_color(rgb(p.muted)).child(format!("{count} / 16")))
+            })
             .child(div().flex_1())
-            .when(count > 1, |d| {
+            .when(count > 0, |d| {
                 d.child(
                     self.control(
                         ControlSpec::new(
                             "remove-bg",
                             Control::RemoveBackground,
-                            "Remove",
-                            Action::Remove(self.selected),
+                            if narrow {
+                                ButtonLabel::icon(Icon::Trash, "Remove")
+                            } else {
+                                "Remove".into()
+                            },
+                            Action::Remove,
                         ),
                         w,
                         cx,
                     )
+                    .when(narrow, |d| d.w(px(32.)).px_0())
                     .tooltip(|w, cx| Tooltip::new("Remove the selected wallpaper").build(w, cx)),
                 )
             })
@@ -438,10 +427,10 @@ impl Studio {
             .overflow_x_scroll()
             .track_scroll(&self.artwork_scroll);
         let tile_width = ((width - 24.) / 4.).clamp(112., 164.);
-        for (i, item) in self.backgrounds.iter().enumerate() {
+        for (i, item) in draft.pictures().iter().enumerate() {
             let handle = self.controls.handle(Control::Wallpaper(i), cx).tab_stop(enabled);
-            let selected = self.selected == i;
-            let name = item.name();
+            let selected = draft.selected() == Some(i);
+            let name = item.name().to_owned();
             let tile = div()
                 .id(("wallpaper", i))
                 .role(Role::Button)
@@ -449,6 +438,7 @@ impl Studio {
                 .aria_toggled(toggled(selected))
                 .aria_disabled(!enabled)
                 .track_focus(&handle)
+                .map(|d| scroll::target(d, handle.is_focused(w)))
                 .flex_shrink_0()
                 .w(px(tile_width))
                 .p(px(4.))
@@ -466,7 +456,7 @@ impl Studio {
                     d.cursor_pointer().hover(move |d| d.bg(rgb(p.surface_elevated)))
                 })
                 .child(
-                    img(item.preview.clone())
+                    img(self.previews[i].clone())
                         .w_full()
                         .h(px((tile_width - 12.) * 9. / 16.))
                         .rounded(px(6.))
@@ -494,16 +484,40 @@ impl Studio {
                 let _ = target.update(cx, |s, cx| s.execute(Action::Show(i), w, cx));
             }));
         }
-        div().flex().flex_col().gap_2().child(header).child(strip)
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .when(count == 0, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("Add a picture here to keep your colors."),
+                )
+            })
+            .child(strip)
     }
 
-    fn draft_editor(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let width = (f32::from(w.viewport_size().width) - LIBRARY_WIDTH - 48.).clamp(480., 920.);
-        let scene_width = (width * 0.46).clamp(218., 406.);
+    fn draft_editor(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Self>) -> Div {
+        let space = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
+        let width = (space - if space < 500. { 16. } else { 48. }).clamp(1., 920.);
+        let stacked = width
+            < if self.palette.interface.px(12.) > px(12.) {
+                550.
+            } else {
+                492.
+            };
+        let scene_width = if stacked {
+            width.min(340.)
+        } else {
+            (width * 0.46).min(406.)
+        };
+        let panel_width = if stacked { width } else { width - scene_width - 20. };
         let palette = self.preview_palette();
         let notice = palette.contrast.notice().or(self.studio_mode.then_some("Studio Mode"));
         let scene = desktop_scene(
-            Some(self.backgrounds[self.selected].preview.clone()),
+            draft.selected().and_then(|i| self.previews.get(i)).cloned(),
             palette,
             scene_width,
         );
@@ -529,114 +543,107 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(swatches(self.palette, &self.colors, 14., 14.))
-                    .child(self.choose_source(false, w, cx)),
+                    .child(self.choose_source(self.previews.is_empty(), w, cx)),
             );
-        let controls = self.palette_editor(w, cx);
-        div().w_full().flex().flex_col().items_center().p_6().child(
+        let controls = self.palette_editor(draft, panel_width, w, cx);
+        div().w_full().flex().flex_col().items_center().py_4().child(
             div()
                 .w(px(width))
                 .flex()
                 .flex_col()
-                .gap_6()
-                .child(div().flex().gap_6().child(sample).child(controls))
-                .child(self.wallpapers(width, w, cx)),
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .gap_5()
+                        .when(stacked, |d| d.flex_col().items_center().gap_2())
+                        .child(sample)
+                        .child(controls),
+                )
+                .child(self.studies(draft, width, w, cx))
+                .child(self.wallpapers(draft, width, w, cx)),
         )
     }
 
-    fn footer(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let footer = if self.draft.confirming_close {
-            let keep = self.control(
-                ControlSpec::new(
-                    "keep-editing",
-                    Control::KeepEditing,
-                    "Keep editing",
-                    Action::KeepEditing,
-                ),
-                w,
-                cx,
-            );
-            let discard = self.control(
-                ControlSpec::new(
-                    "discard-close",
-                    Control::DiscardClose,
-                    "Discard & close",
-                    Action::DiscardClose,
-                ),
-                w,
-                cx,
-            );
-            confirm_bar("Discard this unsaved theme?", p, keep, discard)
-        } else if let Some(id) = self.confirm_delete.clone() {
-            let Some(theme) = self.themes.iter().find(|t| t.id == id) else {
-                return div();
-            };
-            let question = format!("Delete “{}” and its copied wallpapers?", theme.name);
-            let cancel = self.control(
-                ControlSpec::new("cancel-delete", Control::CancelDelete, "Cancel", Action::CancelDelete),
-                w,
-                cx,
-            );
-            let delete = self.control(
-                ControlSpec::new(
-                    "confirm-delete",
-                    Control::ConfirmDelete,
-                    "Delete theme",
-                    Action::Delete(id),
-                ),
-                w,
-                cx,
-            );
-            confirm_bar(question, p, cancel, delete)
+    fn screen_button(&self, single: bool, w: &Window) -> Stateful<Div> {
+        let (label, name) = if w.is_fullscreen() {
+            ("Exit", "Exit full screen")
         } else {
-            let has_draft = !self.backgrounds.is_empty();
-            if !has_draft && self.message.is_empty() {
-                return div();
-            }
-            status_footer(self.message.clone(), p)
-                .when(self.error, |d| d.text_color(rgb(p.danger)))
-                .when(has_draft, |d| {
-                    d.child(
-                        self.control(
-                            ControlSpec::new("save-apply", Control::Save, "Save & apply", Action::Save)
-                                .enabled(self.draft.is_dirty())
-                                .primary(true),
-                            w,
-                            cx,
-                        )
-                        .tooltip(|w, cx| Tooltip::new("Save and apply to the desktop · Ctrl+S").build(w, cx)),
-                    )
-                })
+            ("Expand", "Full screen")
         };
-        footer.py_3().border_t_0().bg(rgb(p.surface))
+        crowbar_ui::action_button(
+            "studio-fullscreen",
+            &self.fullscreen,
+            label,
+            self.palette,
+            w,
+            if single {
+                crowbar_ui::ButtonVariant::Primary
+            } else {
+                crowbar_ui::ButtonVariant::Ghost
+            },
+            true,
+            |w, _| w.toggle_fullscreen(),
+        )
+        .aria_label(name)
+        .aria_keyshortcuts("F11")
+        .px_2()
+        .h(px(26.))
+        .tooltip(move |w, cx| Tooltip::new(format!("{name} · F11")).build(w, cx))
+    }
+
+    fn single_row(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        if !self.fullscreen.is_focused(w) {
+            self.compact_focus = w.focused(cx);
+            self.fullscreen.focus(w, cx);
+        }
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .px_1()
+            .gap_1()
+            .child(div().flex_1().min_w_0().truncate().child("Theme Studio"))
+            .child(self.screen_button(true, w))
     }
 
     pub(super) fn editor(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let library = self.library(w, cx);
-        let content = if self.backgrounds.is_empty() {
-            self.start(w, cx)
-        } else {
-            self.draft_editor(w, cx)
-        };
+        let p = self.palette;
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .relative()
-            .child(library)
-            .child(
-                div()
-                    .id("editor")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(content),
-            )
-            .when(self.draft.confirming_close || self.confirm_delete.is_some(), |d| {
-                d.child(div().absolute().inset_0().occlude())
-            });
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(rgba(p.selection_bg())))
+            .on_drop(cx.listener(Self::drop_picture))
+            .when(self.library.sidebar || self.library.open, |d| {
+                d.child(self.library_view(w, cx))
+            })
+            .when(!self.library.standalone(), |d| {
+                let content = if let Some(draft) = self.design.clone() {
+                    self.draft_editor(&draft, w, cx)
+                } else {
+                    self.start(w, cx)
+                };
+                let view = scroll::follow(
+                    div().child(content),
+                    &self.editor_scroll,
+                    !self.browsing,
+                    Some(&self.focus),
+                )
+                .id("editor")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.editor_scroll)
+                .on_scroll(cx.listener(|s, _, _, _| s.browsing = true));
+                d.child(view)
+            })
+            .when(
+                self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme,
+                |d| d.child(div().absolute().inset_0().occlude()),
+            );
         div()
             .flex_1()
             .min_h_0()
@@ -650,28 +657,124 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let width = w.viewport_size().width;
+        let short = w.viewport_size().height < px(260.);
+        let single = w.viewport_size().height < px(115.);
+        if !single && let Some(focus) = self.compact_focus.take() {
+            focus.focus(w, cx);
+        }
+        let sidebar = width >= px(if p.interface.px(12.) > px(12.) { 824. } else { 764. });
+        if sidebar != self.library.sidebar {
+            self.library.sidebar = sidebar;
+            self.library.open = self.library_focus.contains_focused(w, cx) || self.confirm_delete.is_some();
+            if self.controls.get(&Control::Library).is_some_and(|h| h.is_focused(w)) {
+                self.focus_editor(w, cx);
+            }
+        }
         let reviewing = self.review.is_some();
+        let prompting = self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme;
+        let minimal = short && prompting;
+        let icons = width < px(600.) || reviewing && width < px(760.);
+        let button = |icon, name: &'static str| {
+            if icons {
+                ButtonLabel::icon(icon, name)
+            } else {
+                ButtonLabel::leading(icon, name)
+            }
+        };
+        let back = self.library.standalone();
+        let review_title = if reviewing { "Back to editor" } else { "Review scenes" };
         let toggle = ControlSpec::new(
             "review-scenes",
             Control::Review,
-            if reviewing { "Back to editor" } else { "Review scenes" },
+            if icons {
+                button(if reviewing { Icon::ArrowLeft } else { Icon::Display }, review_title)
+            } else {
+                review_title.into()
+            },
             Action::Review,
-        )
-        .enabled(!self.draft.confirming_close);
-        let mut toolbar = div().flex().gap_2().child(self.control(toggle, w, cx));
+        );
+        let mut toolbar = div().flex().items_center().gap_1();
+        if !reviewing && !sidebar {
+            let (icon, title, action) = if back {
+                (Icon::ArrowLeft, "Back to editor", Action::Back)
+            } else {
+                (Icon::Folder, "Library", Action::Browse(self.library.section))
+            };
+            toolbar = toolbar.child(
+                self.control(
+                    ControlSpec::new("library-toggle", Control::Library, button(icon, title), action),
+                    w,
+                    cx,
+                )
+                .when(icons, |b| b.px_0().w(px(32.)))
+                .tooltip(move |w, cx| {
+                    Tooltip::new(if back {
+                        "Back to editor · Esc"
+                    } else {
+                        "Drafts · Ctrl+B   Themes · Ctrl+Shift+B"
+                    })
+                    .build(w, cx)
+                }),
+            );
+        }
+        if !reviewing && self.design.is_some() {
+            toolbar = toolbar.child(
+                self.control(
+                    ControlSpec::new(
+                        "new-draft",
+                        Control::Blank,
+                        button(Icon::Plus, "New draft"),
+                        Action::Start(Start::Blank),
+                    ),
+                    w,
+                    cx,
+                )
+                .when(icons, |b| b.px_0().w(px(32.)))
+                .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
+            );
+        }
+        if !back {
+            toolbar = toolbar.child(
+                self.control(toggle, w, cx)
+                    .when(icons, |b| b.px_0().w(px(32.)))
+                    .tooltip(move |w, cx| Tooltip::new(review_title).build(w, cx)),
+            );
+        }
         if reviewing {
-            for (id, title, forward) in [
-                ("previous-theme", "Previous theme", false),
-                ("next-theme", "Next theme", true),
+            for (id, title, icon, forward) in [
+                ("previous-theme", "Previous theme", Icon::ArrowLeft, false),
+                ("next-theme", "Next theme", Icon::ArrowRight, true),
             ] {
-                let step = ControlSpec::new(id, Control::StepTheme(forward), title, Action::StepTheme(forward));
-                toolbar = toolbar.child(self.control(step, w, cx).h(px(30.)));
+                let label = if icons { button(icon, title) } else { title.into() };
+                let step = ControlSpec::new(id, Control::StepTheme(forward), label, Action::StepTheme(forward));
+                toolbar = toolbar.child(
+                    self.control(step, w, cx)
+                        .when(icons, |b| b.px_0().w(px(32.)))
+                        .tooltip(move |w, cx| Tooltip::new(title).build(w, cx)),
+                );
             }
         }
-        let (title, content) = if let Some(sheet) = &self.review {
+        if short || w.is_fullscreen() {
+            toolbar = toolbar.child(self.screen_button(false, w));
+        }
+        let (title, content) = if single {
+            ("Theme Studio".into(), self.single_row(w, cx).into_any_element())
+        } else if minimal {
+            (
+                "Theme Studio".into(),
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .child(self.footer(w, cx))
+                    .into_any_element(),
+            )
+        } else if let Some(sheet) = &self.review {
             (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
         } else {
-            ("Create a theme".into(), self.editor(w, cx).into_any_element())
+            ("Theme Studio".into(), self.editor(w, cx).into_any_element())
         };
         div()
             .size_full()
@@ -681,14 +784,28 @@ impl Render for Studio {
             .text_color(rgb(p.text))
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
+            .when(w.is_fullscreen(), |d| d.py(px(2.)))
             .key_context("ThemeStudio")
+            .on_action(cx.listener(|_, _: &super::FullScreen, w, cx| {
+                w.toggle_fullscreen();
+                cx.notify();
+            }))
             .track_focus(&self.focus)
-            .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Source), w, cx)))
-            .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Extra), w, cx)))
-            .on_action(cx.listener(|s, _: &SaveTheme, w, cx| s.execute(Action::Save, w, cx)))
+            .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Study), w, cx)))
+            .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Add), w, cx)))
+            .on_action(cx.listener(|s, _: &SaveDraft, w, cx| s.execute(Action::Save, w, cx)))
+            .on_action(cx.listener(|s, _: &SaveTheme, w, cx| s.execute(Action::NameTheme, w, cx)))
+            .on_action(cx.listener(|s, _: &StartBlank, w, cx| s.execute(Action::Start(Start::Blank), w, cx)))
+            .on_action(cx.listener(|s, _: &BrowseDrafts, w, cx| s.execute(Action::Browse(Section::Drafts), w, cx)))
+            .on_action(cx.listener(|s, _: &BrowseThemes, w, cx| s.execute(Action::Browse(Section::Themes), w, cx)))
+            .on_action(cx.listener(|s, _: &Duplicate, w, cx| s.duplicate_selected(w, cx)))
+            .on_action(cx.listener(|s, _: &Natural, w, cx| s.execute(Action::Study(Study::Natural), w, cx)))
+            .on_action(cx.listener(|s, _: &Muted, w, cx| s.execute(Action::Study(Study::Muted), w, cx)))
+            .on_action(cx.listener(|s, _: &Vivid, w, cx| s.execute(Action::Study(Study::Vivid), w, cx)))
+            .on_action(cx.listener(|s, _: &Monochrome, w, cx| s.execute(Action::Study(Study::Monochrome), w, cx)))
             .on_action(cx.listener(|s, _: &RefreshThemes, w, cx| s.execute(Action::Refresh, w, cx)))
             .on_action(cx.listener(|s, _: &ToggleMode, w, cx| {
-                let next = if s.appearance.is_dark() {
+                let next = if s.design.as_ref().is_some_and(|d| d.variant.is_dark()) {
                     Appearance::Light
                 } else {
                     Appearance::Dark
@@ -699,10 +816,26 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &CancelClose, w, cx| {
                 if s.draft.confirming_close {
                     s.execute(Action::KeepEditing, w, cx);
+                } else if s.naming_theme {
+                    s.execute(Action::CancelTheme, w, cx);
                 } else if s.confirm_delete.is_some() {
                     s.execute(Action::CancelDelete, w, cx);
                 } else if s.review.is_some() {
                     s.execute(Action::Review, w, cx);
+                } else if s.library.standalone() {
+                    s.execute(Action::Back, w, cx);
+                }
+            }))
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+                s.browsing = false;
+                if s.interactive()
+                    && s.review.is_none()
+                    && !s.library.standalone()
+                    && scroll::page(&s.editor_scroll, event)
+                {
+                    s.browsing = true;
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
@@ -716,20 +849,32 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|s, _: &Tab, w, cx| s.tab(false, w, cx)))
             .on_action(cx.listener(|s, _: &BackTab, w, cx| s.tab(true, w, cx)))
-            .child(
-                crowbar_ui::titlebar(
-                    title,
-                    window_controls(p, w, {
-                        let entity = cx.weak_entity();
-                        move |w, cx| {
-                            let _ = entity.update(cx, |s, cx| s.execute(Action::Close, w, cx));
-                        }
-                    })
-                    .focus(&self.window_controls_focus),
-                    p,
-                )
-                .trailing(toolbar),
-            )
+            .when(!single && !minimal && !(short && back), |root| {
+                let controls = window_controls(p, w, {
+                    let entity = cx.weak_entity();
+                    move |w, cx| {
+                        let _ = entity.update(cx, |s, cx| s.execute(Action::Close, w, cx));
+                    }
+                })
+                .focus(&self.window_controls_focus);
+                if short || width < px(330.) {
+                    root.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_none()
+                            .px_1()
+                            .bg(rgb(p.surface))
+                            .when(width >= px(300.), |d| {
+                                d.child(div().flex_1().min_w_0().truncate().child(title))
+                            })
+                            .child(toolbar),
+                    )
+                } else {
+                    root.child(crowbar_ui::titlebar(title, controls, p).trailing(toolbar))
+                }
+            })
             .child(content)
     }
 }

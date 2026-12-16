@@ -6,7 +6,7 @@ use super::{elide_end, icons::icon_button, selection::Selection};
 use crate::{
     FilesApp,
     fs_model::{self, Entry},
-    layout::{GRID_GAP, GRID_PADDING, GRID_TILE},
+    layout::{self, GRID_GAP, GRID_PADDING, GRID_TILE},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
@@ -51,6 +51,7 @@ fn render_entry_icon(entry: &Entry, p: UiPalette, selected: bool, size_px: f32) 
 
 fn render_list_pane(
     app: &FilesApp,
+    window: &Window,
     pane_idx: usize,
     p: UiPalette,
     selection: &Selection<'_>,
@@ -94,6 +95,13 @@ fn render_list_pane(
             .into_any_element();
     }
 
+    let inspector = if ctrl.saved.show_inspector {
+        layout::INSPECTOR
+    } else {
+        0.
+    };
+    let available = f32::from(window.viewport_size().width) - layout::sidebar(app.picker.is_some()) - inspector;
+    let width = available / ctrl.panes.len() as f32;
     let mut list = div()
         .id(("pane-list", pane_idx))
         .role(Role::ListBox)
@@ -141,30 +149,37 @@ fn render_list_pane(
                         .whitespace_nowrap()
                         .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
+                        .debug_selector(|| "List filename".into())
                         .child(entry.name.clone()),
                 )
-                .child(
-                    div()
-                        .w(px(86.))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .font(p.mono.font())
-                        .text_size(p.mono.px(TEXT_TECHNICAL))
-                        .text_color(rgb(p.muted))
-                        .child(meta_col),
-                )
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .font(p.mono.font())
-                        .text_size(p.mono.px(TEXT_TECHNICAL))
-                        .text_color(rgb(p.muted))
-                        .child(date_col),
-                )
+                .when(width >= 300., |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "List size".into())
+                            .w(px(86.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(TEXT_TECHNICAL))
+                            .text_color(rgb(p.muted))
+                            .child(meta_col),
+                    )
+                })
+                .when(width >= 400., |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "List modified".into())
+                            .w(px(72.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(TEXT_TECHNICAL))
+                            .text_color(rgb(p.muted))
+                            .child(date_col),
+                    )
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
@@ -192,10 +207,6 @@ fn render_grid_pane(
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let is_active_pane = pane_idx == ctrl.active_pane;
-
-    if pane.entries.is_empty() {
-        return render_list_pane(app, pane_idx, p, selection, cx);
-    }
 
     let none = HashSet::new();
     let thumbnails = ctrl.grid_thumbnails.get(pane_idx).unwrap_or(&none);
@@ -280,6 +291,7 @@ fn render_grid_pane(
 
 fn render_columns_pane(
     app: &FilesApp,
+    current_dir: &Path,
     pane_idx: usize,
     p: UiPalette,
     selection: &Selection<'_>,
@@ -287,9 +299,6 @@ fn render_columns_pane(
 ) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
-    let Location::Directory(current_dir) = &pane.location else {
-        return render_list_pane(app, pane_idx, p, selection, cx);
-    };
 
     let ancestors = fs_model::miller_ancestors(current_dir, &ctrl.home);
 
@@ -301,7 +310,10 @@ fn render_columns_pane(
         .overflow_x_scroll();
 
     for (col_i, anc_dir) in ancestors.iter().enumerate() {
-        let next_in_chain = ancestors.get(col_i + 1).cloned().unwrap_or_else(|| current_dir.clone());
+        let next_in_chain = ancestors
+            .get(col_i + 1)
+            .cloned()
+            .unwrap_or_else(|| current_dir.to_owned());
         let mut col = div()
             .id(("anc-col", pane_idx * 100 + col_i))
             .map(|d| drop_target(d, anc_dir, pane_idx, p, cx))
@@ -542,10 +554,11 @@ pub(crate) fn render_pane(
     let is_split = ctrl.panes.len() > 1;
     let is_active = pane_idx == ctrl.active_pane;
     let selection = Selection::new(app, pane_idx, window);
-    let content = match ctrl.saved.view_mode {
-        ViewMode::List => render_list_pane(app, pane_idx, p, &selection, cx),
-        ViewMode::Grid => render_grid_pane(app, pane_idx, p, &selection, cx),
-        ViewMode::Columns => render_columns_pane(app, pane_idx, p, &selection, cx),
+    let pane = &ctrl.panes[pane_idx];
+    let content = match (ctrl.saved.view_mode, &pane.location) {
+        (ViewMode::Grid, _) if !pane.entries.is_empty() => render_grid_pane(app, pane_idx, p, &selection, cx),
+        (ViewMode::Columns, Location::Directory(dir)) => render_columns_pane(app, dir, pane_idx, p, &selection, cx),
+        _ => render_list_pane(app, window, pane_idx, p, &selection, cx),
     };
     let mut wrap = div()
         .flex_1()

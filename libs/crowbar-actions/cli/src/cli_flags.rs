@@ -79,8 +79,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 "Usage: crowbar theme favorite <id> [--remove]",
             )),
         },
-        ActionId::ThemeList => {
-            let usage = || ActionError::invalid_input("Usage: crowbar theme list [--offset <number>]");
+        ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave => parse_draft_flags(id, flags),
+        ActionId::ThemeList | ActionId::ThemeDrafts => {
+            let usage = || ActionError::invalid_input(format!("Usage: crowbar theme {} [--offset <number>]", id.act()));
             let offset = match flags {
                 [] => return Ok(json!({})),
                 [flag, offset] if flag == "--offset" => offset.as_str(),
@@ -624,6 +625,53 @@ fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
         id,
         ActionId::AppearancePin | ActionId::AppearanceRemove | ActionId::AppearanceRestore
     ) && !args.contains_key("revision")
+    {
+        return Err(usage());
+    }
+    Ok(Value::Object(args))
+}
+
+fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+    let mut args = Map::new();
+    let mut words = flags.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (flag, inline) = split_flag(word);
+        let mut value = || {
+            inline
+                .or_else(|| words.next().filter(|s| !s.starts_with("--")))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(usage)
+        };
+        let (key, argument) = match (id, flag) {
+            (ActionId::ThemeCreate, "--from") => ("from", Value::from(value()?)),
+            (ActionId::ThemeCreate | ActionId::ThemeEdit, "--image") | (ActionId::ThemeEdit, "--add") => {
+                let path = std::path::absolute(value()?).map_err(|_| usage())?;
+                (&flag[2..], Value::from(path.to_str().ok_or_else(usage)?))
+            }
+            (ActionId::ThemeCreate | ActionId::ThemeEdit, "--variant" | "--study" | "--accent") => {
+                (&flag[2..], Value::from(value()?))
+            }
+            (ActionId::ThemeEdit, "--select" | "--remove") => {
+                (&flag[2..], Value::from(value()?.parse::<usize>().map_err(|_| usage())?))
+            }
+            (ActionId::ThemeEdit | ActionId::ThemeSave, "--name") => ("name", Value::from(value()?)),
+            (ActionId::ThemeEdit | ActionId::ThemeSave, "--expected-revision") => (
+                "expected_revision",
+                Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
+            ),
+            _ if !word.starts_with('-') && !word.is_empty() => (
+                if id == ActionId::ThemeCreate { "name" } else { "id" },
+                Value::from(word),
+            ),
+            _ => return Err(usage()),
+        };
+        if args.insert(key.to_owned(), argument).is_some() {
+            return Err(usage());
+        }
+    }
+    if id == ActionId::ThemeCreate && !args.contains_key("name")
+        || id != ActionId::ThemeCreate && (!args.contains_key("id") || !args.contains_key("expected_revision"))
     {
         return Err(usage());
     }

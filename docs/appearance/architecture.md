@@ -505,6 +505,56 @@ and Undo. The launcher drops older trials and the editor refuses older
 drafts, even if the visible design is unchanged. Personal themes, pins
 and history remain available.
 
+## Editable drafts
+
+[Theme Studio](../../apps/theme-studio/README.md) holds unsaved choices
+in memory. A picker result, one external drop or the local file from
+Files enters the same [picture reader](../../libs/crowbar-actions/src/appearance/drafts/pictures.rs).
+It checks identity, size and format, decodes with the desktop wallpaper
+limits and records a SHA-256 digest. Workers keep decoding, thumbnails,
+directory reads and writes off the UI thread. The editor retains only
+the preview, digest and reference needed for each selected file.
+
+[Color studies](../../libs/crowbar-theme/src/extract.rs) use up to eight
+deterministic samples. The study, tone and chosen accent generate the
+palette locally. A duplicate also retains the source variant's own
+colors so its original settings reproduce the authored palette exactly.
+A new source picture replaces that starting point. Selecting or adding
+a wallpaper leaves the colors alone. The preview applies the desktop's
+access preferences without changing the authored swatches.
+
+The [draft store](../../libs/crowbar-actions/src/appearance/drafts/storage.rs)
+lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
+`draft.json` schema 1 records the controls, stable ID, revision, selected
+index, original palette when present and a digest for each image.
+Numbered directories hold the copies. The first save verifies every
+source against its preview. Later opens and saves use the private copies.
+Opening rechecks the complete manifest after reading the pictures. This
+distinguishes a concurrent save from a damaged picture in the same revision.
+The editor and library compare the saved choices, original palette and
+ordered picture names and digests. This catches a replacement draft
+even when it has the same ID and revision. Picture names and digests
+stay private to the store and editor.
+
+The editor keeps read-only handles to the opened copies and a duplicated
+theme's wallpapers. If another writer removes or replaces one, the editor
+can still save the reviewed bytes. Each read enforces the size limit
+and each save checks the digest.
+
+A write stages the full design in a sibling directory, takes the
+appearance lock, checks the name and expected manifest, then renames
+the new directory into place. Creating a draft refuses an existing
+target. Updating one exchanges directories atomically. A stale editor
+can keep its work as a separately named draft.
+
+**Save as new theme…** validates the opened manifest and copied images
+before adding a separate personal bundle. Neither store edit changes
+desktop history or managed applications. **Apply** follows the normal
+catalog path. When deleting a personal design, the action prepares the
+replacement for review. Under the lock it verifies the design, each
+personal wallpaper's digest or absence, and which theme is active before
+removing anything. Canceling keeps the library and desktop intact.
+
 ## Action contracts
 
 The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
@@ -547,7 +597,9 @@ Update the command, generated catalog and readers together.
 | `appearance remove` | Unpinned prior revision and optional expected revision | Removed revision and unchanged desktop revision |
 | `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
-| `theme create`, `theme edit`, `theme export` | Draft inputs, patch or destination | Draft ID, validation, excluded assets or package result |
+| `theme drafts`, `theme create` | Offset, or name and optional source and choices | Page of draft summaries, or a new draft at revision 1 |
+| `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |
+| `theme export` | Design and destination | Excluded assets or package result |
 | `theme install`, `theme update` | Validated local bundle or pinned source | Installed identity or update comparison, with activation separate |
 | `profile apply`, `profile save` | Profile ID or named combination | Applied revision or saved definition |
 

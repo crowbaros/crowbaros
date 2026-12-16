@@ -51,6 +51,13 @@ with the containing folder resolved. The calling app writes the file.
   against its preview before and after decoding. A missing, replaced or
   unverified image leaves the saved choice alone. These actions are
   unavailable in Trash and in the file picker.
+- **Create theme…** starts an unsaved [Theme Studio draft](../theme-studio/README.md#start-a-draft)
+  from one picture. Use the context menu or Ctrl+Shift+P. You can also drag
+  the picture into an open editor to replace its selected image. In a narrow
+  list, Files makes room for names by hiding dates first, then sizes. The
+  inspector still shows both. The creation action is unavailable in Trash
+  and in the picker. See the [picture menu](docs/assets/create-theme.webp)
+  and [a drop beside the inspector](docs/assets/drop-theme.webp).
 - **Space quick preview**: Instant full-size preview overlay for images,
   text/code files, and folder contents.
 - **Sidebar**: `HOME` directories, pinned folders (`Ctrl+P`), `Views`
@@ -166,6 +173,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+P | Pin or unpin folder |
 | Ctrl+H | Show or hide hidden files |
 | Ctrl+I | Toggle inspector pane |
+| Ctrl+Shift+P | Start a Theme Studio draft with the selected picture |
 | Ctrl+Shift+W | Pin one previewed picture as wallpaper, or show the inspector to check it |
 | Ctrl+Alt+W | Follow theme wallpaper |
 | Ctrl+Alt+N, Tab | Split pane, switch active pane |
