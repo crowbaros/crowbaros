@@ -3362,22 +3362,16 @@ A `queued` event with `"state":"removed"` follows. Errors: `no-thread`,
 
 #### `open-request`
 
-On the surface socket, open the request the person chose in a list.
-Send its whole link. A Share card also has `"share":true` in the link.
-
-```json
-{"op":"open-request","link":{"thread":"t-01a2b3c4d5e6","turn":3,"request":"r-01a2b3c4d5e6"}}
-```
+On the surface socket, send the whole link the person chose in a list,
+as in `{"op":"open-request","link":{"thread":"t-01a2b3c4d5e6","turn":3,"request":"r-01a2b3c4d5e6"}}`.
+A Share card also has `"share":true` in the link.
 
 Lever checks the owning thread, turn, request ID and kind together. The
 `request-source` reply echoes the link. While that request still waits,
 `source` holds the same record as [`resume`](#resume) and the connection
 subscribes to the thread. Checking a link starts no harness. A link that
-no longer matches has no `source` and adds no subscription.
-
-```json
-{"reply":"request-source","link":{"thread":"t-01a2b3c4d5e6","turn":3,"request":"r-01a2b3c4d5e6"}}
-```
+no longer matches has no `source` and adds no subscription. For example,
+`{"reply":"request-source","link":{"thread":"t-01a2b3c4d5e6","turn":3,"request":"r-01a2b3c4d5e6"}}`.
 
 Keep the current selection until the reply arrives. Open the source
 only if the person still wants that link and it still waits in both
