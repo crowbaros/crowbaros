@@ -69,9 +69,52 @@ fn high_contrast_can_be_previewed_saved_and_released_without_losing_the_design(c
     assert_eq!(store.display_appearance().unwrap().preferences(), saved.preferences());
 }
 
+fn compact_notice_fits(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<Settings>) {
+    use crowbar_theme::typography::{Size, Weight};
+    use gpui::TextRun;
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Settings pages: Appearance").is_some());
+    let bounds = |label| {
+        report
+            .find(Role::Status, label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .bounds
+            .unwrap()
+    };
+    let scope = bounds("Settings preview");
+    let notice = bounds("Safer colors");
+    cx.update(|w, cx| {
+        let face = view
+            .read(cx)
+            .pages
+            .appearance
+            .palettes(&crowbar_ui::FontBook::current(cx))
+            .0
+            .interface;
+        assert_eq!((face.size, face.weight), (Size::Large, Weight::Bold));
+        let scale = f64::from(w.scale_factor());
+        assert!(
+            scope.y0 >= 0.
+                && scope.y1 < notice.y0
+                && notice.y1 <= f64::from(f32::from(w.viewport_size().height)) * scale
+        );
+        for (caption, area) in [("Local", scope), ("Safer colors", notice)] {
+            let run = TextRun {
+                font: face.font(),
+                len: caption.len(),
+                ..Default::default()
+            };
+            let line = w.text_system().shape_line(caption.into(), face.px(12.), &[run], None);
+            let needed = f64::from(f32::from(line.width())) * scale;
+            assert!(area.width() + 1. >= needed, "{caption} needs {needed}, has {area:?}");
+        }
+    });
+}
+
 #[test]
 fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors() {
-    use gpui::{TestDispatcher, TextRun, font};
+    use crowbar_theme::typography::{FontEdits, Size, Weight};
+    use gpui::TestDispatcher;
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     let cx = &mut app;
@@ -79,6 +122,18 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let store = paths.theme_store();
+    appearance::set(
+        &paths,
+        &AppearanceSetArgs {
+            typography: FontEdits {
+                interface_size: Some(Size::Large),
+                interface_weight: Some(Weight::Bold),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let before = store.display_appearance().unwrap();
     let mut colors = crowbar_theme::builtin::nullkeel_dark().colors;
     colors.text = colors.canvas;
@@ -105,31 +160,6 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
         cx.run_until_parked();
         let report = assert_window_tree(cx);
         assert!(report.find(Role::Status, "Contrast adjusted").is_some(), "{width}");
-        if cx.update(|w, _| crate::layout::Layout::tight(w)) {
-            let bounds = |label| {
-                report
-                    .find(Role::Status, label)
-                    .unwrap_or_else(|| panic!("missing {label}"))
-                    .bounds
-                    .unwrap()
-            };
-            let scope = bounds("Settings preview");
-            let notice = bounds("Safer colors");
-            cx.update(|w, _| {
-                let scale = f64::from(w.scale_factor());
-                assert!(scope.y0 >= 0. && scope.y1 < notice.y0 && notice.y1 <= f64::from(height) * scale);
-                for (caption, area) in [("Local", scope), ("Safer colors", notice)] {
-                    let run = TextRun {
-                        font: font(crowbar_ui::FONT_UI),
-                        len: caption.len(),
-                        ..Default::default()
-                    };
-                    let line = w.text_system().shape_line(caption.into(), px(12.), &[run], None);
-                    let needed = f64::from(f32::from(line.width())) * scale;
-                    assert!(area.width() + 1. >= needed, "{caption} needs {needed}, has {area:?}");
-                }
-            });
-        }
         assert!(
             report
                 .controls
@@ -137,6 +167,10 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
                 .any(|c| c.role == Role::Button && c.name.starts_with("Undo") && !c.disabled)
         );
     }
+    compact_notice_fits(cx, &view);
+    keypress(cx, "f11");
+    compact_notice_fits(cx, &view);
+    keypress(cx, "f11");
     keypress(cx, "ctrl-z");
     assert_eq!(store.display_appearance().unwrap(), before);
     assert_eq!(store.get_theme(&theme.id).unwrap().colors, colors);
