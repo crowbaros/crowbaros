@@ -1,6 +1,6 @@
-//! The person's saved appearance, as the portal's colour scheme.
+//! Saved colour scheme and contrast for the Settings portal.
 
-use crowbar_theme::{ActiveTheme, ThemeStore, ThemeSubscription, store::WatchHandle};
+use crowbar_theme::{ActiveTheme, ThemeStore, ThemeSubscription, accessibility::ContrastMode, store::WatchHandle};
 
 /// The portal's `color-scheme` values, from the Settings interface.
 const PREFER_DARK: u32 = 1;
@@ -16,31 +16,46 @@ fn color_scheme(active: &ActiveTheme) -> u32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Appearance {
+    pub(crate) scheme: u32,
+    pub(crate) contrast: u32,
+}
+
+impl From<&ActiveTheme> for Appearance {
+    fn from(active: &ActiveTheme) -> Self {
+        Self {
+            scheme: color_scheme(active),
+            contrast: u32::from(active.contrast == ContrastMode::High),
+        }
+    }
+}
+
 pub(crate) struct Watcher {
     changes: ThemeSubscription,
-    scheme: u32,
+    current: Appearance,
 }
 
 impl Watcher {
     pub(crate) fn new(store: ThemeStore) -> Result<Self, String> {
         let changes = ThemeSubscription::new(store)
             .map_err(|error| format!("The backend could not watch the saved appearance: {error}"))?;
-        let scheme = color_scheme(&changes.current());
-        Ok(Self { changes, scheme })
+        let current = Appearance::from(&changes.current());
+        Ok(Self { changes, current })
     }
 
-    pub(crate) fn scheme(&self) -> u32 {
-        self.scheme
+    pub(crate) fn current(&self) -> Appearance {
+        self.current
     }
 
-    pub(crate) fn follow(self, mut announce: impl FnMut(u32) + Send + 'static) -> Result<WatchHandle, String> {
-        let mut scheme = self.scheme;
+    pub(crate) fn follow(self, mut announce: impl FnMut(Appearance) + Send + 'static) -> Result<WatchHandle, String> {
+        let mut current = self.current;
         self.changes
             .spawn_with(move |active| {
-                let next = color_scheme(&active);
-                if next != scheme {
-                    scheme = next;
-                    announce(scheme);
+                let next = Appearance::from(&active);
+                if next != current {
+                    current = next;
+                    announce(next);
                 }
                 true
             })
@@ -60,7 +75,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let handle = Watcher::new(dir.store())
             .unwrap()
-            .follow(move |scheme| tx.send(scheme).unwrap())
+            .follow(move |current| tx.send(current.scheme).unwrap())
             .unwrap();
         (handle, rx)
     }
@@ -96,7 +111,7 @@ mod tests {
     }
 
     fn scheme_of(dir: &TempDir) -> u32 {
-        Watcher::new(dir.store()).unwrap().scheme()
+        Watcher::new(dir.store()).unwrap().current().scheme
     }
 
     #[test]
@@ -202,10 +217,10 @@ mod tests {
     fn a_save_during_startup_is_delivered_when_the_service_starts_listening() {
         let dir = TempDir::new();
         let watcher = Watcher::new(dir.store()).unwrap();
-        assert_eq!(watcher.scheme(), PREFER_DARK);
+        assert_eq!(watcher.current().scheme, PREFER_DARK);
         dir.save(Theme::Light, false);
         let (tx, rx) = mpsc::channel();
-        let _watch = watcher.follow(move |scheme| tx.send(scheme).unwrap()).unwrap();
+        let _watch = watcher.follow(move |current| tx.send(current.scheme).unwrap()).unwrap();
         assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
         dir.save(Theme::Light, true);
         assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);
