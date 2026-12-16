@@ -103,7 +103,7 @@ pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Apply a theme by catalog ID.",
-        "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A new theme keeps a pinned picture unless you specify a background. Otherwise it recalls its last background or chooses the first. Studio Mode and motion stay as saved.",
+        "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A new theme keeps a pinned picture unless you specify a background. Otherwise it recalls its last background or chooses the first. Studio Mode, high contrast and reduced motion stay as saved.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
             "properties": { "id": settings::theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }

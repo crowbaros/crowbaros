@@ -76,9 +76,17 @@ impl ThemeTrial {
         active.typography = personalization.typography(self.design());
         active.icons = personalization.icons(self.design());
         active.cursor = personalization.cursor(self.design());
-        active.colors = personalization
-            .accents(self.design())
-            .colors(&self.design().colors, studio);
+        let display = crowbar_theme::preferences::AppearancePreferences {
+            studio,
+            ..Default::default()
+        }
+        .display_colors(
+            active.appearance,
+            &self.design().colors,
+            personalization.accents(self.design()).into(),
+        );
+        active.colors = display.colors;
+        active.contrast = display.contrast;
         active.background_revision = self.wallpaper.as_ref().map(|info| info.revision.clone());
         active
     }

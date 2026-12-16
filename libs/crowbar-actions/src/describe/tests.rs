@@ -376,7 +376,15 @@ fn appearance_descriptions_name_the_choices_and_locks_at_stake() {
         ActionId::AppearanceRestore,
     ] {
         let action = descriptor_for(id);
-        for choice in ["accent", "font", "icon", "cursor", "lock"] {
+        for choice in [
+            "accent",
+            "font",
+            "icon",
+            "cursor",
+            "lock",
+            "high contrast",
+            "reduced motion",
+        ] {
             assert!(
                 action.description.contains(choice),
                 "appearance {} omits {choice}",
@@ -632,5 +640,35 @@ fn cursor_settings_and_history_describe_the_same_choices_as_the_actions() {
         for field in ["cursor_changes", "cursor_conflicts"] {
             assert_eq!(output["properties"][field], *changes);
         }
+    }
+}
+
+#[test]
+fn high_contrast_is_an_optional_edit_and_visible_in_queries_and_history() {
+    let edit = descriptor_for(ActionId::AppearanceSet);
+    assert_eq!(edit.input_schema["properties"]["high_contrast"]["type"], "boolean");
+    for action in [
+        ActionId::AppearanceGet,
+        ActionId::AppearanceSet,
+        ActionId::AppearanceReset,
+        ActionId::AppearanceRestore,
+        ActionId::ThemeUndo,
+    ] {
+        let output = descriptor_for(action).output_schema;
+        for name in ["reduced_motion", "high_contrast", "contrast_adjusted"] {
+            assert_eq!(output["properties"][name]["type"], "boolean");
+            assert!(output["required"].as_array().unwrap().contains(&json!(name)));
+        }
+    }
+    let list = descriptor_for(ActionId::AppearanceHistory);
+    let entry = &list.output_schema["properties"]["entries"]["items"]["properties"];
+    assert!(
+        entry["fields"]["items"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("high-contrast"))
+    );
+    for side in ["before", "after"] {
+        assert_eq!(entry[side]["properties"]["high_contrast"]["type"], "boolean");
     }
 }

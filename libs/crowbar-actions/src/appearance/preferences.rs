@@ -24,7 +24,7 @@ pub fn set_with_motion(
 ) -> Result<SaveResult, ActionError> {
     if args.is_empty() {
         return Err(ActionError::invalid_input(
-            "Choose a theme, style, font, icon, cursor, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
+            "Choose a theme, style, font, icon, cursor, wallpaper, accent, accent lock, Studio Mode, high contrast or reduced motion setting.",
         ));
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
@@ -135,12 +135,14 @@ pub fn save_checked(
         wallpaper: base.wallpaper != draft.wallpaper || selection.wallpaper,
         studio: base.studio != draft.studio || selection.studio,
         reduced_motion: base.reduced_motion != draft.reduced_motion || selection.reduced_motion,
+        high_contrast: base.high_contrast != draft.high_contrast || selection.high_contrast,
     };
     let changes = AppearanceSetArgs {
         theme: selected.theme.then_some(draft.theme),
         wallpaper: selected.wallpaper.then_some(draft.wallpaper),
         studio: selected.studio.then_some(draft.studio),
         reduced_motion: selected.reduced_motion.then_some(draft.reduced_motion),
+        high_contrast: selected.high_contrast.then_some(draft.high_contrast),
         ..Default::default()
     };
     save_changes(paths, expected, changes, selected.personalization.as_ref(), motion)
@@ -168,6 +170,7 @@ fn save_changes(
                 digest: None,
                 studio: changes.studio,
                 reduced_motion: changes.reduced_motion,
+                high_contrast: changes.high_contrast,
             };
             return super::save_catalog_checked(paths, expected, edit, motion);
         };
@@ -192,6 +195,9 @@ fn save_changes(
     }
     if changes.reduced_motion.is_some() {
         fields.push(AppearanceField::ReducedMotion);
+    }
+    if changes.high_contrast.is_some() {
+        fields.push(AppearanceField::HighContrast);
     }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, personalization)?;
@@ -218,6 +224,7 @@ fn commit_preferences(
         wallpaper: changes.wallpaper.or(remembered).unwrap_or(current.wallpaper),
         studio: changes.studio.unwrap_or(current.studio),
         reduced_motion: changes.reduced_motion.unwrap_or(current.reduced_motion),
+        high_contrast: changes.high_contrast.unwrap_or(current.high_contrast),
         schema_version: APPEARANCE_SCHEMA_VERSION,
     };
     let selected = changes.theme.is_some() || changes.wallpaper.is_some();
@@ -226,8 +233,12 @@ fn commit_preferences(
     } else {
         WallpaperEdit::Keep
     };
-    let sync_apps = selected || accent_edit || changes.studio.is_some() || lock.current().revision() == 0;
-    with_motion(motion, draft.reduced_motion, || {
+    let sync_apps = selected
+        || accent_edit
+        || changes.studio.is_some()
+        || changes.high_contrast.is_some()
+        || lock.current().revision() == 0;
+    with_motion(motion, draft.skip_transitions(), || {
         if selected {
             lock.commit_builtin(&draft, picture)
         } else {

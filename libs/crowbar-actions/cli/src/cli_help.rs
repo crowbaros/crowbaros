@@ -56,6 +56,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--effects <automatic|full|minimal>] \\\n\
              \x20                            [--expected-revision <number>] \\\n\
              \x20                            [--studio <true|false>] \\\n\
+             \x20                            [--high-contrast <true|false>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",
             desc.description

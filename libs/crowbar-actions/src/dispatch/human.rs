@@ -84,8 +84,15 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("wallpaper-pinned: {}", app.wallpaper_pinned),
                     format!("studio: {}", app.studio),
                     format!("reduced-motion: {}", app.reduced_motion),
+                    format!("high-contrast: {}", app.high_contrast),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
+                if app.high_contrast {
+                    lines.push("High contrast keeps surfaces opaque and skips transitions.".into());
+                } else if app.contrast_adjusted {
+                    lines
+                        .push("Low contrast. Display colors adjusted for readability. The design is unchanged.".into());
+                }
                 lines.extend(
                     crowbar_theme::style::StyleField::ALL
                         .map(|field| format!("{}: {}", field.label(), field.value(app.visuals))),

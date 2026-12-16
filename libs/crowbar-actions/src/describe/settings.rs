@@ -133,13 +133,15 @@ pub(super) fn appearance_output_schema() -> Value {
                 "type": "boolean",
                 "description": "Whether reduced motion is preferred."
             },
+            "high_contrast": { "type": "boolean", "description": "Whether the desktop uses high contrast, opaque surfaces and instant transitions." },
+            "contrast_adjusted": { "type": "boolean", "description": "The active palette needs readability corrections outside Studio Mode and high contrast. The saved design stays intact." },
             "automation_paused": { "type": "boolean", "description": "Whether recovery has paused automatic appearance changes." },
             "custom_wallpaper": {
                 "type": "boolean",
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "cursor", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "cursor", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "high_contrast", "contrast_adjusted", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -251,7 +253,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision, theme ID, family and background. Check accent, font, icon and cursor choices, their sources and adjustments under locks, desktop style, density, effects and overrides. Includes the built-in wallpaper, the origin and revision of a separate picture, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
+            description: "Read the saved revision, theme ID, family and background. Check accent, font, icon and cursor choices, their sources and adjustments under locks, desktop style, density, effects and overrides. Includes the built-in wallpaper, the origin and revision of a separate picture, Studio Mode, high contrast and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -269,7 +271,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Restore a readable desktop and pause appearance rules.".into(),
-            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Clear font, icon and cursor choices and their locks for every theme. Restore Crowbar style, Comfortable density and Automatic effects and clear style overrides. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
+            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Clear font, icon and cursor choices and their locks for every theme. Restore Crowbar style, Comfortable density and Automatic effects and clear style overrides. Keep high contrast, reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),
@@ -289,7 +291,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change at least one setting. Set cursor to choose or lock family and size independently. Set icons to choose a treatment and folder color or lock both across themes. Set typography to choose a font pairing or lock either font across themes. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
+            description: "Change at least one setting. High contrast and reduced motion take precedence over themes and styles. Set cursor to choose or lock family and size independently. Set icons to choose a treatment and folder color or lock both across themes. Set typography to choose a font pairing or lock either font across themes. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -324,6 +326,10 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "studio": {
                         "type": "boolean",
                         "description": "Enable or disable Studio Mode neutral grays."
+                    },
+                    "high_contrast": {
+                        "type": "boolean",
+                        "description": "Use high-contrast colors, opaque surfaces and instant transitions. Turn off to reveal the retained settings."
                     },
                     "reduced_motion": {
                         "type": "boolean",

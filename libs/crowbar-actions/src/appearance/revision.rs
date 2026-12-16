@@ -168,6 +168,7 @@ impl AppearanceRevision {
                 }
                 AppearanceField::Studio => self.preferences.studio != current.preferences.studio,
                 AppearanceField::ReducedMotion => self.preferences.reduced_motion != current.preferences.reduced_motion,
+                AppearanceField::HighContrast => self.preferences.high_contrast != current.preferences.high_contrast,
             })
             .collect::<Vec<_>>();
         if fields.is_empty() {
