@@ -105,7 +105,9 @@ impl Workspace {
         });
         let subscription = cx.subscribe_in(&field, w, |s, _, event, w, cx| match event {
             InputEvent::Change => {
-                s.colors.session.mapped = false;
+                if s.colors.pending(cx) {
+                    s.colors.session.mapped = false;
+                }
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => s.execute(Action::Color(Command::Set), w, cx),
@@ -205,6 +207,7 @@ impl Workspace {
     }
 
     fn sync(&mut self, draft: &Draft, w: &mut Window, cx: &mut Context<Studio>) {
+        self.session.mapped = false;
         self.original = self.format.format(self.role.rgb(&draft.colors()));
         self.field
             .update(cx, |field, cx| field.set_value(self.original.clone(), w, cx));
@@ -308,8 +311,8 @@ impl Editor<'_> {
             role: self.colors.role,
             value: Rgb::from_color(value.rgb),
         });
-        self.colors.session.mapped = value.gamut_mapped;
         self.sync_color(w, cx);
+        self.colors.session.mapped = value.gamut_mapped;
         true
     }
 

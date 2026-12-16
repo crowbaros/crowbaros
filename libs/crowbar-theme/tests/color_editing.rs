@@ -43,7 +43,9 @@ fn precise_color_entry_and_round_trips_use_the_same_srgb_swatch() {
     {
         for format in ColorFormat::ALL {
             let label = format.format(rgb);
-            assert_eq!(format.parse(&label).unwrap().rgb, rgb, "{rgb:06x} as {label}");
+            let swatch = format.parse(&label).unwrap();
+            assert_eq!(swatch.rgb, rgb, "{rgb:06x} as {label}");
+            assert!(!swatch.gamut_mapped, "{rgb:06x} as {label}");
         }
     }
 }

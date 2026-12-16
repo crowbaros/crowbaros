@@ -359,7 +359,11 @@ fn previewing_a_correction_keeps_the_original_until_accepted_and_is_one_undo_ste
             .is_some()
     );
     click(cx, "Preview correction");
-    assert!(assert_window_tree(cx).find(Role::Button, "Use correction").is_some());
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Use correction").is_some());
+    let proposed_text = proposed.resolve(before.variant, before.colors()).text;
+    let message = format!("Text · {} → {} · Custom", hex(before.colors().text), hex(proposed_text));
+    assert!(tree.find(Role::Status, &message).is_some(), "{message}");
     cx.simulate_keystrokes("ctrl-s ctrl-l ctrl-z");
     assert_eq!(draft(cx).plan, before.plan);
     assert_eq!(draft(cx).revision(), 0);
@@ -426,6 +430,8 @@ fn compact_color_entry_keeps_role_format_value_and_feedback_together(cx: &mut Te
                 bounds.y0 >= field.y1 - 1. && bounds.y1 <= 133. * scale && bounds.height() >= 12. * scale,
                 "{message} {bounds:?} under {field:?}"
             );
+        } else {
+            assert!(tree.find(Role::Status, "Chroma reduced to fit sRGB.").is_none());
         }
     };
     check(cx, Ink::Accent, ColorFormat::Hex, None);
@@ -440,8 +446,12 @@ fn compact_color_entry_keeps_role_format_value_and_feedback_together(cx: &mut Te
     cx.simulate_input("78% 0.29 188");
     check(cx, Ink::Ansi15, ColorFormat::Oklch, Some("Chroma reduced to fit sRGB."));
     cx.simulate_keystrokes("enter");
-    check(cx, Ink::Ansi15, ColorFormat::Oklch, None);
+    check(cx, Ink::Ansi15, ColorFormat::Oklch, Some("Chroma reduced to fit sRGB."));
     click(cx, "OKLCH");
+    check(cx, Ink::Ansi15, ColorFormat::Hex, None);
+    cx.simulate_keystrokes("ctrl-4 ctrl-a");
+    cx.simulate_input("78% 0.29 188");
+    cx.simulate_keystrokes("ctrl-1");
     check(cx, Ink::Ansi15, ColorFormat::Hex, None);
 }
 

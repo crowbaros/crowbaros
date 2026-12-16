@@ -322,7 +322,7 @@ impl super::Editor<'_> {
                 };
                 Some((error, example, p.danger))
             }
-            Ok(swatch) if swatch.gamut_mapped || self.colors.session.mapped => {
+            Ok(swatch) if pending && swatch.gamut_mapped || self.colors.session.mapped => {
                 Some(("Chroma reduced to fit sRGB.", "Chroma reduced for sRGB", p.muted))
             }
             Ok(_) if pending => Some(("Enter to set · Esc to cancel", "Enter sets · Esc cancels", p.muted)),
