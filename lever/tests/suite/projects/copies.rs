@@ -700,7 +700,9 @@ fn private_directories_and_git_administration_cannot_be_selected_as_ordinary_sou
     repo(&source);
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
-    for folder in [&home, &secret, &lever.state, &source.join(".git/objects"), &bare] {
+    let refused = ask_lever(&mut peer, json!({"op":"open-project","path":home}));
+    assert_eq!(refused["code"], "project-error");
+    for folder in [&secret, &lever.state, &source.join(".git/objects"), &bare] {
         let project = open(&mut peer, folder);
         let reply = ask_lever(
             &mut peer,
