@@ -362,3 +362,29 @@ fn a_variant_can_roll_back_to_inherited_art_with_no_source_or_parent_left() {
     );
     assert_eq!(success(&home, &["appearance", "get", "--json"]), design);
 }
+
+#[test]
+fn a_reviewed_update_keeps_the_full_wallpaper_filename_at_the_filesystem_limit() {
+    let home = TempHome::new("long-art");
+    let original = release(&home, "1.0.0", "#8edced", &["bay"]);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    let filename = format!("{}.png", "w".repeat(251));
+    let mut family = harbor();
+    family["version"] = json!("2.0.0");
+    family["variants"]["dark"]["wallpapers"] = json!(["sky"]);
+    family["wallpapers"] = json!({"sky":{"file":filename}});
+    let next = bundle(&home, "update", &family);
+    fs::create_dir(next.join("wallpapers")).unwrap();
+    fs::write(next.join("wallpapers").join(&filename), picture(&home)).unwrap();
+    let path = next.to_str().unwrap();
+    let report = review(&home, path);
+    assert!(report["changes"].to_string().contains(&filename));
+    accept(&home, path, &report);
+    fs::remove_dir_all(next).unwrap();
+    let store = home.appearance_paths().theme_store();
+    let selected = store.get_theme("harbor").unwrap();
+    let art = store.resolve_background_path(&selected, Some(&filename)).unwrap();
+    assert_eq!(fs::read(art).unwrap(), picture(&home));
+    accept(&home, "--rollback", &review(&home, "--rollback"));
+    assert_eq!(installed(&home)["current"]["version"], "1.0.0");
+}
