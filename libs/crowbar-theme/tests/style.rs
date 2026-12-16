@@ -251,6 +251,10 @@ fn glass_resolves_to_the_shell_control_fixture_on_a_display_without_blur() {
     assert_eq!(caps["version"], request["version"]);
     assert_eq!(caps["shadows"], true);
     assert_eq!(caps["icons"], true);
+    assert_eq!(caps["cursor"], true);
+    let cursor = crowbar_theme::cursor::Selection::default();
+    assert_eq!(request["cursor_family"], serde_json::to_value(cursor.family).unwrap());
+    assert_eq!(request["cursor_size"], cursor.size.pixels());
     assert_eq!(
         request["icons"],
         serde_json::to_value(crowbar_theme::icons::Treatment::default()).unwrap()

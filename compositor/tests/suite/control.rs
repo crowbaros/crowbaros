@@ -1051,6 +1051,25 @@ fn frame_materials_reject_the_whole_update_outside_the_negotiated_bounds() {
         ("100", r#"100, "icons": 1"#),
         ("100", r#"100, "icons": null"#),
         ("100", r#"100, "icons": "solid", "icons": "outline""#),
+        ("100", r#"100, "cursor_family": "solid""#),
+        ("100", r#"100, "cursor_size": 32"#),
+        ("100", r#"100, "cursor_family": "solid", "cursor_size": 0"#),
+        ("100", r#"100, "cursor_family": "solid", "cursor_size": 23"#),
+        ("100", r#"100, "cursor_family": "solid", "cursor_size": 49"#),
+        ("100", r#"100, "cursor_family": "solid", "cursor_size": -24"#),
+        ("100", r#"100, "cursor_family": "solid", "cursor_size": 4294967320"#),
+        ("100", r#"100, "cursor_family": "solid", "cursor_size": "24""#),
+        (
+            "100",
+            r#"100, "cursor_family": "solid", "cursor_size": 20, "cursor_size": 48"#,
+        ),
+        ("100", r#"100, "cursor_family": "unknown", "cursor_size": 24"#),
+        ("100", r#"100, "cursor_family": "../arrow", "cursor_size": 24"#),
+        ("100", r#"100, "cursor_family": null, "cursor_size": 24"#),
+        (
+            "100",
+            r#"100, "cursor_family": "solid", "cursor_size": 24, "cursor_path": "icons""#,
+        ),
     ] {
         let bad = different.replacen(from, to, 1);
         assert_ne!(bad, different);
@@ -1145,7 +1164,7 @@ fn titlebar_symbols_change_in_place_preserving_launcher_art_and_idle_frames() {
     let id = ids(&control.ask(r#"{"op":"snapshot"}"#))[0].clone();
     let icon = |rgba: &str| format!(r#"{{"op":"window_icon","id":"{id}","rgba":"{rgba}"}}"#);
     let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
-    let change = |style: &str| request.replace("outline", style);
+    let change = |style: &str| request.replace("\"icons\": \"outline\"", &format!("\"icons\": \"{style}\""));
     let read = || {
         compositor.wait_until_still();
         let image = compositor.screen(0);
@@ -1177,4 +1196,50 @@ fn titlebar_symbols_change_in_place_preserving_launcher_art_and_idle_frames() {
     assert_ne!(older, request);
     assert_eq!(control.ask(&older), ok);
     assert_eq!(read(), outline);
+}
+
+#[test]
+fn the_recovery_chord_and_a_peer_without_cursor_fields_restore_the_same_bundled_arrow() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    compositor.pointer(80, 80);
+    let cursor_pixels = || compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    let fixture = include_str!("../fixtures/shell-control/set_frame_style.request.json").replace(
+        "#11161c",
+        &format!("#{:06x}", crowbar_compositor::BACKGROUND & 0xffffff),
+    );
+    let solid = fixture
+        .replace("cursor_family\": \"outline", "cursor_family\": \"solid")
+        .replace("cursor_size\": 24", "cursor_size\": 48");
+    let legacy = fixture.replace("  \"cursor_family\": \"outline\",\n  \"cursor_size\": 24,\n", "");
+    assert_ne!(fixture, legacy);
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(&fixture), ok);
+    let arrow = cursor_pixels();
+    assert!(arrow.pixels.contains(&0xffff_ffff));
+    assert_eq!(control.ask(&solid), ok);
+    let large = cursor_pixels();
+    assert_ne!(large, arrow);
+    let quoted_size = fixture.replace(r#""cursor_size": 24"#, r#""cursor_size": "24""#);
+    let error = control.ask(&quoted_size);
+    assert!(error.contains("cursor_size must be a whole number"), "{error}");
+    assert_eq!(cursor_pixels(), large);
+    for malformed in [
+        fixture.replace("\"shadow\": 8", "\"shadow\": 16"),
+        fixture.replace("\"cursor_size\": 24", "\"cursor_size\": 25"),
+        fixture.replace("\"cursor_family\": \"outline\",", ""),
+        fixture.replace(
+            "\"cursor_family\": \"outline\"",
+            "\"cursor_family\": \"outline\", \"cursor_family\": \"solid\"",
+        ),
+    ] {
+        assert!(control.ask(&malformed).contains("error"));
+        assert_eq!(cursor_pixels(), large);
+    }
+    assert_eq!(control.ask(&legacy), ok);
+    assert_eq!(cursor_pixels(), arrow);
+    assert_eq!(control.ask(&solid), ok);
+    compositor.chord(&RECOVERY);
+    assert_eq!(control.message(), r#"{"event":"reset_appearance"}"#);
+    assert_eq!(cursor_pixels(), arrow);
 }

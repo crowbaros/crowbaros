@@ -147,6 +147,15 @@ holds the shell and Fulcrum to the same names. The shell draws the
 The Agent keeps its own mark. Neither workspace depends on the other's
 renderer. A treatment change updates built-in symbols in place.
 
+When Fulcrum advertises `cursor`, the shell includes the resolved
+cursor family and size in the same update. Settings can read the
+negotiated capabilities on the settings bridge. A family names
+[embedded artwork](../compositor/assets/README.md#cursors). No personal
+file path or pixel data travels with the selection. The app can still
+set its own cursor surface or hide its pointer. The lock screen and an
+ask that owns the pointer keep a separate, fixed cursor. Recovery selects
+Outline at 24 logical pixels.
+
 The shell can supply a 16px launcher icon over the same channel. Fulcrum preserves
 the supplied colors, decodes a fixed number of pixels and opens no path
 the app or shell names.
@@ -228,7 +237,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
 | `/run/crowbar-launch/socket` | The launcher service, for the shell's account | The shell | `crowbar_protocol::launcher` |
 | `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions` for apps and theme trials, `crowbar-ui` for trial palettes, and Lever Settings | `crowbar_protocol::launcher` |
-| `/run/crowbar-displays/socket` | The shell, for the person's account. It passes each request to Fulcrum over the control channel | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
+| `/run/crowbar-displays/socket` | The shell, for the person's account. It relays settings requests to Fulcrum and shares the negotiated frame capabilities | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
@@ -1271,10 +1280,12 @@ feature on, as CI does.
 - **One way to call**, and where each part's state is kept:
   [how a part keeps its state](#how-a-part-keeps-its-state).
 - **A part's state stays in its part.** `PART_STATE` in
-  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names 37 types that hold a
-  part's state, each with why what it keeps is its own: 18 in
-  `compositor/src/model`, 18 in `lever/src/service`, and `AgentState` in
-  `apps/shell/src/agent`. A part is a file or a folder directly inside its
+  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names the state types in
+  `compositor/src/model` and `lever/src/service` and the shell's `AgentState`.
+  Each entry explains why that part alone manages its fields. For example,
+  Fulcrum's `Cursors` keeps desktop and protected images separate and
+  advances the redraw serial when it replaces the desktop theme.
+  A part is a file or a folder directly inside its
   directory, and the test fails when a field of one of these types has a
   visibility that reaches outside its part, so a field made private cannot be
   opened again (`PART_STATE_STILL_OPEN` is empty).
@@ -1494,7 +1505,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   prints is `crowbar_protocol::describe`; the root helper's contract,
   with each named act's request and result, is `crowbar_ipc::root_helper`;
   Base's service report is `crowbar_protocol::service_report`; the settings
-  bridge's six requests and their replies are
+  bridge's seven requests and their replies are
   `crowbar_protocol::settings_bridge`, which the clients in
   `crowbar_actions::{displays, fulcrum}` build from and the shell checks
   against. The saved appearance is `crowbar_theme::store::SavedAppearance`.
@@ -1516,10 +1527,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 | Fixtures | What they hold | The root workspace's readers |
 | --- | --- | --- |
-| [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The settings bridge's six requests and their replies | `crowbar-actions`, `crowbar-protocol`, the shell |
+| [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The six display, input and power exchanges | `crowbar-actions`, `crowbar-protocol`, the shell |
 | [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) | Every message of the root helper's ask channel | `crowbar-helpers`, `crowbar-ipc` |
 | [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, and a refusal | `crowbar-helpers` |
-| [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | Every request, reply, and event of the shell's control channel | The shell |
+| [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | The shell's control channel, including the shared `frame_capabilities` query | `crowbar-actions`, `crowbar-protocol`, `crowbar-theme`, the shell |
 | [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
 | [`tree-limits/`](../compositor/tests/fixtures/tree-limits/README.md) | The limits on the text of a node in a window's tree | `crowbar-lever` |

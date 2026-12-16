@@ -69,6 +69,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             visuals: Default::default(),
             typography: Default::default(),
             icons: Default::default(),
+            cursor: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-dark".into(),
             accent: crowbar_theme::personalization::Accents::default().resolve(&Theme::Dark.builtin().colors, false),
@@ -121,6 +122,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             visuals: Default::default(),
             typography: Default::default(),
             icons: Default::default(),
+            cursor: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-light".into(),
             personal_theme: false,
@@ -2306,6 +2308,11 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "accent": { "source": "author", "choice_source": "author", "choice": crowbar_theme::hex(case.active.colors.accent), "value": crowbar_theme::hex(case.active.colors.accent) },
                 "theme_accent": null,
                 "visuals": case.active.visuals,
+                "cursor": {
+                    "family": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
+                    "size": {"source":"default","choice_source":"default","choice":24,"value":24},
+                    "adjustment": {"family":null,"size":null}
+                },
                 "icons": {
                     "treatment": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
                     "folder": {"source":"default","choice_source":"default","choice":"accent","value":"accent"},
@@ -3919,6 +3926,74 @@ fn icon_trials_follow_live_locks_and_recheck_the_previewed_design_before_keep() 
         AppearanceError::Conflict {
             fields: vec![AppearanceField::FolderColor],
             latest: Box::new(revision(&fx)),
+        }
+    );
+}
+
+#[test]
+fn cursor_settings_are_independent_of_icons_and_report_the_choice_under_each_lock() {
+    let fx = Fixture::new("cursor");
+    let call = |act, args| run_json("appearance", act, args, &fx.paths).map(|(_, answer)| answer);
+    let initial = call("get", json!({})).unwrap();
+    assert_eq!(initial["cursor"]["family"]["value"], "outline");
+    assert_eq!(initial["cursor"]["size"]["value"], 24);
+    let first = call("set", json!({"cursor":{"family":"duotone","size":40,"lock_size":true}})).unwrap();
+    assert_eq!(first["icons"], initial["icons"]);
+    let second = call(
+        "set",
+        json!({"theme":"light","studio":true,"icons":{"treatment":"solid"},"cursor":{"size":20,"lock_family":true}}),
+    )
+    .unwrap();
+    assert_eq!(second["cursor"]["family"]["value"], "outline");
+    assert_eq!(second["cursor"]["family"]["source"], "locked");
+    assert_eq!(second["cursor"]["adjustment"]["size"], 20);
+    assert_eq!(second["cursor"]["size"], first["cursor"]["size"]);
+    let before = call("set", json!({"cursor":{"lock_size":false}})).unwrap();
+    assert_eq!(before["cursor"]["size"]["value"], 20);
+    assert_eq!(before["cursor"]["size"]["source"], "adjustment");
+    for bad in [
+        json!(null),
+        json!({}),
+        json!({"size":"small"}),
+        json!({"size":31}),
+        json!({"lock_family":1}),
+        json!({"reset":null}),
+        json!({"family":"missing"}),
+        json!({"family":"../icons"}),
+        json!({"path":"left_ptr"}),
+    ] {
+        assert_eq!(
+            call("set", json!({"cursor":bad})).unwrap_err().kind,
+            ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(call("get", json!({})).unwrap()["revision"], before["revision"]);
+    let dark = call("set", json!({"theme":"dark","cursor":{"lock_family":false}})).unwrap();
+    assert_eq!(dark["cursor"]["family"]["value"], "duotone");
+    assert_eq!(dark["cursor"]["size"]["value"], 40);
+    assert_eq!(call("reset", json!({})).unwrap()["cursor"], initial["cursor"]);
+}
+
+#[test]
+fn cursor_trials_keep_live_locks_but_recheck_both_adjustments() {
+    let fx = Fixture::new("cursor-trial");
+    let set = |args| run_json("appearance", "set", args, &fx.paths).unwrap();
+    set(json!({"theme":"light","cursor":{"family":"solid","size":20}}));
+    set(json!({"theme":"dark","cursor":{"family":"duotone","size":32,"lock_size":true}}));
+    let trial = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
+    let selection = trial.active(false).cursor.selection();
+    assert_eq!(selection.family, crowbar_theme::cursor::Family::Solid);
+    assert_eq!(selection.size.pixels(), 32);
+    set(json!({"cursor":{"lock_size":false}}));
+    let kept = trial.apply(&fx.paths, false, || true).unwrap().active_theme;
+    assert_eq!(kept.cursor.selection().size.pixels(), 20);
+    let stale = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
+    set(json!({"cursor":{"family":"outline","size":48}}));
+    assert_eq!(
+        stale.apply(&fx.paths, false, || true).unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::CursorFamily, AppearanceField::CursorSize],
+            latest: Box::new(revision(&fx))
         }
     );
 }

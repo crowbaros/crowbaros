@@ -237,6 +237,12 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         &d.paths(),
         &AppearanceSetArgs {
             reduced_motion: Some(false),
+            cursor: crowbar_theme::cursor::CursorEdits {
+                family: Some(crowbar_theme::cursor::Family::Solid),
+                size: Some(crowbar_theme::cursor::Size::try_from(40).unwrap()),
+                lock_size: Some(true),
+                ..Default::default()
+            },
             icons: crowbar_theme::icons::IconEdits {
                 treatment: Some(crowbar_theme::icons::Treatment::Duotone),
                 folder: Some(crowbar_theme::icons::FolderColor::Blue),
@@ -266,6 +272,10 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(icons["locked"]["treatment"], "duotone");
     assert_eq!(icons["locked"]["folder"], "blue");
     assert!(icons["adjustment"]["treatment"].is_null());
+    let cursor = &d.snapshot()["active"]["cursor"];
+    assert_eq!(cursor["locked"]["size"], 40);
+    assert!(cursor["adjustment"]["family"].is_null());
+    assert!(cursor["locked"]["family"].is_null());
     let canceled = d.command(TrialCommand::Cancel {
         trial_id: id.to_owned(),
     });

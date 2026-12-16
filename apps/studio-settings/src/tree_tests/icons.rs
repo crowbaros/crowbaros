@@ -24,7 +24,7 @@ fn preview_each_treatment_and_folder_ink_without_restyling_the_frame(cx: &mut Te
         |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.palettes(&FontBook::current(cx)));
     let before = palettes(cx).0;
     click_control(cx, Role::Button, "Customize");
-    click_control(cx, Role::Button, "Icons…");
+    click_control(cx, Role::Button, "Icons & cursors…");
     focused(cx, Role::Button, "Icon treatment: Inherit");
     for treatment in Treatment::ALL {
         choose(cx, "Icon treatment", &format!("{treatment:?}"));
@@ -45,7 +45,7 @@ fn preview_each_treatment_and_folder_ink_without_restyling_the_frame(cx: &mut Te
     keypress(cx, "ctrl-z");
     assert_eq!(palettes(cx), (before, before));
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Icons…");
+    focused(cx, Role::Button, "Icons & cursors…");
 }
 
 #[gpui::test]
@@ -294,7 +294,7 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
         keypress(cx, "space");
         focused(cx, Role::Switch, "Lock icons");
         keypress(cx, "escape");
-        focused(cx, Role::Button, "Icons…");
+        focused(cx, Role::Button, "Icons & cursors…");
         keypress(cx, "ctrl-z");
     }
 }
@@ -345,4 +345,116 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
             );
         }
     }
+}
+
+#[test]
+fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
+    use gpui::px;
+    let mut app = text_app();
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let nord = crowbar_theme::builtin::nord();
+    let theme = paths
+        .theme_store()
+        .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
+        .unwrap();
+    appearance::apply_theme(&paths, &theme.id, None).unwrap();
+    large_text(&paths, None);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (width, height) in [
+        (209., 129.),
+        (213., 133.),
+        (284., 205.),
+        (355., 190.),
+        (356., 190.),
+        (568., 360.),
+        (704., 460.),
+        (800., 640.),
+        (980., 720.),
+    ] {
+        resize(cx, width, height);
+        keypress(cx, "ctrl-shift-p");
+        let check = |cx: &mut VisualTestContext, id: &'static str| {
+            let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+            let b = cx.debug_bounds(id).unwrap();
+            assert!(
+                b.left() >= vp.left()
+                    && b.right() <= vp.right() - px(8.)
+                    && b.top() >= vp.top()
+                    && b.bottom() <= vp.bottom(),
+                "{width}×{height} {id} {b:?} outside {vp:?}"
+            );
+        };
+        for (field, values) in [
+            ("Cursor family", &["Outline", "Solid", "Duotone"][..]),
+            ("Cursor size", &["20 px", "24 px", "32 px", "40 px", "48 px"][..]),
+        ] {
+            focused(cx, Role::Button, &format!("{field}: Inherit"));
+            check(cx, field);
+            keypress(cx, "enter");
+            for value in values {
+                keypress(cx, "down");
+                focused(cx, Role::RadioButton, &format!("{field}: {value}"));
+            }
+            keypress(cx, "enter");
+            focused(cx, Role::Button, &format!("{field}: {}", values.last().unwrap()));
+            check(cx, field);
+            keypress(cx, "tab");
+        }
+        focused(cx, Role::Switch, "Lock cursor family");
+        keypress(cx, "space");
+        keypress(cx, "tab");
+        focused(cx, Role::Switch, "Lock cursor size");
+        keypress(cx, "space");
+        if width <= 568. {
+            for _ in 0..4 {
+                keypress(cx, "shift-tab");
+            }
+            focused(cx, Role::Group, "Cursor preview: Duotone · 48 px");
+            check(cx, "Cursor sample");
+            check(cx, "Cursor caption");
+            let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+            let b = cx.debug_bounds("Cursor sample").unwrap();
+            assert!(
+                b.top() >= vp.top() + px(4.) && b.bottom() <= vp.bottom() - px(4.),
+                "{width}×{height} sample {b:?} viewport {vp:?}"
+            );
+        }
+        keypress(cx, "escape");
+        focused(cx, Role::Button, "Icons & cursors…");
+        keypress(cx, "ctrl-z");
+    }
+}
+
+#[gpui::test]
+fn a_pending_icon_lock_checks_the_folder_color_that_it_captured(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-o");
+    click_control(cx, Role::Switch, "Lock icons");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            icons: IconEdits {
+                folder: Some(FolderColor::Rose),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    notify(cx, &view, &paths);
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().revision, other.revision);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.role == Role::Status
+                && item.name.contains("Folder color")
+                && item.name.contains("Saved Rose"))
+    );
 }

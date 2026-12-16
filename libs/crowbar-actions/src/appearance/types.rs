@@ -6,6 +6,7 @@ use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{
     ThemeStore,
+    cursor::{Choices, Cursor, CursorEdits, Family, Size},
     icons::{Adjustments, FolderColor, IconEdits, Icons, Treatment},
     personalization::{Accent, Resolved, Source},
     store::{PersonalizationDraft, SavedAppearance},
@@ -99,14 +100,14 @@ impl Default for IconChoices {
     }
 }
 
-fn icon_choice<T: std::fmt::Debug>(value: Resolved<T>, local: Option<T>) -> String {
+fn setting_label<T: std::fmt::Display>(value: Resolved<T>, local: Option<T>) -> String {
     use std::fmt::Write;
-    let mut text = format!("{:?} · {}", value.value, value.source.label());
+    let mut text = format!("{} · {}", value.value, value.source.label());
     if value.source != value.choice_source {
-        let _ = write!(text, " (keeps {:?} · {})", value.choice, value.choice_source.label());
+        let _ = write!(text, " (keeps {} · {})", value.choice, value.choice_source.label());
     }
     if value.choice_source == Source::Locked {
-        let label = local.map_or_else(|| "inherited".to_owned(), |v| format!("{v:?}"));
+        let label = local.map_or_else(|| "inherited".to_owned(), |v| v.to_string());
         let _ = write!(text, " · This theme: {label}");
     }
     text
@@ -114,11 +115,11 @@ fn icon_choice<T: std::fmt::Debug>(value: Resolved<T>, local: Option<T>) -> Stri
 
 impl IconChoices {
     pub fn treatment_label(self) -> String {
-        icon_choice(self.treatment, self.adjustment.treatment)
+        setting_label(self.treatment, self.adjustment.treatment)
     }
 
     pub fn folder_label(self) -> String {
-        icon_choice(self.folder, self.adjustment.folder)
+        setting_label(self.folder, self.adjustment.folder)
     }
 
     pub fn from_icons(icons: Icons, studio: bool) -> Self {
@@ -128,6 +129,40 @@ impl IconChoices {
             folder: resolved.folder,
             adjustment: icons.adjustment,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorChoices {
+    pub family: Resolved<Family>,
+    pub size: Resolved<Size>,
+    pub adjustment: Choices,
+}
+
+impl From<Cursor> for CursorChoices {
+    fn from(cursor: Cursor) -> Self {
+        let resolved = cursor.resolve();
+        Self {
+            family: resolved.family,
+            size: resolved.size,
+            adjustment: cursor.adjustment,
+        }
+    }
+}
+
+impl Default for CursorChoices {
+    fn default() -> Self {
+        Cursor::default().into()
+    }
+}
+
+impl CursorChoices {
+    pub fn family_label(self) -> String {
+        setting_label(self.family, self.adjustment.family)
+    }
+
+    pub fn size_label(self) -> String {
+        setting_label(self.size, self.adjustment.size)
     }
 }
 
@@ -141,6 +176,8 @@ pub struct Appearance {
     pub typography: FontChoices,
     #[serde(default)]
     pub icons: IconChoices,
+    #[serde(default)]
+    pub cursor: CursorChoices,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -170,6 +207,7 @@ impl Appearance {
             visuals: saved.personalization().visuals,
             typography: saved.typography().into(),
             icons: IconChoices::from_icons(saved.icons(), prefs.studio),
+            cursor: saved.cursor().into(),
             theme_id: identity.theme_id,
             personal_theme: saved.personal_theme(),
             accent: saved.accent(),
@@ -349,6 +387,12 @@ pub struct AppearanceSetArgs {
         deserialize_with = "settings_edits"
     )]
     pub icons: IconEdits,
+    #[serde(
+        default,
+        skip_serializing_if = "CursorEdits::is_empty",
+        deserialize_with = "settings_edits"
+    )]
+    pub cursor: CursorEdits,
     #[serde(default)]
     pub theme: Option<Theme>,
     #[serde(default)]
@@ -382,6 +426,7 @@ impl AppearanceSetArgs {
         self.visuals.is_empty()
             && self.typography.is_empty()
             && self.icons.is_empty()
+            && self.cursor.is_empty()
             && self.theme.is_none()
             && self.wallpaper.is_none()
             && self.studio.is_none()

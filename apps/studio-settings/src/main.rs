@@ -52,6 +52,7 @@ actions!(
         EditStyle,
         EditTypography,
         EditIcons,
+        EditCursor,
         ResetTheme,
         PinWallpaper,
         FollowThemeWallpaper,
@@ -405,6 +406,14 @@ impl Settings {
                                 this.pages
                                     .appearance
                                     .focus_section(pages::appearance::Section::Icons, window, cx);
+                                this.navigation.reveal = true;
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &EditCursor, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages
+                                    .appearance
+                                    .focus_section(pages::appearance::Section::Cursor, window, cx);
                                 this.navigation.reveal = true;
                             }
                         }))
@@ -896,6 +905,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-i", EditStyle, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-t", EditTypography, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-o", EditIcons, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-p", EditCursor, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),

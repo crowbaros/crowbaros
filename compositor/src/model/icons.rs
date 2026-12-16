@@ -1,12 +1,5 @@
+pub(crate) use crate::artwork::Treatment as IconTreatment;
 use crate::image::Image;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum IconTreatment {
-    #[default]
-    Outline,
-    Solid,
-    Duotone,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Symbol {
@@ -38,12 +31,7 @@ impl Symbol {
         let Self::Family(views) = self else {
             return include_bytes!("../../assets/robot.alpha");
         };
-        let index = match treatment {
-            IconTreatment::Outline => 0,
-            IconTreatment::Solid => 1,
-            IconTreatment::Duotone => 2,
-        };
-        &views.as_chunks::<256>().0[index]
+        &views.as_chunks::<256>().0[treatment.index()]
     }
 }
 

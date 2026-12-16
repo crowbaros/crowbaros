@@ -37,6 +37,11 @@ def icons(theme):
     return {"locked": ICONS, "adjustment": adjustment}
 
 
+def cursor(theme):
+    local = {"family": "solid", "size": 40} if theme == "harbor" else {"family": None, "size": None}
+    return {"locked": {"family": None, "size": 40}, "adjustment": local}
+
+
 def typography(theme):
     return {
         "locked": {"interface": INTERFACE, "monospace": None},
@@ -195,6 +200,14 @@ class Account:
         )
         assert current["theme_id"] == active["theme_id"] == theme
         if revision:
+            assert active.get("cursor") == cursor(theme)
+            family = "solid" if theme == "harbor" else "outline"
+            source = "adjustment" if theme == "harbor" else "default"
+            assert current["cursor"] == {
+                "family": {"value": family, "choice": family, "source": source, "choice_source": source},
+                "size": {"value": 40, "choice": 40, "source": "locked", "choice_source": "locked"},
+                "adjustment": cursor(theme)["adjustment"],
+            }
             assert active.get("icons") == icons(theme)
             assert current["icons"]["adjustment"] == icons(theme)["adjustment"]
             for field, choice in ICONS.items():
@@ -272,6 +285,7 @@ class Account:
         assert preview["active"]["visuals"] == committed["visuals"]
         assert preview["active"]["typography"] == typography("nullkeel-light")
         assert preview["active"]["icons"] == icons("nullkeel-light")
+        assert preview["active"]["cursor"] == cursor("nullkeel-light")
         current = self.cli("appearance", "get")
         if receipt is not None:
             trial = current.pop("trial")
@@ -340,6 +354,8 @@ class Account:
         assert reset["visuals"] == self.defaults
         assert reset["typography"] == self.default_fonts
         assert reset["icons"] == initial["icons"]
+        assert reset["cursor"] == initial["cursor"]
+        print("The 40 px lock followed trials and theme switches. Solid stayed with Harbor. Reset restored Outline at 24 px.")
         print("The icon lock followed trials, switches and Undo. Studio Mode kept Gold under neutral folders. Reset cleared the lock.")
         print("The interface lock followed previews and switches. Harbor kept its own monospace. Reset cleared both.")
         print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")

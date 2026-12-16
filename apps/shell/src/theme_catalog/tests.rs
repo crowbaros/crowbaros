@@ -1020,7 +1020,8 @@ fn appearance_journey_shell() {
         let state = update.saved;
         let active = state.catalog.active;
         let icons = active.icons.resolve(active.studio).treatment.value;
-        let current = (active.colors.clone(), active.visuals, icons);
+        let cursor = active.cursor.selection();
+        let current = (active.colors.clone(), active.visuals, icons, cursor);
         if last.as_ref() != Some(&current) {
             let colors = &active.colors;
             let frame = active.visuals.resolve(false);
@@ -1031,6 +1032,7 @@ fn appearance_journey_shell() {
                     "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas),
                     "border": frame.frame_border, "radius": frame.corners, "shadow": frame.shadow,
                     "opacity": 100, "icons": icons,
+                    "cursor_family": cursor.family, "cursor_size": cursor.size,
                 })
             );
             last = Some(current);
@@ -1325,6 +1327,66 @@ fn frames_follow_only_the_resolved_symbol_treatment() {
         ),
     ] {
         edit.apply(&mut saved.catalog.active.icons);
+        saved.revision = step;
+        event(&mut stream, step, step);
+        service.reply(&saved);
+        assert_eq!(take(&watcher).saved, saved);
+        assert_eq!(frames.try_recv().is_ok(), changed, "step {step}");
+    }
+}
+
+#[test]
+fn fulcrum_receives_only_effective_cursor_changes() {
+    use crowbar_theme::cursor::{CursorEdits, Family, Size};
+
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let mut saved = choice(1, Theme::Dark);
+    for (step, edit, changed) in [
+        (1, CursorEdits::default(), true),
+        (
+            2,
+            CursorEdits {
+                family: Some(Family::Solid),
+                lock_family: Some(true),
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            3,
+            CursorEdits {
+                family: Some(Family::Duotone),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            4,
+            CursorEdits {
+                size: Some(Size::try_from(32).unwrap()),
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            5,
+            CursorEdits {
+                lock_size: Some(true),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            6,
+            CursorEdits {
+                lock_family: Some(false),
+                ..Default::default()
+            },
+            true,
+        ),
+    ] {
+        edit.apply(&mut saved.catalog.active.cursor);
         saved.revision = step;
         event(&mut stream, step, step);
         service.reply(&saved);

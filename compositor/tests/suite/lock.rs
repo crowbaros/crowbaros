@@ -540,11 +540,14 @@ fn frame_materials_do_not_wake_or_repaint_locked_outputs_or_redirect_the_keyboar
     control.send(r#"{"op":"lock"}"#);
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    let with_pointer = || compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
     let apply = |control: &mut Control, request, expected| {
+        let locked = with_pointer();
         let before = compositor.wait_until_still();
         assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
         assert_eq!(compositor.wait_until_still(), before);
         assert!(compositor.screen(0).pixels.iter().all(|&pixel| pixel == expected));
+        assert_eq!(with_pointer(), locked);
     };
     apply(
         &mut control,
@@ -555,7 +558,8 @@ fn frame_materials_do_not_wake_or_repaint_locked_outputs_or_redirect_the_keyboar
     apply(
         &mut control,
         r##"{"op":"set_frame_style","version":1,"focused":"#ee1144","unfocused":"#666666",
-             "background":"#eeeeee","border":0,"radius":14,"shadow":12,"opacity":100}"##,
+             "background":"#eeeeee","border":0,"radius":14,"shadow":12,"opacity":100,
+             "cursor_family":"solid","cursor_size":48}"##,
         BLUE,
     );
     shell.take_keys().unwrap();

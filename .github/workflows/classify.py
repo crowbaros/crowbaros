@@ -76,7 +76,9 @@ CONTRACT_READERS = {
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
     b"compositor/tests/fixtures/settings-bridge/": ("crowbar-actions", "crowbar-protocol", "crowbaros-shell"),
-    b"compositor/tests/fixtures/shell-control/": ("crowbar-theme", "crowbaros-shell"),
+    b"compositor/tests/fixtures/shell-control/": (
+        "crowbar-actions", "crowbar-protocol", "crowbar-theme", "crowbaros-shell",
+    ),
     b"compositor/tests/fixtures/shell-layers/": ("crowbaros-shell",),
     b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/tree-limits/": ("crowbar-lever",),
@@ -100,6 +102,7 @@ TEST_READ_PREFIXES = {
     b"apps/shell/assets/": ("crowbar-theme",),
     b"base/desktop/icons/": ("crowbar-ui",),
     b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
+    b"compositor/assets/cursors/": ("crowbar-ui",),
     b"compositor/assets/icons/": ("crowbar-ui",),
 }
 

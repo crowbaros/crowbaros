@@ -6,6 +6,7 @@ mod accents;
 mod bluetooth;
 mod choices;
 mod compact;
+mod cursors;
 mod default_apps;
 mod device_pages;
 mod displays;
@@ -134,12 +135,18 @@ pub(crate) mod tests {
         }
     }
 
-    struct FakeSettingsBridge {
+    #[derive(Default)]
+    pub(super) struct FakeSettingsBridge {
+        pub(super) cursor: AtomicBool,
         input: Mutex<InputSettings>,
         power: Mutex<PowerSettings>,
     }
 
     impl FulcrumBridge for FakeSettingsBridge {
+        fn supports_cursor(&self) -> Result<bool, FulcrumError> {
+            Ok(self.cursor.load(Ordering::Acquire))
+        }
+
         fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
             Ok(self.input.lock().unwrap().clone())
         }
@@ -429,8 +436,8 @@ pub(crate) mod tests {
             start_app: Arc::new(|_| panic!("unexpected app launch")),
             fulcrum: Arc::new(FakeFulcrumControl),
             settings_bridge: Arc::new(FakeSettingsBridge {
-                input: Mutex::new(InputSettings::default()),
-                power: Mutex::new(PowerSettings::default()),
+                cursor: AtomicBool::new(true),
+                ..Default::default()
             }),
             network: Arc::new(FakeNetwork::default()),
             bluetooth: Arc::new(FakeBluetooth::default()),
@@ -917,6 +924,10 @@ pub(crate) mod tests {
         keypress(cx, "ctrl-i");
         let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
         let report = assert_window_tree(cx);
+        let top = |name| report.find(Role::Button, name).unwrap().bounds.unwrap().y0;
+        assert_eq!(top("Style…"), top("Icons & cursors…"));
+        assert_eq!(top("Typography…"), top("Icons & cursors…"));
+        assert_eq!(top("Reset theme"), top("Theme Studio"));
         assert_eq!(scroll.max_offset().y, px(0.));
         let tiles = report
             .controls
@@ -2065,6 +2076,10 @@ pub(crate) mod tests {
         super::styles::choose(cx, "Icon treatment", "Duotone");
         super::styles::choose(cx, "Folder color", "Gold");
         click_control(cx, Role::Switch, "Lock icons");
+        keypress(cx, "ctrl-shift-p");
+        super::styles::choose(cx, "Cursor family", "Solid");
+        super::styles::choose(cx, "Cursor size", "40 px");
+        click_control(cx, Role::Switch, "Lock cursor size");
         cx.simulate_keystrokes("ctrl-i ctrl-f");
         keypress(cx, "enter");
         keypress(cx, "down");
@@ -2098,6 +2113,10 @@ pub(crate) mod tests {
             assert_eq!(current.colors(), &harbor.colors);
             assert_eq!(current.preferences().reduced_motion, revision == 1);
             assert_eq!(current.preferences().studio, studio);
+            let cursor = current.cursor().resolve();
+            assert_eq!(cursor.family.value, crowbar_theme::cursor::Family::Solid);
+            assert_eq!(cursor.size.value.pixels(), 40);
+            assert_eq!(cursor.size.source, crowbar_theme::personalization::Source::Locked);
             let icons = current.icons().resolve(studio);
             assert_eq!(icons.treatment.value, crowbar_theme::icons::Treatment::Duotone);
             assert_eq!(icons.folder.choice, crowbar_theme::icons::FolderColor::Gold);

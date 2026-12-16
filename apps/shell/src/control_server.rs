@@ -99,9 +99,6 @@ fn same_user(stream: &UnixStream) -> bool {
     crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
-/// Validates and handles one JSON request on the settings bridge.
-/// Only display, input, and power configuration cross this seam; window,
-/// workspace, launcher, and lock operations are always refused.
 fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Value {
     let request = match Request::read(line) {
         Ok(request) => request,
@@ -109,6 +106,9 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
     };
     let answer = match &request {
         Request::Outputs => adapter.outputs(),
+        Request::FrameCapabilities => adapter
+            .frame_capabilities()
+            .map(|caps| serde_json::json!(Reply::FrameCapabilities(*caps))),
         Request::InputConfig => adapter.input_config(),
         Request::PowerConfig => adapter.power_config(),
         Request::ConfigureOutput(_) => configure(&request, |sent| adapter.configure_output(sent)),
@@ -133,7 +133,7 @@ fn refusal_text(refused: &Refusal) -> String {
     match refused {
         Refusal::NotAnObject => "Display request must be a JSON object".into(),
         Refusal::NoOp => "Display request must name its op".into(),
-        Refusal::UnknownOp => "Only display, input, and power configuration ops are allowed".into(),
+        Refusal::UnknownOp => "This operation is not available on the settings bridge".into(),
         Refusal::QueryWithFields(op) => format!("{} takes no additional fields", op.name()),
         Refusal::UnknownField(op, extra) => format!("{} takes no field {extra:?}", op.name()),
         Refusal::BadValue(op, field) => {
@@ -450,6 +450,33 @@ mod tests {
     }
 
     #[test]
+    fn the_bridge_shares_the_negotiated_capabilities_without_granting_frame_control() {
+        let request = contract!("../shell-control/frame_capabilities.request");
+        let reply = contract!("../shell-control/frame_capabilities.reply");
+        let (compositor, peer) = scripted(vec![(
+            request,
+            &[contract!("../shell-control/frame_capabilities.reply")],
+        )]);
+        for _ in 0..2 {
+            assert_eq!(
+                handle_display_request(request, &compositor),
+                serde_json::from_str::<serde_json::Value>(reply).unwrap()
+            );
+        }
+        for refused in [
+            r#"{"op":"frame_capabilities","cursor":true}"#,
+            contract!("../shell-control/set_frame_style.request"),
+            contract!("../shell-control/set_theme.request"),
+        ] {
+            assert_eq!(
+                ReplyKind::of(&handle_display_request(refused, &compositor)),
+                Some(ReplyKind::Error)
+            );
+        }
+        peer.join().unwrap();
+    }
+
+    #[test]
     fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
         const EXCHANGES: [(&str, &str); 6] = [
             (contract!("outputs.request"), contract!("outputs.reply")),
@@ -505,11 +532,11 @@ mod tests {
             (r#"{"op":7}"#, "Display request must name its op"),
             (
                 r#"{"op":"unlock"}"#,
-                "Only display, input, and power configuration ops are allowed",
+                "This operation is not available on the settings bridge",
             ),
             (
                 r#"{"op":"focus_workspace","id":2}"#,
-                "Only display, input, and power configuration ops are allowed",
+                "This operation is not available on the settings bridge",
             ),
             (r#"{"op":"outputs","extra":1}"#, "outputs takes no additional fields"),
             (

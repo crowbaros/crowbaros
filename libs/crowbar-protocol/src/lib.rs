@@ -16,9 +16,8 @@
 //!   and `crowbar quote`.
 //! - [`service_report`]: the file Base publishes `sv status` of its services
 //!   to, and what its readers hold in common.
-//! - [`settings_bridge`]: the six requests that carry display, input, and
-//!   power settings to Fulcrum through the shell, and their replies, held to
-//!   Fulcrum's contract files.
+//! - [`settings_bridge`]: the requests for display, input and power settings
+//!   and the read-only frame capabilities query, held to Fulcrum's contract files.
 //!
 //! The transport these travel over, and the root helper's own contract, are
 //! `crowbar-ipc`. The root helper links that crate and never this one.

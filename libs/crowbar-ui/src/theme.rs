@@ -427,6 +427,7 @@ mod tests {
             visuals: Default::default(),
             typography: Default::default(),
             icons: Default::default(),
+            cursor: Default::default(),
             generation: 1,
         }
     }

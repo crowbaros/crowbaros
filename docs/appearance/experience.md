@@ -67,11 +67,17 @@ hide shadows and use opaque surfaces without losing the selected style.
 
 ![Trying Glass with square corners, a bold frame and Full effects in Settings](assets/settings-preview.webp)
 
-Open [**Icons…**](../../apps/studio-settings/README.md#icons) to try
+Open [**Icons & cursors…**](../../apps/studio-settings/README.md#icons) to try
 Duotone with Gold folders. Save with **Lock icons** on, then choose
 another theme. Folders in Files keep their color. Set a local color
 while locked and unlock to use it. **Inherit** clears one row.
 **Reset theme** keeps the lock.
+
+Press **Ctrl+Shift+P** for [cursor settings](../../apps/studio-settings/README.md#cursors).
+Try Duotone at 48 px, turn on **Lock size** and save. Choose Light.
+Its own pointer appears at 48 px. Set the size to 32 px, then turn off
+the lock to see Light's 32 px choice. The preview shows the effective
+cursor and the rows show this theme's choices.
 
 The following sections describe the broader customization plan. The
 [Settings guide](../../apps/studio-settings/README.md#appearance) lists the

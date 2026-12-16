@@ -195,7 +195,7 @@ impl State {
                 .and_then(|()| self.resume_agent_input())
                 .map(|()| ok_reply()),
             "frame_capabilities" => only(&[], &request).map(|()| {
-                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true}"#.into()
+                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true,"cursor":true}"#.into()
             }),
             "set_frame_style" => only(
                 &[
@@ -208,11 +208,16 @@ impl State {
                     "shadow",
                     "opacity",
                     "icons",
+                    "cursor_family",
+                    "cursor_size",
                 ],
                 &request,
             )
             .and_then(|()| {
-                self.set_frames(frame_theme(&request)?);
+                let frames = frame_theme(&request)?;
+                let cursor = cursor_style(&request)?;
+                self.set_frames(frames);
+                self.set_cursor_style(cursor);
                 Ok(ok_reply())
             }),
             "set_theme" => only(&["focused", "unfocused", "background"], &request).and_then(|()| {
@@ -579,11 +584,33 @@ fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
     Ok([color("focused")?, color("unfocused")?, color("background")?])
 }
 
+fn treatment(value: &Value) -> Result<crate::artwork::Treatment, String> {
+    use crate::artwork::Treatment;
+    match value {
+        Value::String(name) => match name.as_str() {
+            "outline" => Ok(Treatment::Outline),
+            "solid" => Ok(Treatment::Solid),
+            "duotone" => Ok(Treatment::Duotone),
+            _ => Err("unknown treatment".into()),
+        },
+        _ => Err("expected a treatment name".into()),
+    }
+}
+
+fn cursor_style(request: &BTreeMap<String, Value>) -> Result<crate::xcursor::CursorStyle, String> {
+    use crate::xcursor::CursorStyle;
+    match (request.get("cursor_family"), request.get("cursor_size")) {
+        (None, None) => Ok(CursorStyle::default()),
+        (Some(name), Some(Value::Number(size))) => {
+            CursorStyle::new(treatment(name)?, *size).ok_or_else(|| "cursor_size must be 20, 24, 32, 40 or 48".into())
+        }
+        (Some(_), Some(_)) => Err("cursor_size must be a whole number".into()),
+        _ => Err("cursor_family and cursor_size must be set together".into()),
+    }
+}
+
 fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene::FrameTheme, String> {
-    use crate::model::{
-        icons::IconTreatment,
-        scene::{FrameStyle, FrameTheme},
-    };
+    use crate::model::scene::{FrameStyle, FrameTheme};
     if request.get("version") != Some(&Value::Number(1)) {
         return Err("unsupported frame style version".into());
     }
@@ -594,16 +621,7 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
         Some(Value::Number(n)) if (0..=i64::from(max)).contains(n) => Ok(*n as i32),
         _ => Err(format!("{name} must be a whole number from 0 to {max}")),
     };
-    let icons = match request.get("icons") {
-        None => IconTreatment::Outline,
-        Some(Value::String(name)) => match name.as_str() {
-            "outline" => IconTreatment::Outline,
-            "solid" => IconTreatment::Solid,
-            "duotone" => IconTreatment::Duotone,
-            _ => return Err("unknown icon treatment".into()),
-        },
-        _ => return Err("icons must name a treatment".into()),
-    };
+    let icons = request.get("icons").map(treatment).transpose()?.unwrap_or_default();
     let style = FrameStyle {
         border: pixels("border", crate::model::scene::FRAME_WIDTH)?,
         radius: pixels("radius", 14)?,

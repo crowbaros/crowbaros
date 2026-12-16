@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The wire contract of the settings bridge, through which settings for
-//! displays, input, and power reach Fulcrum.
+//! displays, input, and power reach Fulcrum and clients can read its frame capabilities.
 //!
 //! The shell listens on the socket the environment variable
 //! `CROWBAR_DISPLAY_SOCKET` names. A client writes one [`Request`] as a line
 //! of JSON, the shell passes it to Fulcrum over its control channel, and
 //! Fulcrum's [`Reply`] goes back the same way. Fulcrum owns the messages:
-//! each is written once, in `compositor/tests/fixtures/settings-bridge/`, and
-//! this module's tests hold these types to those files.
+//! each is written once, in the `settings-bridge` and `shell-control` fixtures.
+//! This module's tests hold these types to those files.
 //!
 //! A client builds a [`Request`] and serializes it. The shell reads one with
 //! [`Request::read`], which judges each value by its [`FieldKind`] and names
@@ -48,17 +48,20 @@ pub enum Op {
     PowerConfig,
     /// Sets the lock and suspend timers.
     ConfigurePower,
+    /// Asks which frame and cursor choices Fulcrum supports.
+    FrameCapabilities,
 }
 
 impl Op {
     /// Every op the settings bridge carries.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Outputs,
         Self::ConfigureOutput,
         Self::InputConfig,
         Self::ConfigureInput,
         Self::PowerConfig,
         Self::ConfigurePower,
+        Self::FrameCapabilities,
     ];
 
     /// The op's name on the wire, the value of its `op` key.
@@ -70,6 +73,7 @@ impl Op {
             Self::ConfigureInput => "configure_input",
             Self::PowerConfig => "power_config",
             Self::ConfigurePower => "configure_power",
+            Self::FrameCapabilities => "frame_capabilities",
         }
     }
 
@@ -82,7 +86,7 @@ impl Op {
     /// order they are written. A query takes none.
     pub const fn fields(self) -> &'static [Field] {
         match self {
-            Self::Outputs | Self::InputConfig | Self::PowerConfig => &[],
+            Self::Outputs | Self::InputConfig | Self::PowerConfig | Self::FrameCapabilities => &[],
             Self::ConfigureOutput => &ConfigureOutput::FIELDS,
             Self::ConfigureInput => &INPUT_SETTINGS,
             Self::ConfigurePower => &POWER_SETTINGS,
@@ -172,6 +176,7 @@ pub enum Request {
     ConfigureInput(ConfigureInput),
     PowerConfig,
     ConfigurePower(ConfigurePower),
+    FrameCapabilities,
 }
 
 /// What a `configure_output` request carries: the display it is about and
@@ -282,6 +287,7 @@ impl Request {
             Op::Outputs => Self::Outputs,
             Op::InputConfig => Self::InputConfig,
             Op::PowerConfig => Self::PowerConfig,
+            Op::FrameCapabilities => Self::FrameCapabilities,
             Op::ConfigureOutput => Self::ConfigureOutput(ConfigureOutput {
                 name: text("name").unwrap_or_default(),
                 width: whole("width"),
@@ -319,6 +325,24 @@ pub enum Reply {
     Outputs(Outputs),
     InputConfig(InputConfig),
     PowerConfig(PowerConfig),
+    FrameCapabilities(FrameCapabilities),
+}
+
+/// Features Fulcrum advertises for this frame protocol version.
+/// Older peers omit the icon and cursor flags when they lack those features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FrameCapabilities {
+    pub version: u8,
+    pub blur: bool,
+    pub shadows: bool,
+    #[serde(default)]
+    pub icons: bool,
+    #[serde(default)]
+    pub cursor: bool,
+}
+
+impl FrameCapabilities {
+    pub const VERSION: u8 = 1;
 }
 
 /// Which reply a message is, the value of its `reply` key.
@@ -329,16 +353,18 @@ pub enum ReplyKind {
     Outputs,
     InputConfig,
     PowerConfig,
+    FrameCapabilities,
 }
 
 impl ReplyKind {
     /// Every kind of reply the settings bridge carries.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ok,
         Self::Error,
         Self::Outputs,
         Self::InputConfig,
         Self::PowerConfig,
+        Self::FrameCapabilities,
     ];
 
     /// The kind's name on the wire.
@@ -349,6 +375,7 @@ impl ReplyKind {
             Self::Outputs => "outputs",
             Self::InputConfig => "input_config",
             Self::PowerConfig => "power_config",
+            Self::FrameCapabilities => "frame_capabilities",
         }
     }
 
@@ -468,7 +495,7 @@ mod tests {
         answered_with: ReplyKind,
     }
 
-    const CONTRACT: [Exchange; 6] = [
+    const CONTRACT: [Exchange; 7] = [
         Exchange {
             op: Op::Outputs,
             request: contract!("outputs.request"),
@@ -504,6 +531,12 @@ mod tests {
             request: contract!("configure_power.request"),
             reply: contract!("configure_power.reply"),
             answered_with: ReplyKind::Ok,
+        },
+        Exchange {
+            op: Op::FrameCapabilities,
+            request: include_str!("../../../compositor/tests/fixtures/shell-control/frame_capabilities.request.json"),
+            reply: include_str!("../../../compositor/tests/fixtures/shell-control/frame_capabilities.reply.json"),
+            answered_with: ReplyKind::FrameCapabilities,
         },
     ];
 

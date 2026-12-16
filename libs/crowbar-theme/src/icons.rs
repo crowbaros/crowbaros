@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+use crate::personalization::present;
 use crate::personalization::{Field, Resolved};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,6 +12,12 @@ pub enum Treatment {
     Outline,
     Solid,
     Duotone,
+}
+
+impl fmt::Display for Treatment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
 }
 
 impl Treatment {
@@ -28,6 +35,12 @@ pub enum FolderColor {
     Rose,
     Violet,
     Neutral,
+}
+
+impl fmt::Display for FolderColor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
 }
 
 impl FolderColor {
@@ -114,10 +127,6 @@ pub enum Reset {
     Treatment,
     Folder,
     Both,
-}
-
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

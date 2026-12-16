@@ -33,5 +33,9 @@ gpui = { workspace = true, features = ["test-support"] }
 name = "frame_icons"
 test = true
 
+[[example]]
+name = "cursor_masks"
+test = true
+
 [lints]
 workspace = true

@@ -79,6 +79,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
     ),
     (
         "compositor/src/model",
+        "Cursors",
+        "the desktop and protected cursor caches stay separate so only a desktop theme change advances the redraw serial",
+    ),
+    (
+        "compositor/src/model",
         "DataDevices",
         "data sources, offers, the current selection, and any active drag stay in step with their allocating counters and client cleanup",
     ),

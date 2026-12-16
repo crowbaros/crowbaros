@@ -10,6 +10,7 @@ pub mod compact;
 #[cfg(feature = "gpui-component")]
 pub mod component_input;
 pub mod components;
+mod cursors;
 mod desktop;
 pub mod draft;
 pub mod focus;
@@ -30,6 +31,7 @@ pub use components::{
     bind_activate, button, card, confirm_bar, divider, is_activate_key, prompt_bar, section_header, sidebar,
     status_footer, titlebar, toggle_pill, window_controls,
 };
+pub use cursors::CursorShape;
 pub use desktop::{artwork_title, desktop_scene, styled_desktop_scene};
 pub use draft::DraftGuard;
 pub use focus::FocusPool;

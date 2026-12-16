@@ -19,7 +19,10 @@ use std::{
     rc::Rc,
 };
 
+mod bundled;
+
 use crate::image::Image;
+pub(crate) use bundled::CursorStyle;
 
 /// The side of the square drawn where the pointer is, when no client has
 /// set an image for it (see `cursor.rs`).
@@ -43,6 +46,27 @@ const SCALE_ONE: u32 = 120;
 pub(crate) struct CursorImage {
     pub image: Image,
     pub hotspot: (i32, i32),
+}
+
+impl CursorImage {
+    pub(crate) fn fallback(&self, rect: crate::geometry::Rect) -> [(crate::geometry::Rect, u32); 2] {
+        use crate::geometry::Rect;
+        let side = rect.width.min(rect.height).min(POINTER_SIZE);
+        let left = rect.x.saturating_add(self.hotspot.0.min(rect.width - side));
+        let top = rect.y.saturating_add(self.hotspot.1.min(rect.height - side));
+        [
+            (Rect::new(left, top, side, side), 0xff10_151a),
+            (
+                Rect::new(
+                    left.saturating_add(1),
+                    top.saturating_add(1),
+                    (side - 2).max(0),
+                    (side - 2).max(0),
+                ),
+                POINTER_COLOUR,
+            ),
+        ]
+    }
 }
 
 /// The image of the nominal size nearest `size` in an XCursor file, or None
@@ -242,24 +266,53 @@ fn names_of(shape: u32) -> &'static [&'static str] {
 /// The shape a cursor not found falls back to: the arrow.
 pub(crate) const DEFAULT_SHAPE: u32 = 1;
 
-/// The system's cursor theme, read as cursors are first asked for.
-pub(crate) struct CursorTheme {
-    /// Where themes are looked for, in order.
+struct Files {
     path: Vec<PathBuf>,
     name: String,
     size: u32,
+}
+
+enum Source {
+    System(Files),
+    Bundled(CursorStyle),
+}
+
+pub(crate) struct CursorTheme {
+    source: Source,
     loaded: HashMap<(u32, u32), Option<Rc<CursorImage>>>,
     squares: HashMap<u32, Rc<CursorImage>>,
 }
 
 impl CursorTheme {
     pub(crate) fn new(path: Vec<PathBuf>, name: &str, size: u32) -> CursorTheme {
-        let mut squares = HashMap::new();
-        squares.insert(SCALE_ONE, Rc::new(fallback_square(SCALE_ONE)));
-        CursorTheme {
+        Self::from_source(Source::System(Files {
             path,
             name: name.to_owned(),
             size: size.clamp(8, 256),
+        }))
+    }
+
+    pub(crate) fn bundled(style: CursorStyle) -> Self {
+        Self::from_source(Source::Bundled(style))
+    }
+
+    pub(crate) fn system_fallback() -> Self {
+        crate::log::info!("system cursor unavailable, using the bundled arrow");
+        Self::bundled(CursorStyle::default())
+    }
+
+    pub(crate) fn style(&self) -> Option<CursorStyle> {
+        match self.source {
+            Source::System(_) => None,
+            Source::Bundled(style) => Some(style),
+        }
+    }
+
+    fn from_source(source: Source) -> Self {
+        let mut squares = HashMap::new();
+        squares.insert(SCALE_ONE, Rc::new(fallback_square(SCALE_ONE)));
+        CursorTheme {
+            source,
             loaded: HashMap::new(),
             squares,
         }
@@ -374,8 +427,19 @@ impl CursorTheme {
         if let Some(loaded) = self.loaded.get(&(shape, scale_120)) {
             return loaded.clone();
         }
+        let found = match &self.source {
+            Source::System(files) => files.image(shape, scale_120),
+            Source::Bundled(style) => Some(Rc::new(style.image(shape, scale_120))),
+        };
+        self.loaded.insert((shape, scale_120), found.clone());
+        found
+    }
+}
+
+impl Files {
+    fn image(&self, shape: u32, scale_120: u32) -> Option<Rc<CursorImage>> {
         let target = scale_size(self.size, scale_120);
-        let found = names_of(shape)
+        names_of(shape)
             .iter()
             .find_map(|name| self.find(&self.name, name, target, &mut Vec::new()))
             .map(|(nominal, image)| {
@@ -385,9 +449,8 @@ impl CursorTheme {
                     Rc::new(image)
                 }
             })
-            .or_else(|| resize_arrow(shape, target));
-        self.loaded.insert((shape, scale_120), found.clone());
-        found
+            .filter(|cursor| cursor.image.pixels.iter().any(|pixel| pixel >> 24 >= 128))
+            .or_else(|| resize_arrow(shape, target))
     }
 
     /// A cursor in a theme or a theme it inherits.
@@ -658,6 +721,24 @@ mod tests {
         assert_eq!((at_half.image.width, at_half.image.height), (36, 36));
         assert_eq!(at_half.hotspot, (18, 18));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_upload_fallback_has_two_contrasting_inks_and_covers_the_hotspot_within_the_damage() {
+        use crate::geometry::Rect;
+        let mut theme = CursorTheme::bundled(CursorStyle::default());
+        for shape in [1, 4, 9, 13, 32] {
+            for scale in (120..=360).step_by(30) {
+                let cursor = theme.shape_at_scale(shape, scale).unwrap();
+                let area = Rect::new(-3, -1, cursor.image.width, cursor.image.height);
+                let [(rim, dark), (body, light)] = cursor.fallback(area);
+                assert_eq!(rim.intersection(&area), rim);
+                assert!(rim.contains(area.x + cursor.hotspot.0, area.y + cursor.hotspot.1));
+                assert_eq!(rim.intersection(&body), body);
+                assert!(body.width > 0 && body.width < rim.width);
+                assert!(dark < light);
+            }
+        }
     }
 
     #[test]

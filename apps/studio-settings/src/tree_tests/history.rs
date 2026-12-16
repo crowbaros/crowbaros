@@ -967,3 +967,46 @@ fn history_lists_other_designs_and_shares_matching_icon_choices(cx: &mut TestApp
     click_control(cx, Role::Button, "Next adjustment");
     status(cx, &message("installed"));
 }
+
+#[gpui::test]
+fn history_shows_the_saved_cursor_under_a_lock_and_restores_both_fields(cx: &mut TestAppContext) {
+    use crowbar_theme::cursor::{CursorEdits, Family, Size};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let commit = |family, size, lock_family| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                cursor: CursorEdits {
+                    family: Some(family),
+                    size: Some(Size::try_from(size).unwrap()),
+                    lock_family,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .cursor
+    };
+    let first = commit(Family::Solid, 20, Some(true));
+    let latest = commit(Family::Duotone, 40, None);
+    let cx = open(paths.clone(), backends, cx);
+    status(
+        cx,
+        "Current cursor family: Solid · Locked across themes · This theme: Duotone",
+    );
+    status(
+        cx,
+        "Selected cursor family: Solid · Locked across themes · This theme: Solid",
+    );
+    status(cx, "Current cursor size: 40 px · This theme");
+    status(cx, "Selected cursor size: 20 px · This theme");
+    for key in ["enter", "tab", "enter"] {
+        keypress(cx, key);
+    }
+    assert_eq!(appearance::get(&paths).unwrap().cursor, first);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().cursor, latest);
+}

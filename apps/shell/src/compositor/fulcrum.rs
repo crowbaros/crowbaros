@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
-use crowbar_protocol::settings_bridge;
+use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     io::Write,
@@ -11,9 +11,9 @@ use std::{
 };
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameCapabilities, FrameReply, Frames,
-    IncomingMessage, IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload,
-    SharesSnapshot, Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameReply, Frames, IncomingMessage,
+    IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot,
+    SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -98,24 +98,6 @@ impl Compositor {
         Self::new(stream, events)
     }
 
-    pub(super) fn frame_capabilities(&self) -> Result<&FrameCapabilities> {
-        let mut channel = self.lock_channel()?;
-        if self.frame_capabilities.get().is_none() {
-            let reply = self.exchange(&mut channel, &ControlRequest::FrameCapabilities)?;
-            self.frame_capabilities.get_or_init(|| {
-                let IncomingReply::Taken(body) = reply else { return None };
-                match body.decode::<FrameReply>() {
-                    Ok(FrameReply::FrameCapabilities(caps)) if caps.version == 1 => Some(caps),
-                    _ => None,
-                }
-            });
-        }
-        self.frame_capabilities
-            .get()
-            .and_then(Option::as_ref)
-            .context("Unsupported frame capabilities")
-    }
-
     pub(super) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
         Self::frame_ack(self.request(&ControlRequest::SetTheme(colors.into()))?)
     }
@@ -132,6 +114,7 @@ impl Compositor {
         colors: &crowbar_theme::ThemeColors,
         style: crowbar_theme::style::SurfaceStyle,
         icons: Option<crowbar_theme::icons::Treatment>,
+        cursor: Option<crowbar_theme::cursor::Selection>,
     ) -> Result<()> {
         let reply = self.request(&ControlRequest::SetFrameStyle {
             version: 1,
@@ -141,6 +124,8 @@ impl Compositor {
             shadow: style.shadow,
             opacity: style.opacity.value,
             icons,
+            cursor_family: cursor.map(|c| c.family),
+            cursor_size: cursor.map(|c| c.size),
         })?;
         Self::frame_ack(reply)
     }
@@ -238,6 +223,27 @@ impl Adapter for Compositor {
         Ok(reply.decode::<ClipboardHistory>()?.items)
     }
 
+    fn frame_capabilities(&self) -> Result<&FrameCapabilities> {
+        let mut channel = self.lock_channel()?;
+        if self.frame_capabilities.get().is_none() {
+            let reply = self.exchange(
+                &mut channel,
+                &ControlRequest::Settings(settings_bridge::Request::FrameCapabilities),
+            )?;
+            self.frame_capabilities.get_or_init(|| {
+                let IncomingReply::Taken(body) = reply else { return None };
+                match body.decode::<FrameReply>() {
+                    Ok(FrameReply::FrameCapabilities(caps)) if caps.version == FrameCapabilities::VERSION => Some(caps),
+                    _ => None,
+                }
+            });
+        }
+        self.frame_capabilities
+            .get()
+            .and_then(Option::as_ref)
+            .context("Unsupported frame capabilities")
+    }
+
     fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
         if let Ok(caps) = self.frame_capabilities() {
             let mut style = theme.visuals.resolve(caps.blur);
@@ -245,7 +251,8 @@ impl Adapter for Compositor {
                 style.shadow = 0;
             }
             let icons = caps.icons.then(|| theme.icons.resolve(theme.studio).treatment.value);
-            if self.set_frame_style(&theme.colors, style, icons).is_ok() {
+            let cursor = caps.cursor.then(|| theme.cursor.selection());
+            if self.set_frame_style(&theme.colors, style, icons, cursor).is_ok() {
                 return Ok(());
             }
         }

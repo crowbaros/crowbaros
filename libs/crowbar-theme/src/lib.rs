@@ -6,6 +6,7 @@
 
 pub mod builtin;
 pub mod color;
+pub mod cursor;
 pub mod extract;
 pub mod generators;
 pub mod icons;
@@ -168,6 +169,8 @@ pub struct ActiveTheme {
     pub typography: typography::Typography,
     #[serde(default, skip_serializing_if = "icons::Icons::is_default")]
     pub icons: icons::Icons,
+    #[serde(default, skip_serializing_if = "cursor::Cursor::is_default")]
+    pub cursor: cursor::Cursor,
     #[serde(default)]
     pub generation: u64,
 }
@@ -195,6 +198,7 @@ impl ActiveTheme {
             visuals: style::StyleSettings::default(),
             typography: typography::Typography::default(),
             icons: icons::Icons::default(),
+            cursor: cursor::Cursor::default(),
             generation: 0,
         }
     }
@@ -204,6 +208,7 @@ impl ActiveTheme {
         self.visuals = saved.visuals;
         self.typography.locked = saved.typography.locked;
         self.icons.locked = saved.icons.locked;
+        self.cursor.locked = saved.cursor.locked;
         if saved.studio {
             self.studio = true;
             self.colors = ThemeColors::studio_neutral();

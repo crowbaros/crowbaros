@@ -565,3 +565,113 @@ fn hovering_the_frame_and_dragging_away_keep_the_resize_shape() {
     assert_eq!(screen(&compositor).pixel(310, 140), Some(ARROW));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn cursor_request(family: &str, size: u32) -> String {
+    include_str!("../fixtures/shell-control/set_frame_style.request.json")
+        .replace(
+            "\"cursor_family\": \"outline\"",
+            &format!("\"cursor_family\": \"{family}\""),
+        )
+        .replace("\"cursor_size\": 24", &format!("\"cursor_size\": {size}"))
+}
+
+#[test]
+fn a_live_cursor_change_repaints_the_active_shape_once_and_respects_the_plane_limit() {
+    let (compositor, log, output, dir) = themed_with_plane(&[(16, ARROW)], 180, (64, 64));
+    let mut control = common::control::Control::connect(&compositor);
+    let (mut client, _window, device) = window(&compositor);
+    compositor.pointer(100, 100);
+    client.roundtrip().unwrap();
+    set_shape(&mut client, device, shape::TEXT);
+    client.roundtrip().unwrap();
+    let shown = || {
+        compositor.wait_until_still();
+        log.lock().unwrap().showing.get(&output).cloned()
+    };
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(&cursor_request("solid", 32)), ok);
+    let first = shown().unwrap();
+    assert_eq!(first.image.width, 48);
+    assert_eq!(first.hotspot, (24, 24));
+    assert_eq!(first.at, (126, 126));
+    assert_eq!(first.image.pixel(24, 24), Some(0xff10_151a));
+    assert_eq!(control.ask(&cursor_request("outline", 32)), ok);
+    let second = shown().unwrap();
+    assert_eq!(second.hotspot, first.hotspot);
+    assert_eq!(second.image.pixel(24, 24), Some(0xffff_ffff));
+    let settled = compositor.wait_until_still();
+    let uploads = log.lock().unwrap().plane_uploads;
+    assert_eq!(control.ask(&cursor_request("outline", 32)), ok);
+    assert_eq!(compositor.wait_until_still(), settled);
+    assert_eq!(log.lock().unwrap().plane_uploads, uploads);
+    assert_eq!(control.ask(&cursor_request("duotone", 48)), ok);
+    assert!(shown().is_none());
+    assert_eq!(screen(&compositor).pixel(150, 150), Some(0xff94_9ca4));
+    compositor.pointer(320, 260);
+    assert_eq!(
+        control.ask(include_str!("../fixtures/shell-control/set_theme.request.json")),
+        ok
+    );
+    let recovered = shown().unwrap();
+    assert_eq!(recovered.image.width, 36);
+    assert_eq!(recovered.hotspot, (5, 3));
+    assert_eq!(recovered.at, (475, 387));
+    assert!(recovered.image.pixels.contains(&0xffff_ffff));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_missing_broken_or_invisible_startup_arrow_uses_the_readable_bundled_cursor() {
+    let (compositor, log, output, dir) = themed_with_plane(&[(16, ARROW)], 150, (128, 128));
+    compositor.pointer(100, 100);
+    let shown = || {
+        compositor.wait_until_still();
+        log.lock().unwrap().showing.get(&output).cloned().unwrap()
+    };
+    let mut control = common::control::Control::connect(&compositor);
+    assert_eq!(control.ask(&cursor_request("outline", 24)), r#"{"reply":"ok"}"#);
+    let bundled = shown();
+    let arrow = dir.join("Test/cursors/default");
+    for bytes in [
+        None,
+        Some(b"damaged".to_vec()),
+        Some(xcursor_file_for_tests(&[(24, 0)])),
+    ] {
+        if let Some(bytes) = bytes {
+            std::fs::write(&arrow, bytes).unwrap();
+        } else {
+            std::fs::remove_file(&arrow).unwrap();
+        }
+        let path = dir.clone();
+        compositor.with(move |state| state.use_cursor_theme(vec![path], "Test", 42));
+        let fallback = shown();
+        assert_eq!((fallback.image.width, fallback.image.height), (30, 30));
+        assert_eq!(fallback.hotspot, (4, 3));
+        assert_eq!(fallback.image, bundled.image);
+        assert!(fallback.image.pixels.contains(&0xff10_151a));
+        assert!(fallback.image.pixels.contains(&0xffff_ffff));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn losing_a_system_arrow_on_a_scale_change_preserves_a_readable_cursor_when_switching_back() {
+    let (compositor, log, output, dir) = themed_with_plane(&[(16, ARROW)], 120, (128, 128));
+    compositor.pointer(100, 100);
+    let shown = || {
+        compositor.wait_until_still();
+        log.lock().unwrap().showing.get(&output).cloned().unwrap()
+    };
+    assert_eq!(shown().image.pixels[0], ARROW);
+    std::fs::remove_file(dir.join("Test/cursors/default")).unwrap();
+    for scale in [150, 360, 180, 120] {
+        compositor.with(move |state| state.set_output_scale(output, scale).unwrap());
+        let fallback = shown();
+        let side = (scale / 5) as i32;
+        assert_eq!((fallback.image.width, fallback.image.height), (side, side));
+        assert_eq!(fallback.hotspot, ((3 * side + 12) / 24, (2 * side + 12) / 24));
+        assert!(fallback.image.pixels.contains(&0xff10_151a));
+        assert!(fallback.image.pixels.contains(&0xffff_ffff));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

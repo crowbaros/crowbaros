@@ -4,7 +4,7 @@ pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use crowbar_protocol::lever::{
     SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
 };
-use crowbar_protocol::settings_bridge;
+use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use serde::{Deserialize, Serialize};
 use std::{io::Read, os::unix::net::UnixStream, time::Duration};
 
@@ -884,15 +884,6 @@ pub(super) enum FrameReply {
     Ok,
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct FrameCapabilities {
-    pub(super) version: u8,
-    pub(super) blur: bool,
-    pub(super) shadows: bool,
-    #[serde(default)]
-    pub(super) icons: bool,
-}
-
 #[derive(Serialize)]
 pub(super) struct FrameColors {
     focused: String,
@@ -947,7 +938,6 @@ pub(super) enum ControlRequest<'a> {
     },
     Launching,
     SetTheme(FrameColors),
-    FrameCapabilities,
     SetFrameStyle {
         version: u8,
         #[serde(flatten)]
@@ -958,6 +948,10 @@ pub(super) enum ControlRequest<'a> {
         opacity: u8,
         #[serde(skip_serializing_if = "Option::is_none")]
         icons: Option<crowbar_theme::icons::Treatment>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor_family: Option<crowbar_theme::cursor::Family>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor_size: Option<crowbar_theme::cursor::Size>,
     },
     Lock,
     Unlock,
@@ -1026,6 +1020,7 @@ pub(crate) trait Adapter: Send + Sync {
     fn prepare_screenshot(&self) -> Result<Target>;
     fn clipboard_start(&self) -> Result<()>;
     fn clipboard_history(&self, clear: bool) -> Result<Vec<String>>;
+    fn frame_capabilities(&self) -> Result<&FrameCapabilities>;
     fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()>;
     fn snapshot(&self) -> Result<Snapshot>;
     fn focus_workspace(&self, id: i32) -> Result<()>;

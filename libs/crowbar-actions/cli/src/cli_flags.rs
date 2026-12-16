@@ -247,6 +247,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             let mut visuals = Map::new();
             let mut typography = Map::new();
             let mut icons = Map::new();
+            let mut cursor = Map::new();
             let mut i = 0;
             while i < flags.len() {
                 let (flag, inline_val) = split_flag(&flags[i]);
@@ -277,6 +278,28 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                     "--lock-accent" => {
                         map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
+                    }
+                    "--cursor-family"
+                    | "--cursor-size"
+                    | "--reset-cursor"
+                    | "--lock-cursor-family"
+                    | "--lock-cursor-size" => {
+                        let arg = take_val(&mut i)?;
+                        let (key, value) = match flag {
+                            "--cursor-family" => ("family", Value::from(arg)),
+                            "--cursor-size" => (
+                                "size",
+                                Value::from(arg.parse::<u8>().map_err(|_| {
+                                    ActionError::invalid_input("Choose a cursor size in logical pixels.")
+                                })?),
+                            ),
+                            "--reset-cursor" => ("reset", Value::from(arg)),
+                            "--lock-cursor-family" => ("lock_family", Value::from(parse_bool(flag, &arg)?)),
+                            _ => ("lock_size", Value::from(parse_bool(flag, &arg)?)),
+                        };
+                        if cursor.insert(key.into(), value).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
+                        }
                     }
                     "--icon-treatment" | "--folder-color" | "--reset-icons" | "--lock-icons" => {
                         let argument = take_val(&mut i)?;
@@ -338,6 +361,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
+            }
+            if !cursor.is_empty() {
+                map.insert("cursor".into(), Value::Object(cursor));
             }
             if !icons.is_empty() {
                 map.insert("icons".into(), Value::Object(icons));

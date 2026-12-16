@@ -106,6 +106,7 @@ impl ThemeStore {
             visuals: prev_active.visuals,
             typography: prior.personalization().typography(&theme),
             icons: prior.personalization().icons(&theme),
+            cursor: prior.personalization().cursor(&theme),
             generation,
         };
 

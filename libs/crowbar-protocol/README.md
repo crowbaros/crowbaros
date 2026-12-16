@@ -140,15 +140,16 @@ links none of what is here (`xtask` checks it,
   `finish`). Its tests hold `PATH` and `MAX_BYTES` to the publisher's script.
   Past the state word each reader reads a line by its own rules.
 
-- **`settings_bridge`**: The six requests that carry display, input, and
-  power settings to Fulcrum through the shell (`outputs`,
-  `configure_output`, `input_config`, `configure_input`, `power_config`,
-  `configure_power`) and their replies: each op's name and its fields
+- **`settings_bridge`**: The shell accepts display, input and power requests
+  (`outputs`, `configure_output`, `input_config`, `configure_input`,
+  `power_config`, `configure_power`) and the read-only `frame_capabilities`
+  query. The contract defines each op's name and fields
   (`Op`, `Field`), the typed `Request` and `Reply`, and the display types
   the `outputs` reply carries. The actions library builds its requests from
   it and the shell takes from it which fields each op may carry. Its tests
   hold it to Fulcrum's contract files in
-  `compositor/tests/fixtures/settings-bridge/`.
+  `compositor/tests/fixtures/settings-bridge/` and the capabilities exchange
+  in `compositor/tests/fixtures/shell-control/`.
 
 ## Test
 

@@ -214,3 +214,45 @@ fn undo_keeps_later_role_edits_and_restore_keeps_other_designs() {
     assert_eq!(writer.current().typography(), fonts);
     assert_eq!(writer.current().personalization().typography(&nord), fonts);
 }
+
+#[test]
+fn relocking_one_font_leaves_the_other_attached_to_its_original_design() {
+    use crowbar_theme::{builtin, store::SavedAppearance, typography::FontEdits};
+
+    let base = SavedAppearance::default();
+    let dark = builtin::nullkeel_dark();
+    let nord = builtin::nord();
+    let lock = FontEdits {
+        lock_interface: Some(true),
+        lock_monospace: Some(true),
+        ..Default::default()
+    };
+    let mut draft = base.personalization().draft();
+    draft.apply_fonts(&base, Some(&dark), lock);
+    draft.apply_fonts(
+        &base,
+        Some(&nord),
+        FontEdits {
+            interface_size: Some(Size::Large),
+            ..lock
+        },
+    );
+    let mut other = base.personalization().draft();
+    other.apply_fonts(
+        &base,
+        Some(&dark),
+        FontEdits {
+            pairing: Some(Pairing::Modern),
+            ..Default::default()
+        },
+    );
+    draft.follow(&other.values);
+    let fonts = draft.values.typography(&dark);
+    assert_eq!(
+        fonts.adjustment.interface,
+        other.values.typography(&dark).adjustment.interface
+    );
+    assert_eq!(fonts.adjustment.monospace, None);
+    assert_eq!(fonts.locked.interface.unwrap().size, Size::Large);
+    assert_eq!(fonts.locked.monospace, Some(Font::default()));
+}

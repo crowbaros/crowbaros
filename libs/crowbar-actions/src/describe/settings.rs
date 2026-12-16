@@ -107,6 +107,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "visuals": visuals_schema(),
             "typography": super::typography::choices(),
             "icons": super::icons::choices(),
+            "cursor": super::cursor::choices(),
             "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
             "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
             "background_revision": pixels,
@@ -138,7 +139,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "cursor", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -250,7 +251,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision and theme ID, the displayed and chosen accent with their sources, the theme's own adjustment, its family and background, desktop style, density and overrides, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
+            description: "Read the saved revision, theme ID, family and background. Check accent, font, icon and cursor choices, their sources and adjustments under locks, desktop style, density, effects and overrides. Includes the built-in wallpaper, the origin and revision of a separate picture, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -268,7 +269,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Restore a readable desktop and pause appearance rules.".into(),
-            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Restore Crowbar style and Comfortable density and clear style overrides. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
+            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Clear font, icon and cursor choices and their locks for every theme. Restore Crowbar style, Comfortable density and Automatic effects and clear style overrides. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),
@@ -288,7 +289,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change at least one setting. Set icons to choose a treatment and folder color or lock both across themes. Set typography to choose a font pairing or lock either font across themes. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
+            description: "Change at least one setting. Set cursor to choose or lock family and size independently. Set icons to choose a treatment and folder color or lock both across themes. Set typography to choose a font pairing or lock either font across themes. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -313,6 +314,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "lock_accent": { "type": "boolean", "description": "True keeps the chosen accent across themes. False releases it." },
                     "typography": super::typography::edits(),
                     "icons": super::icons::edits(),
+                    "cursor": super::cursor::edits(),
                     "visuals": {
                         "type":"object", "additionalProperties":false, "minProperties":1,
                         "properties":visual_properties(),

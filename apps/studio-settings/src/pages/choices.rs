@@ -187,15 +187,15 @@ impl<'a> Rows<'a> {
         options: impl IntoIterator<Item = (String, bool)>,
         choose: impl Fn(&mut Settings, usize, &mut Context<Settings>) + 'static,
     ) -> Div {
-        self.illustrated_row(field, value, options, |_| None, choose)
+        self.illustrated_row(field, value, options, |_| None::<gpui::Svg>, choose)
     }
 
-    pub(super) fn illustrated_row(
+    pub(super) fn illustrated_row<E: IntoElement + Styled>(
         &self,
         field: &Field,
         value: String,
         options: impl IntoIterator<Item = (String, bool)>,
-        preview: impl Fn(usize) -> Option<gpui::Svg>,
+        preview: impl Fn(usize) -> Option<E>,
         choose: impl Fn(&mut Settings, usize, &mut Context<Settings>) + 'static,
     ) -> Div {
         let Self {

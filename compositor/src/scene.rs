@@ -70,6 +70,7 @@ impl State {
 
     pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
         self.set_frames(FrameTheme::plain(colors));
+        self.set_cursor_style(crate::xcursor::CursorStyle::default());
     }
 
     pub(crate) fn frame_icon(&self, app_id: &str) -> crate::model::icons::Icon {

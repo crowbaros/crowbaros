@@ -3,5 +3,6 @@
   "version": 1,
   "blur": false,
   "shadows": true,
-  "icons": true
+  "icons": true,
+  "cursor": true
 }

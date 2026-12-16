@@ -1006,7 +1006,7 @@ fn icon_flags_match_json_and_report_the_effective_lock_in_history() {
 }
 
 #[test]
-fn icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_designs_change() {
+fn cursor_icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_designs_change() {
     use crowbar_actions::appearance::{
         AppearanceEdits, AppearanceSetArgs, NoAnimations, Theme, load_for_edit, save_checked,
     };
@@ -1020,6 +1020,7 @@ fn icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_designs_cha
             "typography":{"pairing": if turn == 0 {"modern"} else {"traditional"},
                 "interface_weight":"semibold","monospace_weight":"semibold",
                 "lock_interface":true,"lock_monospace":true},
+            "cursor":{"family":if turn == 0 {"outline"} else {"duotone"}, "size": if turn == 0 {48} else {40}, "lock_family":true,"lock_size":true},
             "icons":{"treatment":if turn == 0 {"duotone"} else {"outline"}, "folder":"neutral","lock":true}
         }))
         .unwrap();
@@ -1027,17 +1028,21 @@ fn icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_designs_cha
         args.typography.apply(&mut fonts);
         let mut icons = Default::default();
         args.icons.apply(&mut icons);
+        let mut cursor = Default::default();
+        args.cursor.apply(&mut cursor);
         for index in 0..128 {
             if turn == 1 {
                 design.id = format!("design-{index:057}");
                 draft.values.set_accent(&design, None);
                 draft.values.set_typography(&design, Default::default());
                 draft.values.set_icons(&design, Default::default());
+                draft.values.set_cursor(&design, Default::default());
             }
             design.id = format!("design-{:057}", index + turn * 128);
             draft.values.set_accent(&design, Some("#46c992".parse().unwrap()));
             draft.values.set_typography(&design, fonts);
             draft.values.set_icons(&design, icons);
+            draft.values.set_cursor(&design, cursor);
         }
         let edits = AppearanceEdits {
             personalization: Some(draft),
@@ -1056,8 +1061,83 @@ fn icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_designs_cha
             assert_eq!(result["status"], "applied");
             &result
         };
-        for (field, count) in [("accent_changes", 256), ("font_changes", 257), ("icon_changes", 257)] {
+        for (field, count) in [
+            ("accent_changes", 256),
+            ("font_changes", 257),
+            ("icon_changes", 257),
+            ("cursor_changes", 257),
+        ] {
             assert_eq!(change[field].as_array().unwrap().len(), count, "{field}");
         }
     }
+}
+
+#[test]
+fn cursor_flags_report_both_sources_and_undo_without_an_asset_path() {
+    let home = TempHome::new("cursor-choices");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    for flag in [
+        "--cursor-family",
+        "--cursor-size",
+        "--lock-cursor-family",
+        "--lock-cursor-size",
+        "--reset-cursor",
+    ] {
+        assert!(help.contains(flag), "{flag} missing from {help}");
+    }
+    let first = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--cursor-family",
+            "solid",
+            "--cursor-size=40",
+            "--lock-cursor-size=true",
+        ],
+    );
+    let second = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--input",
+            r#"{"theme":"light","cursor":{"family":"duotone","size":20}}"#,
+        ],
+    );
+    assert_eq!(second["cursor"]["size"]["value"], 40);
+    let summary = run(&home, &["appearance", "get"], None);
+    for text in [
+        "Duotone · This theme",
+        "40 px · Locked across themes · This theme: 20 px",
+    ] {
+        assert!(summary.contains(text), "{summary}");
+    }
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(
+        report.contains("Cursor for installed nullkeel-light") && report.contains("Duotone"),
+        "{report}"
+    );
+    let undo = result(&home, &["theme", "undo"]);
+    assert_eq!(undo["cursor"], first["cursor"]);
+    assert_eq!(undo["cursor_changes"][0]["theme_id"], "nullkeel-light");
+    let cleared = result(
+        &home,
+        &["appearance", "set", "--reset-cursor=both", "--lock-cursor-size=false"],
+    );
+    assert_eq!(cleared["cursor"]["family"]["source"], "default");
+    assert_eq!(cleared["cursor"]["size"]["value"], 24);
+    for bad in [
+        "--cursor-family=unknown",
+        "--cursor-size=64",
+        "--cursor-size=large",
+        "--lock-cursor-size=maybe",
+    ] {
+        refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
+    }
+    refused(
+        &home,
+        &["appearance", "set", "--cursor-size=32", "--cursor-size=24"],
+        ErrorKind::InvalidInput,
+    );
 }

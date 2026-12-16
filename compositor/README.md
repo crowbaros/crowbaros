@@ -236,15 +236,12 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   where windows open, background and bottom layers below the windows and top
   and overlay layers above, a layer that maps again moved to the top of its
   band, popups of layers, and a layer closed when its output goes.
-- **The pointer's image**: a client's cursor surface, or a shape it names
-  with cursor shape, set while the pointer is on one of its surfaces, or
-  else the compositor's own. A shape, and the compositor's own pointer, are
-  the system XCursor theme's images (`XCURSOR_THEME`, `XCURSOR_SIZE`, and
-  `XCURSOR_PATH`), or a white square where there is no theme. It is drawn
-  above everything at its hotspot, and a client's surface is clipped so that
-  it covers no frame. On the TTY, the compositor's own image goes
-  on the display's cursor plane where it has one, so moving the pointer
-  redraws no frame.
+- **The pointer's image** comes from a client's cursor surface, a shape
+  it names, or the compositor itself. A null surface hides the pointer.
+  The [cursor family and size](#cursors) apply to named shapes and the
+  compositor's own pointer. A client's image is clipped so it covers no
+  frame. On the TTY, a suitable display cursor plane lets the pointer
+  move without redrawing the scene.
 - **The seat**: one keyboard and one pointer. The keymap is compiled by
   libxkbcommon and shared through a sealed memfd. The topmost mapped top or
   overlay layer that requests exclusive interactivity takes the keyboard
@@ -548,8 +545,8 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
 | `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, unminimizes the window if minimized, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
 | `{"op":"window_icon","id":"0x2","rgba":"…"}` | Supplies a 16 × 16 icon as hexadecimal RGBA, or an empty string to restore the built-in icon |
-| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version, blur, shadow and icon treatment support |
-| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements and an optional icon treatment together |
+| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version and support for blur, shadows, icon treatment and cursors |
+| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements, optional icon treatment and cursor choices together |
 | [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with Outline symbols, a square 2px border and no shadow |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
@@ -617,6 +614,31 @@ Both renderers support shadows and require opaque titlebars. The shell can
 send `set_theme` if the [frame protocol](tests/fixtures/shell-control/README.md#window-frames)
 is unavailable. A rejected request leaves the last frame intact. A repeated
 choice schedules no redraw. Changes while locked take effect on unlock.
+
+### Cursors
+
+At startup, Fulcrum reads the system XCursor theme (`XCURSOR_THEME`,
+`XCURSOR_SIZE` and `XCURSOR_PATH`). A missing, unreadable or invisible
+arrow falls back to the bundled Outline family at 24 logical pixels.
+The lock screen and protected prompts use a separate copy of that
+default throughout the session.
+
+The shell can select Outline, Solid or Duotone at 20, 24, 32, 40 or
+48 logical pixels through the [frame protocol](tests/fixtures/shell-control/README.md#window-frames).
+The two fields must arrive together. Omitting both or sending
+`set_theme` selects Outline at 24 px. The settings bridge can query
+support. It cannot set a cursor or pass artwork to Fulcrum.
+
+[Bundled masks](assets/README.md#cursors) cover all 36 named shapes.
+Fulcrum scales each one and its hotspot for the output, up to 144
+physical pixels at 300%. A change replaces the pointer in place, even
+when the mouse stays still. A client that supplies or hides its own
+cursor keeps control. If GLES cannot upload the pointer image, it
+draws a light square with a dark edge at the hotspot.
+
+| Outline at 48 px and 300% | Solid | Duotone |
+| --- | --- | --- |
+| ![Light arrow with a dark outline](docs/assets/cursor-outline.webp) | ![Dark arrow with a light edge](docs/assets/cursor-solid.webp) | ![Light arrow with a shaded face](docs/assets/cursor-duotone.webp) |
 
 ### Clipboard history
 
@@ -1128,7 +1150,9 @@ alike.
 | `src/shares/` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`, `use_window`, `use_display`) and human-input verification, which `src/model/shares.rs` keeps: `outlines.rs` holds the note of real human input on the Agent's surface, the check that a thread may use a window, the outline drawn around what is captured, and the shares that end with a window, a display, the lock, or Lever's connection |
 | `src/cursor.rs` | The pointer's image |
 | `src/cursor_shape.rs` | Cursor shapes a client names |
-| `src/xcursor.rs` | Cursor images read from the system's XCursor theme |
+| `src/model/cursor.rs` | The separate desktop and protected cursor caches and the redraw serial |
+| `src/xcursor.rs` | The startup XCursor theme and the images cached for each shape and scale |
+| `src/xcursor/bundled.rs` | Scaled images and hotspots from the bundled cursor masks |
 | `src/seat/` | The keyboard and the pointer, and who has them: `mod.rs` (`wl_seat`, `wl_keyboard`, and `wl_pointer`), `keyboard.rs` (which surface has the keyboard, and which had it before), and `pointer.rs` (what is under the pointer, and the surface a button holds it to) |
 | `src/input/` | The person's keys, pointer, and buttons as a backend reads them: `keys.rs` (each key, and the compositor's Super chords) and `pointer.rs` (motion, buttons, and the wheel) |
 | `src/workspaces.rs` | The nine workspaces |

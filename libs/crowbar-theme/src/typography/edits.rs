@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Font, Interface, Monospace, Pairing, Size, Typography, Weight};
-use serde::{Deserialize, Deserializer, Serialize};
+use crate::personalization::present;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -9,10 +10,6 @@ pub enum Reset {
     Interface,
     Monospace,
     Both,
-}
-
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

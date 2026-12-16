@@ -19,17 +19,19 @@ use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::{self, Palette};
-use crowbar_actions::ActionError;
 use crowbar_actions::appearance::{
     self, AppearanceEdits, AppearanceError, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision,
     NoAnimations, Theme, Wallpaper,
 };
+use crowbar_actions::{ActionError, fulcrum::FulcrumBridge};
+use std::sync::Arc;
 
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
+    cursor::{Cursor, CursorEdits},
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
-    store::{DesignKey, Personalization},
+    store::{self, DesignKey, Personalization, PersonalizationDraft},
     typography::{FontEdits, Typography},
 };
 use crowbar_ui::{
@@ -370,6 +372,16 @@ impl AppearanceState {
             .or_else(|| self.latest_revision().map(|saved| saved.choice().personalization()))
     }
 
+    pub(crate) fn personalization_conflicts(&self) -> Vec<String> {
+        if self.load_error {
+            return Vec::new();
+        }
+        self.external
+            .as_ref()
+            .zip(self.selection.personalization.as_ref())
+            .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), self.chosen_design()))
+    }
+
     fn visuals(&self) -> crowbar_theme::style::StyleSettings {
         self.personalization().map_or_default(|prefs| prefs.visuals)
     }
@@ -382,6 +394,16 @@ impl AppearanceState {
         self.design_key(self.chosen_design())
     }
 
+    fn cursor(&self) -> Cursor {
+        self.personalization()
+            .zip(self.chosen_key())
+            .map_or_default(|(prefs, key)| prefs.cursor(key))
+    }
+
+    fn edit_cursor(&mut self, edit: CursorEdits) {
+        self.edit_component(|draft, saved, design| draft.apply_cursor(saved, design, edit));
+    }
+
     fn icons(&self) -> Icons {
         self.personalization()
             .zip(self.chosen_key())
@@ -389,13 +411,7 @@ impl AppearanceState {
     }
 
     fn edit_icons(&mut self, edit: IconEdits) {
-        if let Some(key) = self.chosen_key() {
-            self.change_personalization(|prefs| {
-                let mut icons = prefs.icons(key.clone());
-                edit.apply(&mut icons);
-                prefs.set_icons(key, icons);
-            });
-        }
+        self.edit_component(|draft, saved, design| draft.apply_icons(saved, design, edit));
     }
 
     fn typography(&self) -> Typography {
@@ -405,13 +421,7 @@ impl AppearanceState {
     }
 
     fn edit_fonts(&mut self, edit: FontEdits) {
-        if let Some(key) = self.chosen_key() {
-            self.change_personalization(|prefs| {
-                let mut fonts = prefs.typography(key.clone());
-                edit.apply(&mut fonts);
-                prefs.set_typography(key, fonts);
-            });
-        }
+        self.edit_component(|draft, saved, design| draft.apply_fonts(saved, design, edit));
     }
 
     fn accents(&self, theme: Option<&Design>) -> Accents {
@@ -430,6 +440,13 @@ impl AppearanceState {
     }
 
     fn change_personalization(&mut self, edit: impl FnOnce(&mut Personalization)) {
+        self.edit_component(|draft, _, _| edit(&mut draft.values));
+    }
+
+    fn edit_component(
+        &mut self,
+        edit: impl FnOnce(&mut PersonalizationDraft, &store::SavedAppearance, Option<&Design>),
+    ) {
         let Some(latest) = self.external.as_ref().or(self.revision.as_ref()) else {
             return;
         };
@@ -439,7 +456,7 @@ impl AppearanceState {
             .personalization
             .take()
             .unwrap_or_else(|| settings.draft());
-        edit(&mut draft.values);
+        edit(&mut draft, latest.choice(), self.chosen_design());
         draft.follow(settings);
         self.selection.personalization = draft.changed().then_some(draft);
     }
@@ -920,6 +937,7 @@ pub(crate) struct AppearancePage {
     gallery: gallery::Gallery,
     history: Option<history::Browser>,
     inspector: inspector::Inspector,
+    settings_bridge: Arc<dyn FulcrumBridge>,
     pictures: pictures::Pictures,
     wallpaper: wallpaper::Controls,
     pub(crate) scroll: gpui::ScrollHandle,
@@ -946,6 +964,7 @@ impl AppearancePage {
     pub(crate) fn new(
         paths: AppearancePaths,
         start_app: crate::pages::AppStarter,
+        settings_bridge: Arc<dyn FulcrumBridge>,
         window: &mut Window,
         cx: &mut Context<Settings>,
     ) -> Self {
@@ -955,6 +974,7 @@ impl AppearancePage {
             state,
             history: None,
             inspector: inspector::Inspector::new(start_app, cx),
+            settings_bridge,
             pictures: pictures::Pictures::default(),
             wallpaper: wallpaper::Controls::new(cx),
             scroll: gpui::ScrollHandle::new(),
@@ -1130,8 +1150,8 @@ impl AppearancePage {
             state.live_theme.resolve(None, false)
         };
         let saved = state.latest_revision().map(AppearanceRevision::choice);
-        let fonts = saved.map_or_default(crowbar_theme::store::SavedAppearance::typography);
-        let icons = saved.map_or_default(crowbar_theme::store::SavedAppearance::icons);
+        let fonts = saved.map_or_default(store::SavedAppearance::typography);
+        let icons = saved.map_or_default(store::SavedAppearance::icons);
         (
             frame.with_fonts(book.resolve(fonts)).with_icons(icons.resolve(studio)),
             preview,
@@ -1510,7 +1530,7 @@ impl SettingsPage for AppearancePage {
         if state.trial.is_some() {
             return format!("Previewing on your desktop. Undo returns to {}.", state.saved_name());
         }
-        "Preview in Settings. Save to apply it to your desktop.".into()
+        "Preview in Settings. Save to keep your changes.".into()
     }
 
     fn error(&self) -> Option<String> {
@@ -2521,6 +2541,7 @@ mod tests {
             assert_eq!(state.finish_save(failure), SaveOutcome::Failed);
             assert!(state.load_error && !state.can_save());
             assert_eq!(state.error.as_deref(), Some(damaged.message.as_str()));
+            assert!(state.personalization_conflicts().is_empty());
             assert!(state.begin_save().is_none());
             let paths = state.begin_store_check().unwrap();
             state.finish_store_check(appearance::load_for_edit(&paths));
@@ -2531,6 +2552,7 @@ mod tests {
             let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
             state.apply_external_snapshot(Ok(revision), active);
             assert!(state.can_save() && state.error.is_none());
+            assert_eq!(state.personalization_conflicts().len(), 1);
             assert!(state.undo());
             assert_eq!(state.accent(), Some(green.accent));
         }

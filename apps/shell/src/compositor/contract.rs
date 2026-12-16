@@ -376,6 +376,7 @@ fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown
         &[r#"{"reply":"frame_capabilities","version":1,"blur":"yes","shadows":true}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"shadows":true}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":"yes"}"#],
+        &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"cursor":"yes"}"#],
     ] {
         let (compositor, peer) = scripted(vec![
             (contract!("frame_capabilities", ".request"), reply),
@@ -456,7 +457,8 @@ fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blu
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline"}"##,
+              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline",
+              "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
         (
@@ -501,7 +503,8 @@ fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() 
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone"}"##,
+              "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone",
+              "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
     ]);
@@ -516,4 +519,45 @@ fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() 
     theme.icons.adjustment.treatment = Some(Treatment::Solid);
     compositor.set_frames(&theme).unwrap();
     peer.join().unwrap();
+}
+
+#[test]
+fn cursor_family_and_size_follow_their_own_locks_and_capability() {
+    use crowbar_theme::cursor::{CursorEdits, Family, Size};
+    let mut theme = glass();
+    CursorEdits {
+        family: Some(Family::Solid),
+        size: Some(Size::try_from(32).unwrap()),
+        lock_family: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut theme.cursor);
+    CursorEdits {
+        family: Some(Family::Duotone),
+        size: Some(Size::try_from(40).unwrap()),
+        ..Default::default()
+    }
+    .apply(&mut theme.cursor);
+    for (caps, update) in [
+        (
+            &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"cursor":true}"#]
+                as &'static [&'static str],
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+                "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,
+                "cursor_family":"solid","cursor_size":40}"##,
+        ),
+        (
+            &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true}"#]
+                as &'static [&'static str],
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+                "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline"}"##,
+        ),
+    ] {
+        let (compositor, peer) = scripted(vec![
+            (contract!("frame_capabilities", ".request"), caps),
+            (update, &[contract!("set_frame_style", ".reply")]),
+        ]);
+        compositor.set_frames(&theme).unwrap();
+        peer.join().unwrap();
+    }
 }

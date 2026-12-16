@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleSettings};
-use serde::{Deserialize, Deserializer, Serialize};
+use crate::personalization::present;
+use serde::{Deserialize, Serialize};
 
 /// One independent setting for conflict detection, selective Undo and inspection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,10 +104,6 @@ impl StyleField {
             },
         }
     }
-}
-
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
 }
 
 /// Only settings named by an action or changed by a draft are written.

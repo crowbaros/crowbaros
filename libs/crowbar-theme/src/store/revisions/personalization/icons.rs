@@ -206,16 +206,20 @@ impl PersonalizationDraft {
         if edits.is_empty() {
             return;
         }
-        let scope = DesignKey::selected(saved, theme).0;
-        let mut icons = self.values.icons.get(&scope);
-        let capture = edits.lock == Some(true) && icons.locked.is_none();
+        let key = DesignKey::selected(saved, theme);
+        let mut icons = self.values.icons.get(&key.0);
+        self.treatment_source
+            .track(&key, icons.locked, edits.lock, edits.edits_treatment());
+        self.folder_source
+            .track(&key, icons.locked, edits.lock, edits.edits_folder());
         edits.apply(&mut icons);
-        if capture || edits.edits_treatment() {
+        let scope = key.0;
+        if edits.edits_treatment() {
             self.retained_icons
                 .treatments
                 .insert(scope.clone(), icons.adjustment.treatment);
         }
-        if capture || edits.edits_folder() {
+        if edits.edits_folder() {
             self.retained_icons
                 .folders
                 .insert(scope.clone(), icons.adjustment.folder);
@@ -235,16 +239,37 @@ impl PersonalizationDraft {
         edits
     }
 
+    fn check_icon_sources(&self, checks: &mut IconChanges) {
+        if let Some(scope) = self.treatment_source.scope() {
+            checks
+                .treatments
+                .insert(scope.to_owned(), self.values.icons.get(scope).adjustment.treatment);
+        }
+        if let Some(scope) = self.folder_source.scope() {
+            checks
+                .folders
+                .insert(scope.to_owned(), self.values.icons.get(scope).adjustment.folder);
+        }
+    }
+
     pub(super) fn follow_icons(&mut self, latest: &Personalization) {
+        let mut edits = self.icon_edits();
+        self.retained_icons = IconChanges::between(latest, &self.reviewed);
+        self.retained_icons.retain_shared(&edits);
+        let reviewed = self.reviewed.icons.locked;
+        let draft = self.values.icons.locked;
+        self.treatment_source.release_if_unchanged(reviewed, draft);
+        self.folder_source.release_if_unchanged(reviewed, draft);
+        self.check_icon_sources(&mut edits);
         let mut updates = IconChanges::between(&self.reviewed, latest);
-        updates.exclude_overlaps(&self.icon_edits());
+        updates.exclude_overlaps(&edits);
         updates.apply(&mut self.reviewed);
         updates.apply(&mut self.values);
-        self.retained_icons = IconChanges::between(latest, &self.reviewed);
     }
 
     pub(super) fn overlapping_icons(&self, latest: &Personalization, reset: bool) -> IconChanges {
         let mut edits = self.icon_edits();
+        self.check_icon_sources(&mut edits);
         if !reset {
             edits.retain_shared(&IconChanges::between(&self.reviewed, latest));
         }

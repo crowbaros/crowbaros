@@ -224,3 +224,42 @@ fn every_adjustment_targets_the_same_design_even_when_the_catalog_is_unavailable
     assert_eq!(values.typography(&personal), Typography::default());
     assert_eq!(values.icons(&personal), Icons::default());
 }
+
+#[test]
+fn relocking_the_treatment_keeps_the_folder_source_until_the_folder_is_replaced() {
+    let base = crowbar_theme::store::SavedAppearance::default();
+    let dark = builtin::nullkeel_dark();
+    let nord = builtin::nord();
+    let lock = IconEdits {
+        lock: Some(true),
+        ..Default::default()
+    };
+    let mut draft = base.personalization().draft();
+    draft.apply_icons(&base, Some(&dark), lock);
+    draft.apply_icons(
+        &base,
+        Some(&nord),
+        IconEdits {
+            treatment: Some(Treatment::Solid),
+            ..lock
+        },
+    );
+    let mut other = base.personalization().draft();
+    other.apply_icons(&base, Some(&dark), IconEdits { lock: None, ..set() });
+    draft.follow(&other.values);
+    let icons = draft.values.icons(&dark);
+    assert_eq!(icons.adjustment.treatment, set().treatment);
+    assert_eq!(icons.adjustment.folder, None);
+    assert_eq!(icons.locked.unwrap().folder, FolderColor::Accent);
+    draft.apply_icons(
+        &base,
+        Some(&nord),
+        IconEdits {
+            folder: Some(FolderColor::Teal),
+            ..lock
+        },
+    );
+    draft.follow(&other.values);
+    assert_eq!(draft.values.icons(&dark).adjustment.folder, set().folder);
+    assert_eq!(draft.values.icons(&dark).locked.unwrap().folder, FolderColor::Teal);
+}

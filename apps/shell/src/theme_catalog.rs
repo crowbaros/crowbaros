@@ -257,6 +257,7 @@ impl Delivery {
             let next = &saved.catalog.active;
             active.colors != next.colors
                 || active.visuals != next.visuals
+                || active.cursor.selection() != next.cursor.selection()
                 || active.icons.resolve(active.studio).treatment.value
                     != next.icons.resolve(next.studio).treatment.value
         });

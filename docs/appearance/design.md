@@ -62,12 +62,17 @@ for complexity, contrast and placement. A static result costs no idle frames.
   Each offers Compact, Comfortable and Spacious density. Styling never
   changes workspace layout, dock position or auto-hide.
 - **Icons.** Draw a family for native apps, settings, folders, actions,
-  status indicators and cursors. Offer Outline, Solid and Duotone. Keep
+  and status indicators. Offer Outline, Solid and Duotone. Keep
   silhouettes legible at small sizes and recognizable app identities for
   other software. Use the [shared drawings](../../libs/crowbar-ui/assets/icons/README.md)
   for functional symbols. Keep [brand marks](../../apps/shell/assets/README.md)
   separate. Distinguish folders from files and muted from active audio by
   shape, including in Studio Mode.
+- **Cursors.** Choose [Outline, Solid or Duotone](../../libs/crowbar-ui/assets/cursors/README.md)
+  independently of the icon treatment. Show the pointer at its chosen
+  size, from 20 to 48 logical pixels. Give the light and dark shapes a
+  contrasting edge and keep the same click point across families.
+  The family and size can each stay locked across themes.
 - **Motion.** Aim for a coordinated 200–300 ms crossfade and palette
   transition on a settled selection. Rapid browsing and reduced motion
   update immediately. Avoid intermediate frames with unreadable text.

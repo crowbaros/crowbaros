@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: MIT
 
+mod cursors;
+
 use super::{
-    Palette, Settings,
+    AppearanceState, Palette, Settings,
     editor::{self, Editor},
     tab_focus, toggled,
 };
 use crate::pages::choices::{Field, Rows};
+use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_theme::{
     icons::{FolderColor, IconEdits, Reset, ResolvedIcons, Treatment},
     personalization::Source,
 };
 use crowbar_ui::{Icon, compact::focus_ring, toggle_pill};
-use gpui::{Context, Div, FocusHandle, Role, Svg, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
+use std::sync::Arc;
 
 pub(super) struct Controls {
     sample: FocusHandle,
     treatment: Field,
     folder: Field,
     lock: FocusHandle,
+    cursors: cursors::Controls,
 }
 
 impl Controls {
@@ -27,11 +32,23 @@ impl Controls {
             treatment: Field::new("Icon treatment", cx),
             folder: Field::new("Folder color", cx),
             lock: tab_focus(cx),
+            cursors: cursors::Controls::new(cx),
         }
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.treatment.focus(window, cx);
+    pub(super) fn open(
+        &mut self,
+        focus_cursor: bool,
+        bridge: Arc<dyn FulcrumBridge>,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
+        self.cursors.check_support(bridge, cx);
+        if focus_cursor {
+            self.cursors.focus(window, cx);
+        } else {
+            self.treatment.focus(window, cx);
+        }
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
@@ -39,6 +56,7 @@ impl Controls {
             || self.folder.is_focused(window)
             || self.lock.is_focused(window)
             || self.sample.is_focused(window)
+            || self.cursors.focused(window)
     }
 
     pub(super) fn render(&self, editor: &Editor<'_, '_>) -> Div {
@@ -66,10 +84,12 @@ impl Controls {
                     sample.icons.treatment = treatment;
                     sample.icon(Icon::Settings, p.text, 18.)
                 },
-                |treatment| IconEdits {
-                    treatment,
-                    reset: Some(Reset::Treatment),
-                    ..Default::default()
+                |state, treatment| {
+                    state.edit_icons(IconEdits {
+                        treatment,
+                        reset: Some(Reset::Treatment),
+                        ..Default::default()
+                    });
                 },
             ))
             .child(choice(
@@ -78,10 +98,12 @@ impl Controls {
                 icons.adjustment.folder,
                 &FolderColor::ALL,
                 |color| p.icon(Icon::Folder, p.folder_ink(color), 18.),
-                |folder| IconEdits {
-                    folder,
-                    reset: Some(Reset::Folder),
-                    ..Default::default()
+                |state, folder| {
+                    state.edit_icons(IconEdits {
+                        folder,
+                        reset: Some(Reset::Folder),
+                        ..Default::default()
+                    });
                 },
             ))
             .child(
@@ -137,7 +159,7 @@ impl Controls {
             .when(stack, Styled::p_2)
             .bg(rgb(p.surface))
             .rounded(px(10.))
-            .child(editor.heading("Icons"))
+            .child(editor.heading("Icons & cursors"))
             .child(
                 div()
                     .id("icon-details")
@@ -150,6 +172,7 @@ impl Controls {
                     .child(self.preview(editor, resolved, width, stack))
                     .child(fields),
             )
+            .child(self.cursors.render(editor, width, stack))
     }
 
     fn preview(&self, editor: &Editor<'_, '_>, icons: ResolvedIcons, width: f32, stack: bool) -> Div {
@@ -249,15 +272,15 @@ fn note(p: Palette, id: &'static str, label: String) -> gpui::Stateful<Div> {
     super::status(p, id, label, p.muted).px_2()
 }
 
-fn choice<T: Copy + PartialEq + std::fmt::Debug + 'static>(
+fn choice<T: Copy + PartialEq + std::fmt::Display + 'static, E: IntoElement + Styled>(
     rows: &Rows<'_>,
     field: &Field,
     current: Option<T>,
     choices: &'static [T],
-    preview: impl Fn(T) -> Svg,
-    edit: impl Fn(Option<T>) -> IconEdits + 'static,
+    preview: impl Fn(T) -> E,
+    edit: impl Fn(&mut AppearanceState, Option<T>) + 'static,
 ) -> Div {
-    let label = |choice: Option<T>| choice.map_or_else(|| "Inherit".into(), |value| format!("{value:?}"));
+    let label = |choice: Option<T>| choice.map_or_else(|| "Inherit".into(), |value| value.to_string());
     let options = std::iter::once(None).chain(choices.iter().copied().map(Some));
     let option = move |index: usize| index.checked_sub(1).map(|i| choices[i]);
     rows.illustrated_row(
@@ -265,6 +288,6 @@ fn choice<T: Copy + PartialEq + std::fmt::Debug + 'static>(
         label(current),
         options.map(|item| (label(item), current == item)),
         |i| option(i).map(&preview),
-        move |this, i, cx| editor::edit(this, cx, |state| state.edit_icons(edit(option(i)))),
+        move |this, i, cx| editor::edit(this, cx, |state| edit(state, option(i))),
     )
 }

@@ -150,7 +150,7 @@ pub struct State {
     pub(crate) foreign: crate::model::xdg_foreign::Foreign,
     /// The system's cursor images, for named shapes and the compositor's
     /// own pointer.
-    pub(crate) cursor_theme: crate::xcursor::CursorTheme,
+    pub(crate) cursor_theme: crate::model::cursor::Cursors,
     /// What the pointer is doing to a window, if anything.
     pub(crate) grab: Option<crate::model::grabs::Grab>,
     /// Commit counts, workspace-change redraw timings, and first-frame logs.
@@ -237,7 +237,7 @@ impl State {
             lock: crate::model::lock::Lock::default(),
             idle_inhibitors: crate::model::idle_inhibit::IdleInhibitors::default(),
             foreign: crate::model::xdg_foreign::Foreign::default(),
-            cursor_theme: crate::xcursor::CursorTheme::none(),
+            cursor_theme: crate::model::cursor::Cursors::new(),
             grab: None,
             evidence: crate::model::evidence::Evidence::default(),
             clipboard: Default::default(),

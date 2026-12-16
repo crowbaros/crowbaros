@@ -24,3 +24,21 @@ in all three treatments. To reproduce it, run
 ```sh
 rsvg-convert -w 16 -h 16 apps/shell/assets/robot.svg | magick png:- -alpha extract -depth 8 gray:compositor/assets/robot.alpha
 ```
+
+## Cursors
+
+Each file in [cursors/](cursors/) comes from the
+[original CrowbarOS cursors](../../libs/crowbar-ui/assets/cursors/README.md).
+The first two bytes of each `.mask` are the hotspot's x and y on the 24 × 24
+drawing. The remaining 144 × 144 pixels cover the largest supported cursor at
+300%. Each pixel has three bytes in row order, one coverage value apiece for
+outline, body and facet. Their sum gives alpha. `inks.rgb` holds three sRGB
+triplets in that layer order for each of Outline, Solid and Duotone.
+
+Run these commands at the repository root to regenerate the files and
+compare all three families with the preview renderer.
+
+```sh
+cargo run --locked -p crowbar-ui --example cursor_masks
+cargo test --locked -p crowbar-ui --example cursor_masks
+```

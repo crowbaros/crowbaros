@@ -102,6 +102,12 @@ impl State {
         self.set_cursor_theme(crate::xcursor::CursorTheme::from_environment());
     }
 
+    pub(crate) fn set_cursor_style(&mut self, style: crate::xcursor::CursorStyle) {
+        if !self.cursor_theme.uses(style) {
+            self.set_cursor_theme(crate::xcursor::CursorTheme::bundled(style));
+        }
+    }
+
     fn output_scales(&self) -> Vec<u32> {
         let mut scales: Vec<u32> = self.outputs().iter().map(|output| output.scale_120).collect();
         scales.push(crate::model::output::SCALE_ONE);
@@ -110,27 +116,27 @@ impl State {
         scales
     }
 
-    fn load_cursor_shape(&mut self, shape: u32) {
-        for scale in self.output_scales() {
-            self.cursor_theme.load_at_scale(shape, scale);
+    /// Loads cached cursor shapes and the fallback square for `scale_120`.
+    pub(crate) fn load_cursors_for_scale(&mut self, scale_120: u32) {
+        if self
+            .cursor_theme
+            .load_scale(scale_120, &self.output_scales(), self.client_cursor())
+            && !self.cursor_protected()
+        {
+            self.queue_redraw_all();
         }
     }
 
-    fn set_cursor_theme(&mut self, mut theme: crate::xcursor::CursorTheme) {
-        let active_shape = match self.client_cursor() {
-            Some(Cursor::Shape(shape)) => Some(shape),
-            _ => None,
-        };
-        for scale in self.output_scales() {
-            theme.load_scale(scale);
-            if let Some(shape) = active_shape {
-                theme.load_at_scale(shape, scale);
-            }
+    fn load_cursor_shape(&mut self, shape: u32) {
+        self.cursor_theme
+            .load_shape(shape, &self.output_scales(), self.cursor_protected());
+    }
+
+    fn set_cursor_theme(&mut self, theme: crate::xcursor::CursorTheme) {
+        self.cursor_theme
+            .replace(theme, &self.output_scales(), self.client_cursor());
+        if !self.cursor_protected() {
+            self.queue_redraw_all();
         }
-        if theme.image(crate::xcursor::DEFAULT_SHAPE).is_none() {
-            crate::log::info!("no cursor theme: the pointer is the compositor's own square");
-        }
-        self.cursor_theme = theme;
-        self.queue_redraw_all();
     }
 }

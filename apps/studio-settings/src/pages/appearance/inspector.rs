@@ -18,6 +18,7 @@ pub(crate) enum Section {
     Style,
     Typography,
     Icons,
+    Cursor,
 }
 
 pub(super) struct Inspector {
@@ -54,7 +55,7 @@ impl Inspector {
         match section {
             Section::Style => &self.change_view,
             Section::Typography => &self.fonts,
-            Section::Icons => &self.symbols,
+            Section::Icons | Section::Cursor => &self.symbols,
         }
     }
 
@@ -288,7 +289,11 @@ impl AppearancePage {
         match section {
             Section::Style => self.inspector.styles.focus(window, cx),
             Section::Typography => self.inspector.typography.focus(window, cx),
-            Section::Icons => self.inspector.icons.focus(window, cx),
+            Section::Icons | Section::Cursor => {
+                self.inspector
+                    .icons
+                    .open(section == Section::Cursor, self.settings_bridge.clone(), window, cx);
+            }
         }
         cx.notify();
     }
@@ -297,7 +302,7 @@ impl AppearancePage {
         match self.inspector.view {
             View::Editing(Section::Style) => self.inspector.styles.focused(window),
             View::Editing(Section::Typography) => self.inspector.typography.focused(window),
-            View::Editing(Section::Icons) => self.inspector.icons.focused(window),
+            View::Editing(Section::Icons | Section::Cursor) => self.inspector.icons.focused(window),
             _ => false,
         }
     }
@@ -391,7 +396,7 @@ impl AppearancePage {
                         }
                     }))
                     .aria_description(
-                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. Ctrl Shift O goes to Icons. \
+                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. Ctrl Shift O goes to Icons. Ctrl Shift P goes to Cursors. \
                         When open, hold Shift with Page Down or Page Up to scroll.",
                     ),
             )
@@ -433,66 +438,63 @@ impl AppearancePage {
                 },
             )
             .aria_description(
-                "Reset this theme's accent, fonts, icons and wallpaper. Keep locks and global settings. Alt R",
+                "Reset this theme's accent, fonts, icons, cursor and wallpaper. Keep locks and global settings. Alt R",
             );
-        let links = div().flex().flex_wrap().items_center().gap_1();
+        let studio = tools
+            .link(
+                "open-theme-studio",
+                &inspector.studio,
+                if inspector.opening {
+                    "Opening…"
+                } else {
+                    "Theme Studio"
+                },
+                !inspector.opening,
+                |this, _, cx| this.pages.appearance.open_studio(cx),
+            )
+            .aria_description("Open Theme Studio in another window. Ctrl Shift E")
+            .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()));
+        let row = || div().flex().flex_wrap().items_center().gap_1();
         let (heading, links) = if super::content_width(window) < 568. {
-            (heading, links.child(reset))
+            (heading, row().child(reset).child(studio))
         } else {
-            (
-                heading.child(crate::layout::small(p, reset).bg(gpui::transparent_black())),
-                links,
-            )
+            let actions = row()
+                .child(crate::layout::small(p, reset).bg(gpui::transparent_black()))
+                .child(studio);
+            (heading.child(actions), row())
         };
-        let links = links
-            .child(
+        let links = links.children(
+            [
+                (
+                    Section::Style,
+                    "show-style",
+                    "Style…",
+                    "Choose a desktop style and density across themes. Ctrl Shift I",
+                ),
+                (
+                    Section::Typography,
+                    "show-typography",
+                    "Typography…",
+                    "Choose a font pair or lock each font across themes. Ctrl Shift T",
+                ),
+                (
+                    Section::Icons,
+                    "show-icons",
+                    "Icons & cursors…",
+                    "Choose icons and folder color with Ctrl Shift O or cursor family and size with Ctrl Shift P.",
+                ),
+            ]
+            .into_iter()
+            .map(|(section, id, label, description)| {
                 tools
-                    .link(
-                        "open-theme-studio",
-                        &inspector.studio,
-                        if inspector.opening {
-                            "Opening…"
-                        } else {
-                            "Theme Studio"
-                        },
-                        !inspector.opening,
-                        |this, _, cx| this.pages.appearance.open_studio(cx),
-                    )
-                    .aria_description("Open Theme Studio in another window. Ctrl Shift E")
-                    .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black())),
-            )
-            .children(
-                [
-                    (
-                        Section::Style,
-                        "show-style",
-                        "Style…",
-                        "Choose a desktop style and density across themes. Ctrl Shift I",
-                    ),
-                    (
-                        Section::Typography,
-                        "show-typography",
-                        "Typography…",
-                        "Choose a font pair or lock each font across themes. Ctrl Shift T",
-                    ),
-                    (
-                        Section::Icons,
-                        "show-icons",
-                        "Icons…",
-                        "Choose an icon treatment and folder color. Ctrl Shift O",
-                    ),
-                ]
-                .into_iter()
-                .map(|(section, id, label, description)| {
-                    tools
-                        .link(id, inspector.link(section), label, true, move |this, w, cx| {
-                            this.pages.appearance.focus_section(section, w, cx);
-                            this.navigation.reveal = true;
-                        })
-                        .aria_description(description)
-                        .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()))
-                }),
-            );
+                    .link(id, inspector.link(section), label, true, move |this, w, cx| {
+                        this.pages.appearance.focus_section(section, w, cx);
+                        this.navigation.reveal = true;
+                    })
+                    .aria_description(description)
+                    .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()))
+            }),
+        );
         (heading, links)
     }
 
@@ -714,7 +716,7 @@ impl AppearancePage {
                     match section {
                         Section::Style => self.inspector.styles.render(&editor, image),
                         Section::Typography => self.inspector.typography.render(&editor),
-                        Section::Icons => self.inspector.icons.render(&editor),
+                        Section::Icons | Section::Cursor => self.inspector.icons.render(&editor),
                     }
                 } else {
                     details(
@@ -726,11 +728,7 @@ impl AppearancePage {
                         available,
                     )
                 };
-                let conflicts = state
-                    .external
-                    .as_ref()
-                    .zip(state.selection.personalization.as_ref())
-                    .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), state.chosen_design()));
+                let conflicts = state.personalization_conflicts();
 
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
                     let page = &this.pages.appearance;

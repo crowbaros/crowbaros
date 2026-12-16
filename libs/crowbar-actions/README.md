@@ -367,6 +367,11 @@ Drafts, routine checks and temporary ignores stay in the field's process.
 
 ## Input and power files and Fulcrum's settings bridge
 
+`FulcrumBridge::supports_cursor` asks the shell for `frame_capabilities`.
+A version 1 reply without the cursor flag means the desktop keeps its
+own cursor. An unreadable reply or unreachable bridge leaves support
+unknown. The query never changes the saved appearance.
+
 `input get|set` and `power get|set` are the single reader and writer of
 `$XDG_CONFIG_HOME/crowbaros/input.json` and
 `$XDG_CONFIG_HOME/crowbaros/power.json` (schema 1, mode `0600`, written
@@ -758,6 +763,7 @@ These fields identify the saved choice even under Studio Mode.
 | `theme_accent` | The selected design's local accent, or null for inheritance. A lock can hide this on screen. |
 | `typography` | Requested [interface and monospace fonts](#typography), their sources and the selected design's adjustments. |
 | `icons` | Displayed [treatment and folder color](#icons), underlying choices, sources and local adjustments. |
+| `cursor` | [Cursor family and size](#cursors), sources and local adjustments. |
 | `studio`, `reduced_motion` | Studio Mode and motion preferences. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
@@ -890,7 +896,9 @@ give the requested `family`, `size`, `weight` and `source`. A source of
 `adjustment` holds the local value or null. Apps check the fonts
 available to them. Studio Settings shows the actual fallback.
 History records `font_changes` and reports overlapping edits in
-`font_conflicts` when reviewing Undo.
+`font_conflicts` when reviewing Undo. A role that is null in both
+`before` and `after` stayed unchanged. On one side only, null means
+inherited for a theme or unlocked for a lock.
 
 ### Icons
 
@@ -931,6 +939,43 @@ For a lock, null means unlocked.
 The CLI uses compact JSON for history, Restore and Undo when pretty
 printing would reach 256 KiB.
 
+### Cursors
+
+Use [Settings](../../apps/studio-settings/README.md#cursors) to preview
+the family and size, or set them from the command line.
+
+```sh
+crowbar appearance set --cursor-family duotone --cursor-size 48 --lock-cursor-size true
+crowbar appearance set --input '{"theme":"light","cursor":{"family":"solid","size":32}}'
+crowbar appearance set --lock-cursor-size false
+crowbar appearance set --reset-cursor both
+```
+
+The first command keeps 48 px across themes. Light uses Solid at
+48 px until the third command unlocks the size. It then uses 32 px.
+The last command clears Light's two local choices. A reset keeps locks.
+
+| Flag | Field in `cursor` | Values |
+| --- | --- | --- |
+| `--cursor-family` | `family` | `outline`, `solid`, `duotone` |
+| `--cursor-size` | `size` | 20, 24, 32, 40 or 48 logical pixels |
+| `--lock-cursor-family` | `lock_family` | `true`, `false` |
+| `--lock-cursor-size` | `lock_size` | `true`, `false` |
+| `--reset-cursor` | `reset` | `family`, `size`, `both` |
+
+Omit unused fields. An explicit choice takes precedence over a reset.
+Each lock applies last. Editing a locked field changes the local choice.
+Include its lock flag with `true` to update that lock too. A repeated
+lock without an edit keeps the existing value.
+
+`cursor.family` and `cursor.size` report the selected values and sources.
+A null field in `cursor.adjustment` inherits the default. The choice
+survives an offline save, a desktop without cursor support and an app
+using its own pointer. History lists changes under `cursor_changes`.
+Undo lists overlapping edits under `cursor_conflicts`. A field that
+is null in both `before` and `after` stayed unchanged. On one side only,
+null means inherited for a theme or unlocked for a lock.
+
 ### Recover a readable desktop
 
 Run `crowbar appearance reset` from a terminal, including a text console
@@ -941,8 +986,8 @@ frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
-It clears style overrides, personal accents, fonts, icons and their
-locks, turns off Studio Mode, retains reduced motion and pauses
+It clears style overrides, personal accents, fonts, icons, cursors and
+their locks, turns off Studio Mode, retains reduced motion and pauses
 appearance rules. The desktop uses
 its standard opaque surfaces, frame geometry, fonts, sizes, icons and
 cursor. Personal themes and their files stay in place. A trial ends
@@ -1245,8 +1290,8 @@ without disturbing later edits. Each entry in `accent_conflicts` shows
 the current color in `before` and what replacing it would restore in
 `after`. Choosing `keep` skips those changes. Choosing `replace` includes
 them in the applied changes. Empty lists are omitted. Restore brings
-back the recorded design's local accent and the saved lock while
-keeping the adjustments for other designs.
+back the recorded design's local accent, fonts, icons and cursor along
+with the saved locks across themes. Other designs keep their adjustments.
 
 To restore a retained appearance, use a command such as
 `crowbar appearance restore 28 --expected-revision 36` while 28 is

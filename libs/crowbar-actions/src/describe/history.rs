@@ -17,6 +17,8 @@ fn fields() -> Value {
         json!("icon-treatment"),
         json!("folder-color"),
         json!("icon-lock"),
+        json!("cursor-family"),
+        json!("cursor-size"),
         json!("wallpaper"),
         json!("studio"),
         json!("reduced-motion"),
@@ -45,6 +47,13 @@ fn icon_changes() -> Value {
     )
 }
 
+const PAIR_CHANGE: &str = "Null in both before and after means unchanged. Null on one side means inherited for a theme or unlocked for a lock.";
+
+fn cursor_changes() -> Value {
+    let pair = super::cursor::pair();
+    scoped_changes(&pair, &pair, PAIR_CHANGE)
+}
+
 fn scoped_changes(lock: &Value, adjustment: &Value, description: &str) -> Value {
     json!({
         "type":"array",
@@ -68,7 +77,7 @@ fn scoped_changes(lock: &Value, adjustment: &Value, description: &str) -> Value 
 fn font_changes() -> Value {
     json!({
         "type":"array",
-        "description":"Only affected roles are shown. Null means inherited for a theme and unlocked for a lock.",
+        "description":PAIR_CHANGE,
         "items":{
             "type":"object","additionalProperties":false,"required":["scope","before","after"],
             "properties":{
@@ -96,6 +105,7 @@ fn choices() -> Value {
             "visuals": settings::visuals_schema(),
             "typography": super::typography::stored(),
             "icons": super::icons::stored(),
+            "cursor": super::cursor::stored(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -131,6 +141,7 @@ fn entry() -> Value {
             "accent_changes": accent_changes(),
             "font_changes": font_changes(),
             "icon_changes": icon_changes(),
+            "cursor_changes": cursor_changes(),
             "before": choices(),
             "after": choices()
         }
@@ -203,6 +214,8 @@ fn outcome(statuses: &[&str]) -> Value {
     props["font_conflicts"] = font_changes();
     props["icon_changes"] = icon_changes();
     props["icon_conflicts"] = icon_changes();
+    props["cursor_changes"] = cursor_changes();
+    props["cursor_conflicts"] = cursor_changes();
     props["accent_conflicts"]["description"] = json!(
         "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
     );
@@ -252,7 +265,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Restore a saved appearance as a new revision.".into(),
-        description: "Restore the saved theme, its accent adjustment, the accent lock, wallpaper, Studio Mode and reduced motion. Keep other themes' adjustments. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        description: "Restore the saved theme, wallpaper, style, density, effects, Studio Mode and reduced motion. Restore that theme's accent, font, icon and cursor choices and the saved cross-theme locks. Keep other themes' adjustments. Matching settings stay unchanged. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
         input_schema: target(),

@@ -234,6 +234,26 @@ reject icon fields in saved settings and history. Upgrade readers
 and writers together and keep a copy of the store from before the
 first icon edit for rollback.
 
+### Cursors
+
+[Cursor](src/cursor.rs) keeps family and size independent of icon
+settings and of each other. The default is Outline at 24 logical pixels.
+`Cursor::resolve` reports each field's value and source. The lock takes
+precedence over the theme's local choice and then the default.
+`Cursor::selection` gives the effective pair for the compositor.
+
+The [store](src/store/revisions/personalization/pairs.rs) keeps up to
+128 installed or personal designs and one lock per field. A trial
+uses the target design's choices and follows both saved locks. A
+[history change](src/store/revisions/personalization/cursor.rs) tracks
+only edited fields. Another design, the other field or a different
+lock can change independently. Restore takes the selected design's
+settings and both locks. Recovery clears every cursor setting.
+
+The store omits an empty cursor map. Older records use the defaults.
+An earlier reader can reject a saved cursor choice or its Undo data.
+Keep a copy of the store before the first cursor edit for rollback.
+
 ### Pictures across themes
 
 A personal picture or an image with an unverified origin stays pinned

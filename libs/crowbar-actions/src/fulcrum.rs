@@ -11,7 +11,8 @@ use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crate::settings_model::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use crowbar_protocol::settings_bridge::{
-    ConfigureInput, ConfigurePower, Field, FieldKind, InputConfig, PowerConfig, ReplyKind, Request, error_message,
+    ConfigureInput, ConfigurePower, Field, FieldKind, FrameCapabilities, InputConfig, PowerConfig, Reply, ReplyKind,
+    Request, error_message,
 };
 use serde_json::{Value, json};
 use std::env;
@@ -65,8 +66,11 @@ impl FulcrumError {
     }
 }
 
-/// Port abstracting Fulcrum's live settings bridge for input and power actions.
+/// Fulcrum’s settings bridge for input, power and desktop capabilities.
 pub trait FulcrumBridge: Send + Sync {
+    fn supports_cursor(&self) -> Result<bool, FulcrumError> {
+        Err(FulcrumError::NotConfigured("Cursor support is unknown.".into()))
+    }
     fn load_input_config(&self) -> Result<InputSettings, FulcrumError>;
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
@@ -234,6 +238,17 @@ pub fn configure_power_request(settings: &PowerSettings) -> Value {
 }
 
 impl FulcrumBridge for SocketFulcrumBridge {
+    fn supports_cursor(&self) -> Result<bool, FulcrumError> {
+        let reply = self.exchange(
+            &json!(Request::FrameCapabilities),
+            "Fulcrum rejected the capabilities query.",
+        )?;
+        match serde_json::from_value::<Reply>(reply) {
+            Ok(Reply::FrameCapabilities(caps)) if caps.version == FrameCapabilities::VERSION => Ok(caps.cursor),
+            _ => Err(FulcrumError::Failed("Unrecognized frame capabilities.".into())),
+        }
+    }
+
     fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
         let reply = self.exchange(&json!(Request::InputConfig), "Fulcrum rejected input query.")?;
         if ReplyKind::of(&reply) != Some(ReplyKind::InputConfig) {
@@ -375,6 +390,40 @@ mod tests {
             )))
             .unwrap()
         };
+    }
+
+    #[test]
+    fn cursor_support_requires_an_advertised_capability_in_a_known_reply() {
+        let path = short_socket_path("capabilities");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let request: Value = serde_json::from_str(include_str!(
+                "../../../compositor/tests/fixtures/shell-control/frame_capabilities.request.json"
+            ))
+            .unwrap();
+            for reply in [
+                include_str!("../../../compositor/tests/fixtures/shell-control/frame_capabilities.reply.json"),
+                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true}"#,
+                r#"{"reply":"frame_capabilities","version":2,"blur":false,"shadows":true,"cursor":true}"#,
+                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"cursor":"yes"}"#,
+                r#"{"reply":"ok"}"#,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), request);
+                writeln!(stream, "{}", serde_json::from_str::<Value>(reply).unwrap()).unwrap();
+            }
+        });
+        let client = SocketFulcrumBridge::at(&path);
+        assert_eq!(client.supports_cursor(), Ok(true));
+        assert_eq!(client.supports_cursor(), Ok(false));
+        for _ in 0..3 {
+            assert!(matches!(client.supports_cursor(), Err(FulcrumError::Failed(_))));
+        }
+        server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(matches!(client.supports_cursor(), Err(FulcrumError::Unavailable(_))));
     }
 
     #[test]
