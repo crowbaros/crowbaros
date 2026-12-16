@@ -791,13 +791,16 @@ class Changes(unittest.TestCase):
         self.assertIn("hashFiles('Cargo.lock'", key)
         self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs')", key)
 
-    def test_only_main_clears_fallback_workspace_builds_before_rebuilding_interface(self):
+    def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
         guard = ("if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' "
-                 "&& steps.cache.outputs.cache-matched-key != ''")
+                 "&& steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'")
         clean = 'run: cargo clean --workspace --locked'
         self.assertIn(f'{guard}\n        {clean}\n', job)
-        self.assertLess(job.index('Prepare GPUI'), job.index(clean))
+        self.assertIn('PRIMARY: ${{ steps.cache.outputs.cache-primary-key }}', job)
+        self.assertIn('RESTORED: ${{ steps.cache.outputs.cache-matched-key }}', job)
+        self.assertLess(job.index('Prepare GPUI'), job.index('id: align'))
+        self.assertLess(job.index('id: align'), job.index(clean))
         self.assertLess(job.index(clean), job.index('- name: Lint'))
 
     def test_interface_tracks_fontconfig_without_watching_the_system_library_directory(self):
@@ -1222,8 +1225,6 @@ class SuiteTimes(unittest.TestCase):
 
 
 class CachedBuildTimes(unittest.TestCase):
-    """The boot job's step that lets Cargo reuse the build it restored."""
-
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -1262,12 +1263,14 @@ class CachedBuildTimes(unittest.TestCase):
         with chdir(self.origin):
             return 'base-build-' + desktop_key(rev)
 
-    def run_step(self, restored, stamp=None):
-        """Checks out main's head as the runner does, then runs the step."""
+    def checkout(self):
         self.repo = Path(tempfile.mkdtemp(dir=self.origin.parent))
         self.git(self.origin.parent, 'clone', '-q', '--depth=1', f'file://{self.origin}', str(self.repo))
         self.output = self.repo / 'outputs'
         self.output.touch()
+
+    def run_step(self, restored, stamp=None):
+        self.checkout()
         if stamp is not None:
             path = self.repo / '.lab/base/target/.ci-built-sha'
             path.parent.mkdir(parents=True)
@@ -1280,6 +1283,40 @@ class CachedBuildTimes(unittest.TestCase):
 
     def mtime(self, path):
         return int((self.repo / path).stat().st_mtime)
+
+    def test_interface_reuses_workspace_builds_only_for_compatible_full_refreshes(self):
+        full = 'crowbar-ui crowbaros-shell'
+        prefix = 'ci-interface-lock-compiler-fontconfig-'
+        source = 'libs/crowbar-ui/src/lib.rs'
+        self.commit({source: 'fn draw() {}'})
+
+        def reuse(restored=prefix + 'older', affected=full, appearance='true', stamp=self.built):
+            self.checkout()
+            subprocess.run([sys.executable, 'third_party/gpui/packaging/prepare-gpui.py'], cwd=self.repo, check=True)
+            (self.repo / 'target').mkdir()
+            (self.repo / 'target/.ci-built-sha').write_text(stamp)
+            env = dict(self.env, PRIMARY=prefix + 'current', RESTORED=restored, INTERFACE_PACKAGES_ALL=full,
+                       AFFECTED=affected, APPEARANCE=appearance, GITHUB_OUTPUT=str(self.output))
+            subprocess.run(['bash', '-e', '-c', step_script('Align Interface sources with cached build')],
+                           cwd=self.repo, env=env, capture_output=True, check=True)
+            return self.output.read_text().strip()
+
+        self.assertEqual(reuse(), 'reuse=true')
+        self.assertEqual(self.mtime('Cargo.lock'), OLD)
+        self.assertGreater(self.mtime(source), OLD)
+        self.assertEqual(reuse(affected='crowbaros-shell'), '')
+        self.assertEqual(reuse(appearance='false'), '')
+        self.assertEqual(reuse(stamp=''), '')
+        self.assertEqual(reuse(stamp='f' * 40), '')
+        for part in ('lock', 'compiler', 'fontconfig'):
+            with self.subTest(part=part):
+                self.assertEqual(reuse(restored=prefix.replace(part, 'other') + 'older'), '')
+        for path in ['Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'apps/shell/Cargo.toml',
+                     'third_party/gpui/patches/still.patch']:
+            with self.subTest(path=path):
+                head = self.git(self.origin, 'rev-parse', 'HEAD')
+                self.commit({path: 'new input'})
+                self.assertEqual(reuse(stamp=head), '')
 
     def test_only_what_changed_since_the_cached_build_looks_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'},
