@@ -135,6 +135,13 @@ mod tests {
     }
 
     #[test]
+    fn window_aliases_use_the_same_symbols_until_launcher_artwork_arrives() {
+        for (alias, app_id) in [("chromium-browser", "chromium"), ("mpv", "com.crowbaros.Viewer")] {
+            assert!(Symbol::for_app(alias) == Symbol::for_app(app_id), "{alias}");
+        }
+    }
+
+    #[test]
     fn the_agent_mark_ignores_treatments_and_unknown_apps_keep_a_window() {
         let mut agent = Icon::for_app("com.crowbaros.Agent", 0xffffffff, IconTreatment::Outline);
         let mut fallback = Icon::for_app("org.example.Files", 0xffffffff, IconTreatment::Outline);

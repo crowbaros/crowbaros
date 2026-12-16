@@ -140,7 +140,6 @@ pub(crate) fn home_folders(home: &Path) -> Vec<SidebarEntry> {
 pub(crate) fn drives() -> Vec<SidebarEntry> {
     let mut out = vec![SidebarEntry {
         label: "System".into(),
-
         path: PathBuf::from("/"),
     }];
     let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
