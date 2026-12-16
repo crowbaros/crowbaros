@@ -987,6 +987,9 @@ historical behavior evidence, not a current Fedora workflow.
   Inside a repository, the picker also offers the repository root. Up and
   Down move through the rows. Enter visits the highlighted folder.
   **Open this folder** or `Ctrl+Enter` saves the folder on display.
+  Home and the filesystem root are starting points for browsing.
+  If a path is unavailable, enter another path or choose a different
+  folder in the last successful listing.
   **Create folder** asks for a name and shows the destination under
   `~/Projects` before Enter confirms creation. Escape goes back one step.
   The close button or a click outside the picker closes it.

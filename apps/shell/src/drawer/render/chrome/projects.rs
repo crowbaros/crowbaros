@@ -710,20 +710,24 @@ impl AgentSurface {
         if let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string)) {
             card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
         }
+        let shortcuts: &[&str] = match step {
+            ProjectStep::Sources if inspecting => &["Enter add folder", "Esc back"],
+            ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
+            ProjectStep::Name => &["Enter confirm", "Esc back"],
+            ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
+        };
         card = card.child(
             div()
                 .w_full()
                 .px(px(14.))
                 .py(px(8.))
+                .flex()
+                .flex_wrap()
+                .gap_x(px(10.))
                 .font_family("IBM Plex Mono")
                 .text_size(px(style::META))
                 .text_color(rgb(p.muted))
-                .child(match step {
-                    ProjectStep::Sources if inspecting => "Enter add folder   Esc back",
-                    ProjectStep::Sources => "↑↓ move   Enter pick   Esc close",
-                    ProjectStep::Name => "Enter confirm   Esc back",
-                    ProjectStep::Folder => "↑↓ move   Enter open   Ctrl+Enter use   Esc back",
-                }),
+                .children(shortcuts.iter().map(|label| div().flex_none().child(*label))),
         );
         div()
             .absolute()
