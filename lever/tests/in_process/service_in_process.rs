@@ -14565,7 +14565,7 @@ fn project_result(
     loop {
         let effects = svc.on_wake(log);
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
-            assert_eq!(reply.subscribe.is_some(),reply.message["reply"] == "sent");
+            assert_eq!(reply.subscribe.is_some(), reply.message["reply"] == "sent");
             return (reply.message, effects.broadcasts);
         }
         assert!(std::time::Instant::now() < deadline, "missing project reply");
