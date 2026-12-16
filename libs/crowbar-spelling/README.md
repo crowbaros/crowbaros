@@ -72,7 +72,9 @@ closer or the end of its list or quote.
 Keep one `Lines` value per document and format. The caller owns the
 document and any marks, stored relative to their lines. `Lines` records
 only changes of context, so a run of ordinary prose needs at most one
-entry. The line API takes eligible text. Structured exclusions belong to
+entry. Each block of at most 512 transitions uses relative row positions.
+An edit that adds or removes lines shifts whole blocks after the edit.
+The line API takes eligible text. Structured exclusions belong to
 the short-field API above.
 
 1. Start with `Lines::default()`. Use `replace(0..0, line_count, scan)`

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::Context;
-use std::{
-    collections::{BTreeMap, VecDeque},
-    ops::{Bound, Range},
-};
+use std::{collections::VecDeque, ops::Range};
+
+mod index;
 
 #[derive(Clone, Debug)]
 struct Pending {
@@ -16,17 +15,14 @@ struct Pending {
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     len: usize,
-    changes: BTreeMap<usize, Context>,
+    changes: index::Index,
     pending: VecDeque<Pending>,
 }
 
 impl Lines {
     /// The state entering a line. While scanning, this is valid through the first pending row.
     pub fn before(&self, line: usize) -> Context {
-        self.changes
-            .range(..=line)
-            .next_back()
-            .map_or_else(Context::default, |(_, &c)| c)
+        self.changes.last(line).map_or_else(Context::default, |(_, c)| c)
     }
 
     /// Replace whole lines in a settled snapshot and scan until the old suffix agrees.
@@ -70,9 +66,9 @@ impl Lines {
             Some(p) => {
                 let context = self
                     .changes
-                    .range((Bound::Excluded(p.rows.end), Bound::Included(old.end)))
-                    .next_back()
-                    .map_or(p.suffix, |(_, &c)| c);
+                    .last(old.end)
+                    .filter(|(at, _)| *at > p.rows.end)
+                    .map_or(p.suffix, |(_, c)| c);
                 (old.end, context)
             }
         };
@@ -81,12 +77,7 @@ impl Lines {
             for p in self.pending.range_mut(first..) {
                 p.rows = shift(p.rows.start)..shift(p.rows.end);
             }
-            let tail = self.changes.split_off(&(old.start + 1));
-            self.changes.extend(
-                tail.into_iter()
-                    .filter(|(line, _)| *line > old.end)
-                    .map(|(line, state)| (shift(line), state)),
-            );
+            self.changes.shift(&old, inserted);
         }
         self.len = len;
         self.pending.insert(
@@ -110,10 +101,7 @@ impl Lines {
         while let Some(row) = self.pending() {
             let context = self.before(row);
             let Some(next) = scan(row, context) else { break };
-            let previous = self.changes.remove(&(row + 1));
-            if next != context {
-                self.changes.insert(row + 1, next);
-            }
+            let previous = self.changes.set(row + 1, (next != context).then_some(next));
             let current = &mut self.pending[0];
             if current.rows.is_empty() {
                 current.suffix = previous.unwrap_or(current.suffix);
@@ -136,5 +124,34 @@ impl Lines {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prose::Prose;
+
+    #[test]
+    fn inserting_a_newline_shifts_dense_markdown_in_blocks() {
+        let mut lines = Lines::default();
+        let rows = 200_000;
+        let paragraph = Prose::Markdown.scan_line(Context::default(), "notes", |_| {});
+        lines
+            .replace(
+                0..0,
+                rows,
+                |row, _| {
+                    if row % 2 == 0 { paragraph } else { Context::default() }
+                },
+            )
+            .unwrap();
+        let revisited = lines.replace(0..1, 2, |row, before| {
+            Prose::Markdown.scan_line(before, if row == 0 { "" } else { "notes" }, |_| {})
+        });
+        assert_eq!(revisited, Some(0..2));
+        assert_eq!(lines.before(rows), paragraph);
+        assert_eq!(lines.before(rows + 1), Context::default());
+        assert!(lines.changes.len() < rows / 100);
     }
 }
