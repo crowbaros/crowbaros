@@ -121,6 +121,10 @@ impl AppearanceState {
             return false;
         };
         self.set_theme_accent(None);
+        self.edit_cursor(crowbar_theme::cursor::CursorEdits {
+            reset: Some(crowbar_theme::cursor::Reset::Both),
+            ..Default::default()
+        });
         self.edit_icons(crowbar_theme::icons::IconEdits {
             reset: Some(crowbar_theme::icons::Reset::Both),
             ..Default::default()

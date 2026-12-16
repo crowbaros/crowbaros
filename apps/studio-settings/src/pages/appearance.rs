@@ -27,6 +27,7 @@ use crowbar_actions::appearance::{
 
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
+    cursor::{Cursor, CursorEdits},
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
     store::{DesignKey, Personalization},
@@ -380,6 +381,22 @@ impl AppearanceState {
 
     fn chosen_key(&self) -> Option<DesignKey> {
         self.design_key(self.chosen_design())
+    }
+
+    fn cursor(&self) -> Cursor {
+        self.personalization()
+            .zip(self.chosen_key())
+            .map_or_default(|(prefs, key)| prefs.cursor(key))
+    }
+
+    fn edit_cursor(&mut self, edit: CursorEdits) {
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| {
+                let mut cursor = prefs.cursor(key.clone());
+                edit.apply(&mut cursor);
+                prefs.set_cursor(key, cursor);
+            });
+        }
     }
 
     fn icons(&self) -> Icons {

@@ -10,7 +10,9 @@ use crate::{
     theme::Palette,
 };
 use chrono::{DateTime, Local};
-use crowbar_actions::appearance::{ChangeSource, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin};
+use crowbar_actions::appearance::{
+    ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin,
+};
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -111,6 +113,11 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
         selected.after.typography.into(),
         FontChoices::default(),
     ];
+    let cursors = [
+        current.after.cursor.into(),
+        selected.after.cursor.into(),
+        CursorChoices::default(),
+    ];
     let icons = [
         IconChoices::from_icons(current.after.icons, current.after.studio),
         IconChoices::from_icons(selected.after.icons, selected.after.studio),
@@ -148,6 +155,10 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
             .then(|| line("Icons", icons[index].treatment_label())),
         side.shows(icons.map(|i| (i.folder, i.adjustment.folder)), single)
             .then(|| line("Folders", icons[index].folder_label())),
+        side.shows(cursors.map(|c| (c.family, c.adjustment.family)), single)
+            .then(|| line("Cursor family", cursors[index].family_label())),
+        side.shows(cursors.map(|c| (c.size, c.adjustment.size)), single)
+            .then(|| line("Cursor size", cursors[index].size_label())),
     ]
     .into_iter()
     .flatten()

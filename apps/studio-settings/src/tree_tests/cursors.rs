@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+
+use super::compact::{focused, resize};
+use super::styles::choose;
+use super::tests::{click_control, fake_backends, keypress, notify};
+use crate::Settings;
+use crowbar_actions::appearance;
+use crowbar_theme::{
+    cursor::{CursorEdits, Family, Size},
+    personalization::Source,
+};
+use crowbar_ui::assert_window_tree;
+use gpui::{Role, TestAppContext};
+
+#[gpui::test]
+fn every_bundled_cursor_can_be_previewed_locally_and_discarded(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let original = appearance::get(&paths).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    click_control(cx, Role::Button, "Customize");
+    click_control(cx, Role::Button, "Icons & cursors…");
+    focused(cx, Role::Button, "Icon treatment: Inherit");
+    keypress(cx, "ctrl-shift-p");
+    focused(cx, Role::Button, "Cursor family: Inherit");
+    for family in Family::ALL {
+        choose(cx, "Cursor family", &family.to_string());
+        for size in Size::ALL {
+            choose(cx, "Cursor size", &size.to_string());
+            let label = format!("Cursor preview: {family} · {size}");
+            assert!(assert_window_tree(cx).find(Role::Group, &label).is_some(), "{label}");
+        }
+    }
+    assert_eq!(appearance::get(&paths).unwrap(), original);
+    keypress(cx, "ctrl-z");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Cursor preview: Outline · 24 px")
+            .is_some()
+    );
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Icons & cursors…");
+}
+
+#[gpui::test]
+fn a_cursor_lock_carries_only_its_field_through_switch_reset_and_unlock(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    cx.update(crowbar_ui::bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    choose(cx, "Cursor family", "Solid");
+    choose(cx, "Cursor size", "40 px");
+    click_control(cx, Role::Switch, "Lock cursor size");
+    click_control(cx, Role::Button, "Save changes");
+    focused(cx, Role::Switch, "Lock cursor size");
+    for key in ["ctrl-f", "enter", "right", "ctrl-s", "ctrl-shift-p"] {
+        keypress(cx, key);
+    }
+    let light = appearance::get(&paths).unwrap();
+    assert_eq!(light.theme, appearance::Theme::Light);
+    assert_eq!(light.cursor.family.source, Source::Default);
+    assert_eq!(light.cursor.size.source, Source::Locked);
+    assert_eq!(light.cursor.size.value.pixels(), 40);
+    choose(cx, "Cursor size", "20 px");
+    choose(cx, "Cursor family", "Duotone");
+    click_control(cx, Role::Switch, "Lock cursor family");
+    keypress(cx, "ctrl-s");
+    let current = appearance::get(&paths).unwrap();
+    assert_eq!(current.cursor.family.value, Family::Duotone);
+    assert_eq!(current.cursor.adjustment.size.unwrap().pixels(), 20);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Cursor preview: Duotone · 40 px")
+            .is_some()
+    );
+    click_control(cx, Role::Switch, "Lock cursor size");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().cursor.size.value.pixels(), 20);
+    keypress(cx, "alt-r");
+    keypress(cx, "ctrl-s");
+    let reset = appearance::get(&paths).unwrap().cursor;
+    assert_eq!(reset.family.source, Source::Locked);
+    assert_eq!(reset.family.value, Family::Duotone);
+    assert_eq!(reset.size.source, Source::Default);
+    assert_eq!(reset.adjustment, Default::default());
+    click_control(cx, Role::Switch, "Lock cursor family");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().cursor, Default::default());
+}
+
+#[gpui::test]
+fn a_contested_cursor_size_keeps_the_draft_and_follows_a_saved_family(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    choose(cx, "Cursor size", "32 px");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            cursor: CursorEdits {
+                family: Some(Family::Solid),
+                size: Some(Size::try_from(48).unwrap()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    notify(cx, &view, &paths);
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Group, "Cursor preview: Solid · 32 px").is_some());
+    assert!(report.controls.iter().any(|item| item.role == Role::Status
+        && item.name.contains("Saved 48 px")
+        && item.name.contains("Draft 32 px")));
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), other);
+    keypress(cx, "ctrl-z");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Cursor preview: Solid · 48 px")
+            .is_some()
+    );
+}
