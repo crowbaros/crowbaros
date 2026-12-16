@@ -239,9 +239,11 @@ class StudioSettingsNavigation(unittest.TestCase):
                 return probe()
             return True
 
-        def frame(session, window, stage, pane, bar):
+        def frame(session, window, stage, pane, bar, *, preview=None):
+            self.assertEqual(preview, '02-preview-light' if stage == '03-saved-light' else None)
             self.assertEqual(window, reopened if stage == '06-reopened' else opened)
             self.actions.append((stage, pane, bar))
+            return stage
 
         self.session.wait.side_effect = wait
         with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(apps, 'appearance_frame', frame):
@@ -255,6 +257,31 @@ class StudioSettingsNavigation(unittest.TestCase):
             'ctrl+z', ('05-undo', 'light', 'light'),
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
         ])
+
+    def test_program_checks_reject_a_partial_digest_match(self):
+        self.session.run.return_value = 'wrong-digest  /usr/local/bin/crowbar'
+        desktop_check.check_programs(self.session, {'crowbar': 'digest'}, ('crowbar',), 'guest program')
+        self.session.check.assert_called_once_with('guest program', False)
+
+    def test_save_waits_for_the_preview_to_clear_even_if_the_bar_is_already_light(self):
+        dark = bytes(desktop_session.CANVAS['dark']) * 1280
+        light = bytes(desktop_session.CANVAS['light']) * 1280
+        preview = [light] * 400 + [dark] * 536
+        stale = [light] * 24 + preview
+        saved = [*stale[:240], dark, *stale[241:]]
+        self.session.work = Path('run')
+        self.session.snapshot.return_value = {'active': {'address': 'settings'}}
+
+        def wait(name, probe, timeout):
+            for _ in range(3):
+                self.assertFalse(probe(), name)
+            return probe()
+
+        self.session.wait.side_effect = wait
+        with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in [stale, stale, saved, saved]]):
+            apps.appearance_frame(self.session, {'address': 'settings'}, '03-saved-light', 'light', 'light',
+                                  preview=preview)
+        self.assertTrue(self.session.check.call_args.args[1])
 
     def test_save_waits_for_the_bar_to_repaint_even_if_the_gallery_has_settled(self):
         dark = bytes(desktop_session.CANVAS['dark']) * 1280

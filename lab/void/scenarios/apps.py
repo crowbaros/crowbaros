@@ -645,7 +645,7 @@ def studio_settings_appearance_flow(session, terminal):
     return appearance_drafts(session, settings)
 
 
-def appearance_frame(session, settings, stage, pane, bar):
+def appearance_frame(session, settings, stage, pane, bar, *, preview=None):
     name = 'appearance-' + stage
     previous = None
 
@@ -658,10 +658,11 @@ def appearance_frame(session, settings, stage, pane, bar):
         gallery = [row[320 * 3:960 * 3] for row in rows[96:720]]
         inside = canvas_fraction(gallery, pane)
         outside = canvas_fraction(rows[:24], bar)
-        if not 0.10 < inside < 0.90 or outside <= 0.50:
+        body = rows[24:]
+        if (not 0.10 < inside < 0.90 or outside <= 0.50
+                or (preview is not None and not frames_differ(preview, body, channels=1500))):
             previous = None
             return None
-        body = rows[24:]
         stable = previous is not None and not frames_differ(previous, body)
         previous = body
         return (inside, outside) if stable else None
@@ -672,18 +673,19 @@ def appearance_frame(session, settings, stage, pane, bar):
     session.check(f'{name}.png shows {pane} in focused Settings and {bar} in the bar',
                   focused,
                   f'gallery {inside:.1%}, bar {outside:.1%}, focused={focused}')
+    return previous
 
 
 def appearance_drafts(session, settings, *, review=False):
     def capture(stage, pane, bar):
         if review:
-            appearance_frame(session, settings, stage, pane, bar)
+            return appearance_frame(session, settings, stage, pane, bar)
 
     capture('01-dark', 'dark', 'dark')
     session.key('ctrl', 'f')
     session.key('ret')
     settings_key(session, 'preview theme=Light ', 'right')
-    capture('02-preview-light', 'light', 'dark')
+    preview = capture('02-preview-light', 'light', 'dark')
     session.check('preview has not written preferences', session.preferences() is None)
     shell_offset = len(session.shell_log())
     settings_key(session, 'saved theme=Light ', 'ctrl', 's')
@@ -692,7 +694,7 @@ def appearance_drafts(session, settings, *, review=False):
     session.wait('shell follows saved appearance',
                  lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
     if review:
-        capture('03-saved-light', 'light', 'light')
+        appearance_frame(session, settings, '03-saved-light', 'light', 'light', preview=preview)
     else:
         session.capture('03-settings-saved')
     settings_key(session, 'preview theme=WarmPaper ', 'right')
