@@ -95,10 +95,18 @@ def clone_files(stub, target):
     return stub.session.python(f"""
 from pathlib import Path
 target = Path({target!r})
-if any(target.parent.glob('.crowbar-clone-*/.git')):
-    print('cloning')
-elif any(target.parent.glob('.crowbar-clone-*')):
-    print('staging')
+if any(target.parent.glob('.crowbar-clone-*')):
+    source = bytes(target.parent / 'Folders/Wait.git')
+    for command in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            args = command.read_bytes().split(b'\\0')
+        except OSError:
+            continue
+        if args[0].endswith(b'git-upload-pack') and args[1:2] == [source]:
+            print('cloning')
+            break
+    else:
+        print('staging')
 elif target.is_symlink():
     print('link')
 elif not target.exists():
@@ -236,7 +244,7 @@ def exercise_projects(stub, first):
     session.key('ret')
     wait_control('project-clone-confirm')
     session.key('ctrl', 'ret')
-    session.wait('Git has started the private checkout', lambda: clone_files(stub, target) == 'cloning')
+    session.wait('Git is reading the test repository', lambda: clone_files(stub, target) == 'cloning')
     click('project-clone-cancel')
     unchanged('cancelling the running clone leaves no folder or project')
     cancelled = frame(session, '01f1-cancelled', previous=listing, min_canvas=0.32)

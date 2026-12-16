@@ -174,8 +174,14 @@ class FocusedDrawer(unittest.TestCase):
             self.assertEqual(drawer.clone_files(stub, str(target)), 'unexpected')
             (target.parent / '.crowbar-clone-leftover').mkdir()
             self.assertEqual(drawer.clone_files(stub, str(target)), 'staging')
+            with subprocess.Popen(['git-upload-pack', str(root / 'Wait.git')], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as upload:
+                try:
+                    self.assertEqual(drawer.clone_files(stub, str(target)), 'cloning')
+                finally:
+                    upload.kill()
             (target.parent / '.crowbar-clone-leftover/.git').mkdir()
-            self.assertEqual(drawer.clone_files(stub, str(target)), 'cloning')
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'staging')
             self.assertEqual(drawer.project_files(stub, str(root)), before)
             (root / 'CrowbarOS/src/ui/drawer.txt').write_text('changed')
             after = drawer.project_files(stub, str(root))

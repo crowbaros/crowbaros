@@ -163,8 +163,8 @@ and gives it a purple background to distinguish it from the drawer.
 Before setting up a Model it opens a repository and ordinary folders,
 reopens one through a symbolic link, clones a local repository and
 restarts Lever. A named pipe holds a test repository open for cancellation.
-The scenario waits for Git to start its private checkout before clicking
-Cancel clone. It then configures OpenCode in the guest to use a local
+The scenario waits for Git to read that repository in a private staging
+folder before clicking Cancel clone. It then configures OpenCode in the guest to use a local
 scripted Model. Lever and OpenCode run for real. No sign-in is needed.
 Open `drawer-*.png` in order in the printed run directory.
 
