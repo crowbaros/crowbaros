@@ -501,8 +501,9 @@ Clients subscribe before reading the initial choice. On the person's
 account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
 uses directory notifications to follow the first publication and later
 replacements. A worker takes one fresh snapshot after a burst or a queue
-overflow. The portal announces changes of light or dark preference. Views
-in a native app share a subscription. [Studio Settings](../apps/studio-settings/README.md#appearance)
+overflow. The portal signals changes to the color scheme and contrast
+independently. Views in a native app share a subscription.
+[Studio Settings](../apps/studio-settings/README.md#appearance)
 also watches the catalog. Its [local preview](appearance/architecture.md#apply-preview-and-recovery)
 keeps the saved design distinct from the draft even when both use the
 same name. Filtering and opening Theme Studio leave the draft intact.

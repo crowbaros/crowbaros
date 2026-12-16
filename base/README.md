@@ -636,8 +636,9 @@ so the Agent can read a shared `foot` window's visible screen or scrollback as
 plain text. Apps and the shell share one
 clipboard, and a new window takes the keyboard, as on any desktop. The shell reads saved appearance
 through a read-only request to the launcher, and Studio Settings keeps its
-preferences in the person's home. The shell follows the saved reduced motion
-preference for [wallpaper changes](../apps/shell/README.md#wallpaper-transitions).
+preferences in the person's home. The shell skips the
+[wallpaper fade](../apps/shell/README.md#wallpaper-transitions) when reduced
+motion or high contrast is on.
 Fulcrum has no window animations.
 
 Interactive Bash sessions use Starship in desktop terminals. The prompt shows the

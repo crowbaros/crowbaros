@@ -364,8 +364,8 @@ verified palette and Studio Mode setting through a failed read.
 Use `spawn_with_revision` when combining a saved palette with a temporary
 one. The revision number and colors come from the same snapshot.
 The [native UI](../crowbar-ui/README.md#following-appearance) follows
-trial palettes separately. A store subscription alone, including the
-portal's light or dark preference, sees committed changes only.
+trial palettes separately. The portal subscribes to the store alone, so
+it reports the saved color scheme and contrast throughout a trial.
 
 `ThemeStore::uses_account_config` checks the effective user's home in
 the system account database through `nix` before an app or command uses
