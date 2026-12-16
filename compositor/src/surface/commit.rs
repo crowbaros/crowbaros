@@ -15,7 +15,7 @@ use crate::{
     geometry::{Rect, Region},
     model::{
         ids::{BufferId, ClientId},
-        surface::ShownState,
+        surface::{Current, Damage, ShownState},
     },
 };
 
@@ -308,14 +308,13 @@ impl State {
         let Some(surface) = self.surface(id) else {
             return Ok(());
         };
-        let mapping = |current: &super::Current| {
+        let mapping = |current: &Current| {
             let copied_format = match &current.content {
                 Some(Content::Copied(_, format)) => Some(*format),
                 _ => None,
             };
             (
-                current.content.is_some(),
-                current.size(),
+                current.content.as_ref().map(Content::size),
                 current.scale,
                 current.transform,
                 current.source,
@@ -364,9 +363,9 @@ impl State {
                         && next_transform == 0
                         && scale == held.current.scale
                         && held.current.source.is_none()
-                        && held.current.destination.is_none()
                         && next_source.is_none()
-                        && next_destination.is_none()
+                        && held.current.destination == next_destination
+                        && (next_destination.is_none() || surface_damage.is_empty())
                         && held
                             .current
                             .content
@@ -472,22 +471,14 @@ impl State {
         surface.current.scale = scale;
         surface.commits += 1;
         let after = mapping(&surface.current);
-        let viewport = surface.current.source.is_some() || surface.current.destination.is_some();
-        // Size/scale/mapping changes or damageless attaches invalidate the whole surface; viewports invalidate buffer damage.
-        let whole = before != after
-            || (attached && surface_damage.is_empty() && buffer_damage.is_empty())
-            || (viewport && !buffer_damage.is_empty());
-        let damage = (!whole).then(|| {
-            let scale = surface.current.scale;
-            let buffer = surface.current.content.as_ref().map_or((0, 0), Content::size);
-            let in_surface = buffer_damage
-                .iter()
-                .map(|rect| in_surface_units(rect, scale, buffer))
-                .filter(|rect| !rect.is_empty());
-            surface_damage.iter().copied().chain(in_surface).collect()
-        });
+        let has_damage = !surface_damage.is_empty() || !buffer_damage.is_empty();
+        let damage = if before != after || (attached && !has_damage) {
+            Damage::Whole
+        } else {
+            commit_damage(&surface.current, surface_damage, buffer_damage)
+        };
         let commits = surface.commits;
-        if damage.as_ref().is_none_or(|rects: &Vec<Rect>| !rects.is_empty()) {
+        if !damage.is_empty() {
             let log = &mut surface.current;
             log.damage_log.push_back((commits, damage));
             while log.damage_log.len() > DAMAGE_LOG {
@@ -525,15 +516,11 @@ impl State {
                 let _ = self.apply_or_hold(child, held)?;
             }
         }
-        if before.0 && !after.0 {
+        if before.0.is_some() && after.0.is_none() {
             self.drag_surface_unmapped(id);
         }
-        let visual_commit = attached
-            || before != after
-            || subsurface_layout_changed
-            || !surface_damage.is_empty()
-            || !buffer_damage.is_empty();
-        if after.0 && visual_commit {
+        let visual_commit = attached || before != after || subsurface_layout_changed || has_damage;
+        if after.0.is_some() && visual_commit {
             self.agent_input_surface_committed(id);
         }
         Ok(())
@@ -565,6 +552,40 @@ impl State {
             client.post_error(error);
         }
     }
+}
+
+fn commit_damage(current: &Current, mut surface: Vec<Rect>, mut buffer: Vec<Rect>) -> Damage {
+    if buffer.is_empty() {
+        return Damage::Surface(surface);
+    }
+    let Some(content) = &current.content else {
+        return Damage::Surface(surface);
+    };
+    let size = content.size();
+    if current.source.is_some() {
+        return Damage::Whole;
+    }
+    if current.destination.is_some() {
+        if current.transform != 0 || !surface.is_empty() || content.image().is_none() {
+            return Damage::Whole;
+        }
+        let bounds = Rect::new(0, 0, size.0, size.1);
+        buffer.retain_mut(|r| {
+            *r = r.intersection(&bounds);
+            !r.is_empty()
+        });
+        if buffer.contains(&bounds) {
+            return Damage::Whole;
+        }
+        return Damage::Buffer(buffer);
+    }
+    surface.extend(
+        buffer
+            .iter()
+            .map(|r| in_surface_units(r, current.scale, size))
+            .filter(|r| !r.is_empty()),
+    );
+    Damage::Surface(surface)
 }
 
 fn damage_in_buffer(surface_damage: &[Rect], buffer_damage: &[Rect], scale: i32, buffer: (i32, i32)) -> Vec<Rect> {
@@ -615,6 +636,148 @@ fn in_surface_units(damaged: &Rect, scale: i32, buffer: (i32, i32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cropped_transformed_and_full_buffer_updates_refresh_the_whole_viewport() {
+        use crate::{
+            image::{Image, format},
+            model::surface::Crop,
+        };
+
+        let mut current = Current {
+            content: Some(Content::Copied(Image::new(80, 50), format::ARGB8888)),
+            destination: Some((64, 40)),
+            ..Current::default()
+        };
+        let patch = Rect::new(10, 10, 2, 4);
+        let damage = |current: &Current, rect| commit_damage(current, Vec::new(), vec![rect]);
+        assert!(matches!(damage(&current, patch), Damage::Buffer(_)));
+        assert!(matches!(
+            damage(&current, Rect::new(0, 0, i32::MAX, i32::MAX)),
+            Damage::Whole
+        ));
+        current.transform = 1;
+        assert!(matches!(damage(&current, patch), Damage::Whole));
+        current.transform = 0;
+        current.source = Some(Crop {
+            x: 4.5,
+            y: 5.0,
+            width: 60.0,
+            height: 30.0,
+        });
+        assert!(matches!(damage(&current, patch), Damage::Whole));
+    }
+
+    #[test]
+    fn a_viewport_over_a_gpu_texture_keeps_whole_buffer_damage() {
+        use crate::model::surface::GpuContent;
+        use std::rc::Rc;
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let current = Current {
+            content: Some(Content::Gpu(Rc::new(GpuContent {
+                texture: Rc::new(gles.upload(4, 4, &[0xff00_0080; 16]).unwrap()),
+                size: (4, 4),
+                buffer: 1,
+                opaque: true,
+                release: None,
+            }))),
+            destination: Some((8, 8)),
+            ..Current::default()
+        };
+        let damage = commit_damage(&current, Vec::new(), vec![Rect::new(1, 1, 1, 1)]);
+        assert!(matches!(damage, Damage::Whole));
+    }
+
+    #[test]
+    fn viewport_uploads_use_exact_buffer_damage_and_redraws_include_older_frames() {
+        use crate::{
+            identity::Identity,
+            image::{Image, format},
+            model::{
+                damage::DamageTracker,
+                scene::{Element, Scene},
+            },
+        };
+        use fulcrum_wire::NewId;
+        use std::os::unix::net::UnixStream;
+
+        let mut state = State::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        state.add_client(server, Identity::App, None);
+        state
+            .compositor_request(1, 6, wl_compositor::Request::CreateSurface { id: NewId(2) })
+            .unwrap();
+        let id = state.checked_surface(1, ObjectId(2));
+        let current = &mut state.surface_mut(id).current;
+        current.content = Some(Content::Copied(Image::new(200, 100), format::ARGB8888));
+        current.scale = 2;
+        current.destination = Some((160, 80));
+        let scene = Scene {
+            output: None,
+            size: (200, 100),
+            background: 0,
+            elements: vec![Element::Surface {
+                surface: id,
+                rect: Rect::new(0, 0, 200, 100),
+                clip: None,
+            }],
+        };
+        let mut tracker = DamageTracker::default();
+        tracker.damage(&state, &scene, 0);
+        let commit = |state: &mut State, damage_buffer| {
+            state
+                .apply(
+                    id,
+                    Pending {
+                        damage_buffer,
+                        ..Pending::default()
+                    },
+                )
+                .unwrap();
+        };
+        let first = Rect::new(11, 11, 8, 8);
+        commit(&mut state, vec![first]);
+        assert_eq!(tracker.damage(&state, &scene, 1), [Rect::new(10, 10, 10, 10)]);
+        commit(&mut state, vec![Rect::new(191, 91, i32::MAX, i32::MAX)]);
+        let last = Rect::new(191, 91, 9, 9);
+        assert_eq!(state.live_surface(id).buffer_damage_since(0), Some(vec![last, first]));
+        assert_eq!(state.live_surface(id).buffer_damage_since(1), Some(vec![last]));
+        let aged = tracker.damage(&state, &scene, 2);
+        assert_eq!(aged.len(), 2);
+        assert!(aged.contains(&Rect::new(10, 10, 10, 10)));
+        assert!(aged.contains(&Rect::new(190, 90, 10, 10)));
+
+        let half = Rect::new(0, 0, 200, 50);
+        commit(&mut state, vec![half, half]);
+        assert_eq!(state.live_surface(id).buffer_damage_since(2), None);
+        for _ in 0..DAMAGE_LOG {
+            commit(&mut state, vec![first]);
+        }
+        assert_eq!(state.live_surface(id).buffer_damage_since(2), None);
+        assert_eq!(
+            state.live_surface(id).buffer_damage_since(3),
+            Some(vec![first; DAMAGE_LOG])
+        );
+        assert_eq!(tracker.damage(&state, &scene, 1), [Rect::new(0, 0, 200, 100)]);
+
+        let drawn = state.live_surface(id).commits;
+        commit(&mut state, vec![first]);
+        state
+            .apply(
+                id,
+                Pending {
+                    destination: Some(Some((180, 90))),
+                    ..Pending::default()
+                },
+            )
+            .unwrap();
+        commit(&mut state, vec![last]);
+        assert_eq!(state.live_surface(id).buffer_damage_since(drawn), None);
+        assert_eq!(tracker.damage(&state, &scene, 1), [Rect::new(0, 0, 200, 100)]);
+    }
 
     #[test]
     fn damage_that_reaches_i32_max_is_cut_to_the_buffer() {
