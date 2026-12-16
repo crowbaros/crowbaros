@@ -4031,21 +4031,58 @@ fn a_private_trial_repairs_unreadable_controls_without_touching_the_design_or_ap
     assert_eq!(store.load_active(), before);
 }
 
+fn projected_palettes(paths: &AppearancePaths) -> [String; 4] {
+    [
+        paths.xdg_config_dir().join("foot/theme.ini"),
+        paths.config_dir().join("ghostty.conf"),
+        paths.xdg_config_dir().join("gtk-3.0/colors.css"),
+        paths.xdg_config_dir().join("gtk-4.0/colors.css"),
+    ]
+    .map(|path| fs::read_to_string(path).unwrap())
+}
+
+#[test]
+fn undo_and_restore_project_a_contrast_only_change_into_every_managed_palette() {
+    let fx = Fixture::new("history-contrast");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let ordinary = projected_palettes(&fx.paths);
+    let enabled = set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            high_contrast: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let high = projected_palettes(&fx.paths);
+    assert!(high.iter().zip(&ordinary).all(|(a, b)| a != b));
+    let reverted = undo(&fx.paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(reverted.fields, [AppearanceField::HighContrast]);
+    assert!(!reverted.appearance.high_contrast);
+    assert!(projected_palettes(&fx.paths) == ordinary);
+    assert_eq!(reverted.applications.unwrap().revision, reverted.appearance.revision);
+    let restored = restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: enabled.revision,
+            expected_revision: Some(reverted.appearance.revision),
+        },
+    )
+    .unwrap();
+    assert_eq!(restored.fields, [AppearanceField::HighContrast]);
+    assert!(restored.appearance.high_contrast);
+    assert!(projected_palettes(&fx.paths) == high);
+    assert_eq!(restored.applications.unwrap().revision, restored.appearance.revision);
+}
+
 #[test]
 fn a_contrast_edit_projects_the_current_design_and_preserves_motion_across_other_writers() {
     let fx = Fixture::new("project-contrast");
     save_own_themes(&fx);
     let store = fx.paths.theme_store();
     let active = apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
-    let app_files = || {
-        [
-            fx.paths.xdg_config_dir().join("foot/theme.ini"),
-            fx.paths.config_dir().join("ghostty.conf"),
-            fx.paths.xdg_config_dir().join("gtk-3.0/colors.css"),
-            fx.paths.xdg_config_dir().join("gtk-4.0/colors.css"),
-        ]
-        .map(|path| fs::read_to_string(path).unwrap())
-    };
+    let app_files = || projected_palettes(&fx.paths);
     let before = app_files();
     let base = revision(&fx);
     let motion = FakeMotion {
