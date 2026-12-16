@@ -728,11 +728,7 @@ impl AppearancePage {
                         available,
                     )
                 };
-                let conflicts = state
-                    .external
-                    .as_ref()
-                    .zip(state.selection.personalization.as_ref())
-                    .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), state.chosen_design()));
+                let conflicts = state.personalization_conflicts();
 
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
                     let page = &this.pages.appearance;

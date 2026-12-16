@@ -372,6 +372,16 @@ impl AppearanceState {
             .or_else(|| self.latest_revision().map(|saved| saved.choice().personalization()))
     }
 
+    pub(crate) fn personalization_conflicts(&self) -> Vec<String> {
+        if self.load_error {
+            return Vec::new();
+        }
+        self.external
+            .as_ref()
+            .zip(self.selection.personalization.as_ref())
+            .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), self.chosen_design()))
+    }
+
     fn visuals(&self) -> crowbar_theme::style::StyleSettings {
         self.personalization().map_or_default(|prefs| prefs.visuals)
     }
@@ -2531,6 +2541,7 @@ mod tests {
             assert_eq!(state.finish_save(failure), SaveOutcome::Failed);
             assert!(state.load_error && !state.can_save());
             assert_eq!(state.error.as_deref(), Some(damaged.message.as_str()));
+            assert!(state.personalization_conflicts().is_empty());
             assert!(state.begin_save().is_none());
             let paths = state.begin_store_check().unwrap();
             state.finish_store_check(appearance::load_for_edit(&paths));
@@ -2541,6 +2552,7 @@ mod tests {
             let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
             state.apply_external_snapshot(Ok(revision), active);
             assert!(state.can_save() && state.error.is_none());
+            assert_eq!(state.personalization_conflicts().len(), 1);
             assert!(state.undo());
             assert_eq!(state.accent(), Some(green.accent));
         }

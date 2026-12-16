@@ -465,6 +465,10 @@ impl Settings {
         let page = self.pages.active(self.page);
         let message = page.error()?;
         let status = match (layout, self.page) {
+            (Layout::Compact, PageId::Appearance) => {
+                let rows = self.pages.appearance.state.personalization_conflicts();
+                (!rows.is_empty()).then(|| rows.join("\n"))
+            }
             (Layout::Compact, PageId::Displays) => Some(page.footer_status()),
             (Layout::Compact, PageId::Storage) => self.pages.storage.snapshot_result(),
             _ => None,

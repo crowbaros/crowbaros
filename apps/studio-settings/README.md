@@ -51,10 +51,11 @@ actions. **Desktop preview** means you’re trying the draft on the
 desktop. **Settings preview** means only Settings shows the draft.
 When space is tight, look for **Live** or **Local** by the page name.
 
-**Error details** opens the full message. Go back to keep editing or
-choose **Reload saved** to discard the draft. If you close Settings
-with unsaved changes, Escape keeps the draft open. **Discard** closes
-the window without saving.
+**Error details** opens the full message. For a conflict over a style,
+accent, font, icon or cursor, compare **Saved** and **Draft** here.
+Go back to keep editing or choose **Reload saved** to discard the draft.
+If you close Settings with unsaved changes, Escape keeps the draft open.
+**Discard** closes the window without saving.
 
 ![Nullkeel Light selected in a local Settings preview at 300%](docs/assets/compact-preview.webp)
 

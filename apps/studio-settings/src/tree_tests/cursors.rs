@@ -122,7 +122,26 @@ fn a_contested_cursor_size_keeps_the_draft_and_follows_a_saved_family(cx: &mut T
         && item.name.contains("Draft 32 px")));
     keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap(), other);
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Error details");
+    focused(cx, Role::Button, "Back");
+    let report = assert_window_tree(cx);
+    let alert = &report
+        .controls
+        .iter()
+        .find(|item| item.role == Role::Alert)
+        .unwrap()
+        .name;
+    assert!(
+        alert.contains("Saved 48 px") && alert.contains("Draft 32 px"),
+        "{alert}"
+    );
+    assert!(alert.contains("Another change affects cursor size"), "{alert}");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Error details");
     keypress(cx, "ctrl-z");
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+    resize(cx, 1280., 940.);
     assert!(
         assert_window_tree(cx)
             .find(Role::Group, "Cursor preview: Solid · 48 px")
