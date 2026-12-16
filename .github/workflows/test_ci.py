@@ -132,6 +132,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(cli=True, base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
@@ -159,6 +160,28 @@ class Changes(unittest.TestCase):
         self.assertIn("if: needs.changes.outputs.saved_appearance == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
+    def test_desktop_spelling_runs_for_its_participants_and_inputs(self):
+        driver = 'libs/crowbar-spelling/tests/fixtures/desktop.py'
+        peers = {package for package, _ in runpy.run_path(str(REPO_ROOT / driver))['PEERS'].values()}
+        self.assertEqual(classify.SPELLING_PARTICIPANTS, peers)
+        dirs = {name: path for path, name in classify.load_workspace_graph(REPO_ROOT)[0].items()}
+        sources = [f'{dirs[name]}/src/main.rs' for name in sorted(peers)]
+        inputs = [driver, 'libs/crowbar-actions/src/spelling.rs', 'libs/crowbar-ui/src/spelling/field.rs',
+                  'base/desktop/spelling/SHA256SUMS']
+        before = self.first
+        for path in [*sources, *inputs, 'apps/calc/src/main.rs', 'lever/src/main.rs', 'README.md']:
+            with self.subTest(path=path):
+                head = self.commit({path: 'a change'})
+                needs = self.needs(base=before, head=head)
+                expected = 'true' if path in sources or path in inputs else 'false'
+                self.assertEqual(needs['spelling_desktop'], expected)
+                before = head
+        workflow = WORKFLOW.read_text()
+        self.assertIn("spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}", workflow)
+        self.assertIn("|| needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn("if: needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn(f'python3 {driver} --interface-packages', step_script('Check desktop spelling'))
+
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
         _, rev_deps, gpui = classify.load_workspace_graph(REPO_ROOT)
         affected = classify.transitive_dependents({'crowbar-theme'}, rev_deps)
@@ -167,6 +190,7 @@ class Changes(unittest.TestCase):
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
             'rust_packages': ' '.join(sorted(affected - gpui)),
             'interface_packages': ' '.join(sorted(affected & gpui)), 'saved_appearance': 'true',
+            'spelling_desktop': 'true',
         })
 
     def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
@@ -176,6 +200,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_a_lab_script_runs_lab_scripts_alone(self):
@@ -183,6 +208,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_a_python_fixture_in_a_crate_runs_its_suite_and_the_python_checks(self):
@@ -202,6 +228,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'true',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_compositor_wire_and_protocols_run_dependent_rust_and_interface_crates(self):
@@ -700,6 +727,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs, {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_the_installer_the_crowbar_command_and_a_recipe_each_run_what_builds_on_them(self):
@@ -1196,6 +1224,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
         self.assertEqual(needs['saved_appearance'], 'true')
+        self.assertEqual(needs['spelling_desktop'], 'true')
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
@@ -1207,6 +1236,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
         self.assertEqual(needs['saved_appearance'], 'true')
+        self.assertEqual(needs['spelling_desktop'], 'true')
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
