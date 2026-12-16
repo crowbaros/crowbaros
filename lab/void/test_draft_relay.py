@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 import desktop_check
 from scenarios import draft_relay, drafts
+from scenarios.agent_threads import StubModelSession
 
 
 def send(peer, data):
@@ -129,6 +130,46 @@ class DraftJourney(unittest.TestCase):
         session.wait.side_effect = wait
         drafts.show_drawer(session, 'ctrl', 'o')
         self.assertEqual(session.count.call_count, 3)
+
+    def test_the_list_reveals_a_folded_project_after_restart_and_keeps_all_drafts_distinct(self):
+        session = Mock()
+        session.person.return_value = ('person', '/home/person')
+        stub = StubModelSession(session)
+        ids = ['draft:first', 'draft:second', 'draft:home']
+        controls = ['project-heading:other', 'new-thread-in:other', 'project-heading:book',
+                    'new-thread-in:book', 'project-heading:none', ids[2]]
+        listed = False
+
+        def view():
+            return dict(state=dict(list_view=listed), controls=[
+                dict(id=cid, x=860, y=120 + i * 32, w=110, h=30) for i, cid in enumerate(controls)
+            ] if listed else [])
+
+        def key(*keys):
+            nonlocal listed
+            self.assertEqual(keys, ('ctrl', 'l'))
+            listed = True
+
+        def expand(x, y):
+            self.assertEqual((x, y), (915, 199))
+            controls[4:4] = ['project-details:book', *ids[:2]]
+
+        def wait(name, probe, **kwargs):
+            result = probe()
+            self.assertTrue(result, name)
+            return result
+
+        session.agent_view.side_effect = view
+        session.wait.side_effect = wait
+        session.key.side_effect = key
+        session.click.side_effect = expand
+        for _ in range(2):
+            self.assertEqual(drafts.listing(stub, 'book', ids), view())
+        session.key.assert_called_once_with('ctrl', 'l')
+        session.click.assert_called_once()
+        for mismatch in [ids[:2], [ids[0], ids[0], ids[2]]]:
+            with self.assertRaisesRegex(AssertionError, 'each Draft row once'):
+                drafts.listing(stub, 'book', mismatch)
 
     def test_a_restarted_shell_must_reach_the_compositor_before_the_drawer_shortcut(self):
         session = Mock()

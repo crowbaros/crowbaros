@@ -141,6 +141,18 @@ def saved_projects(projects):
     return {p['primary']: (p['id'], p['name'], p.get('folders', [])) for p in projects}
 
 
+def expand_project(stub, project):
+    session = stub.session
+    heading = 'project-heading:' + project
+    details = 'project-details:' + project
+    view = session.wait('the list shows the saved project heading',
+                        lambda: (v := session.agent_view()) and v['state']['list_view']
+                        and stub.control(v, heading) and stub.control(v, 'new-thread-in:' + project) and v)
+    if not stub.control(view, details):
+        stub.click_control(heading, click=session.click)
+        session.wait('the project reveals its folder and rows', lambda: stub.control(session.agent_view(), details))
+
+
 def exercise_projects(stub, first):
     session = stub.session
     root = stub.tmp + '/Folders'

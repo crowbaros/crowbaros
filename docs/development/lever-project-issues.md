@@ -82,7 +82,8 @@ separately for the restarts and interrupted sends in steps 5–7.
    Models and efforts. Add a quote and a document to one. Type a third
    at home before the home Models arrive. Switch to **Manuscript**, an
    ordinary folder. Ask a question there and return to CrowbarOS. Check
-   both projects' selection and history and three distinct **Draft** rows.
+   both projects' selection and history. Unfold CrowbarOS and check for
+   two distinct **Draft** rows there and a third under **No project**.
    Reuse an empty draft without changing any started one.
    Run the [history check](../../lab/void/README.md#review-project-history)
    with two unrelated questions at home. Compare the person's rows with

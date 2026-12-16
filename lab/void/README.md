@@ -16,7 +16,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
@@ -232,12 +232,12 @@ in order in the printed run directory.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Start two drafts in Manuscript and one at home. Stage a quote and a text file on the first. | 01 → 02 | One quote and attachment together, three **Draft** rows with their own destinations and choices, no queued message. |
+| Start two drafts in Manuscript and one at home. Stage a quote and a text file on the first. Unfold Manuscript. | 01 → 02 | One quote and attachment together, two **Draft** rows in Manuscript and one under **No project**, each with its own choices. No message is queued. |
 | Switch projects, return, hide and summon the drawer, then pop it out and dock it with Ctrl+O. | 03 | The same text and staged items in the Agent window. Each first keystroke appends once. |
 | Turn off both harnesses, restart Lever and the shell, then edit all three drafts. Turn on just the first harness. | 04 → 05 | The draft stays readable and editable. Enter on the unavailable harness starts nothing. The home draft keeps **No project**. |
 | Stage a clipboard allowance. Disconnect before delivery, edit the draft, then send again. | 06 | The text remains ready for editing. The clipboard chip is gone. |
 | Lose the saved reply, restart the disconnected shell, reconnect, then disconnect after a fresh message's reply. | 07 → 08 | One first turn and one answer per thread, no repeated question or restored allowance. |
-| Return to **Threads**. | 09 | Both project drafts remain beside the two home threads. |
+| Return to **Threads** and unfold Manuscript after the restart. | 09 | Both project drafts remain beside the two home threads. |
 
 The guest's [relay](scenarios/draft_relay.py) pauses the shell's surface
 connection at each boundary. The check compares draft IDs, staged items
@@ -323,7 +323,7 @@ another in CrowbarOS. Inspect the four `drawer-*.png` frames in order.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |
-| Ctrl+L | 01-person | The person can reach all five threads, including the two questions at home. |
+| Ctrl+L, unfold CrowbarOS and Manuscript | 01-person | The person can reach all five threads, including the two questions at home. |
 | Open Chapter notes | 02-source | A single code block in Manuscript has a sentence on either side. Check the Copy control. |
 | Copy the block, Ctrl+L, open the CrowbarOS question, Ctrl+V | 03-selected | Only “A blue heron” is in the composer. Check the destination and keyboard focus. |
 | Enter | 04-refused | The selected text is sent. The Agent cannot open the Manuscript thread named by its earlier link. |
