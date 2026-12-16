@@ -22,6 +22,9 @@ pub enum Stage {
 
 pub struct Desktop {
     driver: UnixStream,
+}
+
+pub struct Updates {
     changes: mpsc::Receiver<Option<SpellingSnapshot>>,
     updates: async_channel::Sender<Option<SpellingSnapshot>>,
 }
@@ -33,7 +36,7 @@ fn load() -> Result<Checker, Unavailable> {
 }
 
 impl Desktop {
-    pub fn connect() -> (Stage, UnixStream) {
+    pub fn connect() -> (Stage, Self) {
         let root = std::env::current_dir().unwrap();
         let home = root.join("home");
         assert!(std::env::var_os("HOME").as_deref() == Some(home.as_os_str()));
@@ -49,22 +52,30 @@ impl Desktop {
             b'F' => Stage::Recover,
             _ => panic!("Unknown spelling check"),
         };
-        (stage, driver)
+        (stage, Self { driver })
     }
 
+    pub fn available() -> bool {
+        load().is_ok()
+    }
+
+    pub fn meet(&mut self, step: &str) {
+        writeln!(self.driver, "{step}").unwrap();
+        let mut answer = [0];
+        self.driver.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, [b'+']);
+    }
+}
+
+impl Updates {
     pub fn install(
-        driver: UnixStream,
         changes: mpsc::Receiver<Option<SpellingSnapshot>>,
         save: impl Fn(SpellingEdit) -> Result<(), SaveError> + Send + Sync + 'static,
         cx: &mut gpui::App,
     ) -> Self {
         let (updates, stream) = async_channel::bounded(1);
         listen((), stream, Arc::new(save), load, cx);
-        Self {
-            driver,
-            changes,
-            updates,
-        }
+        Self { changes, updates }
     }
 
     pub fn deliver(&self, enabled: bool, words: &[&str]) {
@@ -75,12 +86,5 @@ impl Desktop {
             .expect("Missing spelling snapshot");
         assert!(next.enabled == enabled && next.words == words);
         self.updates.try_send(Some(next)).unwrap();
-    }
-
-    pub fn meet(&mut self, step: &str) {
-        writeln!(self.driver, "{step}").unwrap();
-        let mut answer = [0];
-        self.driver.read_exact(&mut answer).unwrap();
-        assert_eq!(answer, [b'+']);
     }
 }

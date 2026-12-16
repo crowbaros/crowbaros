@@ -16,6 +16,7 @@ PEERS = {
     "launcher": ("crowbar-launcher", "trials::connections::appearance_journey_launcher"),
     "drawer": ("crowbaros-shell", "drawer::render::tests::spelling::desktop"),
     "editor": ("crowbaros-editor", "spelling::field::tests::desktop"),
+    "settings": ("crowbaros-studio-settings", "tree_tests::device_pages::spelling_desktop"),
 }
 FILES = {
     "en_US.aff": b"SET UTF-8\n",
@@ -70,10 +71,11 @@ def peer(programs, listener, root, role, stage):
                 child.kill()
 
 
-def meet(peers, step, proceed):
+def meet(peers, step, proceed=None):
     for stream in peers:
         assert stream.readline() == step + b"\n", step
-    proceed()
+    if proceed:
+        proceed()
     for stream in peers:
         stream.write(b"+")
 
@@ -107,14 +109,15 @@ def check(programs, listener, root):
             peer(programs, listener, root, "launcher", stage),
             peer(programs, listener, root, "drawer", stage) as drawer,
             peer(programs, listener, root, "editor", stage) as editor,
+            peer(programs, listener, root, "settings", stage) as settings,
         ):
-            peers = [drawer, editor]
+            peers = [drawer, editor, settings]
             if stage == b"A":
                 meet(peers, b"retry", retry)
             elif stage == b"R":
-                meet(peers, b"remove", lambda: None)
-                meet(peers, b"paste", lambda: None)
-                meet(peers, b"disabled", lambda: None)
+                meet(peers, b"remove")
+                meet(peers, b"paste")
+                meet(peers, b"disabled")
             else:
                 meet(peers, b"corrupt", lambda: words.write_bytes(b"damaged\n"))
                 meet(peers, b"repair", lambda: words.write_bytes(FILES[words.name]))

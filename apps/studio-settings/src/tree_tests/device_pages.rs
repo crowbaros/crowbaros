@@ -1106,3 +1106,61 @@ fn spelling_keeps_saved_words_and_reports_unavailability_and_failed_writes_besid
     check(cx, true, unavailable);
     assert_eq!(spelling::snapshot(&prefs).unwrap().words, ["Northwind"]);
 }
+
+#[gpui::test]
+#[ignore = "peer for the spelling desktop check"]
+fn spelling_desktop(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::AppearancePaths;
+    use crowbar_ui::spelling::desktop::{Desktop, Stage};
+    use gpui::Toggled;
+
+    let (stage, mut desktop) = Desktop::connect();
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut backends) = fake_backends(&dir);
+    backends.spelling_available = Desktop::available;
+    let paths = AppearancePaths::for_user().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    const LABEL: &str = "Check spelling as I type";
+    let check = |cx: &mut VisualTestContext, enabled: Toggled, available: bool| {
+        let report = assert_window_tree(cx);
+        let control = report.find(Role::Switch, LABEL).unwrap();
+        assert_eq!(control.toggled, Some(enabled));
+        assert!(!control.disabled);
+        let tree = capture_window_tree(cx).unwrap();
+        let (_, switch) = tree.nodes.iter().find(|(id, _)| *id == control.id).unwrap();
+        let detail = if available {
+            "Check US English offline in writing fields. Your saved words stay when checking is off."
+        } else {
+            "The US English dictionary is unavailable. Choose Refresh to try again."
+        };
+        assert_eq!(switch.description(), Some(detail));
+    };
+    check(cx, Toggled::True, stage != Stage::Recover);
+    match stage {
+        Stage::Add => desktop.meet("retry"),
+        Stage::Remove => {
+            desktop.meet("remove");
+            resize(cx, 640., 240.);
+            tab_to_natural_scrolling(cx);
+            keypress(cx, "tab");
+            focused(cx, Role::Switch, LABEL);
+            desktop.meet("paste");
+            keypress(cx, "space");
+            check(cx, Toggled::False, true);
+            desktop.meet("disabled");
+            keypress(cx, "enter");
+            check(cx, Toggled::True, true);
+        }
+        Stage::Recover => {
+            desktop.meet("corrupt");
+            click_control(cx, Role::Button, "Refresh");
+            check(cx, Toggled::True, false);
+            desktop.meet("repair");
+            click_control(cx, Role::Button, "Refresh");
+            check(cx, Toggled::True, true);
+        }
+    }
+}

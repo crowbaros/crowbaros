@@ -236,9 +236,9 @@ fn desktop(cx: &mut TestAppContext) {
     use crate::launcher_client::{LauncherClient, spelling};
     use crowbar_ui::spelling::{
         WritingField,
-        desktop::{Desktop, Stage},
+        desktop::{Desktop, Stage, Updates},
     };
-    let (stage, driver) = Desktop::connect();
+    let (stage, mut desktop) = Desktop::connect();
     let client = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
     let (sender, stream) = async_channel::bounded(1);
     let stop = spelling::subscribe(client.clone(), sender).unwrap();
@@ -250,9 +250,8 @@ fn desktop(cx: &mut TestAppContext) {
             }
         }
     });
-    let mut desktop =
-        cx.update(|cx| Desktop::install(driver, changes, move |edit| spelling::change(&client, edit), cx));
-    desktop.deliver(true, if stage == Stage::Remove { &["Omarchy"] } else { &[] });
+    let updates = cx.update(|cx| Updates::install(changes, move |edit| spelling::change(&client, edit), cx));
+    updates.deliver(true, if stage == Stage::Remove { &["Omarchy"] } else { &[] });
     cx.run_until_parked();
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
@@ -295,7 +294,7 @@ fn desktop(cx: &mut TestAppContext) {
             desktop.meet("retry");
             win.simulate_keystrokes("enter");
             win.run_until_parked();
-            desktop.deliver(true, &["Omarchy"]);
+            updates.deliver(true, &["Omarchy"]);
             assert!(!marked(win));
             win.simulate_keystrokes("menu");
             assert!(offers(win, "Remove from Dictionary"));
@@ -307,18 +306,20 @@ fn desktop(cx: &mut TestAppContext) {
             win.simulate_keystrokes("home menu");
             assert!(offers(win, "Remove from Dictionary"));
             desktop.meet("remove");
-            desktop.deliver(true, &[]);
+            updates.deliver(true, &[]);
             assert!(marked(win));
             assert!(!offers(win, "Remove from Dictionary"));
             win.simulate_keystrokes("ctrl-a");
             let paste = "instalation 📚 ".repeat(512);
             win.update(|_, cx| input.update(cx, |field, cx| field.paste_text(&paste, cx)));
+            let previous = win.update(|_, cx| crowbar_ui::spelling::Dictionary::current(cx).unwrap());
             desktop.meet("paste");
-            desktop.deliver(false, &[]);
+            updates.deliver(false, &[]);
             assert!(!marked(win));
             assert_eq!(input.read_with(win, |c, _| c.text()), paste);
+            assert!(!previous.is_current());
             desktop.meet("disabled");
-            desktop.deliver(true, &[]);
+            updates.deliver(true, &[]);
             assert!(marked(win));
         }
         Stage::Recover => {

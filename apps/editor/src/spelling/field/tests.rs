@@ -460,16 +460,15 @@ fn idle_tabs_reuse_the_worker_until_the_buffer_or_dictionary_changes(cx: &mut Te
 #[ignore = "peer for the spelling desktop check"]
 fn desktop(cx: &mut TestAppContext) {
     use crate::spelling::{change, subscribe};
-    use crowbar_actions::spelling::{self, SpellingPaths, SpellingSetArgs};
-    use crowbar_ui::spelling::desktop::{Desktop, Stage};
+    use crowbar_actions::spelling::SpellingPaths;
+    use crowbar_ui::spelling::desktop::{Desktop, Stage, Updates};
 
-    let (stage, driver) = Desktop::connect();
+    let (stage, mut desktop) = Desktop::connect();
     let paths = SpellingPaths::for_user().unwrap();
     let (seen, changes) = std::sync::mpsc::channel();
     let _watch = subscribe(paths.clone(), move |snapshot| seen.send(snapshot).is_ok()).unwrap();
-    let writer = paths.clone();
-    let mut desktop = cx.update(|cx| Desktop::install(driver, changes, move |edit| change(&writer, edit), cx));
-    desktop.deliver(true, if stage == Stage::Remove { &["Omarchy"] } else { &[] });
+    let updates = cx.update(|cx| Updates::install(changes, move |edit| change(&paths, edit), cx));
+    updates.deliver(true, if stage == Stage::Remove { &["Omarchy"] } else { &[] });
     cx.run_until_parked();
     let (editor, win) = open(cx, vec![]);
     match stage {
@@ -480,7 +479,7 @@ fn desktop(cx: &mut TestAppContext) {
             assert!(offers(win, "Ignore"));
             assert!(!offers(win, "Omarchy"));
             desktop.meet("retry");
-            desktop.deliver(true, &["Omarchy"]);
+            updates.deliver(true, &["Omarchy"]);
             assert!(!offers(win, "Ignore"));
             assert_eq!(marks(&editor, win), [0..11, 12..19]);
             win.simulate_keystrokes("shift-f10");
@@ -499,7 +498,7 @@ fn desktop(cx: &mut TestAppContext) {
             desktop.meet("remove");
             win.simulate_keystrokes("enter");
             win.run_until_parked();
-            desktop.deliver(true, &[]);
+            updates.deliver(true, &[]);
             assert!(!marks(&editor, win).is_empty());
             win.simulate_keystrokes("ctrl-a");
             let paste = "instalation 📚\n".repeat(5100);
@@ -508,14 +507,14 @@ fn desktop(cx: &mut TestAppContext) {
                 buffer.update(cx, |input, cx| input.replace_text_in_range(None, &paste, w, cx));
             });
             win.update(|_, cx| assert!(editor.read(cx).writing.as_ref().unwrap().task.is_some()));
+            let previous = win.update(|_, cx| crowbar_ui::spelling::Dictionary::current(cx).unwrap());
             desktop.meet("paste");
-            spelling::set(&paths, &SpellingSetArgs { enabled: false }).unwrap();
-            desktop.deliver(false, &[]);
+            updates.deliver(false, &[]);
             assert!(marks(&editor, win).is_empty());
             assert_eq!(text(&editor, win), paste);
+            assert!(!previous.is_current());
             desktop.meet("disabled");
-            spelling::set(&paths, &SpellingSetArgs { enabled: true }).unwrap();
-            desktop.deliver(true, &[]);
+            updates.deliver(true, &[]);
             assert!(!marks(&editor, win).is_empty());
             assert_eq!(text(&editor, win), paste);
         }
