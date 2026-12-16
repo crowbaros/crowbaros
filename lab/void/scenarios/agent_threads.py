@@ -353,7 +353,8 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
 class StubModelSession:
     """Context manager for the local stub Model + OpenCode + Lever test harness."""
 
-    def __init__(self, session, tmp='/tmp/crowbar-drawer-check'):
+    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True):
+        self.seed_clipboard = seed_clipboard
         self.session = session
         self.tmp = tmp
         self.person, self.home = session.person()
@@ -387,9 +388,10 @@ class StubModelSession:
                 s.type(f'echo {self.window_secret}')
                 s.key('ret')
                 time.sleep(0.3)
-            s.as_app(f'crowbar-probe copy {self.clipboard_secret}', f'{self.tmp}/clip.out')
-            s.wait('clipboard secret copied',
-                   lambda: 'copied' in s.guest.ssh(f'cat {self.tmp}/clip.out', check=False).stdout)
+            if self.seed_clipboard:
+                s.as_app(f'crowbar-probe copy {self.clipboard_secret}', f'{self.tmp}/clip.out')
+                s.wait('clipboard secret copied',
+                       lambda: 'copied' in s.guest.ssh(f'cat {self.tmp}/clip.out', check=False).stdout)
             if self.foot is not None:
                 s.click_v1(680, 935)
                 s.wait('foot refocused before summoning drawer',
@@ -450,13 +452,14 @@ class StubModelSession:
     def control(view, cid):
         return next((c for c in view.get('controls', []) if c['id'] == cid), None)
 
-    def click_control(self, cid, timeout=20):
+    def click_control(self, cid, timeout=20, *, click=None):
         c = self.session.wait(
             f'the drawer shows {cid}',
             lambda: self.control(self.session.agent_view(), cid),
             timeout=timeout,
         )
-        self.session.click_v1(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
+        press = click or self.session.click_v1
+        press(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
 
     @staticmethod
     def waiting_request(view):

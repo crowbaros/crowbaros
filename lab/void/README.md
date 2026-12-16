@@ -16,12 +16,13 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Nine `drawer-*.png` frames, keyboard focus, draft and thread checks |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
 | Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
-| [Drawer, Editor, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
+| [Drawer requests and recovery, Editor, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
 
 Headless tests can check a control while leaving shell focus, window
@@ -61,6 +62,31 @@ failed, report where it stopped and which states remain unseen.
 Use `--no-build` only to iterate on the driver. It cannot show a source edit.
 These captures cover the default 1280 × 960 guest. Use a recording for
 motion, timing data for speed and the full check for reboot persistence.
+
+### Review a drawer change
+
+```sh
+lab/void/desktop_check.py --only drawer
+```
+
+The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter.
+After the first summon it configures OpenCode in the guest to use a local
+scripted Model. Lever and OpenCode run for real. No sign-in is needed.
+Open `drawer-*.png` in order in the printed run directory.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Super+Space, then the lab refreshes the Model list | 01 → 02 | The Lever Settings card gives way to the message box. Check the Model, mode and Send control. |
+| Type `please`, Shift+Enter, `show-markdown` | 03 | Both lines fit above the controls. Nothing has been sent. |
+| Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
+| Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
+| Ctrl+L, click the thread, click Close | 07 → 09 | The row identifies the thread. Its answer matches 06. Focus returns to the terminal. |
+
+Pair the frames with `results.json`. The check reads the shell's controls,
+compares pixels on the right and verifies the message reached the stub.
+Inspect wrapping, overlap and readability yourself. Keep the raw Model
+and Lever logs local. This covers the default drawer on one display.
+Use the full desktop check for requests, locking, two displays and recovery.
 
 ## Lab tools
 

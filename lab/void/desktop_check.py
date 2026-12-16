@@ -22,7 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
 
 void_base = guest.void_base
 
@@ -84,6 +84,13 @@ def run_appearance(session, built):
     apps.appearance_drafts(session, settings, review=True)
 
 
+def run_drawer(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-launcher'),
+                   'Shell, Fulcrum, Lever and the launcher service match the build')
+    drawer.run(session)
+
+
 def run_notifications(session, built, *, profile=None, case=None):
     unlock_desktop(session)
     programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
@@ -126,7 +133,7 @@ def run_snapshots(session, built):
     snapshots.rollback(session)
 
 
-ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps,
+ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
         'portal': run_portal, 'launcher': run_launcher_entries,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'notifications': run_notifications}
