@@ -51,6 +51,12 @@ makes a word available in other writing fields too. Open the menu on a
 learned word for **Remove from Dictionary**. Use **Studio Settings →
 Input → Check spelling as I type** to turn checking off or back on.
 
+A word you add in the Agent drawer becomes a suggestion in open documents.
+Removing it here updates the drawer too. If a word fails to save, retry in
+the menu or press Escape to keep editing. A missing or damaged dictionary
+leaves typing and saving available. The Input page reports the problem.
+After repair, the next edit retries checking.
+
 Checks run in the background, starting with visible prose. They never
 change the file or hold up Save. Each batch reads at most 256 lines or
 64 KiB. On an unusually long physical line, Editor checks complete words
