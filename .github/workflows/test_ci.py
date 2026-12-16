@@ -566,23 +566,56 @@ class Changes(unittest.TestCase):
         self.assertNotIn('cargo fmt', COMPOSITOR_WORKFLOW.read_text())
         self.assertIn('cargo test --locked -p xtask --all-features', guardrails)
 
-    def test_rust_skips_xtask_and_overlaps_waits_whenever_lever_runs(self):
-        for event, hit, affected, tested, threads in [
-            ('pull_request', 'false', 'xtask', [], 'default'),
-            ('pull_request', 'true', 'crowbar-fs xtask', ['crowbar-fs'], 'default'),
-            ('pull_request', 'false', 'crowbar-lever', ['crowbar-lever'], '8'),
-            ('pull_request', 'true', 'crowbar-agent crowbar-lever', ['crowbar-agent', 'crowbar-lever'], '8'),
-            ('pull_request', 'true', 'crowbar-lever xtask', ['crowbar-lever'], '8'),
-            ('pull_request', 'true', 'crowbar-lever-ui', ['crowbar-lever-ui'], 'default'),
-            ('push', 'true', 'crowbar-lever', ['crowbar-lever'], '8'),
-            ('push', 'true', 'crowbar-fs', ['crowbar-fs'], 'default'),
-            ('push', 'false', 'crowbar-lever', ['crowbar-fs', 'crowbar-lever'], '8'),
-            ('push', 'false', 'xtask', ['crowbar-fs', 'crowbar-lever'], '8'),
-            ('schedule', 'true', 'crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever'], '8'),
+    def test_rust_refreshes_sources_on_full_builds_without_widening_a_focused_run(self):
+        full = 'crowbar-fs crowbar-lever xtask'
+
+        def cache_prefix(compiler='stable', lock='lock', manifests='manifests'):
+            self.output.write_text('')
+            env = dict(self.env, GITHUB_OUTPUT=str(self.output), COMPILER=compiler, LOCK=lock, MANIFESTS=manifests)
+            stub = 'rustup() { :; }\nrustc() { echo "$COMPILER"; }\n'
+            subprocess.run(['bash', '-e', '-c', stub + step_script('Install Rust')], cwd=self.repo, env=env, check=True)
+            return dict(line.split('=', 1) for line in self.output.read_text().splitlines())['prefix']
+
+        prefix = cache_prefix()
+        self.assertRegex(prefix, r'^ci-rust-lock-[a-f0-9]{16}-lever-manifests-$')
+        exact, older = prefix + 'current', prefix + 'older'
+        script = step_script('Select Rust packages')
+        for event, restored, affected, save in [
+            ('pull_request', '', 'crowbar-lever', False),
+            ('pull_request', older, full, False),
+            ('push', exact, 'crowbar-fs', False),
+            ('push', older, 'crowbar-lever', False),
+            ('push', older, 'xtask', False),
+            ('push', older, full, True),
+            ('push', '', 'xtask', True),
+            ('push', cache_prefix(compiler='older') + 'current', 'crowbar-lever', True),
+            ('push', cache_prefix(lock='older') + 'current', 'crowbar-lever', True),
+            ('push', cache_prefix(manifests='older') + 'current', 'crowbar-lever', True),
+            ('schedule', exact, full, False),
+            ('schedule', older, full, True),
         ]:
-            with self.subTest(event=event, hit=hit, affected=affected):
-                env = dict(os.environ, EVENT=event, CACHE_HIT=hit, AFFECTED=affected,
-                           RUST_PACKAGES_ALL='crowbar-fs crowbar-lever xtask')
+            with self.subTest(event=event, restored=restored, affected=affected):
+                env = dict(self.env, EVENT=event, AFFECTED=affected, RUST_PACKAGES_ALL=full, PREFIX=prefix,
+                           RESTORED=restored, CACHE_HIT='true' if restored == exact else ('false' if restored else ''),
+                           GITHUB_OUTPUT=str(self.output))
+                self.output.write_text('')
+                subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+                outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+                self.assertEqual(outputs['packages'], full if save else affected)
+                self.assertEqual(outputs.get('save') == 'true', save)
+
+    def test_rust_skips_xtask_and_overlaps_waits_whenever_lever_runs(self):
+        for affected, tested, threads in [
+            ('xtask', [], 'default'),
+            ('crowbar-fs xtask', ['crowbar-fs'], 'default'),
+            ('crowbar-lever', ['crowbar-lever'], '8'),
+            ('crowbar-agent crowbar-lever', ['crowbar-agent', 'crowbar-lever'], '8'),
+            ('crowbar-lever xtask', ['crowbar-lever'], '8'),
+            ('crowbar-lever-ui', ['crowbar-lever-ui'], 'default'),
+            ('crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever'], '8'),
+        ]:
+            with self.subTest(affected=affected):
+                env = dict(os.environ, AFFECTED=affected)
                 env.pop('RUST_TEST_THREADS', None)
                 cargo = 'cargo() { printf "%s\\n" "$*" "${RUST_TEST_THREADS:-default}"; }\n'
                 args = ''.join(f' -p {package}' for package in tested)
@@ -845,14 +878,20 @@ class Changes(unittest.TestCase):
     def test_the_main_cache_contains_the_lever_only_build_before_recording_its_revision(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         step = 'Prepare the Rust cache'
-        guard = "if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'"
+        guard = "if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'"
         for name in (step, 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}\n', job)
         self.assertLess(job.index(step), job.index('Save Cargo cache'))
-        locked = "ci-rust-${{ hashFiles('Cargo.lock') }}-"
-        manifests = "${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}"
-        self.assertIn("key: " + locked + "${{ steps.rustc.outputs.key }}-lever-" + manifests + "\n", job)
-        self.assertIn(f'restore-keys: |\n            {locked}\n            ci-rust-\n', job)
+        self.assertEqual(job.count('AFFECTED: ${{ steps.selection.outputs.packages }}'), 2)
+        lock = "${{ hashFiles('Cargo.lock') }}"
+        self.assertIn(f'LOCK: {lock}', job)
+        self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
+        prefix = '${{ steps.rustc.outputs.prefix }}'
+        sources = "${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs') }}"
+        self.assertIn(f'key: {prefix}{sources}\n', job)
+        self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
+        self.assertIn(f'PREFIX: {prefix}\n', job)
+        self.assertIn('RESTORED: ${{ steps.cache.outputs.cache-matched-key }}', job)
         stamp = self.repo / 'target/.ci-built-sha'
         stamp.parent.mkdir()
         script = step_script(step)

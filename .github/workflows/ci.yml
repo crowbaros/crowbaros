@@ -192,10 +192,14 @@ jobs:
 
       - name: Install Rust
         id: rustc
+        env:
+          LOCK: ${{ hashFiles('Cargo.lock') }}
+          MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
-          echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          compiler=$(rustc -Vv | sha256sum | cut -c1-16)
+          echo "prefix=ci-rust-$LOCK-$compiler-lever-$MANIFESTS-" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cargo cache
         id: cache
@@ -206,8 +210,9 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}-lever-${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}
+          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs') }}
           restore-keys: |
+            ${{ steps.rustc.outputs.prefix }}
             ci-rust-${{ hashFiles('Cargo.lock') }}-
             ci-rust-
 
@@ -236,18 +241,28 @@ jobs:
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
-      - name: Lint
+      - name: Select Rust packages
+        id: selection
         env:
           AFFECTED: ${{ needs.changes.outputs.rust_packages }}
           EVENT: ${{ github.event_name }}
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          PREFIX: ${{ steps.rustc.outputs.prefix }}
+          RESTORED: ${{ steps.cache.outputs.cache-matched-key }}
         run: |
-          # Warm all non-GPUI crates on main cache misses so PRs hit cache.
-          pkgs="$AFFECTED"
-          if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
-            pkgs="$RUST_PACKAGES_ALL"
+          if [[ "$EVENT" != pull_request && "$CACHE_HIT" != true ]] &&
+             [[ "$AFFECTED" == "$RUST_PACKAGES_ALL" || "$RESTORED" != "$PREFIX"* ]]; then
+            echo "packages=$RUST_PACKAGES_ALL" >> "$GITHUB_OUTPUT"
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "packages=$AFFECTED" >> "$GITHUB_OUTPUT"
           fi
-          read -ra packages <<< "$pkgs"
+
+      - name: Lint
+        env:
+          AFFECTED: ${{ steps.selection.outputs.packages }}
+        run: |
+          read -ra packages <<< "$AFFECTED"
           args=()
           for p in "${packages[@]}"; do args+=(-p "$p"); done
           cargo clippy --locked --all-targets --all-features "${args[@]}" -- -D warnings
@@ -256,15 +271,9 @@ jobs:
 
       - name: Test
         env:
-          AFFECTED: ${{ needs.changes.outputs.rust_packages }}
-          EVENT: ${{ github.event_name }}
-          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          AFFECTED: ${{ steps.selection.outputs.packages }}
         run: |
-          pkgs="$AFFECTED"
-          if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
-            pkgs="$RUST_PACKAGES_ALL"
-          fi
-          read -ra packages <<< "$pkgs"
+          read -ra packages <<< "$AFFECTED"
           args=()
           for p in "${packages[@]}"; do
             if [[ "$p" == crowbar-lever ]]; then export RUST_TEST_THREADS=8; fi
@@ -276,7 +285,7 @@ jobs:
           fi
 
       - name: Prepare the Rust cache
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
           cargo clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings
           cargo clippy --locked -p crowbar-lever -- -D warnings
@@ -284,7 +293,7 @@ jobs:
           git rev-parse HEAD > target/.ci-built-sha
 
       - name: Save Cargo cache
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
