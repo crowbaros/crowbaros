@@ -13,7 +13,7 @@ use crate::appearance::drafts::{
     self, ThemeArtworkArgs, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs,
 };
 use crate::appearance::export::{self, ThemeExportArgs};
-use crate::appearance::install::{self, ThemeInstallArgs};
+use crate::appearance::install::{self, ThemeDownloadArgs, ThemeInstallArgs};
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
     AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
@@ -144,6 +144,7 @@ pub fn run_json_streaming_in(
             | ActionId::ThemeSave
             | ActionId::ThemeExport
             | ActionId::ThemeInstall
+            | ActionId::ThemeDownload
             | ActionId::ThemeSuggest
             | ActionId::ThemeArtwork
             | ActionId::ThemeList
@@ -253,6 +254,16 @@ pub fn run_json_streaming_in(
             let parsed: ThemeSuggestArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme suggest: {e}")))?;
             serde_json::json!(parsed.run(appearance_paths()?)?)
+        }
+        ActionId::ThemeDownload => {
+            let parsed: ThemeDownloadArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Invalid arguments for theme download."))?;
+            serde_json::json!(install::download(
+                appearance_paths()?,
+                &parsed,
+                ctx.theme_packages,
+                ctx.cancelled
+            )?)
         }
         ActionId::ThemeInstall => {
             let parsed: ThemeInstallArgs = serde_json::from_value(args)

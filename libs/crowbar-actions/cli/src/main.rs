@@ -207,6 +207,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeSave
         | ActionId::ThemeExport
         | ActionId::ThemeInstall
+        | ActionId::ThemeDownload
         | ActionId::ThemeSuggest
         | ActionId::ThemeArtwork
         | ActionId::ThemeList
@@ -242,7 +243,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let fulcrum = SocketFulcrumBridge::from_env();
     let windows = SocketWindows::from_env();
     let socket = root_helper::default_socket_path();
-    let _signals = if matches!(id, ActionId::GitClone | ActionId::ThemeInstall) {
+    let _signals = if matches!(
+        id,
+        ActionId::GitClone | ActionId::ThemeInstall | ActionId::ThemeDownload
+    ) {
         Some(terminal::CaughtSignals::catch().ok_or_else(|| {
             (
                 ActionError::unavailable("Could not listen for cancellation."),

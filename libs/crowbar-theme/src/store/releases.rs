@@ -17,6 +17,7 @@ pub struct Release {
     pub version: Option<String>,
     pub sha256: String,
     pub content_sha256: String,
+    pub remote: Option<Remote>,
     pub parents: Vec<Dependency>,
     pub default_variant: String,
     pub variants: BTreeMap<String, Theme>,
@@ -29,6 +30,13 @@ pub struct Dependency {
     pub version: String,
     pub variant: String,
     pub content_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    pub repository: String,
+    pub revision: String,
 }
 
 fn digest(value: &str) -> bool {

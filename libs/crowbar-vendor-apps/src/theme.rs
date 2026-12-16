@@ -14,6 +14,13 @@ fn invalid() -> ActionError {
 }
 
 impl ThemePackagesPort for Engine {
+    fn fetch(
+        &self,
+        origin: &crowbar_actions::appearance::install::ThemeDownloadArgs,
+    ) -> Result<Box<dyn Read>, ActionError> {
+        super::fetch::theme_archive(&origin.archive_url()?)
+    }
+
     fn read_archive(&self, mut bytes: &[u8], into: &mut ThemeArchive<'_>) -> Result<(), ActionError> {
         if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
             return Err(invalid());

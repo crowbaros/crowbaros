@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod downloads;
+
 use super::*;
 use serde_json::json;
 
@@ -448,5 +450,72 @@ fn a_git_archive_allows_only_the_commit_comment_and_one_package_root() {
     }
     fs::write(&path, release_tar(&revision, &format!("52 comment={revision}\n"))).unwrap();
     assert_eq!(success(&home, &run)["id"], "harbor");
+    assert!(!home.xdg_config.exists());
+}
+
+#[test]
+fn a_download_is_pinned_to_a_public_repository_an_exact_commit_and_exact_bytes() {
+    let home = TempHome::new("download-pins");
+    let repository = "https://github.com/example/harbor";
+    let commit = "a".repeat(40);
+    let digest = "b".repeat(64);
+    let help = home.run(&["theme", "download", "--help"], None);
+    assert!(help.status.success(), "{help:?}");
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(text.contains("--revision") && text.contains("--sha256"));
+    for bad in [
+        "http://github.com/example/harbor",
+        "https://example.org/example/harbor",
+        "https://github.com/example/harbor?main",
+        "https://github.com/example/harbor.git",
+        "https://github.com/../harbor",
+        "https://github.com/example/harbor/path",
+        "owner/name",
+        "https://github.com/example/%2e%2e",
+        "https://user@github.com/example/harbor",
+    ] {
+        let args = [
+            "theme",
+            "download",
+            bad,
+            "--revision",
+            &commit,
+            "--sha256",
+            &digest,
+            "--json",
+        ];
+        refuse(&home, &args, "invalid-input");
+    }
+    for (revision, sha256) in [
+        ("main", digest.as_str()),
+        ("aabbccd", digest.as_str()),
+        (&commit, ""),
+        (&commit, &commit),
+    ] {
+        let input = json!({"repository":repository,"revision":revision,"sha256":sha256}).to_string();
+        refuse(
+            &home,
+            &["theme", "download", "--input", &input, "--json"],
+            "invalid-input",
+        );
+    }
+    for flags in [
+        vec![repository, "--sha256", &digest],
+        vec![repository, "--revision", &commit],
+        vec![repository, "--revision", &commit, "--sha256", &digest, "--apply"],
+        vec![
+            repository,
+            "--revision",
+            &commit,
+            "--revision",
+            &commit,
+            "--sha256",
+            &digest,
+        ],
+    ] {
+        let mut args = vec!["theme", "download", "--json"];
+        args.extend(flags);
+        refuse(&home, &args, "invalid-input");
+    }
     assert!(!home.xdg_config.exists());
 }

@@ -103,11 +103,12 @@ pub enum ActionId {
     GitClone,
     ThemeArtwork,
     ThemeInstall,
+    ThemeDownload,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 68;
+    pub const COUNT: usize = 69;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -179,6 +180,7 @@ impl ActionId {
         Self::GitClone,
         Self::ThemeArtwork,
         Self::ThemeInstall,
+        Self::ThemeDownload,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -252,6 +254,7 @@ impl ActionId {
             Self::GitClone => 65,
             Self::ThemeArtwork => 66,
             Self::ThemeInstall => 67,
+            Self::ThemeDownload => 68,
         }
     }
 
@@ -309,6 +312,7 @@ impl ActionId {
             | Self::ThemeSuggest
             | Self::ThemeArtwork
             | Self::ThemeInstall
+            | Self::ThemeDownload
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
         }
@@ -335,6 +339,7 @@ impl ActionId {
             Self::ThemeSuggest => "suggest",
             Self::ThemeArtwork => "artwork",
             Self::ThemeInstall => "install",
+            Self::ThemeDownload => "download",
             Self::ThemeEdit => "edit",
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
@@ -467,6 +472,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ThemeSuggest => drafts::suggest(id),
         ActionId::ThemeArtwork => drafts::artwork(id),
         ActionId::ThemeInstall => theme::install(id),
+        ActionId::ThemeDownload => theme::download(id),
         ActionId::ThemeFavorite => theme::favorite(id),
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),

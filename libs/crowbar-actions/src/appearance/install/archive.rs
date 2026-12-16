@@ -10,6 +10,7 @@ pub const MAX_ARCHIVE_BYTES: u64 = 136 * 1024 * 1024;
 
 /// Only installers link the archive reader. No entry is extracted to a filesystem path.
 pub trait ThemePackagesPort {
+    fn fetch(&self, origin: &super::ThemeDownloadArgs) -> Result<Box<dyn Read>, ActionError>;
     fn read_archive(&self, bytes: &[u8], into: &mut ThemeArchive<'_>) -> Result<(), ActionError>;
 }
 
@@ -94,6 +95,7 @@ pub(super) fn read_archive(path: &Path) -> Result<Vec<u8>, ActionError> {
 pub(super) fn unpack(
     bytes: &[u8],
     expected: Option<&str>,
+    remote: Option<&super::ThemeDownloadArgs>,
     port: Option<&dyn ThemePackagesPort>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Package, String), ActionError> {
@@ -109,5 +111,19 @@ pub(super) fn unpack(
     let port = port
         .ok_or_else(|| ActionError::unavailable("Choose a theme folder or use crowbar theme install for archives."))?;
     port.read_archive(bytes, &mut archive)?;
+    if let Some(pin) = remote {
+        let name = pin.repository.rsplit('/').next().ok_or_else(invalid)?;
+        let expected = format!("{name}-{}/", pin.revision);
+        if !archive
+            .prefix
+            .as_deref()
+            .is_some_and(|root| root.eq_ignore_ascii_case(&expected))
+            || archive.commit.as_ref().is_some_and(|id| id != &pin.revision)
+        {
+            return Err(ActionError::conflict(
+                "The archive does not match the pinned repository revision.",
+            ));
+        }
+    }
     Ok((archive.package, digest))
 }

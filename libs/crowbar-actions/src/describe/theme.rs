@@ -13,13 +13,36 @@ fn background_schema() -> Value {
     })
 }
 
+pub(super) fn download(id: ActionId) -> ActionDescriptor {
+    let sha = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Download a pinned theme without installing it.".into(),
+        description: "Use a public https://github.com/OWNER/REPO, the full commit and the tar.gz SHA-256. Pass download to theme install as source.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type":"object","additionalProperties":false,"required":["repository","revision","sha256"],
+            "properties":{
+                "repository":{"type":"string","pattern":"^https://github[.]com/[a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_.-]{1,100}$"},
+                "revision":{"type":"string","pattern":"^[a-f0-9]{40}$"},"sha256":sha
+            }
+        }),
+        output_schema: json!({
+            "type":"object","additionalProperties":false,"required":["download","bytes"],
+            "properties":{"download":sha,"bytes":{"type":"integer","minimum":0}}
+        }),
+    }
+}
+
 pub(super) fn install(id: ActionId) -> ActionDescriptor {
     let sha = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Install a theme without applying it.".into(),
-        description: "Use an absolute path to a folder, tar or tar.gz. Review first with review=true, then pass its sha256. Choose an unused alias on collision. Apply a listed ID separately.".into(),
+        description: "Install offline from a download ID or an absolute folder, theme.json, tar or tar.gz path. Check with review=true, then pass its sha256. Use alias on collision. Apply separately.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({

@@ -76,7 +76,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceRestore
         | ActionId::ThemeUndo => parse_history_flags(id, flags),
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
-        ActionId::ThemeInstall => parse_install_flags(flags),
+        ActionId::ThemeInstall | ActionId::ThemeDownload => parse_release_flags(id, flags),
         ActionId::ThemeExport => parse_theme_export_flags(flags),
         ActionId::ThemeSuggest => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
@@ -836,8 +836,9 @@ fn parse_theme_export_flags(flags: &[String]) -> Result<Value, ActionError> {
     Ok(Value::Object(args))
 }
 
-fn parse_install_flags(flags: &[String]) -> Result<Value, ActionError> {
-    let usage = || ActionError::invalid_input(super::action_help(ActionId::ThemeInstall).trim_end());
+fn parse_release_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+    let install = id == ActionId::ThemeInstall;
     let mut args = Map::new();
     let mut words = flags.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -849,12 +850,24 @@ fn parse_install_flags(flags: &[String]) -> Result<Value, ActionError> {
                 .ok_or_else(usage)
         };
         let (key, item) = match flag {
-            "--review" if inline.is_none() => ("review", Value::Bool(true)),
-            "--as" => ("alias", Value::from(value()?)),
+            "--review" if install && inline.is_none() => ("review", Value::Bool(true)),
+            "--as" if install => ("alias", Value::from(value()?)),
             "--sha256" => ("sha256", Value::from(value()?)),
+            "--revision" if !install => ("revision", Value::from(value()?)),
+            "--download" if install => {
+                let key = value()?;
+                if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+                    return Err(usage());
+                }
+                ("source", Value::from(key))
+            }
             _ if !word.starts_with('-') && !word.is_empty() => {
-                let path = std::path::absolute(word).map_err(|_| usage())?;
-                ("source", Value::from(path.to_str().ok_or_else(usage)?))
+                if install {
+                    let path = std::path::absolute(word).map_err(|_| usage())?;
+                    ("source", Value::from(path.to_str().ok_or_else(usage)?))
+                } else {
+                    ("repository", Value::from(word))
+                }
             }
             _ => return Err(usage()),
         };
@@ -862,7 +875,7 @@ fn parse_install_flags(flags: &[String]) -> Result<Value, ActionError> {
             return Err(usage());
         }
     }
-    if !args.contains_key("source") {
+    if (install && !args.contains_key("source")) || (!install && args.len() != 3) {
         return Err(usage());
     }
     Ok(Value::Object(args))
