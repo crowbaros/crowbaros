@@ -34,7 +34,7 @@ capability each task needs. A whole milestone need not be complete.
 | --- | --- | --- |
 | Agent’s home | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
 | Thread workspaces | 6 | Fulcrum must identify a thread’s windows and input and enforce the person’s priority. |
-| Project copies | 8 | Use the project copy facility in [#737](https://github.com/crowbaros/crowbaros/issues/737). If that work splits, follow the issue that supplies copies for Git and ordinary folders. |
+| Project copies | 8 | Use the [common copy facility](lever-project-issues.md#5-concurrent-work) proposed in [#737](https://github.com/crowbaros/crowbaros/issues/737) for Git and ordinary folders. |
 | Project history | 8 | Keep the project state before a turn and enough evidence to distinguish later contributions. |
 | System copies | 8 | Isolate changes to a system copy and require a protected ask to apply them to the real system. |
 | Pairing | 7 | Pair machines, verify the destination and route requests to the person, including from a machine without a display. |
@@ -715,8 +715,10 @@ stop. Keep independent reviews read-only.
 [#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Bind a managed project copy to a child. Verify the working folder and apply
-the original project’s restrictions. Reuse the facility in [#737](https://github.com/crowbaros/crowbaros/issues/737). Independent
-top-level threads and project settings stay in that issue.
+the original project’s restrictions. Reuse the [project copy facility](lever-project-issues.md#5-concurrent-work)
+proposed in [#737](https://github.com/crowbaros/crowbaros/issues/737).
+The [projects plan](lever-projects.md) covers independent threads and
+project settings.
 
 - Exercise Git and plain folders. Start from current work, including intended
   uncommitted changes, or select a clean revision, branch or earlier point.

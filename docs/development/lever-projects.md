@@ -1,0 +1,332 @@
+# Projects in Lever
+
+Open a folder with a manuscript in it. Start one thread to check sources
+and a second to work on the ending. Leave a question half written and go
+back to the desktop. A week later, open the project. The question is
+still there, the sources are easy to find and the next thread can start
+in the right folder with one press.
+
+**Design for delivery.** The [vision](../VISION.md#projects) sets the
+experience. The [architecture](../architecture.md#projects-in-lever)
+sets ownership and access. The 54 decisions here have
+[delivery dependencies and acceptance checks](lever-project-issues.md).
+[Tracker #1318](https://github.com/crowbaros/crowbaros/issues/1318) follows
+the work on GitHub.
+The [first milestone](lever-project-issues.md#first-milestone-walkthrough)
+covers the whole trip from opening a folder to returning after a restart.
+
+[Start a thread](#start-a-thread) · [Drawer](#the-project-drawer) ·
+[Keys](#keyboard-and-focus) · [Knowledge](#what-a-thread-knows) ·
+[Related threads](#related-threads) · [Files](#working-on-the-same-files) ·
+[Settings](#managing-projects) · [Fleet](#paired-machines)
+
+## What works today
+
+[Lever can start a thread in a directory](../../lever/README.md#send).
+The [terminal](../../lever/client/README.md) uses its working directory.
+The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
+starts in the person's home, lists threads by activity and offers
+**Make a project** on an existing thread. That operation changes the
+thread's working directory and prepares a [session handoff](../../lever/README.md#make-project).
+Choosing an existing project for a new draft must work before the first
+message. It must leave every other thread alone.
+
+T3 Code's [thread guide](https://github.com/pingdotgg/t3code/blob/eadde95c0b5bbd1658f97f5a17e3c0ca8cabb394/docs/user/thread-sidebar.md)
+separates starting in a project from grouping threads by project. The
+useful combination here is direct creation on a project heading, an
+editable destination in the draft and a way to find requests across
+projects. CrowbarOS also needs a one-gesture path to unrelated help
+from anywhere on the desktop.
+
+## Start a thread
+
+- **P35. First use.** Super+Space puts the keyboard in the message box.
+  Show no setup wizard or empty project tree. Offer **Add project**
+  without making it a step on the way to asking a question.
+- **P01. A lasting place.** A named project can start empty, take an
+  existing thread or hold many independent threads. Putting away its
+  last thread leaves the project available.
+- **P05. Ordinary folders.** Give a book, a collection of photographs
+  and a repository the same ways to start and return. Reveal Git
+  choices only where they apply.
+- **P03. New thread.** In the all-projects view, **New thread** opens
+  a focused draft with **No project** selected, even if the last thread
+  worked in a project. In a focused project the button names that
+  destination. The person can always select **No project** before sending.
+- **P06. New thread in a project.** Keep a visible **+** on every project
+  heading, even when folded. Give it the accessible name **New thread
+  in** followed by the project name. Pressing the name folds or unfolds
+  the list. Pressing **+** focuses a fresh draft there in one step.
+  Show the destination in the draft header. Press it to find another
+  project by name or path, see its folder and change it without losing text.
+- **P13. Several drafts.** Reuse an empty draft for the same destination.
+  Preserve each started draft separately with its text, quotes, attachments,
+  harness, Model and other choices. Show it in the list as **Draft**.
+  Restore it after restart. Nothing is sent until the person sends it.
+- **P52. Offline use.** Open a project, read saved work, inspect notes,
+  search and prepare drafts without starting a Model. If a harness,
+  sign-in or machine is unavailable, explain what prevents sending and
+  keep the draft usable.
+
+## The project drawer
+
+- **P02. One list.** Use collapsible project headings and an accessible
+  **No project** section. Keep the current thread identifiable. At
+  narrow widths use the full drawer for the list or the thread. When
+  space permits, keep the list beside the thread. Apply the same rules
+  to the pinned drawer and the separate window.
+- **P07. One line per thread.** Lead with the title. Use the trailing
+  space for a request, failure, working state, unread result or age.
+  Distinguish a draft from a queued message. Keep the harness mark
+  where useful. Make the full title, harness, Model, effort, folder,
+  waits and attached work available by keyboard and pointer.
+- **P08. Predictable order.** Pinned projects come first. Allow manual
+  ordering. Otherwise use recent use, then recent activity inside each
+  project. Preserve the row under the pointer or keyboard during updates.
+  Remember which projects are folded.
+- **P09. Long lists.** Start with the five most recently active threads
+  in an expanded project. Also show the selection and every thread
+  needing the person, once each. Keep drafts reachable. **Show more**
+  reveals older work. Search covers the entire eligible history.
+- **P10. Active, Finished and Archived.** The person marks work
+  **Finished** when done for now. Keep it searchable and reopen it on a
+  new message. Age and the end of a turn alone never finish a thread.
+  An outstanding request stays visible. **Archive** puts work away
+  deliberately. Make archived records reachable for inspection and restore.
+- **P11. Attention across projects.** Above the list, show how many are
+  waiting and working. One waiting request opens directly. Several open a
+  list of the requests, each linked to its source, including a child or
+  Side thread. A folded heading exposes the most urgent state and a count.
+  The mark leads to the same work. Preserve access to Stop without drilling
+  into details. Never open the drawer or steal focus on an update.
+- **P12. Focus on a project.** Offer **Focus on project** from its menu.
+  Show its drafts, active and finished threads and scoped search. **All
+  projects** takes one action. Following a request elsewhere gives a way
+  back to the focused project.
+- **P14. Find a passage.** Search locally by project, folder, title or
+  message text, within a project or across projects. Show the project,
+  thread and matching excerpt. Open at that message with a way back to
+  results. Distinguish no matches from work unavailable on another machine.
+- **P39. Recognition.** Start with a folder icon or monogram. Allow an
+  icon, image or accent. Use it consistently in the list, search, draft
+  and launcher. Preserve theme contrast and always provide a text name.
+- **P44. Come back.** Remember the focused project and each project's
+  last thread, expansion state, drafts, reading positions and open Side
+  threads. Hiding, resizing, popping out or visiting another project
+  preserves the person's place and keyboard focus.
+
+### Keyboard and focus
+
+**P38.** Every action has both a pointer and a keyboard path. The
+palette searches projects, threads, messages and actions. While a picker
+is open its navigation keys belong to it. Closing it returns focus to
+the invoking control. Preserve the existing text editing shortcuts.
+
+| Key | Effect in the drawer |
+| --- | --- |
+| Super+Space | Summon or put away the Agent, following the existing focus rules |
+| Ctrl+K | Open the command palette |
+| Ctrl+N | Start in the focused project, otherwise without a project |
+| Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
+| Ctrl+L | Focus the thread list |
+| Ctrl+O | Pop out or return to the drawer |
+| Up and Down | Move through visible rows without opening them |
+| Left and Right | Fold or unfold a project |
+| Enter | Open the focused thread or activate the focused control |
+| F2 | Rename the focused project or thread |
+| Menu or Shift+F10 | Open the focused row's menu |
+| Escape | Back out of the current interaction and keep unsent work |
+
+## What a thread knows
+
+Follow the [Lever defaults](lever-plan.md#defaults-for-building-lever)
+and the findings from [Anthropic](../research/hone.md#anthropic--recheck-the-reason-for-each-intervention)
+and [OpenAI](../research/hone.md#openai--help-the-agent-choose-and-finish).
+Give the Agent the goal, relevant facts, real limits and a way to find
+more. Let it choose the method. Preserve explicit instructions, checks,
+permissions and Stop.
+
+- **P04. Fresh start.** **New thread** works with the project's files and
+  applicable instructions, skills and settings. Other threads' transcripts,
+  assignments and allowances stay with them.
+- **P17. Starting choices.** Resolve compatible choices for harness,
+  Model, effort and starting mode in order. Use the person's explicit
+  choice, then saved project preferences, then Lever Settings. Show where
+  a choice came from and how to reset it. Preserve existing threads and
+  recheck restrictions after a destination change.
+- **P18. Optional instructions.** A project works without instructions.
+  Let the person enable, edit or remove their own guidance by project
+  through the Agent's home. Show what applies and where it comes from,
+  including repository guidance. Respect instructions the harness already
+  reads. Keep skill descriptions precise and additional detail on demand.
+- **P19. Relevant history.** Let the Agent find earlier work in this
+  project when useful and link to the passage it used. Going outside
+  the project needs an explicit purpose from the person. Limit retrieval
+  to that purpose. Keep the person's broader search separate.
+- **P20. Optional project notes.** Keep human-readable decisions, facts,
+  questions and references with links to sources. The person can write,
+  inspect, correct or forget them and can ask the Agent to keep something.
+  The Agent can suggest an addition. Make notes discoverable on demand.
+  Avoid automatic transcript injection, compulsory reading, end-of-turn
+  summaries or a routine memory-writing pass. Evaluate extra guidance
+  against a specific failure and a baseline with [Hone](hone-plan.md#how-to-adjust-levers-defaults).
+  Retire it when it no longer helps.
+
+## Related threads
+
+**P22.** Offer five ways to start related work. Show the relationship
+and a link back to the source. **P50.** Stop follows attachment. A link
+alone gives no control over another thread.
+
+| Choice | Starting point | What comes back | Stop on the source |
+| --- | --- | --- | --- |
+| New thread in project | Fresh, even if another thread launches it | A link when launched from another thread | Independent work continues |
+| Side | Parent context alongside the live thread | Only material the person chooses | Stops active Side work and preserves the record |
+| Fork | History through the latest completed reply | A link to the independent fork | Fork continues |
+| Branch from here | History through the chosen message | A link to the independent branch | Branch continues |
+| Give this to another thread | A task with a brief and selected context | A result for the assigning turn | Stops attached work |
+
+A harness's native helpers stay within its lifecycle. Super+Escape
+stops all Agent work.
+
+- **P54. Fork.** Offer **Fork** in the thread menu and command palette.
+  Open an independent thread in the same project, or without one if the
+  source has none. Focus its empty message box and link to the reply it
+  started from. If another turn is running, show which completed reply
+  will be used and leave that turn running. Until there is a completed
+  reply, explain why Fork is unavailable.
+  **Branch from here** in a message's menu chooses the exact starting
+  point. For both choices, keep the original draft intact. The person
+  can choose a separate copy of the files before sending. Forking alone
+  creates no Git branch and restores no files.
+- **P25. Ask in Side.** Offer **Side**, `/side`, `/btw` and **Ask in Side**
+  on selected text, including during a running turn and without a project.
+  A selection stages a quote. Keep the original draft and turn untouched.
+- **P26. Follow both.** Use Back in a narrow drawer. Show parent and
+  Side beside each other when wide and add the list when all three fit.
+  Switch among several Side threads without losing focus or reading position.
+- **P27. Read-only first.** Keep the parent's harness, Model and relevant
+  context. Verify read-only access before investigating. Offer an explicit
+  change within policy or independence for further work. Never transfer
+  shares or protected allowances.
+- **P28. Harness support.** Prefer native Side and fork support where the
+  protocol supports the required behavior. Otherwise use a separate
+  session with a bounded handoff and history on demand. Disclose missing
+  context or capabilities. Leave the parent running throughout.
+- **P29. Keep Side with its parent.** List Side threads in parent
+  details. Discard an unused empty one on close. Preserve one containing
+  work. **Add to conversation** stages selected material in the parent
+  composer. **Make independent** promotes it into the ordinary list.
+- **P49. Visibility.** The person can search Side threads. Exclude them
+  from automatic Agent discovery, even by the parent. An explicit reference,
+  a chosen project note or promotion makes the selected material available
+  according to that choice.
+- **P34. Ordinary language.** The Agent can find projects, start and
+  manage independent threads and use project operations through the same
+  underlying actions, within its authority. Show each launch in its
+  destination without taking focus. Return a clickable thread link.
+
+## Working on the same files
+
+- **P15. Several folders.** A project has a primary folder and optional
+  additional folders. Adding one leaves the person's filesystem and the
+  repositories within it intact. Show the actual working folder.
+- **P16. Recognition.** Associate existing and incoming threads with a
+  known project when membership is clear, including terminal sessions
+  in subfolders. Suggest repository roots. Keep unrelated directories
+  out of the project list unless the person adds them.
+- **P47. One owner.** A thread belongs to one project or none. Projects
+  can share a folder. Ask when a match is ambiguous. Honor every applicable
+  access restriction, including those on enclosing folders.
+- **P21. Project folder or Separate copy.** Default to the project folder
+  unless configured otherwise. Show concurrent work in that folder.
+  Recommend a copy for likely overlap or alternatives. Show the choice
+  before sending and the actual destination in the thread. Preserve the
+  [defaults for delegated work](lever-plan.md#q53-to-q61-copies-integration-and-undo).
+- **P32. Starting state.** A separate copy starts with current work
+  including intended uncommitted edits. Show exclusions for sensitive
+  or generated material. Where available, offer a clean revision, branch,
+  latest remote default branch, existing copy or earlier recovery point.
+  Reveal worktree and branch details for Git. Support ordinary folders too.
+- **P33. Bring work back.** Inspect changes, compare and try versions,
+  then **Keep**, **Combine**, **Continue working** or **Discard**. Show
+  conflicts before applying changes. Preserve intervening edits, a recovery
+  point and every unique change until safely integrated or explicitly
+  discarded. Support documents and images as well as code.
+- **P51. Failed starts.** Keep the draft, identify the failed choice and
+  offer retry or a deliberate alternative. Never silently change machines,
+  folders, harnesses or permissions, or run in the original when a copy
+  was requested.
+
+## Managing projects
+
+- **P36. Add project.** From the drawer, open a folder, create a folder,
+  clone a Git repository or add a project from a paired machine when
+  available. Show the destination before creating anything. Opening an
+  existing folder leaves its contents alone. Rename, pin, reorder, focus
+  and archive from the project menu.
+- **P37. Projects in Lever Settings.** The menu opens the right project
+  directly. Keep everyday work in the drawer, including notes, running
+  actions, comparing copies and opening folders and terminals. Set
+  defaults, harness and delegation restrictions, instructions, skills,
+  tools, action definitions, copy policy, storage, cleanup, resource
+  limits and machine associations in Settings. Show inherited values and
+  any tighter limit. Both surfaces use the same Lever operations.
+- **P23. Named actions.** The person can define actions or ask the
+  Agent to prepare them. Run them from the project menu or by asking the
+  Agent. Show the actual command and destination for trust decisions.
+  Require explicit trust before automatic execution of supplied code.
+  Show progress, output, failure and Stop in the drawer.
+- **P45. Everyday language.** Present **Open manuscript**, **Build PDF**
+  or **Review changes** where useful to a writer. Offer **Run tests** or
+  **Start server** where useful to a developer. Reveal commands and
+  configuration on inspection.
+- **P24. The desktop.** Open the project in Files or a terminal. Start a
+  project thread from Files, Editor or Viewer. Send a file or selection to
+  a chosen thread, or share a window under the existing rules. Reach the
+  project from the launcher. Ask the Agent to open it and arrange relevant
+  windows. Return to a thread's work from the drawer.
+- **P30. Move to project.** Move an idle thread to a project or **No
+  project**. Preserve its identity and history on a move. Explain the
+  changes to location and guidance. Recheck access before continuing.
+  Moving files is a separate operation.
+- **P48. History at the destination.** Show how discoverability changes.
+  **Move conversation** makes the history available under the destination's
+  rules. **Start fresh there** leaves the original in place and brings only
+  chosen material into a new thread. Neither transfers shares or allowances.
+- **P31. A missing folder.** Preserve the project across renames, moves
+  and disconnection. Offer **Locate folder**, **Try again** and **Change
+  folder**. Keep saved work readable. Never recreate a lost folder on retry.
+- **P40. Archive and restore.** Before archiving a project, show affected
+  work, requests and schedules. Explain what will stop or be held and let
+  the person cancel. Keep threads, notes, settings, files and copies.
+  Restore visibility without restarting work. Removing a project from
+  Lever never implicitly deletes files.
+- **P41. Undo.** Offer immediate Undo for reversible moves, finishing,
+  archiving, renaming, reordering and draft discard. Explain anything
+  that cannot be reversed, including information already sent. Undo
+  never replays commands or resumes interrupted work. Confirm irreversible
+  deletion separately and name what it will remove.
+
+## Paired machines
+
+- **P42. One project, several machines.** Offer to associate matching
+  repositories. Let the person link ordinary folders and correct mistaken
+  associations. Show which machine owns each thread and let the person
+  choose where to start. Linking folders does not synchronize files.
+- **P43. Portable preferences.** Carry portable definitions, instructions,
+  skills, preferred organization and reusable actions through the Agent's
+  home. Resolve paths, harness availability, trust and permissions locally.
+  Keep credentials separate. Threads and execution records stay on their
+  owning machine. Explain a missing capability and offer a choice.
+
+## Delivery standard
+
+- **P46.** Deliver [seven usable outcomes](lever-project-issues.md).
+  Review the design of each interaction before settling its implementation.
+  Include the drawer, keyboard, accessibility and failure cases in the
+  same delivery as the operation they exercise.
+- **P53.** The first milestone includes starting several independent
+  threads, returning to a draft, finding a request in folded work and
+  recovering after restart. Apply the [desktop checks](lever-project-issues.md#evidence-for-each-delivery)
+  to it from the outset. Later stages deepen that experience.
