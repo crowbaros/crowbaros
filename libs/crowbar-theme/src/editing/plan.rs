@@ -100,14 +100,15 @@ impl ColorPlan {
             return self.resolve(tone, base(tone));
         };
         let source = self.resolve(primary, base(primary));
-        let mut target = study.palette(source.accent, tone);
+        let target = study.palette(source.accent, tone);
+        let mut effective = self.clone();
         for (&role, &color) in self.custom.get(&primary).into_iter().flatten() {
             if role != Role::Accent && self.link(tone, role) == Link::Linked {
                 let paired = retone(color.rgb(), role.rgb(&target));
-                role.write(&mut target, paired);
+                effective.custom.entry(tone).or_default().insert(role, paired);
             }
         }
-        self.resolve(tone, target)
+        effective.resolve(tone, target)
     }
 
     pub fn link(&self, tone: Appearance, role: Role) -> Link {

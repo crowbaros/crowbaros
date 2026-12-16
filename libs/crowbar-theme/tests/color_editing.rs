@@ -313,3 +313,43 @@ fn even_a_dark_accent_on_dark_canvas_keeps_linked_focus_and_syntax_legible() {
         }
     }
 }
+
+#[test]
+fn a_companion_derives_its_terminal_and_editor_inks_after_inheriting_status_roles() {
+    use crowbar_theme::{
+        Appearance::{Dark, Light},
+        color::Rgb,
+        editing::{ColorPlan, Link, Role},
+        ensure_contrast,
+        extract::Study,
+    };
+    let sample = Rgb::from_color(0x49d7e8);
+    let mut plan = ColorPlan::default();
+    let palette = |plan: &ColorPlan| plan.palette(Light, Study::Natural, sample, None);
+    plan.companion(Dark);
+    let original = palette(&plan);
+    for (role, number, bright) in [(Role::Danger, 1, 9), (Role::Success, 2, 10), (Role::Warning, 3, 11)] {
+        plan.set(Dark, role, Rgb::from_color(0x9478ed)).unwrap();
+        let paired = palette(&plan);
+        assert_ne!(role.rgb(&paired), role.rgb(&original));
+        let ink = ensure_contrast(role.rgb(&paired), paired.canvas, 4.5);
+        assert_eq!(paired.ansi[number], ink, "{role:?}");
+        assert_eq!(paired.ansi[bright], ink, "{role:?}");
+        if role == Role::Success {
+            assert_eq!(paired.inks().string, paired.success);
+        }
+        if role == Role::Warning {
+            assert_eq!(paired.inks().number, paired.warning);
+        }
+    }
+    plan.set(Dark, Role::Ansi3, Rgb::from_color(0x22cc65)).unwrap();
+    let shadow = palette(&plan).ansi[3];
+    plan.set(Dark, Role::Warning, Rgb::from_color(0xed6482)).unwrap();
+    assert_eq!(palette(&plan).ansi[3], shadow);
+    assert_ne!(palette(&plan).ansi[11], shadow);
+    assert_eq!(plan.link(Light, Role::Ansi3), Link::Linked);
+    plan.set(Light, Role::Ansi3, Rgb::from_color(0x074404)).unwrap();
+    assert_eq!(palette(&plan).ansi[3], 0x074404);
+    plan.relink(Light, Role::Ansi3).unwrap();
+    assert_eq!(palette(&plan).ansi[3], shadow);
+}
