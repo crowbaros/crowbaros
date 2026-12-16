@@ -978,7 +978,8 @@ class Changes(unittest.TestCase):
         self.assertIn(f'LOCK: {lock}', job)
         self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
-        sources = "${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs', '.github/workflows/cache/zstdmt') }}"
+        sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
+                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}")
         self.assertIn(f'key: {prefix}{sources}\n', job)
         self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
         self.assertIn(f'PREFIX: {prefix}\n', job)
