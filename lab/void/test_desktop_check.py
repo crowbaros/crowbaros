@@ -263,24 +263,26 @@ class StudioSettingsNavigation(unittest.TestCase):
         desktop_check.check_programs(self.session, {'crowbar': 'digest'}, ('crowbar',), 'guest program')
         self.session.check.assert_called_once_with('guest program', False)
 
-    def test_save_waits_for_the_preview_to_clear_even_if_the_bar_is_already_light(self):
+    def test_save_waits_for_settings_even_if_the_bar_and_dock_are_already_light(self):
         dark = bytes(desktop_session.CANVAS['dark']) * 1280
         light = bytes(desktop_session.CANVAS['light']) * 1280
-        preview = [light] * 400 + [dark] * 536
-        stale = [light] * 24 + preview
+        preview = [dark] * 24 + [light] * 400 + [dark] * 536
+        stale = [light] * 24 + preview[24:-40] + [light] * 40
         saved = [*stale[:240], dark, *stale[241:]]
         self.session.work = Path('run')
         self.session.snapshot.return_value = {'active': {'address': 'settings'}}
 
         def wait(name, probe, timeout):
-            for _ in range(3):
+            for _ in range(3 if '03-saved' in name else 1):
                 self.assertFalse(probe(), name)
             return probe()
 
         self.session.wait.side_effect = wait
-        with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in [stale, stale, saved, saved]]):
-            apps.appearance_frame(self.session, {'address': 'settings'}, '03-saved-light', 'light', 'light',
-                                  preview=preview)
+        settings = {'address': 'settings'}
+        frames = [preview, preview, stale, stale, saved, saved]
+        with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in frames]):
+            gallery = apps.appearance_frame(self.session, settings, '02-preview-light', 'light', 'dark')
+            apps.appearance_frame(self.session, settings, '03-saved-light', 'light', 'light', preview=gallery)
         self.assertTrue(self.session.check.call_args.args[1])
 
     def test_save_waits_for_the_bar_to_repaint_even_if_the_gallery_has_settled(self):

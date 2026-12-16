@@ -660,20 +660,20 @@ def appearance_frame(session, settings, stage, pane, bar, *, preview=None):
         outside = canvas_fraction(rows[:24], bar)
         body = rows[24:]
         if (not 0.10 < inside < 0.90 or outside <= 0.50
-                or (preview is not None and not frames_differ(preview, body, channels=1500))):
+                or (preview is not None and not frames_differ(preview, gallery, channels=1500))):
             previous = None
             return None
         stable = previous is not None and not frames_differ(previous, body)
         previous = body
-        return (inside, outside) if stable else None
+        return (inside, outside, gallery) if stable else None
 
-    inside, outside = session.wait(f'{name}.png settles with {pane} in Settings and {bar} in the bar',
-                                   settled, timeout=15)
+    inside, outside, gallery = session.wait(
+        f'{name}.png settles with {pane} in Settings and {bar} in the bar', settled, timeout=15)
     focused = session.snapshot()['active']['address'] == settings['address']
     session.check(f'{name}.png shows {pane} in focused Settings and {bar} in the bar',
                   focused,
                   f'gallery {inside:.1%}, bar {outside:.1%}, focused={focused}')
-    return previous
+    return gallery
 
 
 def appearance_drafts(session, settings, *, review=False):
