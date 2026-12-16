@@ -1236,6 +1236,39 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
 }
 
 #[test]
+fn catalog_reuse_keeps_revisions_distinct_and_rechecks_the_source() {
+    let fx = Fixture::new("catalog-reuse");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    let theme = store.get_theme("fixture").unwrap();
+    let tile = preview_background(&fx.paths, &theme, "second.png").unwrap();
+    let stage = || ThemeTrial::stage(&fx.paths, "fixture", Some("second.png"));
+    let first = stage().unwrap();
+    let second = stage().unwrap();
+    assert_ne!(
+        first.wallpaper().unwrap().revision,
+        second.wallpaper().unwrap().revision
+    );
+    for trial in [&first, &second] {
+        assert_eq!(trial.background_digest(), Some(tile.digest));
+        assert_eq!(
+            crowbar_theme::wallpaper::decode(trial.pixels().unwrap()).unwrap().1,
+            tile.rgba
+        );
+    }
+    let path = store.resolve_background_path(&theme, Some("second.png")).unwrap();
+    fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+    let changed = stage().unwrap();
+    assert_ne!(changed.background_digest(), Some(tile.digest));
+    assert_ne!(
+        crowbar_theme::wallpaper::decode(changed.pixels().unwrap()).unwrap().1,
+        tile.rgba
+    );
+    fs::remove_file(path).unwrap();
+    assert!(stage().is_err());
+}
+
+#[test]
 fn a_trial_stages_only_in_memory_then_keeps_the_previewed_picture_and_latest_switches() {
     let fx = Fixture::new("trial");
     save_own_themes(&fx);

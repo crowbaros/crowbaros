@@ -12,9 +12,6 @@ pub const HEADER_LEN: usize = 32;
 pub const MAX_EDGE: u32 = 4096;
 pub const MAX_PIXELS: u64 = 4_194_304;
 pub const MAX_FILE_BYTES: usize = HEADER_LEN + MAX_PIXELS as usize * 4;
-pub const MAX_BASE64_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
-/// Enough for the bounded image and the launcher's fixed JSON envelope.
-pub const MAX_DATA_REPLY_BYTES: usize = MAX_BASE64_BYTES + 1024;
 const LEGACY: &[u8; 8] = b"CBWPRG01";
 const BUNDLED: &[u8; 8] = b"CBWPBG02";
 const PERSONAL: &[u8; 8] = b"CBWPPH02";

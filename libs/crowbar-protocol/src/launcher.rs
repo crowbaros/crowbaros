@@ -331,12 +331,8 @@ pub enum Request {
     ChangeSpelling { edit: SpellingEdit },
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
-    /// The pixels of the person's own wallpaper, if it is still at this
-    /// revision. Replies with [`WallpaperData`].
-    WallpaperData {
-        /// The revision [`Request::Appearance`] gave for the picture.
-        revision: String,
-    },
+    /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
+    WallpaperPixels { revision: String },
     /// The person's saved Input preferences. Replies with
     /// [`SavedPreferences`].
     InputPreferences {},
@@ -701,34 +697,16 @@ pub struct OriginalArtwork {
     pub file: String,
 }
 
-/// The reply to [`Request::WallpaperData`].
-///
-/// `Info` is the theme library's wallpaper header, as in [`AppearanceSnapshot`].
+/// Byte count includes the wallpaper header. The connection closes after this record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "Info: DeserializeOwned"))]
-pub struct WallpaperData<Info> {
-    /// The header of the wallpaper the pixels are of. Always written. A
-    /// reader takes one it cannot read as none.
-    #[serde(default, deserialize_with = "lenient")]
-    pub wallpaper: Option<Info>,
-    /// The wallpaper file, header and pixels, in base64. Always written. A
-    /// reader finds none where the field is left out or is not a string.
-    #[serde(default, deserialize_with = "lenient")]
-    pub data: Option<String>,
+pub struct WallpaperPixels {
+    pub bytes: usize,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub original: Option<OriginalArtwork>,
 }
 
-impl<Info> WallpaperData<Info> {
-    /// The reply that carries the wallpaper with this header as `data`.
-    pub fn of(wallpaper: Info, data: String) -> Self {
-        Self {
-            wallpaper: Some(wallpaper),
-            data: Some(data),
-            original: None,
-        }
-    }
-}
+/// Maximum size of the JSON line before the wallpaper record.
+pub const MAX_WALLPAPER_HEADER_BYTES: usize = 1024;
 
 /// The reply to [`Request::DrawerPlace`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1096,7 +1074,7 @@ mod tests {
             Request::CycleBackground {} => 2,
             Request::Appearance {} => 3,
             Request::WatchAppearance {} => 4,
-            Request::WallpaperData { .. } => 5,
+            Request::WallpaperPixels { .. } => 5,
             Request::InputPreferences {} => 6,
             Request::PowerPreferences {} => 7,
             Request::DrawerPlace {} => 8,
@@ -1220,10 +1198,10 @@ mod tests {
                 json!({"op": "change_spelling", "edit":{"add":"Northwind"}}),
             ),
             (
-                Request::WallpaperData {
+                Request::WallpaperPixels {
                     revision: REVISION.into(),
                 },
-                json!({"op": "wallpaper_data", "revision": REVISION}),
+                json!({"op": "wallpaper_pixels", "revision": REVISION}),
             ),
             (Request::InputPreferences {}, json!({"op": "input_preferences"})),
             (Request::PowerPreferences {}, json!({"op": "power_preferences"})),
@@ -2063,12 +2041,11 @@ mod tests {
                 json!({"ok": true, "preferences": null}),
             ),
             (
-                accepted(WallpaperData::of(header(), "Q0JXUA==".into())),
-                json!({
-                    "ok": true,
-                    "wallpaper": {"revision": REVISION, "width": 2, "height": 1},
-                    "data": "Q0JXUA==",
+                accepted(WallpaperPixels {
+                    bytes: 40,
+                    original: None,
                 }),
+                json!({"ok": true, "bytes": 40}),
             ),
             (
                 accepted(SavedDrawerPlace {
@@ -2242,14 +2219,17 @@ mod tests {
             preferences: Some(json!({"layout": "gb"})),
         });
         back(SavedPreferences { preferences: None });
-        back(WallpaperData::of(header(), "Q0JXUA==".into()));
-        back(WallpaperData {
+        back(WallpaperPixels {
+            bytes: 40,
+            original: None,
+        });
+        back(WallpaperPixels {
             original: Some(OriginalArtwork {
                 family: "ember".into(),
                 theme_id: "ember-daylight".into(),
                 file: "ash-isle.webp".into(),
             }),
-            ..WallpaperData::of(header(), "Q0JXUA==".into())
+            bytes: 40,
         });
         back(SavedDrawerPlace {
             place: Some(json!({"fraction": 0.5, "popped": false})),
@@ -2412,20 +2392,12 @@ mod tests {
             Err("invalid type: integer `5`, expected struct Header".to_string())
         );
 
+        assert!(read::<WallpaperPixels>(json!({"ok": true})).is_err());
         assert_eq!(
-            read::<WallpaperData<Header>>(json!({"ok": true, "data": ""})),
-            Ok(Reply::Accepted(WallpaperData {
-                wallpaper: None,
-                data: Some(String::new()),
-                original: None,
-            }))
-        );
-        assert_eq!(
-            read::<WallpaperData<Header>>(json!({"ok": true, "wallpaper": 5, "data": 5, "original": {}})),
-            Ok(Reply::Accepted(WallpaperData {
-                wallpaper: None,
-                data: None,
-                original: None,
+            read::<WallpaperPixels>(json!({"ok": true, "bytes": 40, "original": {}})),
+            Ok(Reply::Accepted(WallpaperPixels {
+                bytes: 40,
+                original: None
             }))
         );
 

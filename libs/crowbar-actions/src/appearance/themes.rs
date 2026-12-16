@@ -185,8 +185,7 @@ impl Background {
             .resolve_background_path(theme, Some(&name))
             .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
         let bytes = pictures::read_background(&source).map_err(ActionError::io)?;
-        let digest = Sha256::digest(&bytes).into();
-        let pixels = pictures::bundled_pixels(&source, bytes)?;
+        let (digest, pixels) = pictures::catalog_pixels(&source, bytes)?;
         Ok(Self {
             name,
             source,

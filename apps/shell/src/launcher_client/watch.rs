@@ -30,3 +30,31 @@ pub(crate) fn poll_sockets(
         }
     }
 }
+
+pub(crate) struct PictureReader<'a> {
+    pub(crate) socket: std::sync::Arc<UnixStream>,
+    pub(crate) stop: &'a UnixStream,
+    pub(crate) changes: &'a UnixStream,
+}
+
+impl io::Read for PictureReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut fds = [
+            PollFd::new(self.stop, PollFlags::IN),
+            PollFd::new(self.changes, PollFlags::IN),
+            PollFd::new(self.socket.as_ref(), PollFlags::IN),
+        ];
+        let timeout = Timespec::try_from(Duration::from_secs(10)).map_err(io::Error::other)?;
+        loop {
+            match poll(&mut fds, Some(&timeout)) {
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+                Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                Ok(_) if !fds[0].revents().is_empty() || !fds[1].revents().is_empty() => {
+                    return Err(io::Error::other("Wallpaper request superseded"));
+                }
+                Ok(_) => return self.socket.as_ref().read(buf),
+            }
+        }
+    }
+}
