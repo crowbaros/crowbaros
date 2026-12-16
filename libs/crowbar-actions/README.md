@@ -1074,8 +1074,8 @@ crowbar theme create "Sea Mist copy" --from sea-mist
   Terminal arguments also accept relative paths.
 - Both creation and editing take `--variant dark|light|warm-paper`,
   `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`.
-  A supplied accent wins over extraction. The same input, study,
-  variant and accent give the same palette offline.
+  A supplied accent wins over extraction. The same sample, study,
+  variant and color choices give the same palette offline.
 - `theme save ID` puts an independent copy in the personal catalog.
   The selected wallpaper comes first. The draft stays editable at its
   existing revision. Omit `--name` to use the draft's name. Choose
@@ -1086,6 +1086,43 @@ Both `edit` and `save` require `--expected-revision` from the draft you
 reviewed. A conflict leaves the newer version untouched. Check
 `theme drafts` before retrying. These revision numbers belong to each
 draft and are independent of `appearance get`.
+
+#### Inspect and edit the palette
+
+`theme drafts --colors ID --json` returns that draft's summary with a
+`colors` report. It lists the 36 role values, each link state
+(`linked`, `custom` or `locked`), the companion tone or null, and the
+number of pairs below target. Where correction can help, changed roles
+include a proposed `correction`. Compare `failing` and `remaining` before
+committing it. The query reads the draft manifest without opening artwork.
+Use a page offset only for the ordinary list.
+
+```sh
+crowbar theme create "Lagoon"
+crowbar theme edit lagoon --expected-revision 1 --color 'accent=#ffbb44'
+crowbar theme edit lagoon --expected-revision 2 --lock-color keyword
+crowbar theme edit lagoon --expected-revision 3 --companion
+crowbar theme drafts --colors lagoon --json
+crowbar theme edit lagoon --expected-revision 4 --unlock-color keyword
+crowbar theme edit lagoon --expected-revision 5 --companion
+crowbar theme edit lagoon --expected-revision 6 --relink accent
+```
+
+An edit accepts one color operation, after any picture, variant, study
+and sample changes. `--accent` chooses the study sample. `--color ROLE=#rrggbb`
+sets an exact color in the current tone. Use the role keys returned by
+the report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
+`--lock-color ROLE` holds the current value in every tone. Unlock it
+before setting or relinking it. `--relink ROLE` removes that tone's
+custom value. `--companion` generates or switches to the linked tone.
+Starting from the third tone replaces the pair and retains per-tone
+choices. `--correct` applies the proposed correction for the current
+tone, keeping locks and every passing pair intact.
+
+The JSON `color` argument accepts `{"action":"set","role":"accent","value":"#ffbb44"}`,
+`{"action":"lock","role":"accent"}`, the analogous `unlock` and `relink`
+actions, or `{"action":"companion"}` and `{"action":"correct"}`.
+To save both tones in the catalog, save each under a different name.
 
 ### Themes and backgrounds
 

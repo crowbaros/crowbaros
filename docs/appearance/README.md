@@ -34,8 +34,10 @@ The top-bar palette button offers [44 choices in 16 families](collection.md#offl
 without a network, including seven other originals and eight community families.
 On a new account, choose **Ember** for its dark palette and Open Vein.
 [Theme Studio](../../apps/theme-studio/README.md) starts from a blank design,
-an installed theme or a picture. Save a private draft, reopen it and add a
-copy to the library without changing the desktop. The [shell](../../apps/shell/README.md) and
+an installed theme or a picture. [Edit linked colors](../../apps/theme-studio/README.md#edit-colors),
+generate a companion and review the contrast in your design.
+Save a private draft, reopen it and add a copy to the library without
+changing the desktop. The [shell](../../apps/shell/README.md) and
 [appearance actions](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
 can switch installed themes and cycle backgrounds. Use `crowbar theme list`
 to find a theme and its pictures. `crowbar appearance get` shows the saved

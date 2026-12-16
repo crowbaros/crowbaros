@@ -185,15 +185,24 @@ the accent and choose Dark, Light or Paper. Name the result and choose
 **Save draft**. Reopen it from **Drafts**. **Save as new theme…** copies
 the design to **Themes**, where **Apply** is a separate action.
 
-The rest of the creation plan includes Agent drafts, companion variants
-and these tools.
+Open [**Edit colors**](../../apps/theme-studio/README.md#edit-colors)
+to choose a role and see its uses. Inspect the linked value, type a
+color, pick a tone or sample the draft picture. Lock colors to hold them
+across variants. Unlock to reveal the earlier choice. Relink to follow
+the palette. Generate a companion to see how the colors translate to a
+different tone. A private draft keeps the pair. Save each tone under its
+own name to put both in the library.
+
+[Contrast](design.md#color-and-accessibility) shows the measured ratios
+for the selected color and any failing pairs. Cycle through the vision
+simulations or preview a correction. Undo and Redo restore both the
+swatches and their links. These operations leave the desktop alone.
+
+The rest of the creation plan includes Agent drafts and these tools.
 
 - The simulator uses representative Files, terminal, Editor, Settings,
   notification, desktop and Agent scenes. Compare variants side by side
   or drag a before-and-after divider. Offer a keyboard equivalent.
-- Selecting a color highlights its uses. Inspect linked values before
-  changing them. Unlock any derived role, undo the change or relink it.
-  [Color tools](design.md#color-and-accessibility) explain readability.
 - **Save draft**, **Save as new theme**, **Try on desktop**, **Apply** and
   **Export** are distinct. Saving a design can leave the active desktop
   alone. Warn before deleting a custom theme and identify the replacement

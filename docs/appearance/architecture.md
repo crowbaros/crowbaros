@@ -523,10 +523,49 @@ A new source picture replaces that starting point. Selecting or adding
 a wallpaper leaves the colors alone. The preview applies the desktop's
 access preferences without changing the authored swatches.
 
+The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) stores
+explicit choices per tone, a shared map of locked roles and an optional
+source tone for one companion. Resolve the study or duplicate first,
+then local choices and locks. Recompute linked roles from that result.
+A lock captures the current swatch without erasing any underlying choice.
+Relinking removes one local choice. These locks belong to the private
+draft and have no effect on the desktop's personal accent lock.
+
+A companion starts from the source accent in the destination tone.
+Explicit source roles lend their OKLCH hue and chroma at the destination
+lightness. Destination choices and locks take precedence. The source
+remains independent of its companion. This makes the calculation acyclic.
+The editor can switch between the pair or generate a different pair
+without dropping custom colors.
+
+[Color entry and history](../../apps/theme-studio/src/ui/colors/mod.rs)
+stay in the open editor. A valid unfinished value previews on a copy.
+One accepted color operation records the preceding plan, tone, study and
+source sample. Undo holds up to 128 steps. A new edit clears Redo.
+Changing the study picture or opening another design starts a new history.
+The eyedropper samples the bounded preview in memory, compositing alpha
+over the window canvas. A design without artwork supplies its own palette.
+It needs no screen capture, clipboard read or external picker.
+
+[Measurements](../../libs/crowbar-theme/src/editing/contrast.rs) use
+the author's colors, including selection after compositing. The working
+example follows the display mapping. The three simulations use the
+[Machado, Oliveira and Fernandes matrices](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
+at full severity in linear RGB and convert the result to sRGB. The preview
+and numbers are illustrations. They cannot predict an individual's vision.
+Correction starts with the normal display mapping, honors every draft
+lock and must reduce the set of failing pairs for the current tone
+without adding a failure. If applying the mapping together would break
+a passing pair, try individual improvements. A partial correction shows
+the remaining count. Accepting it is one undoable operation.
+
 The [draft store](../../libs/crowbar-actions/src/appearance/drafts/storage.rs)
 lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
 `draft.json` schema 1 records the controls, stable ID, revision, selected
 index, original palette when present and a digest for each image.
+The optional `plan` holds the editable links, choices and locks.
+Omission means automatic colors with no companion. The complete plan
+participates in revision checks even when the resulting RGB values match.
 Numbered directories hold the copies. The first save verifies every
 source against its preview. Later opens and saves use the private copies.
 Opening rechecks the complete manifest after reading the pictures. This
@@ -548,7 +587,8 @@ target. Updating one exchanges directories atomically. A stale editor
 can keep its work as a separately named draft.
 
 **Save as new theme…** validates the opened manifest and copied images
-before adding a separate personal bundle. Neither store edit changes
+before adding a separate personal bundle of the current tone. The
+private draft keeps both sides of the pair. Neither store edit changes
 desktop history or managed applications. **Apply** follows the normal
 catalog path. When deleting a personal design, the action prepares the
 replacement for review. Under the lock it verifies the design, each

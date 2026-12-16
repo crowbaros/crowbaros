@@ -147,7 +147,9 @@ allowing transparency. `surface_edge` selects a visible outline for
 that material. Use `selection_bg` for tinted rows and draw keyboard
 focus separately. A selected button keeps its check or fill when focus
 moves. On a filled button, use `on_accent` for the label and inset
-focus ring. Use `compact::color_sample` for a color choice. It leaves the
+focus ring. Primary buttons draw their hover and pressed fills from
+`UiPalette.inks`. The same resolved inks supply selection and Editor syntax.
+Use `compact::color_sample` for a color choice. It leaves the
 sample intact and adds an edge if the fill blends into the panel or its
 selection tint.
 
