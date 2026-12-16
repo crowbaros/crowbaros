@@ -3,9 +3,6 @@
 mod field;
 mod scan;
 
-#[cfg(test)]
-mod integration;
-
 pub(super) use field::{OpenCorrections, Writing};
 
 use crowbar_actions::{

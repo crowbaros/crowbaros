@@ -6,10 +6,13 @@ use crowbar_spelling::{IgnoredWords, prose::Prose};
 use crowbar_ui::spelling::{Dictionary, EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys, underline};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    RopeExt,
+    Rope, RopeExt,
     input::{self, EditorState, InputEdit, InputEditsEvent, InputHitArea, TextDecoration, TextDecorationCollection},
 };
 use std::ops::Range;
+
+#[cfg(test)]
+mod tests;
 
 actions!(editor_spelling, [OpenCorrections]);
 
@@ -19,7 +22,9 @@ pub(crate) struct Writing {
     ignored: IgnoredWords,
     format: Prose,
     dictionary: Option<Dictionary>,
+    text: Rope,
     scan: Option<Scan>,
+    refresh: bool,
     edits: Vec<InputEdit>,
     task: Option<Task<()>>,
     view: Range<usize>,
@@ -70,7 +75,9 @@ impl Editor {
             ignored: tab.ignored.clone(),
             format,
             dictionary: Dictionary::current(cx),
+            text: state.text().clone(),
             scan: None,
+            refresh: false,
             edits: vec![],
             task: None,
             view: viewport(state),
@@ -127,15 +134,19 @@ impl Writing {
             let typed = bytes <= 4 && (bytes == 0 || text.slice(edit.start_byte..edit.new_end_byte).len_chars() == 1);
             (typed && edit.new_end_byte == state.cursor()).then_some(state.cursor())
         });
+        self.text = event
+            .edits()
+            .last()
+            .map_or_else(|| state.text().clone(), |(_, text)| text.clone());
         self.page = None;
         self.marks.clear(cx);
         if self.dictionary.is_some() {
-            if event.edits().is_empty() {
+            if !event.edits().is_empty() {
+                self.edits.extend(event.edits().iter().map(|(edit, _)| *edit));
+            } else {
                 self.task = None;
                 self.scan = None;
                 self.edits.clear();
-            } else {
-                self.edits.extend(event.edits().iter().map(|(edit, _)| *edit));
             }
             self.schedule(cx);
         }
@@ -157,10 +168,11 @@ impl Writing {
             }
             self.selection = selection;
             self.scroll = scroll;
+            let resume = self.composing && !composing;
             self.composing = composing;
             self.dismiss();
             self.paint(palette, cx);
-            if self.page.is_none() {
+            if self.page.is_none() || resume {
                 self.schedule(cx);
             }
             cx.notify();
@@ -174,9 +186,11 @@ impl Writing {
         let Some(dictionary) = self.dictionary.clone().filter(Dictionary::is_current) else {
             return;
         };
-        let text = self.buffer.read(cx).text().clone();
+        let text = self.text.clone();
         let ignored = self.ignored.clone();
-        let view = self.view.clone();
+        let rows = text.lines_len();
+        let view = self.view.start.min(rows)..self.view.end.min(rows);
+        let refresh = std::mem::take(&mut self.refresh);
         let need_page = self.page.is_none();
         let format = self.format;
         let mut scan = self.scan.take();
@@ -188,7 +202,10 @@ impl Writing {
             {
                 scan = None;
             }
-            let mut scan = scan.unwrap_or_else(|| Scan::new(format, text.lines_len()));
+            let mut scan = scan.unwrap_or_else(|| Scan::new(format, rows));
+            if refresh {
+                scan.refresh();
+            }
             let batch = scan.batch(
                 Document {
                     text: &text,
@@ -214,6 +231,7 @@ impl Writing {
                 }
                 writing.scan = Some(scan);
                 if writing.edits.is_empty()
+                    && !writing.refresh
                     && view == writing.view
                     && let Some(page) = batch.page
                 {
@@ -363,6 +381,12 @@ impl Editor {
         writing.open(at, event.position, cx);
     }
 
+    fn clipboard_action<A>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_edit_menu();
+        cx.notify();
+        cx.propagate();
+    }
+
     pub(crate) fn spelling_area(&self, body: Div, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some(writing) = &self.writing else {
             return body.id("document");
@@ -401,7 +425,12 @@ impl Editor {
             .key_context(keys)
             .capture_any_mouse_down(cx.listener(Self::spelling_pointer))
             .on_action(cx.listener(Self::spelling_keyboard))
-            .when(writing.menu.is_some(), |body| menu_keys(body, cx));
+            .when(writing.menu.is_some(), |body| {
+                menu_keys(body, cx)
+                    .capture_action(cx.listener(Self::clipboard_action::<input::Copy>))
+                    .capture_action(cx.listener(Self::clipboard_action::<input::Cut>))
+                    .capture_action(cx.listener(Self::clipboard_action::<input::Paste>))
+            });
         body.id("document")
             .when_some(writing.description(cx), |body, description| {
                 body.role(Role::Group)
@@ -441,14 +470,13 @@ impl MenuHost for Editor {
                 }
                 let range = text.offset_to_offset_utf16(word.range.start)..text.offset_to_offset_utf16(word.range.end);
                 writing.buffer.update(cx, |state, cx| {
-                    state.replace_text_in_range(Some(range), &correction, w, cx)
+                    state.replace_text_in_range(Some(range), &correction, w, cx);
                 });
             }
             EditAction::Ignore => {
                 writing.page = None;
-                if let Some(scan) = &mut writing.scan {
-                    scan.refresh();
-                }
+                writing.refresh = true;
+                writing.marks.clear(cx);
                 writing.schedule(cx);
             }
             EditAction::Cut => w.dispatch_action(Box::new(input::Cut), cx),

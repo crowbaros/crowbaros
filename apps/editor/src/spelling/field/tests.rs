@@ -3,10 +3,12 @@
 use crate::{Editor, Root, init};
 use crowbar_protocol::launcher::SpellingSnapshot;
 use crowbar_spelling::Checker;
+use crowbar_ui::spelling::{EditAction, MenuHost};
 use gpui::{
     AppContext, Entity, EntityInputHandler, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, point, px,
     size,
 };
+use gpui_component::RopeExt;
 use std::{ops::Range, path::PathBuf};
 
 fn install(cx: &mut TestAppContext) -> async_channel::Sender<Option<SpellingSnapshot>> {
@@ -44,6 +46,10 @@ fn marks(editor: &Entity<Editor>, win: &mut VisualTestContext) -> Vec<Range<usiz
     })
 }
 
+fn assert_first_word_marked(editor: &Entity<Editor>, win: &mut VisualTestContext) {
+    assert!(matches!(marks(editor, win).as_slice(), [word] if word == &(0..11)));
+}
+
 fn text(editor: &Entity<Editor>, win: &mut VisualTestContext) -> String {
     win.run_until_parked();
     win.update(|_, cx| editor.read(cx).tab().buffer.read(cx).value().to_string())
@@ -65,7 +71,7 @@ fn keyboard_corrects_one_occurrence_and_undo_redo_use_the_normal_history(cx: &mu
     let original = "instalation 📚 instalation";
     let last = original.rfind("instalation").unwrap();
     win.simulate_input(original);
-    assert_eq!(marks(&editor, win), [0..11]);
+    assert_first_word_marked(&editor, win);
     win.simulate_keystrokes("home end");
     assert_eq!(marks(&editor, win), vec![0..11, last..last + 11]);
     win.simulate_keystrokes("shift-f10");
@@ -78,7 +84,7 @@ fn keyboard_corrects_one_occurrence_and_undo_redo_use_the_normal_history(cx: &mu
     win.simulate_keystrokes("enter");
     let corrected = "instalation 📚 installation";
     assert_eq!(text(&editor, win), corrected);
-    assert_eq!(marks(&editor, win), vec![0..11]);
+    assert_first_word_marked(&editor, win);
     win.simulate_keystrokes("ctrl-z");
     assert_eq!(text(&editor, win), original);
     win.simulate_keystrokes("ctrl-shift-z");
@@ -134,7 +140,7 @@ fn ignores_survive_switches_but_never_cross_tabs_or_reopenings(cx: &mut TestAppC
     assert!(marks(&editor, win).is_empty());
     win.simulate_keystrokes("ctrl-n");
     win.simulate_input("instalation ");
-    assert_eq!(marks(&editor, win), [0..11]);
+    assert_first_word_marked(&editor, win);
     win.simulate_keystrokes("home menu");
     assert!(offers(win, "Ignore"));
     win.simulate_keystrokes("ctrl-tab");
@@ -143,10 +149,10 @@ fn ignores_survive_switches_but_never_cross_tabs_or_reopenings(cx: &mut TestAppC
     assert!(marks(&editor, win).is_empty());
     win.simulate_keystrokes("ctrl-w ctrl-enter");
     assert_eq!(text(&editor, win), "instalation ");
-    assert_eq!(marks(&editor, win), [0..11]);
+    assert_first_word_marked(&editor, win);
     win.simulate_keystrokes("ctrl-n");
     win.simulate_input("instalation ");
-    assert_eq!(marks(&editor, win), [0..11]);
+    assert_first_word_marked(&editor, win);
 }
 
 #[gpui::test]
@@ -201,11 +207,11 @@ fn composition_clears_marks_and_live_settings_retire_menus(cx: &mut TestAppConte
     let (editor, win) = open(cx, vec![]);
     win.simulate_input("instalation ");
     let buffer = win.update(|_, cx| editor.read(cx).tab().buffer.clone());
-    assert_eq!(marks(&editor, win), [0..11]);
+    assert_first_word_marked(&editor, win);
     win.update(|w, cx| {
         buffer.update(cx, |input, cx| {
-            input.replace_and_mark_text_in_range(None, "n", Some(1..1), w, cx)
-        })
+            input.replace_and_mark_text_in_range(None, "n", Some(1..1), w, cx);
+        });
     });
     assert!(marks(&editor, win).is_empty());
     win.simulate_keystrokes("menu");
@@ -226,4 +232,111 @@ fn composition_clears_marks_and_live_settings_retire_menus(cx: &mut TestAppConte
     assert!(marks(&editor, win).contains(&(0..11)));
     assert!(!offers(win, "Remove from Dictionary"));
     assert_eq!(text(&editor, win), "instalation 文");
+}
+
+#[gpui::test]
+fn scrolling_repaints_only_visible_words_and_respects_a_fence_above_the_view(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("notes.md");
+    let row = "instalation 📚\n";
+    let original = format!("{}~~~\n{}~~~\n{}", row.repeat(50), row.repeat(300), row.repeat(200));
+    std::fs::write(&file, &original).unwrap();
+    let (editor, win) = open(cx, vec![file]);
+    let buffer = win.update(|_, cx| editor.read(cx).tab().buffer.clone());
+    for (offset, in_code) in [(0., false), (-3000., true), (-30000., false)] {
+        win.update(|_, cx| {
+            buffer.update(cx, |state, cx| state.set_scroll_offset(point(px(0.), px(offset)), cx));
+        });
+        let visible = marks(&editor, win);
+        win.update(|_, cx| {
+            let state = buffer.read(cx);
+            let view = state.visible_row_range().unwrap();
+            assert_eq!((51..351).contains(&view.start), in_code);
+            let expected: Vec<_> = view
+                .filter(|&i| !(50..352).contains(&i) && i < 552)
+                .map(|i| state.text().line_start_offset(i))
+                .map(|start| start..start + 11)
+                .collect();
+            assert_eq!(visible, expected);
+        });
+    }
+    assert_eq!(text(&editor, win), original);
+}
+
+#[gpui::test]
+fn ignore_while_another_batch_owns_the_scan_rechecks_the_cached_view(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    win.simulate_input("instalation ");
+    assert_first_word_marked(&editor, win);
+    win.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            let writing = e.writing.as_mut().unwrap();
+            writing.schedule(cx);
+            assert!(writing.task.is_some() && writing.scan.is_none());
+            writing.ignored.ignore("instalation");
+            e.apply_edit(EditAction::Ignore, w, cx);
+        });
+    });
+    assert!(marks(&editor, win).is_empty());
+    assert_eq!(text(&editor, win), "instalation ");
+}
+
+#[gpui::test]
+fn queued_pastes_and_deletions_use_their_own_snapshots(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    let buffer = win.update(|_, cx| editor.read(cx).tab().buffer.clone());
+    let paste = "instalation 📚\n".repeat(530);
+    win.update(|w, cx| {
+        buffer.update(cx, |input, cx| {
+            input.replace_text_in_range(None, &paste, w, cx);
+            input.replace_text_in_range(Some(0..paste.encode_utf16().count()), "notes", w, cx);
+            input.replace_text_in_range(Some(0..0), "instalation ", w, cx);
+        });
+    });
+    assert_eq!(text(&editor, win), "instalation notes");
+    assert_first_word_marked(&editor, win);
+}
+
+#[gpui::test]
+fn changing_and_closing_tabs_cancels_their_pending_checks_and_lookups(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    win.simulate_input("instalation ");
+    win.simulate_keystrokes("home");
+    assert_first_word_marked(&editor, win);
+    win.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            e.spelling_keyboard(&super::OpenCorrections, w, cx);
+            assert!(e.writing.as_ref().unwrap().menu.is_some());
+            e.add(None, "instalation\n".repeat(1000), w, cx);
+            assert!(e.writing.as_ref().unwrap().task.is_some());
+            e.remove(w, cx);
+            e.add(None, "the notes".into(), w, cx);
+        });
+    });
+    assert!(marks(&editor, win).is_empty());
+    assert!(!offers(win, "Ignore"));
+    assert_eq!(text(&editor, win), "the notes");
+    win.simulate_keystrokes("ctrl-tab");
+    assert_first_word_marked(&editor, win);
+    assert!(!offers(win, "Ignore"));
+}
+
+#[gpui::test]
+fn clipboard_shortcuts_dismiss_the_menu_even_when_they_leave_text_intact(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    win.simulate_input("instalation");
+    win.simulate_keystrokes("ctrl-a menu");
+    assert!(offers(win, "Copy"));
+    win.simulate_keystrokes("ctrl-c");
+    assert!(!offers(win, "Copy"));
+    win.simulate_keystrokes("end menu");
+    assert!(offers(win, "Paste"));
+    win.simulate_keystrokes("ctrl-v");
+    assert_eq!(text(&editor, win), "instalationinstalation");
+    assert!(!offers(win, "Paste"));
 }

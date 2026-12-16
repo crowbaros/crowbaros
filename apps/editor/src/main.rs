@@ -129,7 +129,7 @@ impl Editor {
             wrap: true,
             writing: None,
         };
-        crowbar_ui::spelling::Dictionary::observe(cx, |editor, cx| editor.start_spelling(cx));
+        crowbar_ui::spelling::Dictionary::observe(cx, Editor::start_spelling);
         this.add(None, String::new(), w, cx);
         if !paths.is_empty() {
             this.load(paths, w, cx);
