@@ -3,6 +3,7 @@ workspace: `.github/workflows/classify.py` (which decides which jobs and
 packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
 job's step that gives the files its cached build was made from an old time."""
 from contextlib import chdir, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -721,13 +722,16 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=recipe, head=readme)['code'], 'false')
 
     def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
-        head = self.commit({'.github/workflows/ci.yml': 'name: CI\n'})
-        needs = self.needs(base=self.first, head=head)
-        self.assertEqual(needs['code'], 'true')
-        self.assertEqual(needs['lab_scripts'], 'true')
-        self.assertEqual(needs['boot'], 'true')
-        self.assertIn('crowbar-lever', needs['rust_packages'].split())
-        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+        for path in ('.github/workflows/ci.yml', '.github/workflows/cache/zstdmt'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'changed'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertEqual(needs['boot'], 'true')
+                self.assertIn('crowbar-lever', needs['rust_packages'].split())
+                self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
     def test_the_desktop_key_selects_the_boot_that_uses_it(self):
         head = self.commit({'.github/workflows/desktop_key.py': 'print("build")\n'})
@@ -795,7 +799,23 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
-        self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs')", key)
+        self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', "
+                      "'.github/workflows/cache/zstdmt')", key)
+
+    def test_build_caches_compress_distant_repeats_and_restore_with_stock_unzstd(self):
+        path = self.repo / 'path'
+        (self.repo / 'target').mkdir()
+        env = dict(self.env, GITHUB_WORKSPACE=str(REPO_ROOT), GITHUB_PATH=str(path))
+        for job in ('Rust', 'Interface'):
+            path.write_text('')
+            script = 'cargo() { :; }\n' + step_script(f'Prepare the {job} cache')
+            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            self.assertEqual(path.read_text().splitlines(), [str(WORKFLOW_DIR / 'cache')])
+        block = hashlib.shake_256(b'build').digest(4 * 1024 * 1024)
+        tools = dict(env, PATH=f"{WORKFLOW_DIR / 'cache'}:{env['PATH']}")
+        packed = subprocess.check_output(['zstdmt', '-q', '-c'], input=block * 2, env=tools)
+        self.assertLess(len(packed), len(block) * 1.1)
+        self.assertEqual(subprocess.check_output(['unzstd', '-q', '-c'], input=packed, env=env), block * 2)
 
     def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
@@ -896,7 +916,7 @@ class Changes(unittest.TestCase):
         self.assertIn(f'LOCK: {lock}', job)
         self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
-        sources = "${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs') }}"
+        sources = "${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs', '.github/workflows/cache/zstdmt') }}"
         self.assertIn(f'key: {prefix}{sources}\n', job)
         self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
         self.assertIn(f'PREFIX: {prefix}\n', job)
@@ -914,6 +934,7 @@ class Changes(unittest.TestCase):
 
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
         result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=self.repo,
+                                env=dict(self.env, GITHUB_WORKSPACE=str(self.repo), GITHUB_PATH=os.devnull),
                                 check=True, text=True, capture_output=True)
         self.assertEqual(result.stdout.splitlines(), [
             'clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings',
