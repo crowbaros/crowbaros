@@ -137,7 +137,7 @@ pub(crate) fn project_name(project: &ProjectSummary, saved: &[ProjectSummary]) -
             .rmatch_indices('/')
             .find(|(i, _)| !others.clone().any(|p| p.primary.ends_with(&project.primary[*i..])))
     {
-        return format!("{} · {}", project.name, &parent[start + 1..]);
+        return project.primary[start + 1..].to_owned();
     }
     format!("{} · {}", project.name, project.primary)
 }
@@ -814,10 +814,24 @@ mod tests {
             primary: path.into(),
             folders: Vec::new(),
         });
-        assert_eq!(project_name(&saved[0], &saved), "Manuscript · notes/Folders");
-        assert_eq!(project_name(&saved[1], &saved), "Manuscript · other");
-        assert_eq!(project_name(&saved[2], &saved), "Manuscript · archive/Folders");
+        assert_eq!(project_name(&saved[0], &saved), "notes/Folders/Manuscript");
+        assert_eq!(project_name(&saved[1], &saved), "other/Manuscript");
+        assert_eq!(project_name(&saved[2], &saved), "archive/Folders/Manuscript");
         assert_eq!(project_name(&saved[0], &saved[..1]), "Manuscript");
+    }
+
+    #[test]
+    fn long_duplicate_project_names_still_differ_at_the_start_of_a_folded_row() {
+        let name = "Manuscript with a long name and several chapters";
+        let saved = ["early", "late"].map(|folder| ProjectSummary {
+            id: folder.into(),
+            name: name.into(),
+            primary: format!("/work/{folder}/{name}"),
+            folders: Vec::new(),
+        });
+        for project in &saved {
+            assert_eq!(project_name(project, &saved), format!("{}/{name}", project.id));
+        }
     }
 
     #[test]
