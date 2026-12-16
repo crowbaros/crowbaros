@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, Command, Comparison, Control, Design, Side, Studio};
+use super::{Action, Appearance, Command, Comparison, Control, Design, Side, Studio};
 use crate::ui::{ControlSpec, display_preferences, review, toggled};
 use crowbar_theme::{accessibility::DisplayColors, hex, review::SCENES};
-use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, bind_activate, compact};
+use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, bind_activate, compact, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -125,11 +125,16 @@ impl View<'_> {
             .track_scroll(&c.list);
         for (i, design) in c.designs.iter().enumerate() {
             let name = design.name().to_owned();
-            let caption = design.saved().map_or_else(
-                || "Unsaved".into(),
-                |row| format!("{} · Revision {}", row.info.variant.label(), row.info.revision),
-            );
             let chosen = i == c.pane(c.active).index;
+            let tone = if chosen {
+                c.pane(c.active).tone
+            } else {
+                design.variant()
+            };
+            let caption = design.saved().map_or_else(
+                || format!("{} · Unsaved", tone.label()),
+                |row| format!("{} · Revision {}", tone.label(), row.info.revision),
+            );
             let command = Command::Pick(i);
             let handle = self
                 .controls
@@ -244,11 +249,19 @@ impl View<'_> {
             .when(active, |d| d.bg(rgba(p.selection_bg())))
             .when(!small || active, |d| {
                 d.child(div().flex_1().min_w_0().truncate().child(name)).child(
-                    div().flex_none().text_size(p.interface.px(12.)).child(if small {
-                        tone.to_owned()
-                    } else {
-                        format!("{tone}{suffix}")
-                    }),
+                    div()
+                        .when(active, |d| d.debug_selector(|| "Compared tone".into()))
+                        .flex_none()
+                        .text_size(p.interface.px(12.))
+                        .child(if small {
+                            if c.pane(side).tone == Appearance::WarmPaper {
+                                "Paper".into()
+                            } else {
+                                tone.to_owned()
+                            }
+                        } else {
+                            format!("{tone}{suffix}")
+                        }),
                 )
             })
             .when(w.viewport_size().width >= px(960.), |d| {
@@ -377,7 +390,7 @@ impl View<'_> {
         let width = w.viewport_size().width;
         let dual = width >= px(680.);
         let tight = w.viewport_size().height < px(260.);
-        let mark = c.changes.get(c.index).map(|change| change.role);
+        let change = c.changes.get(c.index);
         let mut content = div()
             .flex_1()
             .min_h_0()
@@ -410,20 +423,33 @@ impl View<'_> {
                     .tooltip(move |w, cx| Tooltip::new(message.clone()).build(w, cx)),
             );
         }
-        let scenes = div()
+        let scenes = scroll::follow(div(), &c.scenes, !c.browsing, None)
+            .debug_selector(|| "Comparison viewport".into())
             .id("compare-scenes")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&c.scenes)
-            .children(SCENES.iter().map(|scene| {
+            .on_scroll(cx.listener(|s, _, _, _| {
+                if let Some(view) = &mut s.comparison {
+                    view.browsing = true;
+                }
+            }))
+            .children(SCENES.iter().enumerate().map(|(index, scene)| {
                 div().w_full().flex().gap_3().pb_3().children(
                     Side::BOTH
                         .into_iter()
                         .filter(|side| dual || *side == c.active)
                         .map(|side| {
                             let colors = &displays[side as usize].colors;
+                            let mark = change.filter(|d| d.scene == index).map(|d| d.role);
                             div()
+                                .id((side.label(), index))
+                                .role(Role::Group)
+                                .aria_label(format!("{} · {}", side.label(), scene.title))
+                                .when_some(mark, |d, role| {
+                                    d.aria_description(format!("Underlined · {}", role.label()))
+                                })
                                 .flex_1()
                                 .min_w_0()
                                 .child(review::scene(scene, colors, p, mark, width < px(340.)))

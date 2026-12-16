@@ -234,3 +234,62 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
         });
     }
 }
+
+fn compact_pair(cx: &mut TestAppContext) -> (tempfile::TempDir, &mut VisualTestContext) {
+    use crowbar_theme::typography::{Size, Weight};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    pair(&AppearancePaths::from(&store));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            s.palette.contrast = crowbar_theme::accessibility::ContrastMode::High;
+            cx.notify();
+        });
+    });
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-shift-c f11");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    cx.run_until_parked();
+    (dir, cx)
+}
+
+#[gpui::test]
+fn compact_tones_fit_the_active_selector_and_reselecting_a_draft_preserves_its_tone(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx);
+    keys(cx, "right ctrl-l ctrl-l");
+    let label = "B · River · Warm Paper";
+    selected(cx, label);
+    let tree = assert_window_tree(cx);
+    let rect = tree.find(Role::Button, label).unwrap().bounds.unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let tone = cx.debug_bounds("Compared tone").unwrap();
+    assert!(
+        f64::from(f32::from(tone.right())) * scale <= rect.x1 - 2. * scale,
+        "{tone:?} in {rect:?}"
+    );
+    keys(cx, "ctrl-b enter");
+    selected(cx, label);
+}
+
+#[gpui::test]
+fn compact_navigation_reveals_the_changed_control_and_respects_manual_scrolling(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx);
+    for (key, role) in [("n", "Bright yellow"), ("p", "Keyword"), ("n", "Bright yellow")] {
+        keys(cx, key);
+        status(cx, role);
+        let view = cx.debug_bounds("Comparison viewport").unwrap();
+        let ink = cx
+            .debug_bounds("Compared sample")
+            .unwrap_or_else(|| panic!("{role} hidden"));
+        assert!(view.contains(&ink.center()), "{role} {ink:?} in {view:?}");
+        keys(cx, "end right");
+        assert!(
+            !cx.debug_bounds("Compared sample")
+                .is_some_and(|r| view.contains(&r.center()))
+        );
+    }
+}

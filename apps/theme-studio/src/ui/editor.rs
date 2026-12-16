@@ -939,8 +939,8 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
-                if let Some(view) = &s.comparison
-                    && s.interactive()
+                if s.interactive()
+                    && let Some(view) = &mut s.comparison
                 {
                     if let Some(command) = view.key(event) {
                         s.execute(Action::Compare(command), w, cx);

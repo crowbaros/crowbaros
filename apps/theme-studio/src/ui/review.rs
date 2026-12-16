@@ -4,7 +4,7 @@ use crowbar_theme::{
     editing::Role as Ink,
     review::{self, DARK_CONTENT, Frame, LIGHT_CONTENT, Overlay, Sample, Scene},
 };
-use crowbar_ui::{RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
+use crowbar_ui::{RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING, UiPalette, scroll};
 use gpui::{prelude::*, *};
 
 pub(super) struct Sheet {
@@ -154,7 +154,9 @@ pub(super) fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette, mark: Option<I
                 .child(
                     div()
                         .min_w_0()
-                        .when(mark.is_some_and(|role| scene.marks_title(role)), Styled::underline)
+                        .when(mark.is_some_and(|role| scene.marks_title(role)), |d| {
+                            target(d.underline())
+                        })
                         .child(scene.title),
                 )
                 .child(
@@ -172,6 +174,10 @@ pub(super) fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette, mark: Option<I
                     .map(|row| sample(*row, c, ground, p, mark.filter(|&role| row.marks(role)), narrow)),
             ),
         )
+}
+
+fn target(element: Div) -> Div {
+    scroll::target(element.debug_selector(|| "Compared sample".into()), true)
 }
 
 fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<Ink>, narrow: bool) -> Div {
@@ -207,6 +213,10 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
                     .bg(rgb(role.rgb(c)))
                     .text_color(rgb(c.on_accent))
                     .when(mark == Some(role) || mark == Some(Ink::OnAccent), Styled::underline)
+                    .when(
+                        mark == Some(role) || mark == Some(Ink::OnAccent) && role == Ink::Accent,
+                        target,
+                    )
                     .child(label)
             }),
         ),
@@ -247,6 +257,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
                 .font(p.mono.font())
                 .text_size(p.mono.px(13.))
                 .when(matches!(row, Sample::ActiveCode(_)), |d| d.bg(rgb(c.surface)))
+                .when(mark.is_some(), target)
                 .child(StyledText::new(code).with_highlights(highlights))
         }
         Sample::Terminal(text) => div().font(p.mono.font()).text_size(p.mono.px(13.)).child(text),
@@ -271,7 +282,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
                     .child(
                         div()
                             .text_color(rgb(pair.foreground))
-                            .when(mark.and_then(Ink::ansi_index) == Some(i), Styled::underline)
+                            .when(mark.and_then(Ink::ansi_index) == Some(i), |d| target(d.underline()))
                             .child("Aa"),
                     )
                     .child(format!("{i:02}"))
@@ -304,7 +315,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
                 row,
                 Sample::Code(_) | Sample::ActiveCode(_) | Sample::Ansi | Sample::Primary(_)
             ),
-        Styled::underline,
+        |d| target(d.underline()),
     )
 }
 

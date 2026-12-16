@@ -102,6 +102,7 @@ pub(super) struct Comparison {
     changes: Vec<Difference>,
     index: usize,
     scenes: ScrollHandle,
+    browsing: bool,
     picker: Option<usize>,
     list: ScrollHandle,
     trial: Option<trial::Live>,
@@ -150,6 +151,7 @@ impl Comparison {
             changes: vec![],
             index: 0,
             scenes: ScrollHandle::new(),
+            browsing: false,
             picker: None,
             list: ScrollHandle::new(),
             trial: None,
@@ -195,7 +197,8 @@ impl Comparison {
         self.reveal();
     }
 
-    fn reveal(&self) {
+    fn reveal(&mut self) {
+        self.browsing = false;
         self.scenes
             .scroll_to_top_of_item(self.changes.get(self.index).map_or(0, |change| change.scene));
     }
@@ -221,8 +224,10 @@ impl Comparison {
         }
     }
 
-    pub(super) fn scroll(&self, event: &KeyDownEvent) -> bool {
-        self.picker.is_none() && scroll::read(&self.scenes, event)
+    pub(super) fn scroll(&mut self, event: &KeyDownEvent) -> bool {
+        let handled = self.picker.is_none() && scroll::read(&self.scenes, event);
+        self.browsing |= handled;
+        handled
     }
 
     pub(super) fn key(&self, event: &KeyDownEvent) -> Option<Command> {
@@ -289,7 +294,11 @@ impl Comparison {
             }
             Command::Pick(index) => {
                 let design = self.designs.get(index)?;
-                self.select(index, design.variant());
+                if self.pane(side).index == index {
+                    self.picker = None;
+                } else {
+                    self.select(index, design.variant());
+                }
                 Command::Choose(side)
             }
             Command::Tone => {
