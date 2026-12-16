@@ -3,7 +3,7 @@ use super::composer::{
     draft_key, reconcile_quotes_on_sent, reconcile_staged_documents_on_sent, reconcile_staged_images_on_sent,
 };
 use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, RootOp, ThreadAction, reconcile_draft_on_sent};
-use crate::agent::types::{AgentCommand, AgentEvent, RequestState};
+use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, RequestState};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -58,9 +58,31 @@ impl AgentController {
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match event {
-            AgentEvent::Projects(projects) => {
+            AgentEvent::Projects(projects, home) => {
+                if home.is_some() {
+                    self.project.browse_home = home;
+                }
                 self.project.saved = projects.into();
                 return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+            }
+            AgentEvent::Dirs(listing) => {
+                self.project.finish_browsing(Ok(listing), &mut effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            AgentEvent::Error {
+                code: ErrorCode::ProjectError,
+                request: None,
+                message,
+            } if self.project.browse_loading || self.project.saving => {
+                if self.project.browse_loading {
+                    self.project.finish_browsing(Err(message), &mut effects);
+                } else {
+                    self.project.saving = false;
+                    self.project.error = Some(message);
+                }
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
             }
             AgentEvent::ProjectSaved(project) => {
                 self.project.finish_save(project, &mut effects);
@@ -84,15 +106,6 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
-        if let AgentEvent::Error {
-            request: None, message, ..
-        } = &event
-            && self.project.on_agent_error()
-            && self.project.is_open()
-        {
-            self.project.error = Some(message.clone());
-            return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
-        }
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
         self.in_hand.on_event(&event, &mut effects);
         let (error_code, error_request) = match &event {
@@ -105,10 +118,6 @@ impl AgentController {
             {
                 Some((request.id.clone(), request.state == RequestState::Withdrawn))
             }
-            _ => None,
-        };
-        let dirs_listing = match &event {
-            AgentEvent::Dirs(listing) => Some(listing.clone()),
             _ => None,
         };
         let should_scroll = matches!(
@@ -195,7 +204,7 @@ impl AgentController {
         }
 
         let mut notify_drawer = review_changed;
-        if is_disconnected && self.project.on_agent_error() {
+        if is_disconnected && self.project.disconnected() {
             self.project.error = Some("Lever disconnected. Try again when it reconnects.".into());
             notify_drawer = true;
         }
@@ -216,15 +225,6 @@ impl AgentController {
                 notify_drawer = true;
             }
         }
-        // Refresh view when `browse_home` is learned even if the folder popup is closed (`~` formatting).
-        if let Some(listing) = dirs_listing {
-            let learned = self.project.browse_home.as_deref() != Some(listing.home.as_str());
-            if self.project.on_dirs_listed(listing) || learned {
-                effects.push(AgentEffect::SyncAgentView);
-                notify_drawer = true;
-            }
-        }
-
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {

@@ -288,7 +288,11 @@ impl Service {
         let pending = &mut self.instances.projects;
         if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
-                ErrorCode::Refused,
+                if matches!(check, ProjectCheck::Folders(_)) {
+                    ErrorCode::ProjectError
+                } else {
+                    ErrorCode::Refused
+                },
                 "Project folders are being checked. Try again shortly.",
             );
         }

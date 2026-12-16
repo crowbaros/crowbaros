@@ -488,6 +488,8 @@ pub enum Reply {
         warning: Option<String>,
     },
     Projects {
+        #[serde(default)]
+        home: Option<String>,
         projects: Vec<ProjectSummary>,
     },
     ProjectSaved {

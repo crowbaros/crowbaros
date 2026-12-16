@@ -166,7 +166,7 @@ fn creating_a_project_keeps_the_draft_and_returns_the_keyboard_to_it(cx: &mut Te
     deliver(
         &view,
         win,
-        json!({"reply":"error","code":"invalid-project","message":"That folder exists."}),
+        json!({"reply":"error","code":"project-error","message":"That folder exists."}),
     );
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.project().error.as_deref(), Some("That folder exists."));
@@ -300,6 +300,20 @@ fn a_short_drawer_keeps_the_keyboard_row_visible_when_entering_and_leaving_long_
         &view,
         win,
         json!({"reply":"dirs","path":"/work/Book-12","parent":"/work","home":"/home/person"}),
+    );
+    win.simulate_input("/work/Long folder names/Several chapters/revisions/Books/Final");
+    win.simulate_keystrokes("enter");
+    let long = "/work/Long folder names/Several chapters/revisions/Books/Final";
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":long,"home":"/home/person","repository":"/work/Long folder names/Several chapters/revisions/Books"}),
+    );
+    assert!(has(win, Role::Label, &format!("Folders in {long}")));
+    visible(win, "project-use-folder");
+    visible(
+        win,
+        "project-dir:/work/Long folder names/Several chapters/revisions/Books",
     );
     win.simulate_keystrokes("tab shift-tab");
     win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));

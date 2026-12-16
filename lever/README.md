@@ -2728,7 +2728,8 @@ optionally more folders. Two projects can have the same name. Follow
 the ID when selecting one and show the path to tell them apart.
 
 - `{"op":"projects","watch":true}` returns `reply: "projects"` with
-  `projects` and subscribes to `event: "projects"` with the latest list.
+  `projects` and the home directory in `home`. It subscribes to
+  `event: "projects"` with the latest list.
   Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
   and an optional `folders` array of additional paths.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,

@@ -36,10 +36,9 @@ fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart()
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut drawer = handshake(&lever.surface);
     let mut person = handshake(&lever.person);
-    assert_eq!(
-        ask_lever(&mut drawer, json!({"op":"projects","watch":true}))["projects"],
-        json!([])
-    );
+    let initial = ask_lever(&mut drawer, json!({"op":"projects","watch":true}));
+    assert_eq!(initial["projects"], json!([]));
+    assert_eq!(initial["home"], home.to_str().unwrap());
     let browse = ask_lever(&mut drawer, json!({"op":"list-dirs","path":"~/alias/Chapters"}));
     assert_eq!(browse["repository"], first.to_str().unwrap());
     assert!(!second.exists());

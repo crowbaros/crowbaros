@@ -229,7 +229,7 @@ impl AgentController {
                 let next = join_project_place(&place, &self.project.name);
                 self.project.place = Some(place);
                 self.project.browse_open = false;
-                self.project.browse_loading = false;
+                self.project.browse_again = false;
                 self.project.error = None;
                 self.state.clear_error();
                 self.project.folder.clone_from(&next);
@@ -243,20 +243,12 @@ impl AgentController {
             ThreadAction::ToggleProjectBrowse => {
                 if self.project.browse_open {
                     self.project.browse_open = false;
-                    self.project.browse_loading = false;
+                    self.project.browse_again = false;
                     self.project.browse_dir = None;
                     self.project.repository = None;
                     self.project.error = None;
                 } else if self.state.configured() && self.state.connected() && !self.project.saving {
-                    self.project.error = None;
-                    self.project.browse_open = true;
-                    self.project.browse_loading = true;
-                    let start = if self.project.making() {
-                        browse_start_path(&self.project.folder)
-                    } else {
-                        Some("~".into())
-                    };
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: start }));
+                    self.project.start_browsing(effects);
                 } else {
                     self.project.error = Some("The Agent is not reachable right now.".into());
                 }

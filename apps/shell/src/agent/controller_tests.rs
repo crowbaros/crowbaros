@@ -1142,42 +1142,21 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
 }
 
 #[test]
-fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() {
+fn the_project_list_supplies_home_without_having_to_browse_the_folder() {
     let mut ctrl = connected_controller();
     let opened = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    let asks = |effects: &[AgentEffect]| {
-        effects
-            .iter()
-            .filter(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None })))
-            .count()
-    };
-    assert_eq!(asks(&opened), 1);
-    assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::New))), 0);
-    let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
-        repository: None,
-        path: "/home/crowbar".into(),
-        home: "/home/crowbar".into(),
-        parent: Some("/home".into()),
-        entries: Vec::new(),
-    }));
+    assert!(!has_command(&opened, |cmd| matches!(
+        cmd,
+        AgentCommand::ListDirs { .. }
+    )));
+    ctrl.handle_event(AgentEvent::Projects(vec![], Some("/home/crowbar".into())));
     assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
     assert!(!ctrl.project_form_open());
     assert!(ctrl.project().browse_dir.is_none());
-    assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::List))), 0);
-
-    let mut away = connected_controller();
-    let _ = away.handle_event(AgentEvent::Dirs(DirListing {
-        repository: None,
-        path: "/home/crowbar".into(),
-        home: "/home/crowbar".into(),
-        parent: Some("/home".into()),
-        entries: Vec::new(),
-    }));
-    assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
-    assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
-    let _ = away.handle_intent(AgentIntent::DrawerClosed);
-    assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
-    assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
+    ctrl.handle_event(AgentEvent::Projects(vec![], None));
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
 }
 
 #[test]

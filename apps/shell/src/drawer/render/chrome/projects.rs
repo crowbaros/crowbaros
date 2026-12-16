@@ -517,7 +517,6 @@ impl AgentSurface {
                 );
             }
             ProjectStep::Folder => {
-                let shown_dir = proj.browse_dir.as_deref().map(|dir| display_folder_path(dir, home));
                 card = card.child(div().w_full().px(px(12.)).pt(px(12.)).child(field(
                     self.project_search.clone(),
                     "project-search",
@@ -590,8 +589,13 @@ impl AgentSurface {
                                         .font_family("IBM Plex Mono")
                                         .text_size(px(style::SMALL))
                                         .text_color(rgb(p.text))
-                                        .text_ellipsis()
-                                        .child(shown_dir.clone().unwrap_or_default()),
+                                        .id("project-current-folder")
+                                        .role(Role::Label)
+                                        .aria_label(format!("Folders in {dir}"))
+                                        .max_h(px(72.))
+                                        .overflow_y_scroll()
+                                        .line_height(px(18.))
+                                        .child(display_folder_path(&dir, home)),
                                 ),
                         )
                         .child(rows)
@@ -638,12 +642,15 @@ impl AgentSurface {
                                                 }
                                             })
                                         })
-                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                            cx.stop_propagation();
-                                            if can_use {
-                                                this.project_use_folder(dir.clone(), w, cx);
-                                            }
-                                        })),
+                                        .on_action({
+                                            let dir = dir.clone();
+                                            cx.listener(move |this, _: &SendMessage, w, cx| {
+                                                cx.stop_propagation();
+                                                if can_use {
+                                                    this.project_use_folder(dir.clone(), w, cx);
+                                                }
+                                            })
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -652,8 +659,15 @@ impl AgentSurface {
                                         .font_family("IBM Plex Mono")
                                         .text_size(px(style::SMALL))
                                         .text_color(rgb(p.muted))
-                                        .text_ellipsis()
-                                        .child(shown_dir.unwrap_or_default()),
+                                        .line_height(px(18.))
+                                        .child(style::middle_ellipsis(
+                                            dir.trim_end_matches('/')
+                                                .rsplit('/')
+                                                .next()
+                                                .filter(|part| !part.is_empty())
+                                                .unwrap_or("/"),
+                                            36,
+                                        )),
                                 ),
                         );
                 } else {

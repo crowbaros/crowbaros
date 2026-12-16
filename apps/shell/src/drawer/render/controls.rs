@@ -372,7 +372,8 @@ impl AgentSurface {
             .relative()
             .flex_none()
             .w_full()
-            .h(px(style::CONTROL))
+            .min_h(px(style::CONTROL))
+            .py(px(4.))
             .px(px(8.))
             .rounded(px(style::RADIUS_S))
             .border_1()
@@ -399,11 +400,11 @@ impl AgentSurface {
             .child(
                 div()
                     .min_w_0()
-                    .text_ellipsis()
+                    .line_height(px(18.))
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.text))
-                    .child(name),
+                    .child(style::middle_ellipsis(&name, 108)),
             )
             .when_some(note, |row, note| {
                 row.child(

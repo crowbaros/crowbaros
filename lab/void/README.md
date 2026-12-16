@@ -186,6 +186,10 @@ Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
 Use the full desktop check for requests, locking, two displays and recovery.
 
+[Measure drawer interaction times](project-timing.md) with two projects and
+20 threads or 30 projects and 600 threads. Repeat the baseline before
+comparing the list, scrolling, a new draft and its first letter.
+
 ### Review an Editor change
 
 ```sh

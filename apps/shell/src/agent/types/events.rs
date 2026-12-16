@@ -207,7 +207,7 @@ pub(crate) enum AgentEvent {
         thread: String,
         moved: ThreadMoveWire,
     },
-    Projects(Vec<ProjectSummary>),
+    Projects(Vec<ProjectSummary>, Option<String>),
     ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,

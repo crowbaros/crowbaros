@@ -51,8 +51,6 @@ impl AgentController {
         self.fetches.catalog_changed(&self.state);
         self.fetches.review_icons(&self.state, effects);
 
-        self.fetches.ask_where_home_is(&self.state, &self.project, effects);
-
         let menu = self.menu();
         let menu_kind = menu.as_ref().map(|m| m.kind);
         if self.slash_menu.last_menu_kind != menu_kind {

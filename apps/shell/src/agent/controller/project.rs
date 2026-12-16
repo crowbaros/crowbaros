@@ -31,6 +31,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) place: Option<String>,
     pub(crate) browse_open: bool,
     pub(crate) browse_loading: bool,
+    pub(crate) browse_again: bool,
     pub(crate) browse_dir: Option<String>,
     pub(crate) browse_parent: Option<String>,
     pub(crate) browse_home: Option<String>,
@@ -69,6 +70,7 @@ impl ProjectFormState {
             saved: std::mem::take(&mut self.saved),
             browse_home: self.browse_home.take(),
             saving: self.saving,
+            browse_loading: self.browse_loading,
             ..Self::default()
         };
         was_open
@@ -130,7 +132,7 @@ impl ProjectFormState {
         let ProjectPanel::Choose { thread, choices } = &self.panel else {
             return;
         };
-        if self.saving || !state.connected() || !state.configured() {
+        if self.saving || self.browse_loading || !state.connected() || !state.configured() {
             return;
         }
         let current = state.threads().iter().find(|t| t.thread == *thread && !t.archived);
@@ -196,24 +198,49 @@ impl ProjectFormState {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    pub(super) fn on_dirs_listed(&mut self, listing: DirListing) -> bool {
-        self.browse_home = Some(listing.home);
-        if self.is_open() && self.browse_open && std::mem::take(&mut self.browse_loading) {
-            self.repository = listing.repository.filter(|root| *root != listing.path);
-            self.browse_dir = Some(listing.path);
-            self.browse_parent = listing.parent;
-            self.browse_entries = listing.entries;
-            self.error = None;
-            true
+    pub(super) fn start_browsing(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.error = None;
+        self.browse_open = true;
+        if self.browse_loading {
+            self.browse_again = true;
+            return;
+        }
+        self.browse_loading = true;
+        let path = if self.making() {
+            browse_start_path(&self.folder)
         } else {
-            false
+            Some("~".into())
+        };
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path }));
+    }
+
+    pub(super) fn finish_browsing(&mut self, result: Result<DirListing, String>, effects: &mut Vec<AgentEffect>) {
+        self.browse_loading = false;
+        if !self.browse_open || !self.is_open() {
+            return;
+        }
+        if std::mem::take(&mut self.browse_again) {
+            self.start_browsing(effects);
+            return;
+        }
+        match result {
+            Ok(listing) => {
+                self.browse_home = Some(listing.home);
+                self.repository = listing.repository.filter(|root| *root != listing.path);
+                self.browse_dir = Some(listing.path);
+                self.browse_parent = listing.parent;
+                self.browse_entries = listing.entries;
+                self.error = None;
+            }
+            Err(message) => self.error = Some(message),
         }
     }
 
-    pub(super) fn on_agent_error(&mut self) -> bool {
+    pub(super) fn disconnected(&mut self) -> bool {
         let pending = self.saving || self.browse_loading;
         self.saving = false;
         self.browse_loading = false;
+        self.browse_again = false;
         pending
     }
 }

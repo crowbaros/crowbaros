@@ -18,7 +18,10 @@ impl Service {
         match self.recorded().projects() {
             Ok(projects) => RequestOutcome {
                 subscribe: watch.then(|| PROJECTS_SUBSCRIPTION.to_string()),
-                ..answer(Reply::Projects { projects })
+                ..answer(Reply::Projects {
+                    home: Some(super::wire::default_cwd()),
+                    projects,
+                })
             },
             Err(error) => error_outcome(error.code(), error.message()),
         }
@@ -30,7 +33,7 @@ impl Service {
         }
         let projects = match self.recorded().projects() {
             Ok(projects) => projects,
-            Err(error) => return error_outcome(error.code(), error.message()),
+            Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
         let reserved = projects
             .into_iter()
@@ -54,8 +57,8 @@ impl Service {
                     project,
                 },
             ),
-            Ok(None) => error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
-            Err(error) => error_outcome(ErrorCode::StorageError, &error),
+            Ok(None) => error_outcome(ErrorCode::ProjectError, "This thread no longer exists."),
+            Err(error) => error_outcome(ErrorCode::ProjectError, &error),
         }
     }
 
@@ -93,7 +96,7 @@ impl Service {
                 if let ProjectError::Storage(message) = &error {
                     store_failed(log, message);
                 }
-                error_outcome(error.code(), error.message())
+                error_outcome(ErrorCode::ProjectError, error.message())
             }
         }
     }

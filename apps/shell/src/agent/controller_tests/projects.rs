@@ -71,7 +71,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
     assert!(!has_command(&act(&mut ctrl, use_dir("/work/Books")), |_| true));
     let project = saved("one", "/work/Books");
     ctrl.handle_event(AgentEvent::ProjectSaved(Some(project.id.clone())));
-    ctrl.handle_event(AgentEvent::Projects(vec![project.clone()]));
+    ctrl.handle_event(AgentEvent::Projects(vec![project.clone()], None));
     assert_eq!(ctrl.project().panel, ProjectPanel::Inspect("one".into()));
     act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
     ctrl.handle_event(listing("/srv/drawings", None));
@@ -84,7 +84,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
         folders: vec!["/srv/drawings".into()],
         ..project
     };
-    ctrl.handle_event(AgentEvent::Projects(vec![extended.clone()]));
+    ctrl.handle_event(AgentEvent::Projects(vec![extended.clone()], None));
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
     let closed = act(&mut ctrl, ThreadAction::CancelMakeProject);
     assert!(closed.contains(&AgentEffect::Focus(FocusTarget::Surface)));
@@ -117,7 +117,7 @@ fn creating_a_project_is_explicit_and_a_refusal_never_takes_over_the_draft() {
     ));
     assert!(!ctrl.state().is_busy());
     ctrl.handle_event(AgentEvent::Error {
-        code: "invalid-project".into(),
+        code: "project-error".into(),
         message: "Folder is unavailable.".into(),
         request: None,
     });
@@ -132,7 +132,10 @@ fn creating_a_project_is_explicit_and_a_refusal_never_takes_over_the_draft() {
     )));
     act(&mut ctrl, ThreadAction::CancelMakeProject);
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
-    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/home/person/Projects/Books")]));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![saved("one", "/home/person/Projects/Books")],
+        None,
+    ));
     assert!(!ctrl.project_form_open());
     assert_eq!(ctrl.current_draft(), "A question");
     let send = ctrl.handle_intent(AgentIntent::Enter);
@@ -152,10 +155,10 @@ fn choose_only_a_current_candidate_or_no_project_and_wait_for_the_thread_list() 
             threads: vec![t.clone()],
             finished: false,
         };
-        ctrl.handle_event(AgentEvent::Projects(vec![
-            saved("one", "/work/Books"),
-            saved("two", "/other/Books"),
-        ]));
+        ctrl.handle_event(AgentEvent::Projects(
+            vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
+            None,
+        ));
         ctrl.handle_event(list(&thread));
         ctrl.handle_intent(AgentIntent::DraftChanged("Next".into()));
         let ask = act(&mut ctrl, ThreadAction::AskChooseProject);
@@ -187,10 +190,10 @@ fn a_stale_project_choice_cannot_assign_a_thread_and_stop_still_reaches_a_workin
     let mut ctrl = controller_with_two_threads();
     let mut thread = listed_thread("t-1", "First", "/home/person/Code/site");
     thread.project_choices = vec!["one".into(), "two".into()];
-    ctrl.handle_event(AgentEvent::Projects(vec![
-        saved("one", "/work/Books"),
-        saved("two", "/other/Books"),
-    ]));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
+        None,
+    ));
     ctrl.handle_event(AgentEvent::Threads {
         threads: vec![thread.clone()],
         finished: false,
@@ -219,4 +222,53 @@ fn a_stale_project_choice_cannot_assign_a_thread_and_stop_still_reaches_a_workin
     ));
     assert!(ctrl.project_form_open());
     assert_eq!(ctrl.state().thread(), Some("t-1"));
+}
+
+#[test]
+fn reopening_the_folder_picker_discards_the_old_listing_and_waits_for_its_own() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    ctrl.handle_event(listing("/home/person", None));
+    act(&mut ctrl, ThreadAction::BrowseProjectDir("/old".into()));
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    act(&mut ctrl, ThreadAction::AddProject);
+    let again = act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    assert!(!has_command(&again, |_| true));
+    let retry = ctrl.handle_event(listing("/old", None));
+    assert!(has_command(
+        &retry,
+        |cmd| matches!(cmd, AgentCommand::ListDirs { path } if path.as_deref() == Some("~"))
+    ));
+    assert!(ctrl.project().browse_dir.is_none());
+    assert!(ctrl.project().browse_loading);
+    assert!(!has_command(
+        &act(&mut ctrl, ThreadAction::UseProjectFolder("/old".into())),
+        |_| true
+    ));
+    ctrl.handle_event(listing("/home/person", None));
+    assert_eq!(ctrl.project().browse_dir.as_deref(), Some("/home/person"));
+}
+
+#[test]
+fn an_unrelated_failure_cannot_finish_a_folder_request() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    ctrl.handle_event(AgentEvent::Error {
+        code: "harness-error".into(),
+        message: "The harness did not answer.".into(),
+        request: None,
+    });
+    assert!(ctrl.project().browse_loading);
+    assert!(ctrl.project().error.is_none());
+    ctrl.handle_event(AgentEvent::Error {
+        code: "project-error".into(),
+        message: "Cannot read the folder.".into(),
+        request: None,
+    });
+    assert!(!ctrl.project().browse_loading);
+    assert_eq!(ctrl.project().error.as_deref(), Some("Cannot read the folder."));
 }
