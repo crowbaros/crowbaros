@@ -212,7 +212,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs') }}
+          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
           restore-keys: |
             ${{ steps.rustc.outputs.prefix }}
             ci-rust-${{ hashFiles('Cargo.lock') }}-
@@ -293,6 +293,7 @@ jobs:
           cargo clippy --locked -p crowbar-lever -- -D warnings
           cargo test --locked --all-features -p crowbar-lever --no-run
           git rev-parse HEAD > target/.ci-built-sha
+          echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
         if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
@@ -365,7 +366,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs') }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
           restore-keys: |
             ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
@@ -477,9 +478,11 @@ jobs:
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py --interface-packages "${packages[@]}"
 
-      - name: Record cache revision
+      - name: Prepare the Interface cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        run: git rev-parse HEAD > target/.ci-built-sha
+        run: |
+          git rev-parse HEAD > target/.ci-built-sha
+          echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
