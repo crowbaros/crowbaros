@@ -308,7 +308,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_MAKE_PROJECT,
-            "description": "Tie the main thread to an existing or new project folder. Use the returned path for this turn. Later turns start there.",
+            "description": "Make a new project for the main thread or use its own project folder. Overlapping folders and moves into another saved project need the person. Use the returned path for this turn. Later turns start there.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

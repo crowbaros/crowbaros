@@ -2,7 +2,9 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{CheckedFolders, FolderJob, PreparedProject, ProjectError, ProjectTarget, directory_identity};
+use crate::project::{
+    CheckedFolders, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget, directory_identity,
+};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -21,7 +23,7 @@ pub(in super::super) struct ReviewFolders {
 pub(in super::super) struct ProjectCaller {
     pub(in super::super) auth: String,
     pub(in super::super) turn: u64,
-    pub(in super::super) token: Option<String>,
+    pub(in super::super) token: String,
     pub(in super::super) session: Option<String>,
 }
 
@@ -431,7 +433,14 @@ impl Service {
             _ => None,
         };
         let target = match &check {
-            ProjectCheck::Make(request) => Some((request.target.clone(), request.reserved.clone())),
+            ProjectCheck::Make(request) => {
+                let maker = if request.caller.is_some() {
+                    ProjectMaker::Agent
+                } else {
+                    ProjectMaker::Person
+                };
+                Some((request.target.clone(), request.reserved.clone(), maker))
+            }
             _ => None,
         };
         let require_real = matches!(
@@ -448,7 +457,7 @@ impl Service {
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let folders_result = job.map(|job| job.run(&home));
-                let prepared = target.map(|(target, reserved)| target.prepare(&home, &reserved));
+                let prepared = target.map(|(target, reserved, maker)| target.prepare(&home, &reserved, maker));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)
@@ -576,7 +585,7 @@ mod tests {
             caller: Some(ProjectCaller {
                 auth: String::new(),
                 turn: 1,
-                token: None,
+                token: String::new(),
                 session: None,
             }),
             expected: ProjectSource {
@@ -604,8 +613,10 @@ mod tests {
         assert!(result.prepared.is_none());
         tx.send(ProjectResult {
             prepared: Some(Ok(PreparedProject {
+                maker: ProjectMaker::Agent,
                 cwd: "/work/Book".into(),
                 created: false,
+                enclosing: Vec::new(),
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
                     identity: "1:2".into(),

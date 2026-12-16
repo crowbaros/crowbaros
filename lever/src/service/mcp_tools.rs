@@ -465,7 +465,7 @@ impl Service {
                 let caller = ProjectCaller {
                     auth: auth.into(),
                     turn,
-                    token: (confirmation.is_some() || meta_session.is_none()).then(|| session.into()),
+                    token: session.into(),
                     session: caller_session_id,
                 };
                 self.start_make_project(peer_id, thread_id, target, Some(caller), log)

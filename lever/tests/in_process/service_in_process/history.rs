@@ -155,6 +155,16 @@ impl History {
         self.invoke(json!({"op":"mcp-call","auth":self.auth,"session":self.token,"tool":tool,"arguments":arguments}))
     }
 
+    fn make_project(&mut self, path: &str) -> Value {
+        let folder = self.dir.0.join(path);
+        let request = json!({"op":"mcp-call","auth":self.auth,"session":self.token,"tool":"make_project",
+            "arguments":{"place":folder.parent().unwrap(),"name":folder.file_name().unwrap().to_str().unwrap()}});
+        self.svc
+            .handle_request(2, false, true, &request, &mut self.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 2))
+    }
+
     fn list(&mut self, arguments: Value) -> Value {
         payload(self.call("list_threads", arguments))
     }
@@ -269,6 +279,191 @@ fn shared_paths_require_a_known_project_and_overlapping_roots_require_two_matchi
         assert!(h.handle.take_calls().is_empty());
         h.svc.shutdown(&mut h.log).unwrap();
     }
+}
+
+#[test]
+fn make_project_cannot_resolve_overlaps_or_override_a_persons_choice_through_an_alias() {
+    for choice in ["undecided", "outer", "none"] {
+        let mut h = History::start();
+        let outer = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+        let inner = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual/Pictures")}));
+        h.matched("project_choices IS NOT NULL");
+        h.project(json!({"op":"choose-project","thread":h.target,"project":inner}));
+        if choice != "undecided" {
+            let owner = (choice == "outer").then_some(outer);
+            h.project(json!({"op":"choose-project","thread":h.caller,"project":owner}));
+        }
+        let before = h.person(json!({"op":"list"}));
+        for path in ["Current", "Manual/Pictures"] {
+            let reply = h.make_project(path);
+            assert_eq!(reply["ok"], false, "{choice} {path} {reply}");
+            assert_eq!(h.person(json!({"op":"list"})), before);
+            h.check_hidden();
+        }
+        assert!(h.handle.take_calls().is_empty());
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
+fn make_project_checks_for_overlaps_and_a_persons_choice_before_creating_a_folder() {
+    let mut h = History::start();
+    let outer = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_id IS NOT NULL");
+    let proposed = "Current/Proposed";
+    assert_eq!(h.make_project(proposed)["ok"], false);
+    assert!(!h.dir.0.join(proposed).exists());
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Current")}));
+    h.matched("project_choices IS NOT NULL");
+    assert_eq!(h.make_project("Separate")["ok"], false);
+    assert!(!h.dir.0.join("Separate").exists());
+    h.project(json!({"op":"choose-project","thread":h.caller,"project":null}));
+    assert_eq!(h.make_project("Separate")["ok"], false);
+    assert!(!h.dir.0.join("Separate").exists());
+    h.project(json!({"op":"choose-project","thread":h.target,"project":outer}));
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn making_a_redirected_alias_a_project_cannot_replace_the_chosen_owner() {
+    let mut h = History::start();
+    let outer = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Current")}));
+    h.matched("project_choices IS NOT NULL");
+    h.project(json!({"op":"choose-project","thread":h.caller,"project":outer}));
+    let alias = h.dir.0.join("Current");
+    let elsewhere = h.dir.0.join("Elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &alias).unwrap();
+    let before = h.person(json!({"op":"list"}));
+    for path in ["Current", "Elsewhere"] {
+        assert_eq!(h.make_project(path)["ok"], false);
+        assert_eq!(h.person(json!({"op":"list"})), before);
+    }
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn make_project_cannot_join_an_unrelated_project_or_choose_between_its_nested_roots() {
+    let mut h = History::start();
+    let shelf = h.dir.0.join("Shelf");
+    let nested = shelf.join("Book");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::os::unix::fs::symlink(&nested, h.dir.0.join("Shortcut")).unwrap();
+    h.project(json!({"op":"open-project","path":nested}));
+    h.matched("project_id IS NULL");
+    assert_eq!(h.make_project("Shortcut")["ok"], false);
+    h.project(json!({"op":"open-project","path":shelf}));
+    h.matched("project_id IS NULL");
+    assert_eq!(h.make_project("Shortcut")["ok"], false);
+    h.check_hidden();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.target, 1);
+    let made = h.person(json!({"op":"make-project","thread":h.target,"path":h.dir.0.join("Shortcut")}));
+    assert_eq!(made["reply"], "project-made", "{made}");
+    let list = h.person(json!({"op":"list"}));
+    let moved = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["thread"] == h.target)
+        .unwrap();
+    assert!(moved["project"].is_null());
+    assert_eq!(moved["project_choices"].as_array().unwrap().len(), 2);
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn make_project_checks_the_bridge_token_even_when_the_harness_names_a_live_session() {
+    let mut h = History::start();
+    let (_, other_token) = mcp_credentials(&h.handle, &h.target);
+    let request = json!({"op":"mcp-call","auth":h.auth,"session":other_token,"meta_session":"Caller",
+        "tool":"make_project","arguments":{"place":h.dir.0,"name":"Separate"}});
+    let reply = h
+        .svc
+        .handle_request(2, false, true, &request, &mut h.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut h.svc, &mut h.log, 2));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(!h.dir.0.join("Separate").exists());
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn making_a_project_during_a_turn_retires_the_old_session_even_in_the_same_folder() {
+    let mut h = History::start();
+    h.check_hidden();
+    let made = h.make_project("Current");
+    assert_eq!(made["ok"], true, "{made}");
+    for (tool, args) in [
+        ("list_threads", json!({})),
+        ("read_thread", json!({"thread_id":h.target})),
+        ("wait_thread", json!({"thread_id":h.target,"timeout_ms":0})),
+    ] {
+        let reply = h.call(tool, args);
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    assert_eq!(h.make_project("Second")["ok"], false);
+    assert!(!h.dir.0.join("Second").exists());
+    let retired: bool =
+        h.db.query_row(
+            "SELECT harness_session_id IS NULL AND needs_handoff AND project_id IS NOT NULL
+             AND EXISTS(SELECT 1 FROM ignored_sessions WHERE thread_id=?1 AND harness_session_id='Caller')
+         FROM threads WHERE id=?1",
+            [&h.caller],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(retired);
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    let sent = h.person(json!({"op":"send","thread":h.caller,"text":"Continue"}));
+    assert_eq!(sent["turn"], 2);
+    let calls = h.handle.take_calls();
+    assert!(calls.iter().any(|c| matches!(c,
+        RecordedCall::DetachSession { thread_id, .. } if thread_id == &h.caller
+    )));
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        RecordedCall::EnsureSession {
+            existing_session_id: None,
+            ..
+        }
+    )));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn making_an_inferred_project_again_does_not_claim_it_for_the_person() {
+    let mut h = History::start();
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Current")}));
+    h.matched("project_id IS NOT NULL");
+    assert_eq!(h.make_project("Current")["ok"], true);
+    h.check_visible();
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_choices IS NOT NULL");
+    h.check_hidden();
+    assert!(h.handle.take_calls().is_empty());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn the_person_promoting_a_subfolder_retires_a_session_with_the_enclosing_projects_history() {
+    let mut h = History::start();
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_id IS NOT NULL");
+    h.check_visible();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.target, 1);
+    let made = h.person(json!({"op":"make-project","thread":h.target,"path":h.dir.0.join("Manual/Pictures")}));
+    assert_eq!(made["reply"], "project-made", "{made}");
+    assert!(h.handle.take_calls().iter().any(|call| matches!(call,
+        RecordedCall::DetachSession { thread_id, .. } if thread_id == &h.target
+    )));
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
 }
 
 #[test]
@@ -441,6 +636,10 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
     let check = |h: &mut History| {
         h.check_hidden();
         for (tool, args) in [
+            (
+                "make_project",
+                json!({"place":h.dir.0.join("Manual"),"name":"Pictures"}),
+            ),
             ("read_thread", json!({"thread_id":h.caller})),
             ("wait_thread", json!({"thread_id":h.caller,"timeout_ms":0})),
             ("read_thread", json!({})),

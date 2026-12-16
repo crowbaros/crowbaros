@@ -3,11 +3,13 @@ mod promotion;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {
     crate::project::PreparedProject {
+        maker: crate::project::ProjectMaker::Person,
         cwd: path.into(),
         folder: crate::project::Folder {
             path: path.into(),
             identity: path.into(),
         },
+        enclosing: Vec::new(),
         created: false,
     }
 }

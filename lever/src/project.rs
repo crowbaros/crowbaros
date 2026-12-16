@@ -8,6 +8,12 @@ use std::path::{Component, Path, PathBuf};
 /// The default parent directory under the person's home for new projects.
 pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectMaker {
+    Person,
+    Agent,
+}
+
 /// Validation or filesystem failure while resolving or preparing a project
 /// folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +24,10 @@ pub(crate) enum ProjectError {
 }
 
 impl ProjectError {
+    pub(crate) fn needs_choice() -> Self {
+        Self::Invalid("Ask the person to choose the project for this thread.".into())
+    }
+
     pub(crate) fn code(&self) -> ErrorCode {
         match self {
             Self::Storage(_) => ErrorCode::StorageError,

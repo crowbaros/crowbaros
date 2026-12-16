@@ -1,5 +1,5 @@
 use super::{HistoryAccess, Store, ThreadSummary};
-use crate::project::{Folder, PreparedProject, ProjectError};
+use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
 use crate::sys;
 use crowbar_protocol::lever::ProjectSummary;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -87,7 +87,10 @@ fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<
     Ok(id)
 }
 
-fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, ProjectError> {
+fn candidates<'a>(
+    conn: &Connection,
+    folders: impl IntoIterator<Item = &'a Folder>,
+) -> Result<Vec<String>, ProjectError> {
     let mut matches = BTreeSet::new();
     let mut query = conn.prepare_cached("SELECT project FROM project_folders WHERE identity=?1 AND path=?2")?;
     for folder in folders {
@@ -97,6 +100,44 @@ fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, Proj
         }
     }
     Ok(matches.into_iter().collect())
+}
+
+struct Membership {
+    cwd: String,
+    owner: Option<String>,
+    choices: Option<String>,
+    state: String,
+}
+
+impl Membership {
+    fn read(conn: &Connection, thread: &str) -> Result<Self, ProjectError> {
+        Ok(conn.query_row(
+            "SELECT cwd,project_id,project_choices,project_state FROM threads WHERE id=?1",
+            [thread],
+            |r| {
+                Ok(Self {
+                    cwd: r.get(0)?,
+                    owner: r.get(1)?,
+                    choices: r.get(2)?,
+                    state: r.get(3)?,
+                })
+            },
+        )?)
+    }
+
+    fn check_agent_choice(&self) -> Result<(), ProjectError> {
+        let settled = match self.state.as_str() {
+            "matched" => true,
+            "chosen" => self.owner.is_some(),
+            "pending" => self.owner.is_none(),
+            _ => false,
+        };
+        if settled && self.choices.is_none() {
+            Ok(())
+        } else {
+            Err(ProjectError::needs_choice())
+        }
+    }
 }
 
 const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
@@ -174,6 +215,10 @@ impl Store {
         projects(&self.conn)
     }
 
+    pub(crate) fn check_project_choice(&self, thread: &str) -> Result<(), ProjectError> {
+        Membership::read(&self.conn, thread)?.check_agent_choice()
+    }
+
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let id = register(&tx, folder, project)?;
@@ -193,26 +238,44 @@ impl Store {
         needs_handoff: bool,
         old_session: Option<&str>,
         now: i64,
-    ) -> Result<Vec<ProjectSummary>, ProjectError> {
+    ) -> Result<(Vec<ProjectSummary>, bool), ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
-        let owners = candidates(&tx, std::slice::from_ref(&destination.folder))?;
-        let (project, choices, state) = if owners.len() > 1 {
+        let current = Membership::read(&tx, thread)?;
+        let registered = !candidates(&tx, [&destination.folder])?.is_empty();
+        let owners = candidates(&tx, std::iter::once(&destination.folder).chain(&destination.enclosing))?;
+        let agent = destination.maker == ProjectMaker::Agent;
+        if agent {
+            current.check_agent_choice()?;
+            let allowed = match owners.as_slice() {
+                [] => current.owner.is_none() || (destination.created && current.cwd != destination.cwd),
+                [one] => registered && current.owner.as_ref() == Some(one),
+                _ => false,
+            };
+            if !allowed {
+                return Err(ProjectError::needs_choice());
+            }
+        }
+        let (project, choices, next_state) = if registered && owners.len() > 1 {
             (None, Some(owners.join(",")), "matched")
         } else {
-            (Some(register(&tx, &destination.folder, None)?), None, "chosen")
+            let project = register(&tx, &destination.folder, None)?;
+            let chosen = !agent || (current.state == "chosen" && current.owner.as_ref() == Some(&project));
+            (Some(project), None, if chosen { "chosen" } else { "matched" })
         };
-        let cwd: String = tx.query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))?;
-        if cwd != destination.cwd {
+        let changed = current.owner != project || current.choices != choices;
+        let first_project = !agent && !registered && current.owner.is_none() && current.choices.is_none();
+        let reset = current.cwd != destination.cwd || (changed && !first_project);
+        if reset {
             self.change_project_session(thread, &destination.cwd, needs_handoff, old_session, now)
                 .map_err(ProjectError::Storage)?;
         }
         tx.execute(
             "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4 WHERE id=?1",
-            params![thread, state, project, choices],
+            params![thread, next_state, project, choices],
         )?;
         let saved = projects(&tx)?;
         tx.commit()?;
-        Ok(saved)
+        Ok((saved, reset))
     }
 
     pub(crate) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {

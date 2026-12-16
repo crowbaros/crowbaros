@@ -63,6 +63,10 @@ impl<'a> Recorded<'a> {
         self.store.reserved_project_folders()
     }
 
+    pub(super) fn check_project_choice(&self, thread: &str) -> Result<(), ProjectError> {
+        self.store.check_project_choice(thread)
+    }
+
     pub(super) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
         self.store.pending_project_folders(deferred)
     }
@@ -1541,20 +1545,18 @@ impl<'a> Recorder<'a> {
         destination: &PreparedProject,
         meta: &ThreadMeta,
         old_session: Option<&str>,
-    ) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
-        let projects = self.store.move_thread_to_project(
+    ) -> Result<(Vec<crowbar_protocol::lever::ProjectSummary>, bool), ProjectError> {
+        let (projects, reset) = self.store.move_thread_to_project(
             thread_id,
             destination,
             meta.latest_turn.is_some(),
             old_session,
             unix_now(),
         )?;
-        if meta.cwd != destination.cwd
-            && let Some(active) = self.turns.working_turn_mut(thread_id)
-        {
+        if reset && let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.handoff_pending = false;
         }
-        Ok(projects)
+        Ok((projects, reset))
     }
 
     /// Notes that the harness took the history a thread's turn handed it,

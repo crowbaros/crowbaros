@@ -1633,6 +1633,10 @@ work during a live turn and follow the calling thread's current project.
   projects. You may still see the saved project name. An alias keeps the
   same folder limits. Choosing a project leaves delegation restrictions
   on enclosing folders in force.
+- The Agent's `make_project` can create a new project or use a folder
+  that belongs only to its current project. Only you can resolve an
+  overlap, change an explicit **No project** choice or move the thread
+  into another saved project. An inferred match stays open to rechecking.
 - Lever checks both ends before counting or paging the list and before
   returning a title, excerpt, message or activity. It checks again on
   each request, even with a saved ID, cursor or text offset. Archiving or
@@ -2851,9 +2855,13 @@ existing folder is used as-is and nothing inside changes), ties the thread to
 it in Lever's record, emits `thread-updated` with the new `cwd` (and refreshes
 list watches), and schedules a new harness session in the project folder with a
 `<thread-history>` handoff on the next turn. Either `name` (with optional
-`place`, defaulting to `~/Projects`) or an exact `path` is given. Making
-the current folder a project keeps the existing session and registers
-that folder even when the thread matched an enclosing project.
+`place`, defaulting to `~/Projects`) or an exact `path` is given. You can
+register the current folder as a new project even when the thread
+matched an enclosing project. If the thread had no project or pending
+choice, making its current folder a new project keeps its session.
+Changing owners retires the session even in the same folder. A project
+created through the Agent's tool during a turn also starts a fresh
+session on the next turn.
 
 Lever prepares the folder in a worker. Before moving a thread it checks
 that the thread, session and turn still match. If another turn has
@@ -2861,8 +2869,9 @@ started, the thread stays in place. A folder created by the first
 request can be used again without changing its contents. Lever refuses
 a missing or replaced project folder. It saves the verified project,
 thread location and session handoff together. A refusal leaves the
-original session in place. When several projects share the destination,
-the thread moves to the folder and the person chooses its project.
+original session in place. When an existing project folder belongs to
+several projects, including through an enclosing root, the thread
+moves to the folder and you choose its project.
 A move blocked on a folder prevents another move of that thread until
 the worker finishes or Lever restarts.
 

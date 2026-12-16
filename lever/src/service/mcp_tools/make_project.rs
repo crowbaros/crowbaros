@@ -2,31 +2,18 @@ use super::super::delegation::check_review_change;
 use super::super::instances::{ProjectCheck, ProjectMove};
 use super::super::wire::{ThreadChange, store_failed, thread_updated};
 use super::{
-    Broadcast, HarnessKey, Log, ProjectCaller, ProjectTarget, RequestOutcome, Service, WireReply, error_outcome,
-    mcp_result,
+    Broadcast, Log, ProjectCaller, ProjectTarget, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
-use crate::project::{PreparedProject, ProjectError};
+use crate::project::{PreparedProject, ProjectError, ProjectMaker};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::ErrorCode;
 
 impl ProjectCaller {
     fn current(&self, service: &Service, thread: &str) -> bool {
-        if !matches!(service.mcp.authenticate(&self.auth), Some(HarnessKey::Thread(owner)) if owner == thread)
-            || self
-                .token
-                .as_ref()
-                .is_some_and(|token| service.mcp.thread_for_session_token(token) != Some(thread))
-        {
-            return false;
-        }
-        let Some(harness) = service.thread_harness(thread) else {
-            return false;
-        };
-        harness.session_for_thread(thread) == self.session.as_deref()
-            && service
-                .recorded()
-                .tool_caller(thread, false, None, "This turn was stopped.")
-                .is_ok_and(|(turn, _)| turn == self.turn)
+        self.session
+            .as_deref()
+            .and_then(|session| service.history_caller(thread, &self.auth, &self.token, session, false))
+            .is_some_and(|(turn, _)| turn == self.turn)
     }
 }
 
@@ -135,6 +122,9 @@ impl Service {
             Ok(meta) => meta,
             Err((code, message)) => return refused(bridge, code, &message),
         };
+        if bridge && let Err(error) = self.recorded().check_project_choice(&thread) {
+            return refused(bridge, error.code(), error.message());
+        }
         let reserved = match self.recorded().reserved_project_folders() {
             Ok(paths) => paths,
             Err(error) => return refused(bridge, error.code(), error.message()),
@@ -195,7 +185,7 @@ impl Service {
                 "The thread changed while Lever prepared the folder. Check the thread and try again.",
             );
         }
-        let broadcasts = match self.apply_make_project(thread, &meta, &destination, bridge, log) {
+        let broadcasts = match self.apply_make_project(thread, &meta, &destination, log) {
             Ok(events) => events,
             Err((code, message)) => return unchanged(code, &message),
         };
@@ -230,7 +220,6 @@ impl Service {
         thread_id: &str,
         meta: &ThreadMeta,
         destination: &PreparedProject,
-        from_active_turn: bool,
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, (ErrorCode, String)> {
         let old_session = meta.harness_session_id.clone().filter(|s| !s.is_empty()).or_else(|| {
@@ -239,7 +228,7 @@ impl Service {
                 .map(str::to_string)
         });
 
-        let projects = self
+        let (projects, reset) = self
             .record()
             .moved_to_project(thread_id, destination, meta, old_session.as_deref())
             .map_err(|err| {
@@ -253,12 +242,12 @@ impl Service {
             thread_id: super::super::wire::PROJECTS_SUBSCRIPTION.to_owned(),
             message: crowbar_protocol::lever::Event::Projects { projects }.into(),
         }];
-        if destination.cwd == meta.cwd {
+        if !reset {
             return Ok(broadcasts);
         }
         self.forget_thread_file_scopes(thread_id);
         broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
-        self.retire_session_for_move(thread_id, meta.latest_turn, from_active_turn);
+        self.retire_session_for_move(thread_id, meta.latest_turn, destination.maker == ProjectMaker::Agent);
 
         broadcasts.push(thread_updated(
             thread_id,

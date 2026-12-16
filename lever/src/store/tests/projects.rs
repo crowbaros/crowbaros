@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{CheckedFolders, Folder, FolderJob};
+use crate::project::{CheckedFolders, Folder, FolderJob, ProjectMaker, ProjectTarget};
 use std::fs;
 
 fn index(store: &Store, home: &Path) -> usize {
@@ -249,15 +249,15 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     fs::create_dir_all(&saved).unwrap();
     fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&parent, &alias).unwrap();
-    let target = crate::project::ProjectTarget::Exact("~/Link/Book".into());
+    let target = ProjectTarget::Exact("~/Link/Book".into());
     let reserved = [folder(&saved)];
-    let original = target.clone().prepare(&home, &reserved).unwrap();
+    let original = target.clone().prepare(&home, &reserved, ProjectMaker::Person).unwrap();
     assert_eq!(original.folder, folder(&saved));
     fs::rename(&saved, home.join("Original")).unwrap();
     std::os::unix::fs::symlink(&other, &saved).unwrap();
-    assert!(target.prepare(&home, &reserved).is_err());
-    let nested = crate::project::ProjectTarget::Exact("~/Link/Book/Notes".into());
-    assert!(nested.prepare(&home, &reserved).is_err());
+    assert!(target.prepare(&home, &reserved, ProjectMaker::Person).is_err());
+    let nested = ProjectTarget::Exact("~/Link/Book/Notes".into());
+    assert!(nested.prepare(&home, &reserved, ProjectMaker::Person).is_err());
     assert!(!other.join("Notes").exists());
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
@@ -265,7 +265,6 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
 
 #[test]
 fn every_hop_to_a_saved_project_keeps_the_original_location() {
-    use crate::project::ProjectTarget;
     use std::os::unix::fs::symlink;
     for redirect in ["parent", "book", "replacement"] {
         let store = store_in_temp("project-hops");
@@ -294,7 +293,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                     name: "Book".into(),
                     place: Some("~/Again/Sub/..".into())
                 }
-                .prepare(&home, &reserved)
+                .prepare(&home, &reserved, ProjectMaker::Person)
                 .is_err()
             );
         }
@@ -316,7 +315,9 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                 assert!(job.run(&home).is_err(), "{redirect} {path}");
             }
             assert!(
-                ProjectTarget::Exact(path.into()).prepare(&home, &reserved).is_err(),
+                ProjectTarget::Exact(path.into())
+                    .prepare(&home, &reserved, ProjectMaker::Person)
+                    .is_err(),
                 "{redirect} {path}"
             );
         }
@@ -417,11 +418,9 @@ fn a_move_to_a_shared_root_leaves_the_choice_to_the_person() {
     store.open_project(&folder(&book), Some(&two)).unwrap();
     let turn = begin_thread(&store, "work", "hello");
     store.finish_turn("work", turn, &TurnState::Done, None, 31).unwrap();
-    let destination = crate::project::PreparedProject {
-        cwd: book.to_str().unwrap().into(),
-        folder: folder(&book),
-        created: false,
-    };
+    let destination = ProjectTarget::Exact(book.to_str().unwrap().into())
+        .prepare(&home, &[], ProjectMaker::Person)
+        .unwrap();
     store
         .move_thread_to_project("work", &destination, true, None, 32)
         .unwrap();
@@ -446,11 +445,9 @@ fn a_failed_session_handoff_rolls_back_the_folder_and_the_thread() {
     let home = store.path().parent().unwrap().to_owned();
     let path = home.join("Book");
     fs::create_dir(&path).unwrap();
-    let destination = crate::project::PreparedProject {
-        cwd: path.to_str().unwrap().into(),
-        folder: folder(&path),
-        created: false,
-    };
+    let destination = ProjectTarget::Exact(path.to_str().unwrap().into())
+        .prepare(&home, &[], ProjectMaker::Person)
+        .unwrap();
     let turn = begin_thread(&store, "book", "keep this");
     store.finish_turn("book", turn, &TurnState::Done, None, 31).unwrap();
     store.set_harness_session_id("book", "original").unwrap();
@@ -494,11 +491,9 @@ fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
     index(&store, &home);
     assert_eq!(summary_of(&store, "pages").project, Some(outer.clone()));
     for (id, path) in [("pages", &pages), ("chapter", &chapter)] {
-        let destination = crate::project::PreparedProject {
-            cwd: path.to_str().unwrap().into(),
-            folder: folder(path),
-            created: false,
-        };
+        let destination = ProjectTarget::Exact(path.to_str().unwrap().into())
+            .prepare(&home, &[], ProjectMaker::Person)
+            .unwrap();
         store.move_thread_to_project(id, &destination, false, None, 3).unwrap();
         index(&store, &home);
         let row = summary_of(&store, id);
