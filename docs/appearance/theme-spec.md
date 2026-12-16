@@ -248,6 +248,47 @@ required. Reject duplicate or unknown keys and unsupported versions.
   paths, personal photos, private settings or history. Show excluded items
   before export and verify the result in an empty catalog.
 
+### Omarchy import
+
+Choose a local theme folder or its `colors.toml` for
+[an editable draft](architecture.md#local-color-imports). The palette
+is flat UTF-8 TOML up to 256 KiB with at most 128 fields. Use one
+assignment per line, simple keys of up to 32 ASCII letters, digits,
+hyphens or underscores, and quoted six-digit RGB colors with an
+optional `#`. Blank lines and comments are fine. Duplicate keys, nested
+data, arrays, a script header or an invalid mapped color stop the import.
+Other scalar settings contribute only their field names to the report.
+
+- `background`, `foreground` and `accent` supply Canvas, Text and Accent.
+  Accept `bg` and `fg` as short names. If Accent is missing, use ANSI 4.
+  Require all three colors after fallback. `mode` can be `light` or
+  `dark`. If missing, infer the tone from background and foreground luminance.
+- ANSI 0 through 7 use background, red, green, yellow, blue, magenta,
+  cyan and foreground. ANSI 8 uses `muted`. ANSI 9 through 15 use the
+  corresponding `bright_` names. Accept `purple`, `bright_purple` and
+  `bright_fg`. Named colors take priority over `color0` through
+  `color15`. Report the unused names.
+- `lighter_background` (`lighter_bg`) supplies Surface.
+  `dark_foreground` (`dark_fg`) supplies Muted.
+  `selection` (`selection_background`) supplies Selection. Derive
+  missing roles from the palette and list them for review.
+- Read optional `name`, `author`, `credits` and `license` as plain
+  labels. The combined public credit, including the format name, must
+  fit 128 characters. Refuse paths, addresses and control characters.
+  Without a name, use a suitable folder name or a generic label.
+  A credit or license label cannot establish permission to redistribute.
+
+Only the direct entries of `backgrounds/` are considered for pictures.
+Read at most 64 entries, including skipped items. Take up to 16 PNG,
+JPEG, WebP, GIF, BMP or TIFF pictures in filename order. Match the
+extension to the contents. Apply the [image limits](../../apps/theme-studio/README.md)
+and a combined 128 MiB limit. An absent folder or no matching pictures
+leaves an editable palette. A malformed picture or a limit violation
+stops the import. Palette and picture files must be regular, without
+executable bits, symbolic links or extra hard links. Leave scripts,
+application files and subdirectories alone. Omit imported pictures
+from portable exports.
+
 ### Installable packages
 
 The [installer](../../libs/crowbar-actions/README.md#install-a-theme)

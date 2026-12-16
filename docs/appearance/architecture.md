@@ -601,7 +601,8 @@ the remaining count. Accepting it is one undoable operation.
 The [draft store](../../libs/crowbar-actions/src/appearance/drafts/storage.rs)
 lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
 `draft.json` schema 1 records the controls, stable ID, revision, selected
-index, original palette when present and a digest for each picture or recipe.
+index, original palette and import report when present, and a digest for
+each picture or recipe.
 The optional `plan` holds the editable links, choices and locks.
 Omission means automatic colors with no companion. The complete plan
 participates in revision checks even when the resulting RGB values match.
@@ -633,6 +634,30 @@ the catalog path. When deleting a personal design, the action prepares the
 replacement for review. Under the lock it verifies the design, each
 personal wallpaper's digest or absence, and which theme is active before
 removing anything. Canceling keeps the library and desktop intact.
+
+### Local color imports
+
+[Theme Studio](../../apps/theme-studio/README.md#import-an-omarchy-theme)
+runs the [palette reader](../../libs/crowbar-actions/src/appearance/drafts/imports/)
+on a worker. It returns an unsaved design. The `theme create` action
+uses the same reader, assigns the requested name and saves revision 1.
+The [format rules](theme-spec.md#omarchy-import) determine which data
+the reader can use. No process, network request or package installation
+is part of conversion.
+
+The reader opens regular files without following links. It budgets the
+picture bytes before decoding and keeps a read-only handle, a thumbnail
+and a digest per picture. The first save checks those bytes against
+the preview. A replacement at the same path cannot change the picture
+held by the editor. A write to the opened picture invalidates the save.
+
+The starting palette uses the same color plan as a duplicate. The
+optional `design.import` report records the original source label,
+credits, inferred roles, skipped fields and export restrictions. It
+travels with the draft across edits and participates in revision
+checks. Individual draft queries include it. Pages of summaries omit
+the report. A catalog save or portable export retains the public
+credits. The source path and unconverted settings stay out of both.
 
 ### Agent artwork
 
@@ -962,7 +987,7 @@ Update the command, generated catalog and readers together.
 | `theme undo` | Latest or named edit, optional Agent check, review or overlap decision and expected revision | Proposed or applied changes, overlapping values, saved choice and any app updates |
 | `appearance restore` | Retained revision and optional expected revision | Restored fields, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
-| `theme drafts`, `theme create` | Offset, or name and optional source and choices | Page of draft summaries, or a new draft at revision 1 |
+| `theme drafts`, `theme create` | Offset, detail request, or name and optional source and choices | Page of summaries, individual details, or a new draft at revision 1 with any [import report](#local-color-imports) |
 | `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |
 | [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
 | [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |

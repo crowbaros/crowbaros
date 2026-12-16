@@ -524,8 +524,11 @@ one revision.
 share a private, revisioned design store. Drafts have no active desktop
 reference. The Files context action uses the normal app launcher with
 one local file. The editor takes that path, a file drop or a picker
-result through the same bounded decoder. The color editor samples that
-local preview or the draft's own palette. [Color plans](../libs/crowbar-theme/src/editing/)
+result through the same bounded decoder. For [local color imports](appearance/architecture.md#local-color-imports)
+the editor and `theme create` use the reader in `crowbar-actions`.
+It returns the editable palette, verified pictures and a report for
+review. The color editor samples the local preview or the draft's own
+palette. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, locks, companion tones and correction proposals in
 `crowbar-theme`. The desktop and Editor draw the shared readable colors.
 [Generated wallpapers](appearance/theme-spec.md#wallpaper-recipes) keep
