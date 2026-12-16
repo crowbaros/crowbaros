@@ -163,6 +163,92 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
     assert_eq!(list(&mut watcher).len(), 2);
 }
 
+#[test]
+fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_project() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let project = open(&mut peer, &book);
+    wait_for_project(&mut peer, &parent, &project);
+    let shared =
+        launch(json!({"project":project,"title":"Book notes","message":"Read chapter one","request_id":"notes"}));
+    let plain = launch(json!({"plain_talk":true,"title":"Separate","message":"Private question","request_id":"plain"}));
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([shared, plain]));
+    let receipts = tool_results(&mut peer, &parent, n);
+    for reply in receipts["replies"].as_array().unwrap() {
+        assert!(reply["thread_id"].is_string(), "{reply}");
+    }
+    let notes = receipts["replies"][0]["thread_id"].as_str().unwrap();
+    let other = receipts["replies"][1]["thread_id"].as_str().unwrap();
+    finished(&mut peer, notes);
+    finished(&mut peer, other);
+    let read = |id| json!({"name":"read_thread","arguments":{"thread_id":id}});
+    let wait = |id| json!({"name":"wait_thread","arguments":{"thread_id":id,"timeout_ms":0}});
+    let list_threads = json!({"name":"list_threads","arguments":{}});
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            list_threads,
+            read(notes),
+            wait(notes),
+            read(other),
+            wait(other),
+            read("t-absent"),
+            shared,
+            plain
+        ]),
+    );
+    let answers = tool_results(&mut peer, &parent, n);
+    let replies = &answers["replies"];
+    assert_eq!(replies[0]["total"], 2, "{answers}");
+    assert!(
+        replies[0]["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["thread_id"] == notes)
+    );
+    assert!(!replies[0].to_string().contains(other));
+    assert_eq!(replies[1]["thread_id"], notes);
+    assert_eq!(replies[1]["turns"][0]["message"], "Read chapter one");
+    assert_eq!(replies[2]["thread_id"], notes);
+    assert_eq!(replies[2]["state"], "done");
+    assert_eq!(replies[2]["link"], receipts["replies"][0]["link"]);
+    assert_eq!(replies[5]["error"], "This thread is unavailable.");
+    assert_eq!(replies[3], replies[5]);
+    assert_eq!(replies[4], replies[5]);
+    assert_eq!(replies[6]["thread_id"], notes);
+    assert_eq!(replies[6]["state"], "done");
+    assert_eq!(replies[7], receipts["replies"][1]);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
+         SELECT id,?2,1,'group','task','review','fixture','fixture','high',cwd,'read-only',1 FROM threads WHERE id=?1",
+        [notes, &parent],
+    ).unwrap();
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([list_threads, read(notes), wait(notes), shared]),
+    );
+    let hidden = tool_results(&mut peer, &parent, n);
+    assert_eq!(hidden["replies"][0]["total"], 1);
+    assert_eq!(hidden["replies"][1], replies[5]);
+    assert_eq!(hidden["replies"][2], replies[5]);
+    assert!(hidden["replies"][3]["error"].is_string(), "{hidden}");
+    assert!(!hidden.to_string().contains(notes));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM threads", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
 fn send_in_mode(peer: &mut UnixStream, cwd: &Path, mode: &str, text: &str) -> String {
     let started = call(
         peer,

@@ -122,8 +122,19 @@ impl<'a> Recorded<'a> {
         folders: &[Folder],
     ) -> Result<Option<crowbar_protocol::lever::ThreadLaunch>, ProjectError> {
         let prior = self.store.prior_launch(source, request, project, folders)?;
-        if prior.as_ref().is_some_and(|r| self.being_deleted(&r.thread_id)) {
-            return Err(ProjectError::Invalid("That launch is being deleted.".into()));
+        if let Some(receipt) = &prior {
+            let available = match (source, project) {
+                (Some(caller), Some(project)) => matches!(
+                    self.agent_history_access(caller, &receipt.thread_id),
+                    Some(crate::store::HistoryAccess::Project(id)) if id == project
+                ),
+                _ => !self.being_deleted(&receipt.thread_id),
+            };
+            if !available {
+                return Err(ProjectError::Invalid(
+                    "That launch is no longer available here. No new thread was started.".into(),
+                ));
+            }
         }
         Ok(prior)
     }

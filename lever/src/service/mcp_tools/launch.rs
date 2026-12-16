@@ -55,7 +55,16 @@ impl Source {
     fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
         let stale = || error_outcome(ErrorCode::Unauthorized, STALE);
         let thread = &self.thread;
-        if !self.caller.valid(service, thread) {
+        if !self.caller.valid(service, thread)
+            || service.history_caller(
+                thread,
+                &self.caller.auth,
+                &self.caller.token,
+                &self.caller.session,
+                false,
+            ) != Some((self.caller.turn, None))
+            || service.recorded().agent_history_access(thread, thread).is_none()
+        {
             return Err(stale());
         }
         let active = service.turns.working_turn(thread).ok_or_else(stale)?;

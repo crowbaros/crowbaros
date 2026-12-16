@@ -112,9 +112,10 @@ impl Store {
             ));
         };
         if receipt.turn.is_some() {
-            receipt.state = state
-                .map(ThreadState::from)
-                .ok_or_else(|| ProjectError::Storage("The first turn is missing.".into()))?;
+            let state = state.ok_or_else(|| ProjectError::Storage("The first turn is missing.".into()))?;
+            if source.is_none() || project.is_some() {
+                receipt.state = ThreadState::from(state);
+            }
         }
         Ok(Some(receipt))
     }

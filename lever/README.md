@@ -3168,14 +3168,20 @@ returns the receipt directly. It includes `thread_id`, `title`, the
 Markdown `link`, `project_id` when applicable, `cwd`, `instance`,
 `harness_name`, `model`, optional `effort`, `mode`, `state` and, for a
 first message, `turn`. A working receipt records acceptance. Lever
-checks the actual session and folder before delivering the first
-message, even for a thread created idle. An Agent's first message
-has `"origin":"launch"`. History, Shares and allowances stay behind.
+checks the actual session before delivering the first message, even
+for a thread created idle. Replacing the working folder or one of its
+ancestors blocks delivery and retries, including after a restart.
+An Agent's first message has `"origin":"launch"`. History, Shares and
+allowances stay behind.
 
 Use the same `request_id` and fields to retry after a disconnect or
 restart. Keys belong to the originating thread across turns. The person
-and surface share a separate key space. An identical retry returns the
-original link and starting choices with the state of the launch turn.
+and surface share a separate key space. Drawer draft keys belong only
+to [first sends](#resolve-draft). An identical launch retry returns
+the original link and starting choices. The person and an Agent with
+current access to the same project also get the state of the launch turn.
+For **No project**, the Agent gets the original receipt. The link grants
+no permission to list, read or wait for the other thread.
 A conflicting key, changed destination or unavailable thread cannot
 start another copy of the work. To start different work use a fresh key.
 

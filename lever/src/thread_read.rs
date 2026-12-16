@@ -1259,6 +1259,16 @@ mod tests {
                 .unwrap();
         }
         act.is_new = true;
+        act.harness_call_id = "independent";
+        act.title = Some("mcp__crowbar__launch_thread");
+        act.detail = Some("Private launch message");
+        store.upsert_act(&act, 202).unwrap();
+        act.is_new = false;
+        act.title = Some("Completed tool");
+        act.detail = Some("Private receipt");
+        store.upsert_act(&act, 203).unwrap();
+        act.harness_call_id = "reused";
+        act.is_new = true;
         act.title = Some("Run tests");
         act.detail = Some("All passed");
         store.upsert_act(&act, 203).unwrap();

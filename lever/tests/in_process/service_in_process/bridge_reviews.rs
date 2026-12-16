@@ -319,7 +319,13 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         let listed = svc.handle_request(2, false, true, &list, &mut log).reply.unwrap();
         let eligible = kind == HarnessKind::OpenCode;
         let tools = listed["tools"].as_array().unwrap();
-        for name in ["delegate", "cancel_task", "task_result", "review_targets"] {
+        for name in [
+            "delegate",
+            "cancel_task",
+            "task_result",
+            "review_targets",
+            "launch_thread",
+        ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), eligible, "{name}");
         }
         let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
@@ -361,8 +367,10 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|tool| tool["name"] == "delegate")
+                    .any(|tool| tool["name"] == "delegate" || tool["name"] == "launch_thread")
             );
+            let launch = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"launch_thread","arguments":{"plain_talk":true}});
+            assert_eq!(ask(&mut svc, &mut log, &launch)["ok"], false);
             assert_eq!(ask(&mut svc, &mut log, &targets)["ok"], false);
             db.execute("DELETE FROM tasks WHERE id='item'", []).unwrap();
             assert_eq!(ask(&mut svc, &mut log, &targets)["ok"], true);
@@ -541,20 +549,31 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
 #[test]
 fn a_thread_cannot_use_either_client_socket_to_launch_as_the_person() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, _, _, _) = caller(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, thread, _, _) = caller(&dir, HarnessKind::OpenCode);
     let launch = json!({"op":"launch-thread","plain_talk":true,"message":"Start another thread"});
     handle.take_calls();
     for person in [true, false] {
-        let peer = crowbar_lever::channel::PeerProcess {
-            pid: std::process::id(),
-            start_time: None,
-        };
-        let refusal = svc
-            .handle_request_from(3, person, false, Some(peer), &launch, &mut log)
-            .reply
-            .unwrap();
-        assert_eq!(refusal["code"], "unauthorized", "{refusal}");
+        for request in [
+            &launch,
+            &json!({"op":"launch-thread","project":"p-book","request_id":"lookup"}),
+        ] {
+            let denied = svc.handle_thread_request(3, person, &thread, request, &mut log);
+            assert!(denied.broadcasts.is_empty() && denied.subscribe.is_none());
+            let refusal = denied.reply.unwrap();
+            assert_eq!(refusal["code"], "unauthorized", "{refusal}");
+            let peer = |start_time| crowbar_lever::channel::PeerProcess {
+                pid: std::process::id(),
+                start_time,
+            };
+            for sender in [Some(peer(None)), Some(peer(Some(1))), None] {
+                let outcome = svc.handle_request_from(3, person, false, sender, request, &mut log);
+                assert!(outcome.broadcasts.is_empty() && outcome.subscribe.is_none());
+                assert_eq!(outcome.reply.unwrap(), refusal);
+            }
+        }
     }
+    let tool = svc.handle_request(3, false, true, &launch, &mut log);
+    assert_eq!(tool.reply.unwrap()["code"], "unsupported");
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
