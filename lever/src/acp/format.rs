@@ -220,7 +220,7 @@ pub(super) fn request_detail(
         .title
         .as_deref()
         .map(|name| name.strip_prefix(TOOL_PREFIX).unwrap_or(name))
-        && tool == mcp::TOOL_UPDATE_PROJECT
+        && matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT)
     {
         return (input.map(|value| mcp::project_request_detail(tool, value)), None);
     }

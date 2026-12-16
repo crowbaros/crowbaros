@@ -14,6 +14,12 @@ impl Service {
         chose_mode: bool,
         catalog_folder: Option<FolderFingerprint>,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
+        if self.project_action_before_start(&target.thread_id) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Wait for the project action to finish or stop it before sending the first message.",
+            ));
+        }
         let (fingerprint, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
                 FolderFingerprint::checked(record.folders),

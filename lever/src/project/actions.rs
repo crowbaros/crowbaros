@@ -58,6 +58,19 @@ impl ActionProject {
             .ok_or_else(|| invalid("Choose an action listed for this project."))
     }
 
+    pub(crate) fn trusted_setup(&self, script: &ProjectScript, copy: &ProjectCopy) -> bool {
+        script.run_on_copy_create
+            && copy.project == self.id
+            && self.root(script) == Ok(&copy.source)
+            && self.grants.iter().any(|grant| {
+                grant.script == script.id
+                    && grant.command == script.command
+                    && grant.source == copy.source
+                    && grant.copy == copy.id
+                    && grant.destination == copy.working
+            })
+    }
+
     pub(crate) fn edited(
         &self,
         change: &UpdateProject,

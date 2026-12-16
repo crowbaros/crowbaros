@@ -236,6 +236,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::RunProjectScript(_)
+        | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
@@ -650,7 +652,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 id: id.to_string(),
             }
         }
-        "list-projects" | "update-project" => {
+        "list-projects" | "update-project" | "run-project-script" | "cancel-project-script" => {
             if !crate::mcp::valid_project_arguments(value) {
                 return refused("Omit project options you have not chosen.");
             }
@@ -1411,6 +1413,17 @@ mod tests {
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
             ClientRequest::ListProjects(Default::default()),
+            ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {
+                project: "p-book".into(),
+                script_id: "pdf".into(),
+                expected_revision: None,
+                thread_id: None,
+                copy_path: None,
+                setup: false,
+            }),
+            ClientRequest::CancelProjectScript(crowbar_protocol::lever::CancelProjectScript {
+                run_id: "a-test".into(),
+            }),
             ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
                 project: "p-book".into(),
                 expected_revision: None,

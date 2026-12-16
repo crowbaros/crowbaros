@@ -704,6 +704,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "answer",
                 "archive",
                 "cancel-project-copy",
+                "cancel-project-script",
+                "run-project-script",
                 "create-project-copy",
                 "delete",
                 "commands",
@@ -766,6 +768,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-copy",
                 "project-copies",
                 "project-list",
+                "project-script",
                 "project-updated",
                 "project-made",
                 "project-saved",
@@ -809,6 +812,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "models",
                 "note",
                 "prompt-suggestion",
+                "project-script",
                 "queued",
                 "request",
                 "steered",
@@ -1298,6 +1302,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(listed["projects"][0]["scripts"][0]["name"], "Build PDF");
     record(saved, &mut seen_replies, &mut seen_events);
     record(listed, &mut seen_replies, &mut seen_events);
+    let (starting, completed) = crate::claude_code::project_actions::exercise_script_examples(
+        example("run-project-script"),
+        example("cancel-project-script"),
+    );
+    record(starting, &mut seen_replies, &mut seen_events);
+    record(completed, &mut seen_replies, &mut seen_events);
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     assert_eq!(seen_reply_names, doc_replies);

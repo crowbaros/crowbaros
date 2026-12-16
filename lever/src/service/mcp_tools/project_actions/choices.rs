@@ -1,16 +1,8 @@
 use super::{
-    ActionFolders, ActionProject, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectRow,
-    RequestOutcome, Service, UNAVAILABLE, WireReply, invalid, mcp, project_error, refused,
+    ActionFolders, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectRow, RequestOutcome, Service,
+    UNAVAILABLE, WireReply, invalid, label, mcp, project_error, refused, selected_project,
 };
-use crate::service::requests::can_record_scope;
 use crowbar_protocol::lever::{ListProjects, ProjectCopies, SetProjectStart, UpdateProject};
-
-fn label(value: &str, limit: usize) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= limit
-        && !value.contains(mcp::unsafe_launch_character)
-        && can_record_scope(value)
-}
 
 fn validate(change: &UpdateProject) -> Result<(), RequestOutcome> {
     if change.name.is_none()
@@ -94,31 +86,11 @@ fn list(service: &Service, caller: &Caller, query: &ListProjects) -> Result<Plan
     Ok(Plan::Page { rows, cursor })
 }
 
-fn selected_project(service: &Service, caller: &Caller, selected: &str) -> Result<ActionProject, RequestOutcome> {
-    if !label(selected, 256) {
-        return Err(invalid("Choose a project ID or name."));
-    }
-    let record = service.recorded();
-    let project = record.launch_project(Some(selected), None);
-    let selected = if caller.thread().is_some() {
-        let owner = caller.owner(service)?.ok_or_else(|| refused(UNAVAILABLE))?;
-        project
-            .ok()
-            .filter(|p| p.id == owner)
-            .ok_or_else(|| refused(UNAVAILABLE))?
-    } else {
-        project.map_err(project_error)?
-    };
-    if !label(&selected.name, 256) || !label(&selected.folder.path, 4096) {
-        return Err(refused("Choose a project with a readable name and folder."));
-    }
-    record.action_project(&selected.id).map_err(project_error)
-}
-
 impl Operation {
     pub(super) fn prepare(&self, service: &Service, caller: &Caller) -> Result<Plan, RequestOutcome> {
         match self {
             Self::List(query) => list(service, caller, query),
+            Self::Run(run) => super::execution::prepare_run(service, caller, run),
             Self::Update(change) => {
                 validate(change)?;
                 let current = selected_project(service, caller, &change.project)?;
@@ -144,24 +116,49 @@ impl PendingProjectAction {
             Plan::Page { rows, .. } => {
                 job.rows.clone_from(rows);
                 if let Some((_, cwd)) = self.caller.thread() {
-                    job.rules = Some(service.review_folders(cwd.to_owned()));
+                    let rules = service.review_folders(cwd.to_owned());
+                    if !rules.rules.is_empty() {
+                        let owner = self.caller.owner(service)?.ok_or_else(|| refused(UNAVAILABLE))?;
+                        let project = service.recorded().action_project(&owner).map_err(project_error)?;
+                        job.targets.push(project.primary);
+                        job.targets.extend(project.folders);
+                    }
+                    job.rules = Some(rules);
                 }
             }
-            Plan::Edit { next, .. } => {
+            Plan::Run(run) => {
+                job.rules = Some(service.review_folders(run.source.path.clone()));
+                job.copy.clone_from(&run.copy);
+                job.targets.push(run.source.clone());
+                if run.destination != run.source {
+                    job.targets.push(run.destination.clone());
+                }
+            }
+            Plan::Edit { current, next } => {
+                let Operation::Update(change) = &self.operation else {
+                    return Err(refused(UNAVAILABLE));
+                };
+                if change.trusted_setup.as_ref().is_none_or(Vec::is_empty)
+                    && crate::service::starts::only_resets(&current.defaults, &next.defaults)
+                    && change.scripts.is_none()
+                    && change.name.is_none()
+                    && change.pinned.is_none()
+                {
+                    return Ok(());
+                }
                 job.rules = Some(service.review_folders(next.primary.path.clone()));
                 job.targets.push(next.primary.clone());
-                if let Operation::Update(change) = &self.operation {
-                    if change.scripts.is_some() || change.trusted_setup.is_some() {
-                        for script in &next.scripts {
-                            let root = next.root(script).map_err(project_error)?;
-                            if !job.targets.contains(root) {
-                                job.targets.push(root.clone());
-                            }
+                if change.scripts.is_some() || change.trusted_setup.is_some() {
+                    let existing = current.scripts.iter().filter(|_| self.caller.thread().is_some());
+                    for script in existing.chain(&next.scripts) {
+                        let root = next.root(script).map_err(project_error)?;
+                        if !job.targets.contains(root) {
+                            job.targets.push(root.clone());
                         }
                     }
-                    if change.trusted_setup.is_some() {
-                        job.targets.extend(next.trusted_destinations().cloned());
-                    }
+                }
+                if change.trusted_setup.is_some() {
+                    job.targets.extend(next.trusted_destinations().cloned());
                 }
             }
         }
@@ -169,6 +166,9 @@ impl PendingProjectAction {
     }
 
     pub(super) fn detail(&self) -> Result<(&'static str, String), RequestOutcome> {
+        if let Plan::Run(run) = &self.plan {
+            return Ok((mcp::RUN_PROJECT_SCRIPT_TITLE, run.detail()));
+        }
         let (Operation::Update(change), Plan::Edit { current, next }) = (&self.operation, &self.plan) else {
             return Err(refused(UNAVAILABLE));
         };
@@ -205,9 +205,13 @@ impl PendingProjectAction {
 
     pub(super) fn apply(
         self,
+        peer: u64,
         service: &mut Service,
         checked: &CheckedActions,
     ) -> Result<RequestOutcome, RequestOutcome> {
+        if let Plan::Run(run) = self.plan {
+            return run.start(service, peer, self.caller, checked, self.revision);
+        }
         let (Operation::Update(change), Plan::Edit { current, next }) = (self.operation, self.plan) else {
             return Err(refused(UNAVAILABLE));
         };

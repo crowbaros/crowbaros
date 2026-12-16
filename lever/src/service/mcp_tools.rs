@@ -46,6 +46,7 @@ pub(super) struct McpTools {
     launches: HashMap<u64, launch::PendingLaunch>,
     actions: HashMap<u64, actions::Action>,
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
+    project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -71,6 +72,7 @@ impl McpTools {
             launches: HashMap::new(),
             actions: HashMap::new(),
             project_actions: HashMap::new(),
+            project_runs: HashMap::new(),
             confirmations: HashMap::new(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -83,6 +85,7 @@ impl McpTools {
         self.lookups.remove(&peer);
         self.launches.remove(&peer);
         self.project_actions.remove(&peer);
+        self.project_runs.remove(&peer);
         if self.actions.remove(&peer).is_some_and(|action| action.confirming())
             || self.confirmations.remove(&peer).is_some()
         {
@@ -243,6 +246,7 @@ impl Service {
             tools.push(mcp::launch_tool_definition());
             tools.extend(mcp::thread_action_definitions());
             tools.push(mcp::update_project_tool());
+            tools.push(mcp::run_project_script_tool());
         }
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools }.into()),
@@ -334,7 +338,7 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
-        if tool == mcp::TOOL_UPDATE_PROJECT {
+        if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
         }
         if tool == mcp::TOOL_LAUNCH_THREAD {

@@ -994,6 +994,20 @@ today from the deliveries that establish these guarantees.
   restrictions. A main session can propose an action. Only the person
   can trust its exact command for a managed copy. Bind the grant to the
   source and copy identities as well as their paths.
+- **Run the named command in its verified destination.** The person
+  and the Agent reach the same [Lever worker](../lever/src/actions/project.rs)
+  through [`PendingActions`](../lever/src/service/action_worker.rs).
+  Lever resolves the action by ID. It runs the saved command with
+  `/bin/sh` in an open, verified directory, in its own process group
+  under the caller's control group. A standalone run gets a fresh group.
+  Refuse a start if placement fails. Use only the thread's own display
+  and keep bridge credentials out. OS actions within a command still
+  go through `crowbar` and the usual Asks. A project definition grants
+  no new OS authority. Bounded pipe reads and control group cleanup run
+  on the worker. The service relays progress to person project watchers,
+  rechecks the bridge caller and handles cancellation by run, peer or
+  turn. For setup, require the exact local grant and keep the copy on
+  every failure.
 - **The local record serves navigation.** The shell writes independent
   drafts and staged material atomically in its private state directory.
   Save explicit choices separately from inherited defaults. Keep live

@@ -4,6 +4,8 @@ use super::*;
 use crate::common::wait_until;
 use std::fs;
 
+mod project_actions;
+
 fn open(peer: &mut UnixStream, path: &Path) -> String {
     let opened = call(peer, json!({"op":"open-project","path":path}));
     assert_eq!(opened["reply"], "project-saved", "{opened}");

@@ -1,4 +1,5 @@
 use super::{Folder, LaunchCallerFolder, ReviewFolders, resolve};
+use crate::project::FolderFingerprint;
 use crate::project::actions::ProjectRow;
 use crate::project::copies;
 use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo};
@@ -10,12 +11,14 @@ pub(in crate::service) struct ActionFolders {
     pub(in crate::service) reserved: Vec<Folder>,
     pub(in crate::service) rules: Option<ReviewFolders>,
     pub(in crate::service) targets: Vec<CopyFolder>,
+    pub(in crate::service) copy: Option<Box<ProjectCopy>>,
     pub(in crate::service) rows: Vec<ProjectRow>,
 }
 
 pub(in crate::service) struct CheckedActions {
     pub(in crate::service) source: Vec<Folder>,
     pub(in crate::service) primary: Vec<Folder>,
+    pub(in crate::service) destination: Option<FolderFingerprint>,
     pub(in crate::service) instances: Option<Vec<String>>,
     pub(in crate::service) projects: Vec<ProjectInfo>,
 }
@@ -40,8 +43,11 @@ impl ActionFolders {
             None => Vec::new(),
         };
         let mut primary = Vec::new();
+        let mut destination = None;
         for target in self.targets {
-            let folders = check(target.path.clone().into(), None, None)?;
+            let copy = self.copy.as_deref().filter(|copy| copy.working == target);
+            let folders = check(target.path.clone().into(), None, copy)?;
+            destination = Some(FolderFingerprint::checked(&folders));
             if folders.first()?.identity != target.identity || copies::verify(&target).is_err() {
                 return None;
             }
@@ -49,19 +55,25 @@ impl ActionFolders {
                 primary = folders;
             }
         }
-        let instances = self.rules.and_then(|rules| rules.launch_instances(&matches));
-        let projects = self
+        let projects: Vec<ProjectInfo> = self
             .rows
             .into_iter()
             .map(|row| row.project.inspect(row.count, row.copies, person))
             .collect::<Result<_, _>>()
             .ok()?;
+        if !person && self.rules.as_ref().is_some_and(|rules| !rules.rules.is_empty()) {
+            for copy in projects.iter().flat_map(|project| &project.copies) {
+                check(copy.path.clone().into(), None, None)?;
+            }
+        }
+        let instances = self.rules.and_then(|rules| rules.launch_instances(&matches));
         if (!person || !primary.is_empty()) && !check_settings() {
             return None;
         }
         Some(CheckedActions {
             source,
             primary,
+            destination,
             instances,
             projects,
         })

@@ -249,6 +249,8 @@ impl Service {
             request,
             ClientRequest::ListProjects(_)
                 | ClientRequest::UpdateProject(_)
+                | ClientRequest::RunProjectScript(_)
+                | ClientRequest::CancelProjectScript(_)
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
                 | ClientRequest::CancelProjectCopy(_)
@@ -382,6 +384,8 @@ impl Service {
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::ListProjects(query) => self.person_list_projects(peer_id, query),
             ClientRequest::UpdateProject(change) => self.person_update_project(peer_id, change),
+            ClientRequest::RunProjectScript(request) => self.person_run_project_script(peer_id, request),
+            ClientRequest::CancelProjectScript(request) => self.cancel_project_script(&request.run_id),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),

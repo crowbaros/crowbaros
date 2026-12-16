@@ -270,6 +270,8 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    RunProjectScript(super::RunProjectScript),
+    CancelProjectScript(super::CancelProjectScript),
     SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
@@ -548,6 +550,7 @@ pub enum Reply {
         projects: Vec<ProjectSummary>,
     },
     ProjectList(super::ProjectPage),
+    ProjectScript(Box<super::ProjectScriptRun>),
     ProjectUpdated {
         project: String,
         revision: String,
@@ -757,6 +760,7 @@ pub enum Event {
         #[serde(default)]
         waiting: Vec<String>,
     },
+    ProjectScript(Box<super::ProjectScriptRun>),
     Projects {
         projects: Vec<ProjectSummary>,
     },

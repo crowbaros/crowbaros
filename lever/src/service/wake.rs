@@ -149,6 +149,7 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
+        self.advance_project_scripts(&mut effects);
         for completion in self.advance_copies(log) {
             use super::instances::CopyCompletion;
             match completion {
@@ -337,6 +338,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.pending_actions.shutdown_scripts();
         self.retry_stops(log);
         self.stop_capture_worker();
         self.close_fulcrum();

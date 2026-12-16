@@ -322,7 +322,10 @@ stops all Agent work.
   Agent to prepare them. Run them from the project menu or by asking the
   Agent. Show the actual command and destination for trust decisions.
   Require explicit trust before automatic execution of supplied code.
-  Show progress, output, failure and Stop in the drawer.
+  Show progress, output, failure and Stop in the drawer. The
+  [Lever operations](../../lever/README.md#list-projects-and-update-project)
+  cover definitions, local setup trust and the
+  [run and Stop contract](../../lever/README.md#run-project-script-and-cancel-project-script).
 - **P45. Everyday language.** Present **Open manuscript**, **Build PDF**
   or **Review changes** where useful to a writer. Offer **Run tests** or
   **Start server** where useful to a developer. Reveal commands and

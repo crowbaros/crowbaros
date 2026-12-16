@@ -1,4 +1,7 @@
 mod choices;
+mod execution;
+
+pub(super) use execution::ActiveRun;
 
 use super::caller::{STALE, Source};
 use super::{Confirmation, ErrorCode, Log, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp_result};
@@ -8,7 +11,7 @@ use crate::project::actions::{ActionProject, ProjectRow};
 use crate::service::instances::{ActionFolders, CheckedActions, LaunchCallerFolder, ProjectCheck};
 use crate::service::turns::RequestTarget;
 use crate::store::NewRequest;
-use crowbar_protocol::lever::{ListProjects, ProjectPage, UpdateProject};
+use crowbar_protocol::lever::{ListProjects, ProjectPage, RunProjectScript, UpdateProject};
 use serde::Deserialize;
 
 const CHANGED: &str = "The project, folder or access changed. Check the destination and try again.";
@@ -141,13 +144,43 @@ impl Caller {
     }
 }
 
+fn label(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= limit
+        && !value.contains(mcp::unsafe_launch_character)
+        && crate::service::requests::can_record_scope(value)
+}
+
+fn selected_project(service: &Service, caller: &Caller, selected: &str) -> Result<ActionProject, RequestOutcome> {
+    if !label(selected, 256) {
+        return Err(invalid("Choose a project ID or name."));
+    }
+    let record = service.recorded();
+    let project = record.launch_project(Some(selected), None);
+    let selected = if caller.thread().is_some() {
+        let owner = caller.owner(service)?.ok_or_else(|| refused(UNAVAILABLE))?;
+        project
+            .ok()
+            .filter(|p| p.id == owner)
+            .ok_or_else(|| refused(UNAVAILABLE))?
+    } else {
+        project.map_err(project_error)?
+    };
+    if !label(&selected.name, 256) || !label(&selected.folder.path, 4096) {
+        return Err(refused("Choose a project with a readable name and folder."));
+    }
+    record.action_project(&selected.id).map_err(project_error)
+}
+
 enum Operation {
     List(ListProjects),
     Update(UpdateProject),
+    Run(RunProjectScript),
 }
 
 #[derive(PartialEq, Eq)]
 enum Plan {
+    Run(Box<execution::RunPlan>),
     Page {
         rows: Vec<ProjectRow>,
         cursor: Option<u32>,
@@ -173,6 +206,10 @@ impl Service {
 
     pub(in crate::service) fn person_update_project(&mut self, peer: u64, change: UpdateProject) -> RequestOutcome {
         self.begin_project_action(peer, Caller::Person, Operation::Update(change))
+    }
+
+    pub(in crate::service) fn person_run_project_script(&mut self, peer: u64, run: RunProjectScript) -> RequestOutcome {
+        self.begin_project_action(peer, Caller::Person, Operation::Run(run))
     }
 
     pub(super) fn agent_list_projects(
@@ -218,6 +255,15 @@ impl Service {
         if !mcp::valid_project_arguments(call.arguments) {
             return respond(invalid("Omit unused project choices."), true);
         }
+        if call.tool == mcp::TOOL_RUN_PROJECT_SCRIPT {
+            let Ok(run) = RunProjectScript::deserialize(call.arguments) else {
+                return respond(invalid("Name a saved project action and its destination."), true);
+            };
+            if call.arguments.get("setup").is_some() {
+                return respond(refused("Only the person can request trusted setup."), true);
+            }
+            return self.begin_project_action(peer, Caller::Main(source), Operation::Run(run));
+        }
         let Ok(change) = UpdateProject::deserialize(call.arguments) else {
             return respond(invalid("Check the project ID and action definitions."), true);
         };
@@ -235,7 +281,7 @@ impl Service {
         let result = (|| {
             caller.needs_approval(self)?;
             let plan = operation.prepare(self, &caller)?;
-            if matches!(&plan, Plan::Page {rows, ..} if rows.is_empty()) {
+            if matches!(&plan, Plan::Page { rows, .. } if rows.is_empty()) && caller.owner(self)?.is_none() {
                 return Ok(RequestOutcome {
                     reply: Some(WireReply::ProjectList(ProjectPage::default()).into()),
                     ..Default::default()
@@ -261,7 +307,10 @@ impl Service {
         peer: u64,
         pending: PendingProjectAction,
     ) -> Result<RequestOutcome, RequestOutcome> {
-        if self.mcp.project_actions.contains_key(&peer) || self.mcp.confirmations.contains_key(&peer) {
+        if self.mcp.project_actions.contains_key(&peer)
+            || self.mcp.confirmations.contains_key(&peer)
+            || self.mcp.project_runs.contains_key(&peer)
+        {
             return Err(refused("A project request is already pending on this connection."));
         }
         let source = if let Some((thread, cwd)) = pending.caller.thread() {
@@ -326,7 +375,7 @@ impl Service {
             if ask && !action.approved {
                 return self.ask_project_action(peer, action, log);
             }
-            action.apply(self, &checked)
+            action.apply(peer, self, &checked)
         })();
         respond(result.unwrap_or_else(|e| e), bridge)
     }

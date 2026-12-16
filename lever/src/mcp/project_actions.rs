@@ -1,6 +1,8 @@
-use super::{TOOL_LIST_PROJECTS, TOOL_UPDATE_PROJECT, unsafe_launch_character};
-use crowbar_protocol::lever::UpdateProject;
+use super::{TOOL_LIST_PROJECTS, TOOL_RUN_PROJECT_SCRIPT, TOOL_UPDATE_PROJECT, unsafe_launch_character};
+use crowbar_protocol::lever::{RunProjectScript, UpdateProject};
 use serde_json::{Value, json};
+
+pub(crate) const RUN_PROJECT_SCRIPT_TITLE: &str = "Run this project action?";
 
 pub(crate) const UPDATE_PROJECT_TITLE: &str = "Update this project?";
 
@@ -65,9 +67,37 @@ pub(crate) fn update_project_tool() -> Value {
     })
 }
 
+pub(crate) fn run_project_script_tool() -> Value {
+    json!({
+        "name": TOOL_RUN_PROJECT_SCRIPT,
+        "description":"Run one saved action in this project and return its command, working directory, bounded output and exit status. Use list_projects to check the definition and any managed copy first. Running a command can change files.",
+        "inputSchema":{
+            "type":"object","additionalProperties":false,"required":["project","script_id"],
+            "properties":{
+                "project":{"type":"string","minLength":1,"description":"Project ID or exact unique name."},
+                "script_id":{"type":"string","minLength":1,"description":"Saved action ID from list_projects."},
+                "expected_revision":{"type":"string","description":"Refuse if the reviewed project definition changed."},
+                "thread_id":{"type":"string","description":"Only this calling thread. Omit for the same result."},
+                "copy_path":{"type":"string","description":"Exact working path of a managed copy of this action’s folder. Omit to use the saved folder."}
+            }
+        },
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}
+    })
+}
+
 pub(crate) fn project_request_detail(tool: &str, input: &Value) -> String {
     let invalid = "Check the project and action choices.";
     let mut lines = Vec::new();
+    if tool == TOOL_RUN_PROJECT_SCRIPT
+        && let Ok(run) = serde_json::from_value::<RunProjectScript>(input.clone())
+    {
+        lines.push(format!("Project    {}", run.project));
+        lines.push(format!("Action    {}", run.script_id));
+        if let Some(path) = run.copy_path {
+            lines.push(format!("Managed copy    {path}"));
+        }
+        lines.push("Review the saved command and working folder in Lever’s request.".into());
+    }
     if tool == TOOL_UPDATE_PROJECT
         && let Ok(change) = serde_json::from_value::<UpdateProject>(input.clone())
     {

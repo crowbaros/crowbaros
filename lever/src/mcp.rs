@@ -13,7 +13,8 @@ mod bridge;
 mod project_actions;
 
 pub(crate) use project_actions::{
-    UPDATE_PROJECT_TITLE, project_request_detail, update_project_tool, valid_project_arguments,
+    RUN_PROJECT_SCRIPT_TITLE, UPDATE_PROJECT_TITLE, project_request_detail, run_project_script_tool,
+    update_project_tool, valid_project_arguments,
 };
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
@@ -30,8 +31,9 @@ pub use crowbar_protocol::lever::{
     TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LAUNCH_THREAD,
     TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
-    TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT,
-    TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
+    TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
+    TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 
 /// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
@@ -168,6 +170,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_MAKE_PROJECT
             | TOOL_LAUNCH_THREAD
             | TOOL_UPDATE_PROJECT
+            | TOOL_RUN_PROJECT_SCRIPT
             | TOOL_DELEGATE
             | TOOL_CANCEL_TASK
             | TOOL_SEND_THREAD
@@ -191,6 +194,7 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_SEND_THREAD,
     TOOL_STOP_THREAD,
     TOOL_UPDATE_PROJECT,
+    TOOL_RUN_PROJECT_SCRIPT,
 ];
 
 pub(crate) fn is_main_tool(tool: &str) -> bool {
@@ -367,7 +371,12 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
     if matches!(
         title,
-        LAUNCH_APPROVAL_TITLE | COPY_APPROVAL_TITLE | SEND_APPROVAL_TITLE | STOP_APPROVAL_TITLE | UPDATE_PROJECT_TITLE
+        LAUNCH_APPROVAL_TITLE
+            | COPY_APPROVAL_TITLE
+            | SEND_APPROVAL_TITLE
+            | STOP_APPROVAL_TITLE
+            | UPDATE_PROJECT_TITLE
+            | RUN_PROJECT_SCRIPT_TITLE
     ) {
         return true;
     }

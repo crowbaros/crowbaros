@@ -1057,6 +1057,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "launch-thread"
                     | "list-projects"
                     | "update-project"
+                    | "run-project-script"
+                    | "cancel-project-script"
             )
         })
         .collect();
@@ -1106,6 +1108,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let ev_act = find_event("act");
     let ev_note = find_event("note");
     let ev_task = find_event("task");
+    let ev_script = find_event("project-script");
     let mut stale_task = ev_task.clone();
     stale_task["task"]["state"] = json!("working");
     stale_task["task"]["child"] = json!({"thread":"gone","turn":1});
@@ -1190,6 +1193,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (3, "stop") => write_framed(&mut stream, &reply_ok),
                 (4, "send") => {
                     write_framed(&mut stream, &reply_sent);
+                    write_framed(&mut stream, &ev_script);
                     for ev in [
                         &ev_message,
                         &ev_act,
@@ -1336,6 +1340,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let done = lab.run(&["List the files"], "");
     assert_eq!(done.status, 0, "{done:?}");
     assert_eq!(done.out, "Here are the files.\n");
+    assert!(!done.err.contains("Build PDF"), "{done:?}");
     assert!(done.err.contains("[act] Run ls (done): Cargo.toml"), "{done:?}");
     assert!(done.err.contains("[request] Run: echo hi"), "{done:?}");
     assert!(

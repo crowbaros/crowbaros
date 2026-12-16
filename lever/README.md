@@ -3184,8 +3184,9 @@ The reply includes the project's ID and its new revision.
 {"reply":"project-updated","project":"p-book","revision":"<revision>"}
 ```
 
-A [project watcher](#projects-open-project-add-project-folder-choose-project) receives the latest summaries and can
-read the details again. Give the revision from discovery as
+A [project watcher](#projects-open-project-add-project-folder-choose-project)
+receives the latest summaries and can read the details again. Give
+the revision from discovery as
 `expected_revision` to guard an edit. Lever requires it to replace
 existing actions, set `defaults` or change setup trust. The person's
 `defaults` field follows [`set-project-start`](#set-project-start),
@@ -3214,9 +3215,79 @@ choose starting preferences or grant setup trust.
 
 Review the saved command and the actual managed copy first. Send the
 complete set of trusted pairs separately from definitions. An empty
-list revokes them all. Editing an action revokes its trust, even if
-the edit is later reversed. Another copy or a replacement at the same
-path needs its own review.
+list revokes them all. You can revoke all setup trust and reset starting
+choices even if the folder is missing. Editing an action revokes its
+trust, even if the edit is later reversed. Another copy or a replacement
+at the same path needs its own review.
+
+#### `run-project-script` and `cancel-project-script`
+
+To run **Build PDF**, check the saved command and folder with
+[`list-projects`](#list-projects-and-update-project). The person and
+the drawer send the revision they inspected.
+
+```json
+{"op":"run-project-script","project":"p-book","script_id":"pdf","expected_revision":"<revision>","thread_id":"t-new"}
+```
+
+Omit `thread_id` to run independently of any conversation. The example
+uses a new project thread **before its first turn**, in the exact
+destination chosen when it was launched. Wait for the action to finish
+or stop it before sending the first message. An existing conversation's
+allowances are never borrowed. Include `copy_path` to work in a managed copy of
+the action's folder. A missing, replaced or unrelated copy stops the
+request. Lever never retries in the original folder.
+
+Lever starts `/bin/sh` in the chosen directory. The command can affect
+files outside that folder with the account's normal access. Protected
+actions still require their usual Asks. Lever requires a working control
+group and stops remaining processes when the command ends.
+
+Through the bridge, `run_project_script` uses only the calling thread.
+An optional `thread_id` must identify that thread. `expected_revision`
+is optional for the Agent. Only the verified main session can run an
+action. In Ask first, Accept edits or Auto, review the actual command
+and destination and decide once. Full access can run directly. A
+restricted session whose limits Lever cannot enforce on the shell
+cannot use this tool. The Agent cannot request automatic setup.
+
+The run request waits for a final result. On a second connection, use
+`projects` with `watch` to see the start, running snapshots and outcome.
+Each snapshot replaces the previous one for that `run_id`.
+
+```json
+{"event":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"starting","elapsed_ms":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false}
+```
+
+```json
+{"reply":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"succeeded","elapsed_ms":920,"stdout":"book.pdf\n","stderr":"","stdout_truncated":false,"stderr_truncated":false,"exit_code":0}
+```
+
+Final status is `succeeded`, `failed`, `stopped` or `timed-out`. Check
+`exit_code` or `signal` when present and `diagnostic` on failure. The
+bridge returns the same result as JSON and marks unsuccessful calls
+as errors. Each stream keeps the first 32 KiB, replacing invalid UTF-8
+and flagging truncation. Output is live and is not a durable log.
+
+```json
+{"op":"cancel-project-script","run_id":"a-build"}
+```
+
+Stop one run by ID from another person or drawer connection. A matching
+request replies `ok`. Wait for the outcome to confirm it ended. Thread
+Stop, Stop All and caller disconnect also cancel the relevant work.
+Lever runs up to four commands concurrently and one at a time per
+thread. Each command has a 170-second execution limit. A stopped or
+failed action can leave files behind. Inspect them before retrying.
+
+For trusted setup, the person supplies `"setup":true`, the exact
+`copy_path` and the new `thread_id` in addition to the reviewed action
+and revision. The thread must be in that copy and have no turns. Each
+destination needs its own [grant](#list-projects-and-update-project).
+A setup failure keeps the copy and reports how to retry. Copy creation
+alone never invokes this operation. Launching a thread directly in a
+new managed copy and the action controls in the drawer and Settings
+remain separate work.
 
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 

@@ -187,6 +187,16 @@ fn migration_and_independent_preference_saves_preserve_each_other_and_reject_sta
         "error"
     );
     assert_eq!(list(&mut peer)[0]["revision"], revision);
+    fs::rename(&book, dir.0.join("shelved")).unwrap();
+    let reset = save(
+        &mut peer,
+        json!({"op":"update-project","project":id,"expected_revision":revision,"defaults":{}}),
+    );
+    let unavailable = &list(&mut peer)[0];
+    assert_eq!(unavailable["revision"], reset);
+    assert_eq!(unavailable["defaults"], json!({}));
+    assert_eq!(unavailable["scripts"], json!([build()]));
+    assert_eq!(unavailable["exists_on_disk"], false);
 }
 
 #[test]
@@ -355,4 +365,17 @@ fn setup_trust_names_the_exact_saved_command_and_copy_and_never_follows_a_replac
         "error"
     );
     assert!(!destination.join("built").exists());
+    fs::rename(&book, dir.0.join("shelved")).unwrap();
+    let revoked = save(
+        &mut peer,
+        json!({"op":"update-project","project":id,"expected_revision":revision,"trusted_setup":[]}),
+    );
+    assert_ne!(revoked, revision);
+    fs::rename(dir.0.join("shelved"), &book).unwrap();
+    fs::remove_dir(destination).unwrap();
+    fs::rename(dir.0.join("preserved"), destination).unwrap();
+    let restored = &list(&mut peer)[0];
+    assert_eq!(restored["copies"][0]["path"], *path);
+    assert_eq!(restored["trusted_setup"], json!([]));
+    assert_eq!(restored["revision"], revoked);
 }

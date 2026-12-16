@@ -60,6 +60,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::RunProjectScript(_)
+        | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
@@ -234,6 +236,17 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Seen { thread: thread() },
         ClientRequest::Transcript { thread: thread() },
         ClientRequest::ListProjects(Default::default()),
+        ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {
+            project: "p-book".into(),
+            script_id: "pdf".into(),
+            expected_revision: None,
+            thread_id: None,
+            copy_path: None,
+            setup: false,
+        }),
+        ClientRequest::CancelProjectScript(crowbar_protocol::lever::CancelProjectScript {
+            run_id: "a-test".into(),
+        }),
         ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
             project: "p-book".into(),
             expected_revision: None,

@@ -351,6 +351,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         Event::Activity { .. }
         | Event::Projects { .. }
         | Event::ThreadChanges { .. }
+        | Event::ProjectScript(_)
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }

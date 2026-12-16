@@ -91,6 +91,10 @@ impl CgroupManager {
             .and_then(|root| ipc_cgroup::thread_cgroup_dir(root, thread_id))
     }
 
+    pub(crate) fn project_action_dir(&self, owner: &str) -> Option<PathBuf> {
+        self.thread_dir(owner).filter(|_| !self.placement_disabled)
+    }
+
     /// Ensures `threads/<thread_id>` exists and returns its path. On failure
     /// (or when placement has been disabled), returns `None` so Lever still
     /// runs the thread on its own process.
@@ -360,6 +364,57 @@ pub(crate) fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
         .write(true)
         .custom_flags(libc::O_CLOEXEC)
         .open(cgroup_dir.join("cgroup.procs"))
+}
+
+pub(crate) struct ProjectActionGroup {
+    dir: PathBuf,
+    kill: File,
+}
+
+impl ProjectActionGroup {
+    pub(crate) fn open(owner: &Path, standalone: bool) -> io::Result<(Self, File)> {
+        let dir = if standalone {
+            fs::create_dir(owner)?;
+            owner.to_owned()
+        } else {
+            create_cgroup_dir(owner)?;
+            let child = owner.join("project-action");
+            create_cgroup_dir(&child)?;
+            child
+        };
+        if !cgroup_is_empty(&dir) {
+            return Err(io::Error::other("A project action is still running here."));
+        }
+        let files = || {
+            let kill = OpenOptions::new().write(true).open(dir.join("cgroup.kill"))?;
+            Ok((kill, open_procs_for_exec(&dir)?))
+        };
+        match files() {
+            Ok((kill, procs)) => Ok((Self { dir, kill }, procs)),
+            Err(err) => {
+                let _ = fs::remove_dir(dir);
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.kill.write_all(b"1\n")?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cgroup_is_empty(&self.dir) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !cgroup_is_empty(&self.dir) {
+            return Err(io::Error::other("The project action did not stop."));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ProjectActionGroup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.dir);
+    }
 }
 
 fn prepare_root(root: &Path) -> io::Result<()> {

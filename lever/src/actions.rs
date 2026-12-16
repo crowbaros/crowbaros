@@ -7,6 +7,8 @@
 //! definition for the `crowbar` server, and supplies read-only vs. mutating
 //! metadata for OpenCode's `ask-first` permission rules.
 
+pub(crate) mod project;
+
 use crate::cgroup;
 use crate::log::{Event, Log};
 use crate::mcp;

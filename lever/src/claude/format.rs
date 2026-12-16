@@ -287,7 +287,7 @@ pub(crate) fn format_tool_call(
         };
         let detail = if tool == mcp::TOOL_LAUNCH_THREAD {
             Some(mcp::launch_request_detail(input))
-        } else if tool == mcp::TOOL_UPDATE_PROJECT {
+        } else if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             Some(mcp::project_request_detail(tool, input))
         } else if tool == mcp::TOOL_MAKE_PROJECT {
             mcp::format_make_project_detail(input, home)
