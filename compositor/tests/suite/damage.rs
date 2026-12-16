@@ -36,7 +36,8 @@ fn next_frame(compositor: &Compositor) -> Option<(Image, Vec<Rect>, Image)> {
             let (renderer, output) = kept.as_mut()?;
             let number = state.outputs()[0].number;
             let (drawn, damage) = output.draw(state, number, renderer).unwrap();
-            let whole = render_output_offscreen(state, number, renderer).unwrap();
+            let mut fresh = Renderer::new(renderer.gles().clone());
+            let whole = render_output_offscreen(state, number, &mut fresh).unwrap();
             Some((drawn, damage, whole))
         })
     })
@@ -401,34 +402,7 @@ fn a_commit_that_damages_a_patch_redraws_that_patch_alone() {
             },
         )
         .unwrap();
-    client
-        .request(
-            window.surface,
-            fulcrum_wire::protocol::wayland::wl_surface::Request::Attach {
-                buffer: Some(fulcrum_wire::ObjectId(buffer.buffer)),
-                x: 0,
-                y: 0,
-            },
-        )
-        .unwrap();
-    client
-        .request(
-            window.surface,
-            fulcrum_wire::protocol::wayland::wl_surface::Request::DamageBuffer {
-                x: patch.x,
-                y: patch.y,
-                width: patch.width,
-                height: patch.height,
-            },
-        )
-        .unwrap();
-    client
-        .request(
-            window.surface,
-            fulcrum_wire::protocol::wayland::wl_surface::Request::Commit,
-        )
-        .unwrap();
-    client.roundtrip().unwrap();
+    commit_patch(&mut client, window.surface, &buffer, patch);
 
     let (drawn, damage, whole) = next_frame(&compositor).unwrap();
 
@@ -437,6 +411,127 @@ fn a_commit_that_damages_a_patch_redraws_that_patch_alone() {
     assert_eq!(damage, [expected], "more than the patch was drawn");
     assert!(same(&drawn, &whole), "the frame drawn where it changed differs");
     assert_eq!(drawn.pixel(at.x + 25, at.y + 15), Some(0xff00_8000));
+}
+
+fn commit_patch(client: &mut crowbar_probe::Client, surface: u32, buffer: &crowbar_probe::ShmBuffer, patch: Rect) {
+    use fulcrum_wire::{ObjectId, protocol::wayland::wl_surface};
+
+    client
+        .request(
+            surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(buffer.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            surface,
+            wl_surface::Request::DamageBuffer {
+                x: patch.x,
+                y: patch.y,
+                width: patch.width,
+                height: patch.height,
+            },
+        )
+        .unwrap();
+    client.request(surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+}
+
+#[test]
+fn a_stable_viewport_copies_and_draws_only_the_changed_buffer_pixels() {
+    use super::viewporter::{set_destination, viewport};
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let (red, green, blue) = (0xff80_0000, 0xff00_8000, 0xff00_0080);
+    let window = client.open_toplevel("scaled", "test.scaled", (160, 100), red).unwrap();
+    let view = viewport(&mut client, window.surface);
+    for (size, destination) in [
+        ((200, 125), (160, 100)),
+        ((80, 50), (241, 151)),
+        ((160, 100), (160, 100)),
+    ] {
+        set_destination(&mut client, view, destination);
+        let start = client.shm_buffer(size, red).unwrap();
+        client.show(window.surface, Some(&start)).unwrap();
+        client.roundtrip().unwrap();
+        if next_frame(&compositor).is_none() {
+            return;
+        }
+        let at = compositor.with(|state| state.window_rects()[0]);
+        let first = client.shm_buffer(size, green).unwrap();
+        set_destination(&mut client, view, destination);
+        commit_patch(&mut client, window.surface, &first, Rect::new(10, 10, 10, 10));
+        let second = client.shm_buffer(size, blue).unwrap();
+        commit_patch(
+            &mut client,
+            window.surface,
+            &second,
+            Rect::new(size.0 - 8, size.1 - 8, i32::MAX, i32::MAX),
+        );
+        let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+        assert_eq!(damage.len(), 2, "{size:?} to {destination:?} drew {damage:?}");
+        assert!(
+            damage
+                .iter()
+                .all(|r| r.width < at.width / 2 && r.height < at.height / 2)
+        );
+        assert_eq!(
+            drawn.pixel(at.x + 15 * at.width / size.0, at.y + 15 * at.height / size.1),
+            Some(green)
+        );
+        assert_eq!(drawn.pixel(at.x + at.width - 1, at.y + at.height - 1), Some(blue));
+        assert_eq!(drawn.pixel(at.x + at.width / 2, at.y + at.height / 2), Some(red));
+        assert!(
+            same(&drawn, &whole),
+            "{size:?} to {destination:?} missed filtered pixels"
+        );
+    }
+}
+
+#[test]
+fn a_viewport_refreshes_the_whole_window_on_buffer_resize_or_mixed_damage() {
+    use super::viewporter::{set_destination, viewport};
+    use fulcrum_wire::protocol::wayland::wl_surface;
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let window = client
+        .open_toplevel("scaled", "test.scaled", (160, 100), 0xff80_0000)
+        .unwrap();
+    let view = viewport(&mut client, window.surface);
+    set_destination(&mut client, view, (160, 100));
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+    if next_frame(&compositor).is_none() {
+        return;
+    }
+    let at = compositor.with(|state| state.window_rects()[0]);
+    for (mixed, colour) in [(false, 0xff00_8000), (true, 0xff00_0080)] {
+        let buffer = client.shm_buffer((200, 125), colour).unwrap();
+        if mixed {
+            client
+                .request(
+                    window.surface,
+                    wl_surface::Request::Damage {
+                        x: 100,
+                        y: 60,
+                        width: 20,
+                        height: 10,
+                    },
+                )
+                .unwrap();
+        }
+        commit_patch(&mut client, window.surface, &buffer, Rect::new(2, 2, 5, 5));
+        let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+        assert_eq!(damage, [at]);
+        assert_eq!(drawn.pixel(at.x + 110, at.y + 65), Some(colour));
+        assert!(same(&drawn, &whole));
+    }
 }
 
 #[test]

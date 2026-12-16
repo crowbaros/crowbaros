@@ -22,6 +22,7 @@ use crate::{
     model::{
         damage::{DamageTracker, Drawn},
         scene::{Element, Scene},
+        surface::Damage,
     },
 };
 
@@ -105,7 +106,24 @@ type Since<'a> = &'a dyn Fn(crate::model::ids::SurfaceId, u64) -> Damaged;
 fn since(state: &State) -> impl Fn(crate::model::ids::SurfaceId, u64) -> Damaged + '_ {
     |surface, commits| {
         let surface = state.surface(surface)?;
-        Some((surface.damage_since(commits)?, surface.current.size()))
+        let size = surface.current.size();
+        let mut damage = Vec::new();
+        for entry in surface.damage_since(commits)? {
+            match entry {
+                Damage::Whole => return None,
+                Damage::Surface(rects) => damage.extend_from_slice(rects),
+                Damage::Buffer(rects) => {
+                    let buffer = surface.current.content.as_ref()?.size();
+                    let destination = Rect::new(0, 0, size.0, size.1);
+                    damage.extend(rects.iter().map(|r| {
+                        let filtered =
+                            Rect::new(r.x - 1, r.y - 1, r.width.saturating_add(2), r.height.saturating_add(2));
+                        onto(&filtered, buffer, &destination)
+                    }));
+                }
+            }
+        }
+        Some((damage, size))
     }
 }
 
