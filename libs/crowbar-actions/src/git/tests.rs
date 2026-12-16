@@ -222,3 +222,53 @@ fn only_supported_remotes_can_supply_a_name_and_errors_never_repeat_input() {
         assert_eq!(args.validate().unwrap_err().kind, ErrorKind::InvalidInput);
     }
 }
+
+#[test]
+fn excessively_long_values_never_turn_into_a_different_remote_or_destination() {
+    let long_name = "x".repeat(libc::NAME_MAX as usize + 1);
+    let long_path = "/a".repeat(libc::PATH_MAX as usize / 2);
+    assert!(repository_name(&long_path).is_err());
+    for destination in [format!("/books/{long_name}"), format!("/{long_name}/Book"), long_path] {
+        let args = GitCloneArgs {
+            remote: "/source".into(),
+            destination,
+        };
+        assert_eq!(args.validate().unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn a_clone_can_only_use_the_reviewed_transport_without_interactive_sign_in() {
+    for (remote, protocol) in [
+        ("https://example.org/team/Book.git", "https"),
+        ("git@example.org:team/Book.git", "ssh"),
+        ("ssh://git@example.org/team/Book.git", "ssh"),
+        ("file:///work/Book", "file"),
+        ("/work/Book", "file"),
+    ] {
+        let command = git_command(remote, Path::new("/work"));
+        let setting = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value?.to_str())
+        };
+        assert_eq!(setting("GIT_ALLOW_PROTOCOL"), Some(protocol));
+        assert_eq!(setting("GIT_TERMINAL_PROMPT"), Some("0"));
+        assert_eq!(setting("GIT_CONFIG_GLOBAL"), Some("/dev/null"));
+        if protocol == "https" {
+            assert_eq!(setting("GIT_CONFIG_NOSYSTEM"), None);
+            assert_eq!(setting("GH_PROMPT_DISABLED"), Some("1"));
+        } else {
+            assert_eq!(setting("GIT_CONFIG_NOSYSTEM"), Some("1"));
+        }
+        if protocol == "ssh" {
+            assert!(
+                setting("GIT_SSH_COMMAND")
+                    .is_some_and(|ssh| ssh.contains("BatchMode=yes") && ssh.contains("StrictHostKeyChecking=yes"))
+            );
+        } else {
+            assert!(setting("SSH_AUTH_SOCK").is_none());
+        }
+    }
+}

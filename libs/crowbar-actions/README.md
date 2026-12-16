@@ -60,6 +60,8 @@ conventions:
        thread's Agent's workspace; with `for: "person"` (`--for person`), the
        person's app on the person's workspace. Called by the person, it starts
        the person's app. See [Apps](#apps) below.
+   - [`git clone`](#clone-a-git-repository) (`mutates: true`,
+     `needs_root: false`) checks out a repository into a new folder.
    - Input actions:
      - `input get` (`mutates: false`, `needs_root: false`) — reads keyboard
        layout, key repeat rate/delay, pointer speed, and natural scrolling live
@@ -196,7 +198,7 @@ conventions:
      `appearance_history`, `appearance_pin`, `appearance_remove`, `appearance_restore`,
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
-     `apps_list`, `apps_start`,
+     `apps_list`, `apps_start`, `git_clone`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -332,6 +334,27 @@ password frame.
   and gets `unavailable`. Nothing runs either way.
 - The password is held only in a `crowbar_ipc::secret::Secret`, which never
   grows and is zeroed when dropped, from the terminal to the socket.
+
+## Clone a Git repository
+
+`crowbar git clone <remote> <destination>` checks out the default branch.
+The JSON input has two strings, `remote` and `destination`. The reply
+contains only `destination`. Opening a project is a separate Lever operation.
+
+Use an HTTPS address, `git@example.org:team/book.git`,
+`ssh://git@example.org/team/book.git`, an absolute local path or a local
+`file:///` URL. Leave out credentials, query parameters and fragments.
+The action hides the remote on request cards and keeps Git output out
+of errors. HTTPS can use Base's system Git credential helper. SSH requires
+a known host and noninteractive access. Git prompts, hooks, templates
+and recursive submodule checkout are disabled.
+
+Give the full path of a new folder under an existing, writable parent,
+without symbolic links. The action clones in a private folder beside the
+destination, then renames it without replacing anything. An existing file,
+folder or symbolic link wins even if it appears during the clone.
+Cancellation stops the Git process group. Failure and cancellation clean
+up the private folder. A completed checkout stays on disk.
 
 ## Spelling
 

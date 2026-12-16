@@ -46,7 +46,7 @@ pub fn repository_name(remote: &str) -> Result<&str, ActionError> {
     let invalid = || {
         ActionError::invalid_input("Enter an HTTPS or Git SSH address without credentials, or an absolute local path.")
     };
-    if !displayable(remote) || remote.contains(['?', '#', '\\']) {
+    if remote.len() >= libc::PATH_MAX as usize || !displayable(remote) || remote.contains(['?', '#', '\\']) {
         return Err(invalid());
     }
     let path = if remote.starts_with('/') || remote.starts_with("file:///") {
@@ -81,16 +81,16 @@ pub fn repository_name(remote: &str) -> Result<&str, ActionError> {
 impl GitCloneArgs {
     pub fn validate(&self) -> Result<(), ActionError> {
         repository_name(&self.remote)?;
-        let path = Path::new(&self.destination);
-        if !path.is_absolute()
-            || path.file_name().is_none_or(|name| name.len() > libc::NAME_MAX as usize)
+        let invalid = || ActionError::invalid_input("Choose an absolute path for a new folder.");
+        let relative = self.destination.strip_prefix('/').ok_or_else(invalid)?;
+        if self.destination.len() >= libc::PATH_MAX as usize
             || !displayable(&self.destination)
             || self.destination.contains("://")
-            || self.destination[1..]
+            || relative
                 .split('/')
-                .any(|part| matches!(part, "" | "." | ".."))
+                .any(|part| matches!(part, "" | "." | "..") || part.len() > libc::NAME_MAX as usize)
         {
-            return Err(ActionError::invalid_input("Choose an absolute path for a new folder."));
+            return Err(invalid());
         }
         Ok(())
     }
@@ -118,26 +118,21 @@ fn wait_for_git(mut child: Child, cancelled: &dyn Fn() -> bool) -> Result<(), Ac
                 Err(_) => clone_failed(),
             }
         };
-        if let Some(group) = Pid::from_raw(child.id() as i32) {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
+        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
     }
 }
 
-fn git(remote: &str, staging: &Path) -> Result<Child, ActionError> {
+fn git_command(remote: &str, staging: &Path) -> Command {
     let mut command = Command::new(GIT);
     command
         .current_dir(staging)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
-        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes")
         .args([
             "-c",
             "core.hooksPath=/dev/null",
@@ -154,12 +149,29 @@ fn git(remote: &str, staging: &Path) -> Result<Child, ActionError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
-        command.env("SSH_AUTH_SOCK", socket);
+    if remote.starts_with("https://") {
+        command
+            .env("GIT_ALLOW_PROTOCOL", "https")
+            .env("GH_PROMPT_DISABLED", "1");
+        for name in ["HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    } else {
+        command.env("GIT_CONFIG_NOSYSTEM", "1");
+        if remote.starts_with("git@") || remote.starts_with("ssh://") {
+            command
+                .env("GIT_ALLOW_PROTOCOL", "ssh")
+                .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes");
+            if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
+                command.env("SSH_AUTH_SOCK", socket);
+            }
+        } else {
+            command.env("GIT_ALLOW_PROTOCOL", "file");
+        }
     }
     command
-        .spawn()
-        .map_err(|_| ActionError::unavailable("Could not start Git. Check that Git is installed."))
 }
 
 pub fn clone_repository(args: &GitCloneArgs, cancelled: &dyn Fn() -> bool) -> Result<ClonedRepository, ActionError> {
@@ -201,7 +213,10 @@ pub fn clone_repository(args: &GitCloneArgs, cancelled: &dyn Fn() -> bool) -> Re
     if cancelled() {
         return Err(cancelled_error());
     }
-    wait_for_git(git(&args.remote, staging.path())?, cancelled)?;
+    let child = git_command(&args.remote, staging.path())
+        .spawn()
+        .map_err(|_| ActionError::unavailable("Could not start Git. Check that Git is installed."))?;
+    wait_for_git(child, cancelled)?;
     check_parent()?;
     if cancelled() {
         return Err(cancelled_error());
