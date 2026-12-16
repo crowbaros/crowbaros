@@ -52,12 +52,19 @@ impl PersonalizationDraft {
         }
         let key = DesignKey::selected(saved, theme);
         let mut choices = self.values.typography(key.clone());
-        let locks = choices.locked;
+        self.interface_source.track(
+            &key,
+            choices.locked.interface,
+            edits.lock_interface,
+            edits.edits_interface(),
+        );
+        self.monospace_source.track(
+            &key,
+            choices.locked.monospace,
+            edits.lock_monospace,
+            edits.edits_monospace(),
+        );
         edits.apply(&mut choices);
-        self.interface_source
-            .track(&key, locks.interface, choices.locked.interface);
-        self.monospace_source
-            .track(&key, locks.monospace, choices.locked.monospace);
         self.retained_fonts.capture(&key, edits, choices);
         self.values.set_typography(key, choices);
     }
@@ -98,10 +105,11 @@ impl PersonalizationDraft {
         }
         let key = DesignKey::selected(saved, theme);
         let mut choices = self.values.cursor(key.clone());
-        let locks = choices.locked;
+        self.family_source
+            .track(&key, choices.locked.family, edits.lock_family, edits.edits_family());
+        self.size_source
+            .track(&key, choices.locked.size, edits.lock_size, edits.edits_size());
         edits.apply(&mut choices);
-        self.family_source.track(&key, locks.family, choices.locked.family);
-        self.size_source.track(&key, locks.size, choices.locked.size);
         self.retained_cursors.capture(&key, edits, choices);
         self.values.set_cursor(key, choices);
     }

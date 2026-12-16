@@ -305,3 +305,38 @@ fn following_unrelated_changes_keeps_only_the_lock_source_until_unlock() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn relocking_the_size_uses_the_new_design_even_if_the_pixel_count_matches() {
+    let base = crowbar_theme::store::SavedAppearance::default();
+    let dark = builtin::nullkeel_dark();
+    let nord = builtin::nord();
+    let lock = CursorEdits {
+        lock_size: Some(true),
+        ..Default::default()
+    };
+    let mut pending = base.personalization().draft();
+    pending.apply_cursor(&base, Some(&dark), lock);
+    let mut other = base.personalization().draft();
+    let changed = CursorEdits {
+        size: Some(Size::try_from(40).unwrap()),
+        ..Default::default()
+    };
+    other.apply_cursor(&base, Some(&dark), changed);
+    for pixels in [24, 48] {
+        let mut draft = pending.clone();
+        let next = CursorEdits {
+            size: Some(Size::try_from(pixels).unwrap()),
+            ..lock
+        };
+        draft.apply_cursor(&base, Some(&nord), next);
+        draft.follow(&other.values);
+        assert_eq!(draft.values.cursor(&dark).adjustment.size, changed.size);
+        assert_eq!(draft.values.cursor(&nord).locked.size, next.size);
+    }
+    pending.apply_cursor(&base, Some(&nord), changed);
+    pending.apply_cursor(&base, Some(&nord), lock);
+    pending.follow(&other.values);
+    assert_eq!(pending.values.cursor(&dark).adjustment.size, None);
+    assert_eq!(pending.values.cursor(&nord).locked.size, Some(Size::default()));
+}

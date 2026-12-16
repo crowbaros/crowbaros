@@ -208,9 +208,11 @@ impl PersonalizationDraft {
         }
         let key = DesignKey::selected(saved, theme);
         let mut icons = self.values.icons.get(&key.0);
-        let lock = icons.locked;
+        self.treatment_source
+            .track(&key, icons.locked, edits.lock, edits.edits_treatment());
+        self.folder_source
+            .track(&key, icons.locked, edits.lock, edits.edits_folder());
         edits.apply(&mut icons);
-        self.icon_source.track(&key, lock, icons.locked);
         let scope = key.0;
         if edits.edits_treatment() {
             self.retained_icons
@@ -237,11 +239,16 @@ impl PersonalizationDraft {
         edits
     }
 
-    fn check_icon_source(&self, checks: &mut IconChanges) {
-        if let Some(scope) = self.icon_source.scope() {
-            let local = self.values.icons.get(scope).adjustment;
-            checks.treatments.insert(scope.to_owned(), local.treatment);
-            checks.folders.insert(scope.to_owned(), local.folder);
+    fn check_icon_sources(&self, checks: &mut IconChanges) {
+        if let Some(scope) = self.treatment_source.scope() {
+            checks
+                .treatments
+                .insert(scope.to_owned(), self.values.icons.get(scope).adjustment.treatment);
+        }
+        if let Some(scope) = self.folder_source.scope() {
+            checks
+                .folders
+                .insert(scope.to_owned(), self.values.icons.get(scope).adjustment.folder);
         }
     }
 
@@ -249,7 +256,7 @@ impl PersonalizationDraft {
         let mut edits = self.icon_edits();
         self.retained_icons = IconChanges::between(latest, &self.reviewed);
         self.retained_icons.retain_shared(&edits);
-        self.check_icon_source(&mut edits);
+        self.check_icon_sources(&mut edits);
         let mut updates = IconChanges::between(&self.reviewed, latest);
         updates.exclude_overlaps(&edits);
         updates.apply(&mut self.reviewed);
@@ -258,7 +265,7 @@ impl PersonalizationDraft {
 
     pub(super) fn overlapping_icons(&self, latest: &Personalization, reset: bool) -> IconChanges {
         let mut edits = self.icon_edits();
-        self.check_icon_source(&mut edits);
+        self.check_icon_sources(&mut edits);
         if !reset {
             edits.retain_shared(&IconChanges::between(&self.reviewed, latest));
         }

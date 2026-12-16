@@ -78,9 +78,11 @@ pub struct Personalization {
 struct LockSource(Option<DesignKey>);
 
 impl LockSource {
-    fn track<T>(&mut self, key: &DesignKey, before: Option<T>, after: Option<T>) {
-        if before.is_some() != after.is_some() {
-            self.0 = after.map(|_| key.clone());
+    fn track<T>(&mut self, key: &DesignKey, locked: Option<T>, request: Option<bool>, edited: bool) {
+        match request {
+            Some(true) if locked.is_none() || edited => self.0 = Some(key.clone()),
+            Some(false) => self.0 = None,
+            _ => {}
         }
     }
 
@@ -102,7 +104,8 @@ pub struct PersonalizationDraft {
     monospace_source: LockSource,
     family_source: LockSource,
     size_source: LockSource,
-    icon_source: LockSource,
+    treatment_source: LockSource,
+    folder_source: LockSource,
     pub values: Personalization,
 }
 
@@ -273,7 +276,8 @@ impl Personalization {
             monospace_source: LockSource::default(),
             family_source: LockSource::default(),
             size_source: LockSource::default(),
-            icon_source: LockSource::default(),
+            treatment_source: LockSource::default(),
+            folder_source: LockSource::default(),
             values: self.clone(),
         }
     }
