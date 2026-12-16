@@ -689,4 +689,14 @@ fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offe
     update["recolor"] = json!({"type":"boolean"});
     assert_eq!(forms[1]["properties"], update);
     assert!(forms.iter().all(|form| form["additionalProperties"] == false));
+    for settings in [
+        json!({"generator":"waves","seed":1}),
+        json!({"generator":"waves","seed":1,"replace":0}),
+        json!({"generator":"waves","seed":1,"replace":0,"recolor":true}),
+    ] {
+        let input = json!({"id":"hills","expected_revision":2,"generate":settings});
+        let args: crate::appearance::drafts::ThemeEditArgs = serde_json::from_value(input).unwrap();
+        let encoded = serde_json::to_value(args).unwrap();
+        assert_eq!(encoded["generate"], settings);
+    }
 }

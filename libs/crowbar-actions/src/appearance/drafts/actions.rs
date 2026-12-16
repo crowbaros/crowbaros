@@ -14,6 +14,7 @@ use crowbar_theme::{
     personalization::Accent,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,6 +48,7 @@ pub struct ThemeEditArgs {
     pub select: Option<usize>,
     pub remove: Option<usize>,
     pub color: Option<ColorChange>,
+    #[serde(default, deserialize_with = "generation", skip_serializing_if = "Option::is_none")]
     pub generate: Option<GenerateArgs>,
     pub variant: Option<Appearance>,
     pub study: Option<Study>,
@@ -66,12 +68,34 @@ pub struct ThemeSaveArgs {
 pub struct GenerateArgs {
     pub generator: Generator,
     pub seed: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub composition: Option<Composition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contrast: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub complexity: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub replace: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recolor: bool,
+}
+
+fn generation<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<GenerateArgs>, D::Error> {
+    let fields = Map::<String, Value>::deserialize(decoder)?;
+    if fields
+        .values()
+        .any(|v| matches!(v, Value::Null | Value::Array(_) | Value::Object(_)))
+    {
+        return Err(serde::de::Error::custom(
+            "Use a name, number or boolean for each wallpaper setting.",
+        ));
+    }
+    if fields.contains_key("recolor") && !fields.contains_key("replace") {
+        return Err(serde::de::Error::custom("Choose a generated wallpaper to recolor."));
+    }
+    GenerateArgs::deserialize(Value::Object(fields))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 impl GenerateArgs {

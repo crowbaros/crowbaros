@@ -563,17 +563,40 @@ fn generated_wallpapers_are_reviewable_and_revision_checked_across_commands() {
         vec!["--generate", "waves", "--seed", "1", "--replace=3"],
         vec!["--generate", "waves", "--seed", "1", "--remove=0"],
         vec!["--generate", "unknown", "--seed", "1"],
-        vec![
-            "--input",
-            r#"{"id":"hills","expected_revision":2,"generate":{"generator":"waves","seed":1,"shader":"custom"}}"#,
-        ],
     ] {
-        let mut command = vec!["theme", "edit"];
-        if args[0] != "--input" {
-            command.extend(["hills", "--expected-revision", "2"]);
-        }
+        let mut command = vec!["theme", "edit", "hills", "--expected-revision", "2"];
         command.extend(args);
         assert!(!home.run(&command, None).status.success(), "{command:?}");
+    }
+    assert_eq!(report["drafts"][0]["revision"], 2);
+    let reject = |generate: Value| {
+        let input = json!({"id":"hills","expected_revision":2,"name":"Ridge","generate":generate}).to_string();
+        assert!(
+            !home.run(&["theme", "edit", "--input", &input], None).status.success(),
+            "{input}"
+        );
+        assert_eq!(list(), report);
+    };
+    reject(json!(["waves", 1, "left", "low", "high", 0, false]));
+    reject(Value::Null);
+    reject(json!({"generator":{"waves":null},"seed":1,"replace":0}));
+    reject(json!({"generator":"waves","seed":1,"composition":{"left":null}}));
+    reject(json!({"generator":"waves","seed":1,"shader":"custom"}));
+    for field in [
+        "generator",
+        "seed",
+        "composition",
+        "contrast",
+        "complexity",
+        "replace",
+        "recolor",
+    ] {
+        let mut generate = json!({"generator":"waves","seed":1,"replace":0});
+        generate[field] = Value::Null;
+        reject(generate);
+    }
+    for recolor in [false, true] {
+        reject(json!({"generator":"waves","seed":1,"recolor":recolor}));
     }
     assert!(
         !home
@@ -601,7 +624,7 @@ fn generated_wallpapers_are_reviewable_and_revision_checked_across_commands() {
         "theme",
         "edit",
         "--input",
-        r#"{"id":"hills","expected_revision":3,"generate":{"generator":"waves","seed":8,"replace":0}}"#,
+        r#"{"id":"hills","expected_revision":3,"generate":{"generator":"waves","seed":8,"replace":0,"recolor":false}}"#,
         "--json",
     ]);
     assert_eq!(updated["pictures"], 2);
