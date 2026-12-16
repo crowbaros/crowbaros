@@ -856,11 +856,16 @@ today from the deliveries that establish these guarantees.
   A person's search can find their Side threads. General Agent discovery
   stays within the caller's project and excludes Side. A reference from
   the person authorizes only the material they chose. A link in a Model's
-  output grants no access. Two threads without a
-  project have no common project authority. Preserve the narrower rules
-  for assignments. Recheck at use after a move, archive or deletion and
-  invalidate stale results. This governs what Lever supplies under the
-  [shared account](#what-is-not-separated).
+  output grants no access. Two threads without a project have no common
+  project authority. Preserve the narrower rules for assignments. Recheck
+  at use after a move, archive or deletion and invalidate stale results.
+  Verify the live bridge, session and turn. The [store](../lever/src/store/threads/projects.rs)
+  checks both threads against the same saved membership before counting,
+  paging or reading. Keep pending deletions and retiring sessions out of
+  results. Do not replay earlier history or task tool payloads through
+  activity or a handoff. On client sockets, keep the person's broad reads
+  and subscriptions out of thread processes. These [history checks](../lever/README.md#who-can-read-a-thread)
+  govern what Lever supplies under the [shared account](#what-is-not-separated).
 - **Wait on the observed turn.** Lever keeps a `wait_thread` call with
   the caller's in-turn waits. Its deadline bounds the service loop's
   sleep. On every wake, check the live caller and both threads through

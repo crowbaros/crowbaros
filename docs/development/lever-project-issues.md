@@ -28,7 +28,7 @@ matter when splitting the proposal into issues.
 | --- | --- |
 | Catalog and independent launches | Keep catalog caching and the general launch, send, wait and stop operations in #737. Use existing directory-aware first sends in stage 1. Stage 4 shares the launch and link operations. For a fresh thread use explicit choices, destination project preferences and then Lever Settings. Carrying the caller's Model requires a choice. |
 | Persistent projects | Stage 1 gives the folder record stable identity. Recognize known roots and offer candidates. Registering every non-home working directory would turn unrelated terminal visits into permanent projects. Preserve uncertain history for the person to place. |
-| Discovery and links | Establish scoped reads with membership. Reuse the same check for search, direct IDs, snippets and links. [Today's history tools](../../lever/README.md#the-harness) can reach other threads by ID. A project filter in the drawer alone cannot enforce the design. |
+| Discovery and links | Establish scoped reads with membership. Reuse the same check for search, direct IDs, snippets and links. [Lever's history tools](../../lever/README.md#who-can-read-a-thread) check the live caller and both threads before returning history. A link grants no authority. |
 | Defaults, project actions and copies | Stages 3, 5 and 6 cover the project settings, copy facility and scripts proposed in #737. Start copies from intended current work, including uncommitted edits. Keep unique work even when its thread goes away. |
 | Attached work | [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046) owns delegation, task evidence and returns. Reuse its access, Stop, recovery and promotion checks. An independent launch or Side question creates no assignment. |
 | Desktop and fleet | Use the existing shell, Lever Settings, action layer, Agent's home and pairing work in the [OS milestones](../VISION.md#what-we-build-first). Reuse the [activity](lever-issues.md#5-managing-activity) and [remote assignment](lever-issues.md#8-working-across-machines) work where it applies. |
@@ -62,6 +62,15 @@ received, including whether a first message arrived at all.
    Confirm the working thread received neither the new question nor a Stop.
 5. Switch to **Manuscript**, an ordinary folder. Ask a question there
    and return to CrowbarOS. Verify both projects' selection and history.
+   Run the [history check](../../lab/void/README.md#review-project-history)
+   with two unrelated questions at home. Compare the person's rows with
+   the Agent's count, titles, excerpts and direct reads. Paste one selected
+   passage across projects. Check that the harness gets just that passage
+   and a Model-written link grants no access. Repeat a read after adding
+   an overlapping root, choosing an owner, archiving and deleting the
+   source. Check that the verified parent still gets its assigned answer
+   and that neither side can browse through the assignment. Repeat with
+   search and Side when they land.
 6. Continue typing in the draft. Check the first keystroke, text, staged
    material and destination.
 7. Fold CrowbarOS. Have a thread ask a question. Find it from the
