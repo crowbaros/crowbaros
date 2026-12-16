@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod launches;
 mod projects;
 mod reviews;
 

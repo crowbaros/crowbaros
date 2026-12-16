@@ -1,0 +1,311 @@
+use super::*;
+use crate::project::Folder;
+use crowbar_protocol::lever::{LaunchThread, ThreadLaunch, ThreadState, thread_link};
+
+#[test]
+fn upgrading_version_29_preserves_projects_copies_and_catalogs_without_inventing_preferences() {
+    check_launch_upgrade(29);
+}
+
+#[test]
+fn upgrading_version_30_keeps_delivered_and_closed_draft_receipts_separate_from_launch_requests() {
+    check_launch_upgrade(30);
+}
+
+fn check_launch_upgrade(version: u32) {
+    let store = store_in_temp("launch-upgrade");
+    let db = store.path().to_owned();
+    let folder = Folder {
+        path: "/work/Book".into(),
+        identity: "1:2:3".into(),
+    };
+    let project = store.open_project(&folder, None).unwrap();
+    let projects = store.projects().unwrap();
+    if version == 29 {
+        store.conn.execute_batch("DROP TABLE draft_sends;").unwrap();
+    } else {
+        store
+            .begin_turn_with_attachments(
+                "t-sent",
+                Some(NewThread {
+                    project: Some(&ThreadProject::Chosen(project.clone())),
+                    title: "Saved draft",
+                    cwd: &folder.path,
+                    harness_instance: Some("desk"),
+                    harness_name: Some("Desk"),
+                    mode: STARTING_MODE,
+                }),
+                "Sent once",
+                None,
+                TurnAttachments {
+                    draft_key: Some("one"),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(store.resolve_draft("closed").unwrap(), None);
+    }
+    store
+        .catalogs()
+        .save("desk", &folder.path, &[3; 32], b"offers")
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
+         VALUES ('copy-1',?1,'first','{}',?2,'chapter','{}')",
+            params![project, folder.identity],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DROP TABLE launch_requests;
+         DROP TABLE thread_launches;
+         ALTER TABLE projects DROP COLUMN default_instance;
+         ALTER TABLE projects DROP COLUMN default_model;
+         ALTER TABLE projects DROP COLUMN default_effort;
+         ALTER TABLE projects DROP COLUMN default_mode;
+         ALTER TABLE projects DROP COLUMN default_workspace;",
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [version.to_string()],
+        )
+        .unwrap();
+    store.close().unwrap();
+    for now in [2, 3] {
+        let store = Store::open(&db, now).unwrap();
+        assert_eq!(store.projects().unwrap(), projects);
+        let (upgraded, branch): (u32, String) = store
+            .conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER), branch FROM meta, project_copies
+             WHERE key='schema_version' AND id='copy-1' AND project=?1 AND source_identity=?2",
+                params![project, folder.identity],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(upgraded >= 31);
+        assert_eq!(upgraded, schema::SCHEMA_VERSION);
+        if version == 30 {
+            assert!(store.draft_settled("closed").unwrap());
+            assert_eq!(store.resolve_draft("closed").unwrap(), None);
+            assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
+            assert_eq!(store.get_thread("t-sent").unwrap().unwrap().turns.len(), 1);
+        } else {
+            assert!(!store.draft_settled("one").unwrap());
+        }
+        assert_eq!(branch, "chapter");
+        let mut catalogs = Vec::new();
+        store
+            .catalogs()
+            .read(|instance, path, key, offers| {
+                catalogs.push((instance, path, key, offers.to_vec()));
+            })
+            .unwrap();
+        assert_eq!(
+            catalogs,
+            [("desk".into(), folder.path.clone(), [3; 32], b"offers".to_vec())]
+        );
+        let start = store.launch_project(Some(&project), None).unwrap();
+        assert_eq!(start.folder, folder);
+        assert_eq!(start.defaults, Default::default());
+        assert_eq!(start.workspace, "root");
+        let request = LaunchThread {
+            project: Some(project.clone()),
+            request_id: Some("one".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            store
+                .prior_launch(None, &request, Some(&project), std::slice::from_ref(&folder))
+                .unwrap(),
+            None
+        );
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion() {
+    let store = store_in_temp("launch");
+    let path = store.path().to_owned();
+    let folder = Folder {
+        path: "/work/Book".into(),
+        identity: "1:2:3".into(),
+    };
+    let id = store.open_project(&folder, None).unwrap();
+    let request = LaunchThread {
+        project: Some(id.clone()),
+        message: Some("Check the ending".into()),
+        request_id: Some("once".into()),
+        ..Default::default()
+    };
+    let mut receipt = ThreadLaunch {
+        thread_id: "t-abc".into(),
+        title: "Check the ending".into(),
+        link: thread_link("t-abc", "Check the ending").unwrap(),
+        project_id: Some(id.clone()),
+        cwd: folder.path.clone(),
+        instance: "desk".into(),
+        harness_name: "Desk".into(),
+        model: "small".into(),
+        effort: Some("high".into()),
+        mode: "ask-first".into(),
+        state: ThreadState::Working,
+        turn: Some(1),
+    };
+    let prior = |store: &Store, source: Option<&str>, args: &LaunchThread| {
+        store.prior_launch(source, args, Some(&id), std::slice::from_ref(&folder))
+    };
+    let source = Some("owner");
+    let launch = LaunchRecord {
+        configured_access: false,
+        request: &request,
+        source: Some(("owner", 5)),
+        folders: std::slice::from_ref(&folder),
+        receipt: &receipt,
+    };
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refuse_receipt BEFORE INSERT ON launch_requests BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+    assert!(store.begin_launch(launch, 2).is_err());
+    assert!(store.get_thread(&receipt.thread_id).unwrap().is_none());
+    assert!(prior(&store, source, &request).unwrap().is_none());
+    store.conn.execute_batch("DROP TRIGGER refuse_receipt").unwrap();
+    let replacement = Folder {
+        path: folder.path.clone(),
+        identity: "replacement".into(),
+    };
+    let replaced = LaunchRecord {
+        folders: std::slice::from_ref(&replacement),
+        ..launch
+    };
+    assert!(store.begin_launch(replaced, 2).is_err());
+    assert!(store.get_thread(&receipt.thread_id).unwrap().is_none());
+    assert!(prior(&store, source, &request).unwrap().is_none());
+    store.begin_launch(launch, 2).unwrap();
+    assert_eq!(prior(&store, source, &request).unwrap().as_ref(), Some(&receipt));
+    assert!(prior(&store, None, &request).unwrap().is_none());
+    assert!(prior(&store, Some("elsewhere"), &request).unwrap().is_none());
+    let record = store.get_thread(&receipt.thread_id).unwrap().unwrap();
+    assert_eq!(record.turns.len(), 1);
+    assert_eq!(record.turns[0].origin, Some(TurnOrigin::Launch));
+    assert!(record.parent.is_none());
+    assert_eq!(record.model, Some(receipt.model.clone()));
+    assert_eq!(record.effort, receipt.effort);
+    assert_eq!(summary_of(&store, &receipt.thread_id).project, Some(id.clone()));
+    assert!(
+        store
+            .pending_launch_folder("t-abc", &folder.path, "desk", "ask-first")
+            .unwrap()
+            .is_some()
+    );
+    store.close().unwrap();
+    let store = Store::open(&path, 3).unwrap();
+    receipt.state = ThreadState::Interrupted;
+    store
+        .set_thread_title("t-abc", "Private later title", TitleBy::Person, 4)
+        .unwrap();
+    assert_eq!(prior(&store, source, &request).unwrap().as_ref(), Some(&receipt));
+    assert!(
+        store
+            .prior_launch(source, &request, Some(&id), std::slice::from_ref(&replacement))
+            .is_err()
+    );
+    let mut changed = request.clone();
+    changed.message = Some("Send twice".into());
+    assert!(prior(&store, source, &changed).is_err());
+    assert!(
+        store
+            .pending_launch_folder("t-abc", &folder.path, "desk", "ask-first")
+            .unwrap()
+            .is_some()
+    );
+    let follow_up = store.create_turn("t-abc", "Try again", None, None, 5).unwrap();
+    store
+        .finish_turn("t-abc", follow_up, &TurnState::Done, None, 6)
+        .unwrap();
+    assert!(
+        store
+            .pending_launch_folder("t-abc", &folder.path, "desk", "ask-first")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(prior(&store, source, &request).unwrap().as_ref(), Some(&receipt));
+    store.archive_thread("t-abc", true).unwrap();
+    assert!(prior(&store, source, &request).is_err());
+    store.delete_thread("t-abc", 5).unwrap();
+    assert!(prior(&store, source, &request).is_err());
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM thread_launches", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn only_a_current_verified_root_confers_project_membership() {
+    let store = store_in_temp("launch-membership");
+    let path = store.path().to_owned();
+    let root = Folder {
+        path: "/tmp".into(),
+        identity: "one".into(),
+    };
+    let id = store.open_project(&root, None).unwrap();
+    begin_thread(&store, "owner", "Book");
+    let folders = vec![root.clone()];
+    let verify = |folders: &[Folder]| store.verified_project("owner", "/tmp", folders).unwrap();
+    assert_eq!(verify(&folders), None);
+    store
+        .match_projects([("/tmp".into(), Some(folders.clone()))].into())
+        .unwrap();
+    assert_eq!(verify(&folders), Some(id.clone()));
+    assert_eq!(
+        verify(&[Folder {
+            path: "/tmp".into(),
+            identity: "two".into()
+        }]),
+        None
+    );
+    let other = store
+        .open_project(
+            &Folder {
+                path: "/elsewhere/tmp".into(),
+                identity: "other".into(),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(store.launch_project(Some("tmp"), None).is_err());
+    store
+        .conn
+        .execute("UPDATE projects SET name=?1 WHERE id=?2", params![id, other])
+        .unwrap();
+    assert_eq!(store.launch_project(Some(&id), None).unwrap().folder, root);
+    store.open_project(&root, Some(&other)).unwrap();
+    store
+        .match_projects([("/tmp".into(), Some(folders.clone()))].into())
+        .unwrap();
+    assert_eq!(verify(&folders), None);
+    assert!(store.launch_project(None, Some("/tmp")).is_err());
+    store.choose_project("owner", "/tmp", &folders, Some(&id)).unwrap();
+    assert_eq!(verify(&folders), Some(id));
+    store.archive_thread("owner", true).unwrap();
+    assert_eq!(verify(&folders), None);
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

@@ -607,7 +607,7 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
     let (mut svc, handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
     saved_answer(&dir, &db, &parent, "Assigned answer");
     db.execute_batch(
-        "INSERT INTO projects VALUES ('p-one','Manual');
+        "INSERT INTO projects (id, name) VALUES ('p-one','Manual');
          UPDATE threads SET project_id='p-one',project_state='chosen';",
     )
     .unwrap();

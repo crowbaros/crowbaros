@@ -1695,7 +1695,7 @@ mod tests {
         ts.store.archive_thread("t-2", true).unwrap();
         let db = rusqlite::Connection::open(&ts.path).unwrap();
         db.execute_batch(
-            "INSERT INTO projects VALUES ('p-one','Book');
+            "INSERT INTO projects (id, name) VALUES ('p-one','Book');
             UPDATE threads SET project_id='p-one', project_state='matched';",
         )
         .unwrap();

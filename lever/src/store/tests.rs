@@ -1,4 +1,5 @@
 mod catalogs;
+mod launches;
 mod projects;
 mod promotion;
 mod resume;
@@ -2616,7 +2617,7 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
     store
         .conn
         .execute_batch(
-            "INSERT INTO projects VALUES ('p-book','Book');
+            "INSERT INTO projects (id, name) VALUES ('p-book','Book');
          UPDATE threads SET project_id='p-book', project_state='matched';",
         )
         .unwrap();
