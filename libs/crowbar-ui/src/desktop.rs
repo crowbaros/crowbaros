@@ -110,7 +110,7 @@ fn chrome(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
                 .child(line(20. * scale, 2. * scale, p.muted)),
         )
         .child(
-            material(div(), style, scale, p.line)
+            material(div(), style, scale, p.surface_edge(style))
                 .mb(s(3.))
                 .flex()
                 .items_center()

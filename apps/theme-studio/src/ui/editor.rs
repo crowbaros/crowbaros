@@ -11,11 +11,20 @@ use gpui_component::tooltip::Tooltip;
 
 const LIBRARY_WIDTH: f32 = 222.;
 
-fn swatches(c: &ThemeColors, width: f32, height: f32) -> Div {
+fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
+
+fn swatches(p: UiPalette, c: &ThemeColors, width: f32, height: f32) -> Div {
     div().flex().gap(px(4.)).children(
         [c.canvas, c.surface, c.text, c.accent, c.danger, c.success]
             .into_iter()
-            .map(|color| div().w(px(width)).h(px(height)).rounded(px(3.)).bg(rgb(color))),
+            .map(|color| {
+                compact::color_sample(p, color)
+                    .w(px(width))
+                    .h(px(height))
+                    .rounded(px(3.))
+            }),
     )
 }
 
@@ -151,7 +160,7 @@ impl Studio {
                 .when(active, |d| d.bg(rgba(p.selection_bg())))
                 .border_2()
                 .border_color(if focused {
-                    rgb(compact::signal(p)).into()
+                    rgb(p.focus).into()
                 } else {
                     transparent_black()
                 })
@@ -176,7 +185,7 @@ impl Studio {
                             d.child(p.icon(Icon::Check, compact::signal(p), 15.).flex_none())
                         }),
                 )
-                .child(swatches(&theme.colors, 19., 9.));
+                .child(swatches(p, &theme.colors, 19., 9.));
             let target = cx.weak_entity();
             let selected = id.clone();
             let apply = bind_activate(apply, enabled, move |w, cx| {
@@ -284,12 +293,20 @@ impl Studio {
             ("mode-light", Appearance::Light, "Light"),
         ] {
             let active = mode == self.appearance;
+            let label = if active {
+                ButtonLabel::leading(Icon::Check, text)
+            } else {
+                text.into()
+            };
             modes = modes.child(
                 self.control(
-                    ControlSpec::new(id, Control::Mode(mode), text, Action::Mode(mode)),
+                    ControlSpec::new(id, Control::Mode(mode), label, Action::Mode(mode)),
                     w,
                     cx,
                 )
+                .aria_toggled(toggled(active))
+                .px_1()
+                .w(p.interface.px(72.))
                 .when(active, |b| {
                     b.bg(rgba(p.selection_bg())).text_color(rgb(compact::signal(p)))
                 })
@@ -307,6 +324,7 @@ impl Studio {
                 .id(("accent", i))
                 .role(Role::Button)
                 .aria_label(description.clone())
+                .aria_toggled(toggled(selected))
                 .aria_disabled(!enabled)
                 .track_focus(&handle)
                 .size(px(28.))
@@ -314,9 +332,7 @@ impl Studio {
                 .rounded_full()
                 .border_2()
                 .border_color(if focused {
-                    rgb(p.text).into()
-                } else if selected {
-                    rgb(compact::signal(p)).into()
+                    rgb(p.focus).into()
                 } else {
                     transparent_black()
                 })
@@ -325,17 +341,15 @@ impl Studio {
                 })
                 .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
                 .child(
-                    div()
+                    compact::color_sample(p, color)
                         .size_full()
                         .rounded_full()
-                        .bg(rgb(color))
-                        .border_1()
-                        .border_color(rgba((p.text << 8) | 0x2a))
                         .flex()
                         .items_center()
                         .justify_center()
                         .when(selected, |d| {
-                            d.child(p.icon(Icon::Check, crowbar_theme::contrast_fg(color), 14.))
+                            let ink = crowbar_theme::ensure_contrast(crowbar_theme::contrast_fg(color), color, 4.5);
+                            d.child(p.icon(Icon::Check, ink, 14.))
                         }),
                 );
             let target = cx.weak_entity();
@@ -432,6 +446,7 @@ impl Studio {
                 .id(("wallpaper", i))
                 .role(Role::Button)
                 .aria_label(name.clone())
+                .aria_toggled(toggled(selected))
                 .aria_disabled(!enabled)
                 .track_focus(&handle)
                 .flex_shrink_0()
@@ -443,9 +458,7 @@ impl Studio {
                 .gap_1()
                 .border_2()
                 .border_color(if handle.is_focused(w) {
-                    rgb(p.text).into()
-                } else if selected {
-                    rgb(compact::signal(p)).into()
+                    rgb(p.focus).into()
                 } else {
                     transparent_black()
                 })
@@ -459,7 +472,23 @@ impl Studio {
                         .rounded(px(6.))
                         .object_fit(ObjectFit::Cover),
                 )
-                .child(div().truncate().text_size(p.interface.px(12.)).child(name));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(selected, |d| {
+                            d.child(p.icon(Icon::Check, compact::signal(p), 14.).flex_none())
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(p.interface.px(12.))
+                                .child(name),
+                        ),
+                );
             let target = cx.weak_entity();
             strip = strip.child(bind_activate(tile, enabled, move |w, cx| {
                 let _ = target.update(cx, |s, cx| s.execute(Action::Show(i), w, cx));
@@ -471,7 +500,8 @@ impl Studio {
     fn draft_editor(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let width = (f32::from(w.viewport_size().width) - LIBRARY_WIDTH - 48.).clamp(480., 920.);
         let scene_width = (width * 0.46).clamp(218., 406.);
-        let palette = UiPalette::from_colors(&self.colors, self.appearance.is_dark());
+        let palette = self.preview_palette();
+        let notice = palette.contrast.notice().or(self.studio_mode.then_some("Studio Mode"));
         let scene = desktop_scene(
             Some(self.backgrounds[self.selected].preview.clone()),
             palette,
@@ -484,12 +514,22 @@ impl Studio {
             .gap_3()
             .w(px(scene_width))
             .child(scene)
+            .when_some(notice, |d, note| {
+                d.child(div()
+                    .id("preview-access")
+                    .role(Role::Status)
+                    .aria_label(note)
+                    .aria_description("The desktop preview follows your display settings. Swatches show the theme's original colors.")
+                    .text_size(self.palette.interface.px(12.))
+                    .text_color(rgb(self.palette.muted))
+                    .child(note))
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(swatches(&self.colors, 14., 14.))
+                    .child(swatches(self.palette, &self.colors, 14., 14.))
                     .child(self.choose_source(false, w, cx)),
             );
         let controls = self.palette_editor(w, cx);
@@ -629,7 +669,7 @@ impl Render for Studio {
             }
         }
         let (title, content) = if let Some(sheet) = &self.review {
-            (sheet.title(), sheet.content(w, p).into_any_element())
+            (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
         } else {
             ("Create a theme".into(), self.editor(w, cx).into_any_element())
         };

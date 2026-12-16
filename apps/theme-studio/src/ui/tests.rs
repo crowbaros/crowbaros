@@ -223,3 +223,101 @@ fn keyboard_focus_reaches_every_wallpaper_and_stays_in_the_close_prompt(cx: &mut
         assert!(s.draft.is_dirty() && !s.draft.confirming_close);
     });
 }
+
+#[gpui::test]
+fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_help(cx: &mut TestAppContext) {
+    use crowbar_theme::accessibility::ContrastMode;
+    use crowbar_ui::{UiPalette, assert_window_tree};
+    use gpui::{Role, Toggled, px, size};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let path = dir.path().join("Dune.png");
+    image::RgbImage::from_pixel(16, 9, image::Rgb([20, 176, 200]))
+        .save(&path)
+        .unwrap();
+    cx.update(init);
+    let mut studio = None;
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Studio::new(store, w, cx));
+        studio = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let studio = studio.unwrap();
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    cx.run_until_parked();
+    let mut private = crowbar_theme::builtin::nullkeel_dark().colors;
+    private.text = private.canvas;
+    for (mode, notice) in [
+        (ContrastMode::Standard, "Contrast adjusted"),
+        (ContrastMode::High, "High contrast"),
+    ] {
+        cx.update(|_, cx| {
+            studio.update(cx, |s, cx| {
+                s.colors = private.clone();
+                s.palette = UiPalette {
+                    contrast: mode,
+                    ..UiPalette::default()
+                };
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::Status, notice).is_some(), "{notice}");
+        for (name, selected) in [
+            ("Dark", true),
+            ("Light", false),
+            ("Accent #14b0c8", true),
+            ("Dune.png", true),
+        ] {
+            let control = report.find(Role::Button, name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(
+                control.toggled,
+                Some(if selected { Toggled::True } else { Toggled::False }),
+                "{name}"
+            );
+        }
+        cx.update(|w, cx| {
+            studio.update(cx, |s, cx| {
+                assert_eq!(s.colors, private);
+                let sample = s.preview_palette();
+                assert!(crowbar_theme::contrast_ratio(sample.text, sample.canvas) >= 4.5);
+                s.execute(super::Action::Review, w, cx);
+            });
+        });
+        cx.run_until_parked();
+        let review = assert_window_tree(cx);
+        assert!(review.find(Role::Button, "Back to editor").is_some());
+        assert!(
+            review
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.contains("below target"))
+        );
+        if mode == ContrastMode::High {
+            for theme in crowbar_theme::builtin_themes() {
+                cx.simulate_keystrokes("right");
+                cx.run_until_parked();
+                cx.update(|w, cx| {
+                    let sheet = studio.read(cx).review.as_ref().unwrap();
+                    assert!(sheet.title().contains(&theme.name));
+                    let surface = crowbar_theme::ThemeColors::high_contrast(theme.appearance, false).surface;
+                    assert!(
+                        w.painted_quads().iter().any(|q| {
+                            q.background.as_solid() == Some(gpui::rgb(surface).into()) && q.bounds.size.width.0 > 200.
+                        }),
+                        "{}",
+                        theme.name
+                    );
+                });
+            }
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, notice).is_some());
+    }
+}

@@ -82,6 +82,54 @@ pub const fn studio_neutral_colors() -> ThemeColors {
     }
 }
 
+pub(crate) fn high_contrast_colors(appearance: Appearance, studio: bool) -> ThemeColors {
+    let dark = studio || appearance.is_dark();
+    let mut palette = if dark {
+        ThemeColors {
+            canvas: 0,
+            surface: 0x0e0e0e,
+            surface_elevated: 0x191919,
+            text: 0xffffff,
+            muted: 0xe1e1e1,
+            line: 0x858585,
+            accent: 0x85f5ff,
+            on_accent: 0,
+            focus: 0xfff477,
+            danger: 0xffa7a7,
+            warning: 0xffda79,
+            success: 0x87f8a8,
+            ansi: [
+                0x999999, 0xff9696, 0x78e998, 0xf9d475, 0x85baff, 0xe5adff, 0x6ddce6, 0xe0e0e0, 0xb0b0b0, 0xffbbbb,
+                0xa8ffc1, 0xffee9b, 0xb9dbff, 0xf3ceff, 0xa5faff, 0xffffff,
+            ],
+        }
+    } else {
+        ThemeColors {
+            canvas: 0xffffff,
+            surface: 0xf7f7f7,
+            surface_elevated: 0xf0f0f0,
+            text: 0,
+            muted: 0x292929,
+            line: 0x6a6a6a,
+            accent: 0x003545,
+            on_accent: 0xffffff,
+            focus: 0x00174d,
+            danger: 0x730019,
+            warning: 0x572b00,
+            success: 0x003e1f,
+            ansi: [
+                0, 0x870020, 0x005530, 0x693900, 0x003a87, 0x641972, 0x00515b, 0x404040, 0x202020, 0x630018, 0x003818,
+                0x4a2500, 0x002659, 0x440957, 0x003740, 0x545454,
+            ],
+        }
+    };
+    if studio {
+        palette.accent = palette.text;
+        palette.focus = palette.text;
+    }
+    palette
+}
+
 pub fn nullkeel_dark() -> Theme {
     Theme {
         schema_version: SCHEMA_VERSION,

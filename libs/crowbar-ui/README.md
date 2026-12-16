@@ -6,7 +6,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 
 - **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Each of the [six embedded faces](fonts/README.md) registers independently. Base includes [Manrope and IBM Plex Mono with their OFL notices](../../docs/appearance/collection.md#offline-installation). The library provides `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
 - **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme` with Studio Mode override, `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`. `sync_component_theme` edits `gpui_component::Theme` through `Theme::update`, so the library's tokens, which its `Root` and controls draw with, take our colours.
-- **The component library's text field** (`src/component_input.rs`, under `gpui-component`): `component_input` draws `gpui_component`'s single-line `Input` as our apps drew it before the library's 0.12: 12px to each side, the window's background, a faint shadow where the theme has shadows, and the focus colour on its border with no ring outside it.
+- **The component library's text field** (`src/component_input.rs`, under `gpui-component`). `component_input` draws a single-line field with 12 px of padding on each side and the window's background. The input border uses the palette's line color at rest and its focus color while editing. High contrast suppresses the shadow.
 - **Shared text editing** (`src/text_buffer/`, `src/text_input/`): Pure-Rust `TextBuffer` (single-line and multiline UTF-16/grapheme/selection/IME/bounded-edit engine with optional masking and best-effort secret zeroization) and single-line GPUI `TextInput` (`TextInputStyle::Field` and `TextInputStyle::Bare`, configurable submit/cancel key ownership, `bind_text_input_keys`).
 - **Interaction state** (`src/draft.rs`, `src/focus.rs`): `DraftGuard` (unsaved-changes close-confirmation guard handling async saves) and `FocusPool<K>` (typed focus-handle allocation replacing fixed-size magic-indexed `Vec<FocusHandle>` arrays).
 - **[Interface icons](assets/icons/README.md)** (`src/icons.rs`). Call
@@ -131,14 +131,25 @@ The app also shares one [trial palette subscription](src/theme/trials.rs)
 to the launcher's private socket. It uses the default socket only for
 the login account's configuration directory. An empty `CROWBAR_LAUNCH_SOCKET`
 disables the subscription. The app checks the service's user ID and
-accepts bounded palettes without filesystem paths. A trial supplies the
-colors while the saved Studio Mode switch can still mask them. On a
-trial change the worker rereads the saved revision so dismissal shows
+accepts bounded palettes without filesystem paths. A trial supplies
+colors that already pass the [readability checks](../crowbar-theme/src/accessibility.rs).
+The app gets Studio Mode and high contrast from its saved revision.
+On a trial change the worker rereads that revision so dismissal shows
 the latest choice even before a file notification arrives. A failed
-read preserves the last verified colors and Studio Mode setting.
+read preserves the last verified colors and access settings.
 Loss of the stream clears the trial and starts a reconnect with
 increasing delays.
 Neither healthy subscription needs an idle timer.
+
+Use `UiPalette::from_display` for a resolved preview. For the bar and
+dock, `surface_style` checks the actual fill over black and white before
+allowing transparency. `surface_edge` selects a visible outline for
+that material. Use `selection_bg` for tinted rows and draw keyboard
+focus separately. A selected button keeps its check or fill when focus
+moves. On a filled button, use `on_accent` for the label and inset
+focus ring. Use `compact::color_sample` for a color choice. It leaves the
+sample intact and adds an edge if the fill blends into the panel or its
+selection tint.
 
 ## Test
 

@@ -464,6 +464,7 @@ impl Settings {
             .size_full()
             .flex()
             .flex_col()
+            .py(px(Layout::fullscreen_edge(window)))
             .bg(rgb(if framed { p.surface } else { p.canvas }))
             .text_color(rgb(p.text))
             .font(p.interface.font())

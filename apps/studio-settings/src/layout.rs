@@ -15,13 +15,17 @@ impl Layout {
         !window.is_fullscreen() && window.window_decorations() != gpui::Decorations::Server
     }
 
+    pub(crate) fn fullscreen_edge(window: &Window) -> f32 {
+        if window.is_fullscreen() { 2. } else { 0. }
+    }
+
     pub(crate) fn height(window: &Window) -> f32 {
         let title = if Self::has_titlebar(window) {
             crowbar_ui::TITLEBAR_HEIGHT
         } else {
             0.
         };
-        f32::from(window.viewport_size().height) - title
+        f32::from(window.viewport_size().height) - title - 2. * Self::fullscreen_edge(window)
     }
 
     pub(crate) fn fit(window: &Window) -> Self {

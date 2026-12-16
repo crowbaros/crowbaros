@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Pt, Screen, Sheet, button, panel};
+use super::{Overlay, Palette, Pt, Screen, Sheet, button, menu_item, panel};
 use crate::{
     screenshot::{
         SHORTCUT_HEIGHT,
@@ -125,16 +125,13 @@ impl Overlay {
                     button(mode.name(), mode.name(), p, active)
                         .role(Role::MenuItemRadio)
                         .aria_toggled(active.into())
-                        .when(mode == highlighted, |el| el.track_focus(&self.focus).border_dashed())
                         .flex_1()
                         .min_w_0()
                         .px(px(4.))
                         .h(px(if compact { 28. } else { 32. }))
-                        .border_2()
-                        .border_color(if mode == highlighted {
-                            rgb(p.text).into()
-                        } else {
-                            transparent_black()
+                        .map(|tile| menu_item(tile, (mode == highlighted).then_some(&self.focus), active, p))
+                        .when(active, |d| {
+                            d.gap_1().child(p.icon(Icon::Check, p.on_accent, 13.).flex_none())
                         })
                         .child(mode.name())
                         .on_click(cx.listener(move |s, event: &ClickEvent, _, cx| {

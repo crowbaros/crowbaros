@@ -9,7 +9,7 @@ publish = false
 [features]
 default = ["ui"]
 ui = ["dep:crowbar-fs", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
-test-support = ["gpui?/test-support"]
+test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
 crowbar-fs = { path = "../../libs/crowbar-fs", optional = true }

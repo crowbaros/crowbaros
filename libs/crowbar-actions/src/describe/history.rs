@@ -22,6 +22,7 @@ fn fields() -> Value {
         json!("wallpaper"),
         json!("studio"),
         json!("reduced-motion"),
+        json!("high-contrast"),
     ];
     fields.extend(crowbar_theme::style::StyleField::ALL.map(|field| json!(field)));
     json!({
@@ -95,7 +96,7 @@ fn choices() -> Value {
         "additionalProperties": false,
         "required": [
             "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "background", "background_revision",
-            "wallpaper", "picture", "studio", "reduced_motion"
+            "wallpaper", "picture", "studio", "reduced_motion", "high_contrast"
         ],
         "properties": {
             "theme_id": { "type": "string" },
@@ -121,7 +122,8 @@ fn choices() -> Value {
                 }
             },
             "studio": { "type": "boolean" },
-            "reduced_motion": { "type": "boolean" }
+            "reduced_motion": { "type": "boolean" },
+            "high_contrast": { "type": "boolean" }
         }
     })
 }
@@ -265,7 +267,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Restore a saved appearance as a new revision.".into(),
-        description: "Restore the saved theme, wallpaper, style, density, effects, Studio Mode and reduced motion. Restore that theme's accent, font, icon and cursor choices and the saved cross-theme locks. Keep other themes' adjustments. Matching settings stay unchanged. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        description: "Restore the saved theme, wallpaper, style, density, effects, Studio Mode, high contrast and reduced motion. Restore that theme's accent, font, icon and cursor choices and the saved cross-theme locks. Keep other themes' adjustments. Matching settings stay unchanged. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
         input_schema: target(),

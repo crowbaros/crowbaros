@@ -211,11 +211,23 @@ impl Settings {
                 .child(self.screen_button(p, w, cx));
         }
         let open = self.navigation.panel == Some(Panel::Pages);
+        let scope = self.draft_scope().filter(|_| {
+            !open
+                && (self.pages.appearance.state.compact_notice().is_some()
+                    || self.pages.appearance.state.error.is_some())
+        });
+        let caption = if open {
+            "Back"
+        } else if scope.is_some() && Layout::tight(w) {
+            "Pages"
+        } else {
+            label
+        };
         let select = page_action_button(
             PageAction {
                 id: "settings-pages".into(),
                 focus: &self.navigation.pages,
-                label: if open { "Back" } else { label }.into(),
+                label: caption.into(),
                 p,
                 primary: false,
                 enabled: true,
@@ -249,14 +261,7 @@ impl Settings {
                 )
             })
             .child(div().flex_1())
-            .when_some(
-                self.draft_scope().filter(|_| {
-                    !open
-                        && (self.pages.appearance.state.compact_notice().is_some()
-                            || self.pages.appearance.state.error.is_some())
-                }),
-                |row, scope| row.child(scope_label(scope, true, p)),
-            )
+            .when_some(scope, |row, scope| row.child(scope_label(scope, true, p)))
             .when(show_screen_button(w), |row| row.child(self.screen_button(p, w, cx)))
     }
 

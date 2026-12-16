@@ -99,11 +99,8 @@ impl Recovery {
         {
             return saved.clone();
         }
-        let mut safe = fallback(preferences.reduced_motion, catalog);
+        let mut safe = embedded(preferences, preferences.studio, catalog);
         safe.saved.revision = revision;
-        safe.saved.preferences.studio = preferences.studio;
-        safe.saved.catalog.active =
-            crowbar_theme::ActiveTheme::from_theme(safe.saved.preferences.theme.builtin(), preferences.studio, None);
         safe.saved.catalog.shipped_backgrounds.clear();
         safe
     }
@@ -200,7 +197,7 @@ impl Recovery {
         self.finish(Outcome::Unconfirmed);
     }
 
-    pub(crate) fn request(&self, launcher: LauncherClient, locks: Option<LockReporter>) {
+    pub(crate) fn request(&self, defaults: ActiveTheme, launcher: LauncherClient, locks: Option<LockReporter>) {
         if !self.begin() {
             return;
         }
@@ -208,7 +205,6 @@ impl Recovery {
         let worker = std::thread::Builder::new()
             .name("shell-recover-appearance".into())
             .spawn(move || {
-                let defaults = ActiveTheme::fallback();
                 let retry = recovery.frame(None, &defaults).is_err();
                 let outcome = match launcher.reset_appearance() {
                     Ok(saved) => {
@@ -240,12 +236,29 @@ impl Recovery {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn fallback(reduced_motion: bool, catalog: Option<&ThemeCatalog>) -> Update {
+    reset(
+        &Preferences {
+            reduced_motion,
+            ..Preferences::default()
+        },
+        catalog,
+    )
+}
+
+pub(crate) fn reset(current: &Preferences, catalog: Option<&ThemeCatalog>) -> Update {
+    embedded(current, false, catalog)
+}
+
+fn embedded(current: &Preferences, studio: bool, catalog: Option<&ThemeCatalog>) -> Update {
     let preferences = Preferences {
-        reduced_motion,
+        studio,
+        reduced_motion: current.reduced_motion,
+        high_contrast: current.high_contrast,
         ..Preferences::default()
     };
-    let active = crowbar_theme::ActiveTheme::fallback();
+    let active = crate::theme::embedded(&preferences);
     Update {
         saved: Appearance {
             revision: 0,

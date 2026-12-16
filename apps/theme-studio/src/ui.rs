@@ -73,6 +73,7 @@ struct Studio {
     store: ThemeStore,
     themes: Vec<Bundle>,
     active: String,
+    studio_mode: bool,
     library_scroll: ScrollHandle,
     library_view: Option<(Pixels, bool)>,
     artwork_scroll: ScrollHandle,
@@ -104,6 +105,7 @@ impl Studio {
                 s.active.clone_from(&active.theme_id);
                 s.reveal_active();
             }
+            s.studio_mode = active.studio;
             s.palette = palette;
             cx.notify();
         });
@@ -124,6 +126,7 @@ impl Studio {
             store,
             themes: vec![],
             active: active.theme_id,
+            studio_mode: active.studio,
             library_scroll: ScrollHandle::new(),
             library_view: None,
             artwork_scroll: ScrollHandle::new(),
@@ -174,6 +177,15 @@ impl Studio {
             self.error = false;
         }
     }
+    fn preview_palette(&self) -> UiPalette {
+        let preferences = crowbar_theme::preferences::AppearancePreferences {
+            studio: self.studio_mode,
+            high_contrast: self.palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
+            ..Default::default()
+        };
+        UiPalette::from_display(&preferences.display_colors(self.appearance, &self.colors, Default::default()))
+    }
+
     fn reveal_active(&mut self) {
         self.library_index = self
             .themes
@@ -252,7 +264,7 @@ impl Studio {
             }
             Action::Review => {
                 if self.review.take().is_none() {
-                    let draft = (!self.candidates.is_empty()).then(|| self.colors.clone());
+                    let draft = (!self.candidates.is_empty()).then(|| (self.appearance, self.colors.clone()));
                     self.review = Some(review::Sheet::new(draft));
                 }
                 self.controls.handle(StudioControl::Review, cx).focus(w, cx);

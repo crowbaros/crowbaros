@@ -788,16 +788,14 @@ pub fn toggle_pill(value: bool, palette: UiPalette) -> Div {
     div()
         .w(px(34.))
         .h(px(20.))
-        .px(px(2.))
+        .border_1()
+        .border_color(rgb(if value { palette.accent } else { palette.muted }))
+        .px(px(1.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .rounded_full()
-        .bg(if value {
-            rgb(palette.accent)
-        } else {
-            gpui::rgba((palette.text << 8) | 0x50)
-        })
+        .bg(rgb(if value { palette.accent } else { palette.canvas }))
         .when(value, gpui::Styled::justify_end)
         .child(
             div()
@@ -812,6 +810,22 @@ mod tests {
     use super::*;
     use gpui::{Context, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
     use std::cell::Cell;
+
+    #[test]
+    fn switches_use_an_opaque_boundary_and_opposite_knob_positions() {
+        for theme in crowbar_theme::builtin_themes() {
+            let p = UiPalette::from_theme(&theme);
+            let mut off = toggle_pill(false, p);
+            let mut on = toggle_pill(true, p);
+            assert_ne!(off.style().justify_content, on.style().justify_content);
+            for (pill, boundary) in [(&mut off, p.muted), (&mut on, p.accent)] {
+                assert_eq!(pill.style().border_color, Some(rgb(boundary).into()));
+                for ground in [p.canvas, p.surface, p.surface_elevated] {
+                    assert!(crowbar_theme::contrast_ratio(boundary, ground) >= 3.);
+                }
+            }
+        }
+    }
 
     #[test]
     fn primary_buttons_and_active_chips_keep_their_label_contrast_on_hover() {

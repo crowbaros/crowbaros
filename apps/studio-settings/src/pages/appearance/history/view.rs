@@ -63,10 +63,31 @@ fn picture(card: &Card) -> String {
 
 fn switches(entry: &HistoryEntry) -> String {
     format!(
-        "Studio Mode {} · Reduced motion {}",
+        "Studio Mode {} · Reduced motion {} · High contrast {}",
         if entry.after.studio { "on" } else { "off" },
-        if entry.after.reduced_motion { "on" } else { "off" }
+        if entry.after.reduced_motion { "on" } else { "off" },
+        if entry.after.high_contrast { "on" } else { "off" }
     )
+}
+
+fn access_changes(page: &Comparison, change: Change) -> Option<String> {
+    let from = &page.current.entry.after;
+    let to = match change {
+        Change::Restore => &page.selected.entry.after,
+        Change::Undo => &page.current.entry.before,
+        _ => return None,
+    };
+    let mut changes = Vec::new();
+    for (name, before, after) in [
+        ("Reduced motion", from.reduced_motion, to.reduced_motion),
+        ("High contrast", from.high_contrast, to.high_contrast),
+    ] {
+        if before != after {
+            let state = if after { "on" } else { "off" };
+            changes.push(format!("{name} turns {state}."));
+        }
+    }
+    (!changes.is_empty()).then(|| changes.join(" "))
 }
 
 fn style_summary(settings: StyleSettings, other: StyleSettings) -> String {
@@ -193,7 +214,21 @@ fn card(
         .or_else(|| card.other_adjustments().last());
     let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
     let accent = entry.after.accent;
-    let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
+    let desktop = if entry.after.high_contrast || p.contrast == crowbar_theme::accessibility::ContrastMode::High {
+        let tone = if card.scene.dark {
+            crowbar_theme::Appearance::Dark
+        } else {
+            crowbar_theme::Appearance::Light
+        };
+        let prefs = super::super::Preferences {
+            studio: entry.after.studio,
+            high_contrast: true,
+            ..Default::default()
+        };
+        Palette::from_display(&prefs.display_colors(tone, &card.scene.colors, Default::default()))
+    } else {
+        Palette::from_colors(&card.scene.colors, card.scene.dark)
+    };
     let label = if current { "history-current" } else { "history-selected" };
     let picture_id = if current { "current-picture" } else { "selected-picture" };
     let asset_id = if current { "current-design" } else { "selected-design" };
@@ -325,9 +360,7 @@ fn card(
             };
             d.child(status(p, id, edit.to_string(), p.muted))
         })
-        .when(!shared, |d| {
-            d.child(status(p, switch_id, switches(entry), p.muted).truncate())
-        })
+        .when(!shared, |d| d.child(status(p, switch_id, switches(entry), p.muted)))
         .when(!card.scene.in_catalog, |d| {
             d.child(status(p, asset_id, "Design unavailable · saved colors", p.focus))
         })
@@ -450,6 +483,14 @@ impl Browser {
                 .aria_description(prompt.prompt())
                 .text_size(p.interface.px(if compact { 13. } else { 15. }))
                 .font_weight(p.interface.emphasis());
+            let message = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(message)
+                .when_some(access_changes(page, prompt.change), |d, note| {
+                    d.child(status(p, "history-access", note, p.focus))
+                });
             let question = if compact {
                 div().flex().flex_col().min_h_0().gap_1().child(
                     div()
@@ -600,7 +641,8 @@ impl Browser {
             let same = page.current.entry.revision == page.selected.entry.revision;
             let shared = !same
                 && page.current.entry.after.studio == page.selected.entry.after.studio
-                && page.current.entry.after.reduced_motion == page.selected.entry.after.reduced_motion;
+                && page.current.entry.after.reduced_motion == page.selected.entry.after.reduced_motion
+                && page.current.entry.after.high_contrast == page.selected.entry.after.high_contrast;
             let can_browse = page.step(&page.position, Step::Older).is_some() || !same;
             let private = || {
                 div()

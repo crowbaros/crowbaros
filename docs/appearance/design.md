@@ -74,8 +74,8 @@ for complexity, contrast and placement. A static result costs no idle frames.
   contrasting edge and keep the same click point across families.
   The family and size can each stay locked across themes.
 - **Motion.** Aim for a coordinated 200–300 ms crossfade and palette
-  transition on a settled selection. Rapid browsing and reduced motion
-  update immediately. Avoid intermediate frames with unreadable text.
+  transition on a settled selection. Skip it during rapid browsing or when
+  reduced motion or high contrast is on. Keep text readable in every frame.
   Automatic effects follow capability, Full uses supported effects and
   Minimal keeps legible opaque surfaces. End redraws when motion stops.
 - **Agent drawer.** Theme its elevation, text, spacing, code, messages
@@ -116,6 +116,14 @@ one-step repair preview. Allow private low-contrast experiments with a
 warning and reachable Cancel. Never weaken high contrast, reduced motion or
 recovery. If a canonical swatch fails in a particular role, retain the source
 and use a documented accessible role mapping before shipping.
+
+Keep the author's swatches in Theme Studio. Use the readable mapping in
+the working preview and mark it **Contrast adjusted**. Keep that warning
+with the way back when the preview title scrolls out of view. In high
+contrast use a solid surface, distinct focus ink and an outline in place
+of a shadow. A check, switch position or filled shape marks the choice
+when focus moves away. Around a screenshot selection, pair the edge with
+a contrasting stroke so a matching picture cannot erase the boundary.
 
 ## Review a release
 

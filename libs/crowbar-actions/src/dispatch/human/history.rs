@@ -96,6 +96,7 @@ fn choice(values: &HistoryValues, field: AppearanceField) -> String {
         }
         AppearanceField::Studio => toggle(values.studio),
         AppearanceField::ReducedMotion => toggle(values.reduced_motion),
+        AppearanceField::HighContrast => toggle(values.high_contrast),
     };
     printable(value)
 }

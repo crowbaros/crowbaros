@@ -561,3 +561,30 @@ fn cursor_family_and_size_follow_their_own_locks_and_capability() {
         peer.join().unwrap();
     }
 }
+
+#[test]
+fn high_contrast_frames_keep_a_visible_border_without_shadows_or_translucency() {
+    let (compositor, peer) = scripted(vec![
+        (
+            contract!("frame_capabilities", ".request"),
+            &[r#"{"reply":"frame_capabilities","version":1,"blur":true,"shadows":true}"#],
+        ),
+        (
+            r##"{"op":"set_frame_style","version":1,"focused":"#fff477","unfocused":"#858585",
+             "background":"#000000","border":2,"radius":10,"shadow":0,"opacity":100}"##,
+            &[contract!("set_frame_style", ".reply")],
+        ),
+        (
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+             "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":90}"##,
+            &[contract!("set_frame_style", ".reply")],
+        ),
+    ]);
+    let mut theme = glass();
+    theme.contrast = crowbar_theme::accessibility::ContrastMode::High;
+    theme.colors = crowbar_theme::ThemeColors::high_contrast(theme.appearance, false);
+    theme.visuals.frame_border = crowbar_theme::style::Border::None;
+    compositor.set_frames(&theme).unwrap();
+    compositor.set_frames(&glass()).unwrap();
+    peer.join().unwrap();
+}

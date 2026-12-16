@@ -1,12 +1,11 @@
 //! The backend on the person's session bus: Settings and FileChooser
 //! at the portal's object path, under the name `crowbar.portal` gives the
-//! portal, and the signal that tells apps the colour scheme changed.
+//! portal, and the signal that tells apps when a setting changes.
 
-use crate::appearance::Watcher;
-use crate::settings::{self, APPEARANCE, COLOR_SCHEME};
+use crate::appearance::{Appearance, Watcher};
+use crate::settings::{self, APPEARANCE};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::names::BusName;
@@ -27,17 +26,23 @@ enum PortalError {
 }
 
 struct Settings {
-    scheme: Arc<AtomicU32>,
+    appearance: Arc<Mutex<Appearance>>,
+}
+
+impl Settings {
+    fn current(&self) -> Appearance {
+        *self.appearance.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Settings")]
 impl Settings {
     fn read_all(&self, namespaces: Vec<String>) -> HashMap<String, HashMap<String, OwnedValue>> {
-        settings::read_all(&namespaces, self.scheme.load(Ordering::Relaxed))
+        settings::read_all(&namespaces, self.current())
     }
 
     fn read(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
-        settings::read(namespace, key, self.scheme.load(Ordering::Relaxed))
+        settings::read(namespace, key, self.current())
             .ok_or_else(|| PortalError::NotFound(format!("No setting {namespace} {key}")))
     }
 
@@ -60,10 +65,15 @@ impl Settings {
 /// appearance, until the bus closes the connection or the name is lost.
 /// A name another backend holds is an error.
 pub(crate) fn serve(connection: Connection, name: &str, watcher: Watcher) -> Result<(), String> {
-    let scheme = Arc::new(AtomicU32::new(watcher.scheme()));
+    let appearance = Arc::new(Mutex::new(watcher.current()));
     connection
         .object_server()
-        .at(PATH, Settings { scheme: scheme.clone() })
+        .at(
+            PATH,
+            Settings {
+                appearance: appearance.clone(),
+            },
+        )
         .map_err(|e| format!("The backend could not serve {PATH}: {e}"))?;
     connection
         .object_server()
@@ -82,15 +92,16 @@ pub(crate) fn serve(connection: Connection, name: &str, watcher: Watcher) -> Res
     if !matches!(reply, RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) {
         return Err(format!("The backend could not take the name {name}: {reply:?}"));
     }
-    eprintln!("crowbar-portal: serving {name}, colour scheme {}", watcher.scheme());
+    eprintln!("crowbar-portal: serving {name}, {:?}", watcher.current());
 
     let emitter = connection.clone();
     let _watch = watcher.follow(move |new| {
-        scheme.store(new, Ordering::Relaxed);
-        eprintln!("crowbar-portal: colour scheme {new}");
-        let body = (APPEARANCE, COLOR_SCHEME, Value::from(new));
-        if let Err(error) = emitter.emit_signal(None::<BusName<'_>>, PATH, INTERFACE, "SettingChanged", &body) {
-            eprintln!("crowbar-portal: the change could not be sent: {error}");
+        let previous = std::mem::replace(&mut *appearance.lock().unwrap_or_else(PoisonError::into_inner), new);
+        for (key, value) in new.changes_since(previous) {
+            let body = (APPEARANCE, key, Value::from(value));
+            if let Err(error) = emitter.emit_signal(None::<BusName<'_>>, PATH, INTERFACE, "SettingChanged", &body) {
+                eprintln!("crowbar-portal: {key} could not be sent: {error}");
+            }
         }
     })?;
 
@@ -108,6 +119,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    const COLOR_SCHEME: &str = "color-scheme";
     const DAEMON: &str = "/usr/bin/dbus-daemon";
     /// Set to 1 where a test may start a bus of its own, as CI does. A
     /// person's desktop runs these tests without it, and starts no bus.
@@ -205,7 +217,7 @@ mod tests {
         }
     }
 
-    fn scheme_from(reply: zbus::Message) -> u32 {
+    fn number_from(reply: zbus::Message) -> u32 {
         let value: OwnedValue = reply.body().deserialize().unwrap();
         u32::try_from(value).unwrap()
     }
@@ -437,8 +449,9 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         let read = |namespace: &str, key: &str| {
             client.call_method(Some(NAME), PATH, Some(INTERFACE), "Read", &(namespace, key))
         };
-        assert_eq!(scheme_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 1);
-        let unknown = read(APPEARANCE, "contrast").unwrap_err();
+        assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 1);
+        assert_eq!(number_from(read(APPEARANCE, "contrast").unwrap()), 0);
+        let unknown = read(APPEARANCE, "not-a-key").unwrap_err();
         assert!(
             unknown.to_string().contains("org.freedesktop.portal.Error.NotFound"),
             "{unknown}"
@@ -448,6 +461,7 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
             .unwrap();
         let all: HashMap<String, HashMap<String, OwnedValue>> = all.body().deserialize().unwrap();
         assert_eq!(u32::try_from(&all[APPEARANCE][COLOR_SCHEME]).unwrap(), 1);
+        assert_eq!(u32::try_from(&all[APPEARANCE]["contrast"]).unwrap(), 0);
         let version = client
             .call_method(
                 Some(NAME),
@@ -457,7 +471,7 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
                 &(INTERFACE, "version"),
             )
             .unwrap();
-        assert_eq!(scheme_from(version), 1, "the interface's version");
+        assert_eq!(number_from(version), 1, "the interface's version");
 
         let changes = MessageIterator::for_match_rule(
             format!("type='signal',interface='{INTERFACE}',member='SettingChanged'").as_str(),
@@ -478,12 +492,38 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         let next = || signals.recv_timeout(PATIENCE).expect("no SettingChanged signal came");
         bus.store().apply_theme("nullkeel-light", None, Some(false)).unwrap();
         assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2));
-        assert_eq!(scheme_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 2);
+        assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 2);
 
         bus.store().apply_theme("warm-paper", None, Some(false)).unwrap();
         std::thread::sleep(QUICK * 10);
         bus.store().apply_theme("nullkeel-dark", None, Some(false)).unwrap();
-        assert_eq!(next().2, 1);
+        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 1));
+        let save = |theme, high_contrast| {
+            let prefs = crowbar_theme::preferences::AppearancePreferences {
+                theme,
+                high_contrast,
+                ..Default::default()
+            };
+            bus.store()
+                .lock_appearance()
+                .unwrap()
+                .commit_builtin(&prefs, crowbar_theme::store::WallpaperEdit::Restore)
+                .unwrap();
+        };
+        use crowbar_theme::preferences::Theme;
+        save(Theme::Dark, true);
+        assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 1));
+        assert_eq!(number_from(read(APPEARANCE, "contrast").unwrap()), 1);
+        assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 1);
+        save(Theme::Light, false);
+        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2));
+        let both = client
+            .call_method(Some(NAME), PATH, Some(INTERFACE), "ReadAll", &(vec![APPEARANCE],))
+            .unwrap();
+        let both: HashMap<String, HashMap<String, OwnedValue>> = both.body().deserialize().unwrap();
+        assert_eq!(u32::try_from(&both[APPEARANCE][COLOR_SCHEME]).unwrap(), 2);
+        assert_eq!(u32::try_from(&both[APPEARANCE]["contrast"]).unwrap(), 0);
+        assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 0));
         assert!(
             signals.recv_timeout(QUICK * 10).is_err(),
             "more than one signal for one change"

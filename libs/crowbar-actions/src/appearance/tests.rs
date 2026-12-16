@@ -84,6 +84,8 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             wallpaper: Wallpaper::SignalFeather,
             studio: false,
             reduced_motion: true,
+            high_contrast: false,
+            contrast_adjusted: false,
             custom_wallpaper: false,
             automation_paused: false,
         }
@@ -137,6 +139,8 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             wallpaper: Wallpaper::Nightwatch,
             studio: false,
             reduced_motion: false,
+            high_contrast: false,
+            contrast_adjusted: false,
             custom_wallpaper: false,
             automation_paused: false,
         }
@@ -997,6 +1001,7 @@ fn a_shadowed_builtin_keeps_its_own_thumbnails_and_selected_artwork() {
         digest: Some(one.digest),
         studio: Some(true),
         reduced_motion: Some(false),
+        high_contrast: None,
     };
     let base = revision(&fx);
     assert_eq!(
@@ -1034,6 +1039,7 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
         digest: None,
         studio: None,
         reduced_motion: None,
+        high_contrast: None,
     };
     let saved = save_catalog_checked(&fx.paths, &expected, edit, &NoAnimations).unwrap();
     assert_eq!(saved.appearance.selected_background.as_deref(), Some("second.png"));
@@ -1060,6 +1066,7 @@ fn a_catalog_picture_and_accent_edit_is_an_appearance_change() {
         digest: None,
         studio: None,
         reduced_motion: None,
+        high_contrast: None,
     };
     let saved = save_catalog_checked(&fx.paths, &base, edit, &NoAnimations).unwrap();
     let history = store.appearance_history().unwrap();
@@ -1119,6 +1126,7 @@ fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
         digest: Some(picture.digest),
         studio: Some(true),
         reduced_motion: Some(false),
+        high_contrast: None,
     };
     let motion = FakeMotion {
         reduced: Cell::new(true),
@@ -1159,6 +1167,7 @@ fn a_catalog_draft_refuses_replaced_art_or_design_and_merges_untouched_fields() 
         digest: Some(picture.digest),
         studio: None,
         reduced_motion: None,
+        high_contrast: None,
     };
     let dir = store.user_themes_dir().join("fixture");
     let path = dir.join("backgrounds/second.png");
@@ -1211,6 +1220,7 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
         digest: None,
         studio: None,
         reduced_motion: None,
+        high_contrast: None,
     };
     let saved = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap();
     assert_eq!(saved.appearance.wallpaper_origin, WallpaperKind::Personal);
@@ -2326,7 +2336,7 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "wallpaper_pinned": matches!(origin,"personal"|"ambiguous"),
                 "theme": "dark", "wallpaper": "signal-feather", "studio": false,
-                "reduced_motion": true, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
+                "reduced_motion": true, "high_contrast": false, "contrast_adjusted": false, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
             }),
             "{}",
             case.name
@@ -3996,4 +4006,161 @@ fn cursor_trials_keep_live_locks_but_recheck_both_adjustments() {
             latest: Box::new(revision(&fx))
         }
     );
+}
+
+#[test]
+fn a_private_trial_repairs_unreadable_controls_without_touching_the_design_or_app_files() {
+    let fx = Fixture::new("trial-contrast");
+    let store = fx.paths.theme_store();
+    let mut colors = crowbar_theme::builtin::nord().colors;
+    colors.text = colors.canvas;
+    colors.muted = colors.surface;
+    colors.focus = colors.canvas;
+    let design = store
+        .save_custom_theme("Fog", colors.clone(), crowbar_theme::Appearance::Dark, &[])
+        .unwrap();
+    let before = store.load_active();
+    let trial = ThemeTrial::stage(&fx.paths, &design.id, None).unwrap();
+    let active = trial.active(false);
+    assert!(crowbar_theme::contrast_ratio(active.colors.text, active.colors.canvas) >= 4.5);
+    assert_eq!(active.contrast, crowbar_theme::accessibility::ContrastMode::Adjusted);
+    assert_eq!(trial.design().colors, colors);
+    assert_eq!(store.display_appearance().unwrap().revision(), 0);
+    assert!(!fx.paths.xdg_config_dir().join("foot/theme.ini").exists());
+    drop(trial);
+    assert_eq!(store.load_active(), before);
+}
+
+fn projected_palettes(paths: &AppearancePaths) -> [String; 4] {
+    [
+        paths.xdg_config_dir().join("foot/theme.ini"),
+        paths.config_dir().join("ghostty.conf"),
+        paths.xdg_config_dir().join("gtk-3.0/colors.css"),
+        paths.xdg_config_dir().join("gtk-4.0/colors.css"),
+    ]
+    .map(|path| fs::read_to_string(path).unwrap())
+}
+
+#[test]
+fn undo_and_restore_project_a_contrast_only_change_into_every_managed_palette() {
+    let fx = Fixture::new("history-contrast");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let ordinary = projected_palettes(&fx.paths);
+    let enabled = set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            high_contrast: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let high = projected_palettes(&fx.paths);
+    assert!(high.iter().zip(&ordinary).all(|(a, b)| a != b));
+    let reverted = undo(&fx.paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(reverted.fields, [AppearanceField::HighContrast]);
+    assert!(!reverted.appearance.high_contrast);
+    assert!(projected_palettes(&fx.paths) == ordinary);
+    assert_eq!(reverted.applications.unwrap().revision, reverted.appearance.revision);
+    let restored = restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: enabled.revision,
+            expected_revision: Some(reverted.appearance.revision),
+        },
+    )
+    .unwrap();
+    assert_eq!(restored.fields, [AppearanceField::HighContrast]);
+    assert!(restored.appearance.high_contrast);
+    assert!(projected_palettes(&fx.paths) == high);
+    assert_eq!(restored.applications.unwrap().revision, restored.appearance.revision);
+}
+
+#[test]
+fn a_contrast_edit_projects_the_current_design_and_preserves_motion_across_other_writers() {
+    let fx = Fixture::new("project-contrast");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    let active = apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let app_files = || projected_palettes(&fx.paths);
+    let before = app_files();
+    let base = revision(&fx);
+    let motion = FakeMotion {
+        reduced: Cell::new(false),
+        fail: false,
+    };
+    let mut draft = base.preferences().clone();
+    draft.high_contrast = true;
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = save_checked(&fx.paths, &draft, &base, AppearanceEdits::default(), &motion).unwrap();
+    assert!(saved.appearance.high_contrast && !saved.appearance.reduced_motion);
+    assert!(motion.reduced.get());
+    assert_eq!(saved.applications.unwrap().revision, 3);
+    assert!(base.choice().same_design(saved.revision.choice()));
+    assert_eq!(saved.active_theme.background_revision, active.background_revision);
+    for generated in app_files() {
+        assert!(
+            generated.contains("000000") && generated.contains("ffffff"),
+            "{generated}"
+        );
+    }
+    let stale = save_checked(&fx.paths, &draft, &base, AppearanceEdits::default(), &motion);
+    assert_eq!(
+        stale.unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::HighContrast],
+            latest: Box::new(saved.revision),
+        }
+    );
+    let restored = set_with_motion(
+        &fx.paths,
+        &AppearanceSetArgs {
+            high_contrast: Some(false),
+            ..Default::default()
+        },
+        &motion,
+    )
+    .unwrap();
+    assert!(!motion.reduced.get());
+    assert_eq!(restored.active_theme.colors, active.colors);
+    assert_eq!(app_files(), before);
+    assert_eq!(store.appearance_history().unwrap().len(), 4);
+}
+
+#[test]
+fn an_existing_catalog_picture_and_a_contrast_edit_share_a_revision() {
+    let fx = Fixture::new("catalog-contrast");
+    save_own_themes(&fx);
+    let prior = apply_theme_result(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let theme = fx.paths.theme_store().get_theme("fixture").unwrap();
+    let draft = CatalogEdit {
+        personalization: None,
+        expected_revision: None,
+        theme: &theme,
+        background: Some("second.png"),
+        digest: None,
+        studio: None,
+        reduced_motion: None,
+        high_contrast: Some(true),
+    };
+    let saved = save_catalog_checked(&fx.paths, &prior.revision, draft, &NoAnimations).unwrap();
+    assert!(saved.appearance.high_contrast);
+    assert_eq!(saved.appearance.revision, prior.appearance.revision + 1);
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("second.png"));
+    assert_eq!(saved.active_theme.colors.canvas, 0);
+    let mut next = draft;
+    next.background = Some("first.png");
+    let stale = save_catalog_checked(&fx.paths, &prior.revision, next, &NoAnimations);
+    let AppearanceError::Conflict { fields, .. } = stale.unwrap_err() else {
+        panic!()
+    };
+    assert!(fields.contains(&AppearanceField::HighContrast));
+    assert_eq!(revision(&fx), saved.revision);
 }

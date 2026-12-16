@@ -1,9 +1,9 @@
 # Files
 
-CrowbarOS's default file manager (`crowbaros-files`): a quiet, keyboard-first
-native Rust/GPUI window that follows CrowbarOS's appearance preferences
-(`Dark`, `Light`, `Warm Paper`, and neutral `Studio Mode`) and reads folders on
-demand.
+Files (`crowbaros-files`) is the default file manager in CrowbarOS.
+It reads folders on demand and follows the desktop theme, Studio Mode
+and [high contrast](../studio-settings/README.md#high-contrast-and-reduced-motion)
+while open.
 
 ## Picking files
 
@@ -103,6 +103,19 @@ preview and file picker follow the saved choice while open.
 In Files and the picker, the header buttons tell assistive technology
 which view and sort order are active and whether the inspector is open.
 Back and Forward report when they are unavailable.
+
+In List, Grid and Columns, a short bar marks each selected item. A
+dashed outline follows the keyboard within a selection. Press **Ctrl+L**
+to enter a path. The marks stay in place while you type. The picker
+uses the same cues. Files shows scissors beside items you cut and
+keeps their names at full contrast.
+
+| Selected range in List | Cut items in Grid |
+| --- | --- |
+| ![Bars mark Artwork and Drafts. The keyboard outline surrounds Drafts.](docs/assets/contrast-range.webp) | ![Scissors mark Artwork and Drafts. The keyboard outline surrounds Reference.](docs/assets/contrast-grid.webp) |
+
+[One Dark with Glass](docs/assets/glass-rows.webp) ·
+[The same list during a high contrast light preview](docs/assets/contrast-rows.webp)
 
 Documents, Downloads, Music, Pictures and Videos have distinct folder
 symbols. A video file keeps a play symbol without a folder tab. You can

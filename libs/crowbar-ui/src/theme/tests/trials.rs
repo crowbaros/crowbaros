@@ -335,3 +335,76 @@ fn a_font_and_icon_trial_follows_live_locks_but_keeps_the_reviewed_design_until_
     event(&mut stream, 2, None);
     assert_eq!(next(&rx), saved);
 }
+
+#[test]
+fn a_live_trial_keeps_the_saved_accessibility_policy_through_studio_and_cancel() {
+    use crowbar_theme::{accessibility::ContrastMode, store::WallpaperEdit, style::Style};
+
+    let fx = TempStore::new("trial-contrast");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let mut stream = connect(&listener);
+    let preview = make_active(builtin::nullkeel_light(), false);
+    event(&mut stream, 1, Some(preview.clone()));
+    assert_eq!(next(&rx), preview);
+    let save = |high_contrast, studio| {
+        let mut lock = fx.store.lock_appearance().unwrap();
+        let mut prefs = lock.current().preferences();
+        prefs.high_contrast = high_contrast;
+        prefs.studio = studio;
+        lock.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    };
+    for studio in [false, true] {
+        save(true, studio);
+        let shown = next(&rx);
+        assert_eq!(shown.theme_id, preview.theme_id);
+        assert_eq!(shown.contrast, ContrastMode::High);
+        let palette = UiPalette::from_active(&shown);
+        assert_eq!(palette.canvas, if studio { 0 } else { 0xffffff });
+        let style = palette.surface_style(StyleSettings {
+            style: Style::Glass,
+            ..Default::default()
+        });
+        assert_eq!((style.frame_border, style.opacity.value, style.shadow), (2, 100, 0));
+    }
+    save(false, false);
+    assert_eq!(next(&rx), preview);
+    save(true, false);
+    assert_eq!(next(&rx).contrast, ContrastMode::High);
+    event(&mut stream, 2, None);
+    let latest = next(&rx);
+    assert_eq!(latest, fx.store.load_active());
+    assert_eq!(latest.colors.canvas, 0);
+}
+
+#[test]
+fn trial_publishers_cannot_supply_the_persons_accessibility_switch() {
+    let fx = TempStore::new("trial-switch");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let mut stream = connect(&listener);
+    let mut preview = make_active(builtin::nullkeel_light(), false);
+    event(&mut stream, 1, Some(preview.clone()));
+    assert_eq!(next(&rx), preview);
+    preview.contrast = crowbar_theme::accessibility::ContrastMode::High;
+    event(&mut stream, 2, Some(preview));
+    assert_eq!(next(&rx), fx.store.load_active());
+}
+
+#[test]
+fn an_unreadable_trial_cannot_replace_the_verified_app_palette() {
+    let fx = TempStore::new("trial-unreadable");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let mut stream = connect(&listener);
+    let mut preview = make_active(builtin::nullkeel_light(), false);
+    event(&mut stream, 1, Some(preview.clone()));
+    assert_eq!(next(&rx), preview);
+    preview.colors.text = preview.colors.canvas;
+    event(&mut stream, 2, Some(preview));
+    let safe = next(&rx);
+    assert_eq!(safe, fx.store.load_active());
+}

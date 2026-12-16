@@ -24,6 +24,16 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
     div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height))
 }
 
+fn picture_edge(at: Pt, size: Pt, ink: u32, paper: u32, dashed: bool) -> [Div; 2] {
+    let edge = || rect(at.x, at.y, size.x, size.y);
+    let line = if dashed {
+        edge().border_2().border_dashed()
+    } else {
+        edge().border_1()
+    };
+    [edge().border_2().border_color(rgb(paper)), line.border_color(rgb(ink))]
+}
+
 fn strip(top: bool) -> Div {
     div()
         .absolute()
@@ -72,6 +82,16 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .cursor_pointer()
         .when(primary, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
         .when(!primary, |d| d.hover(move |d| d.bg(rgb(p.surface_elevated))))
+}
+
+fn menu_item(item: Stateful<Div>, focus: Option<&FocusHandle>, filled: bool, p: Palette) -> Stateful<Div> {
+    item.border_2()
+        .border_color(transparent_black())
+        .when_some(focus, |d, handle| {
+            d.track_focus(handle)
+                .border_dashed()
+                .border_color(rgb(if filled { p.on_accent } else { p.focus }))
+        })
 }
 
 impl Render for Overlay {
@@ -215,7 +235,13 @@ impl Overlay {
                 .map(|(x, y, w, h)| rect(x, y, w, h).bg(rgba(0x080d127a))),
             )
             .when(pixels.is_some(), |d| {
-                d.child(rect(l, t, r - l, b - t).border_2().border_color(rgb(p.accent)))
+                d.children(picture_edge(
+                    Pt::from_xy(l, t),
+                    Pt::from_xy(r - l, b - t),
+                    p.accent,
+                    p.canvas,
+                    false,
+                ))
             })
             .when(self.sheet.is_none() && !picker.dragging(), |d| {
                 d.child(self.selection_tools(picker, size, pixels, p, cx))
@@ -280,14 +306,9 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
         let c = band.area;
         let at = viewport.screen(Pt::from_xy(c.x as f32, c.y as f32));
         let (width, height) = (c.width as f32 * viewport.scale, c.height as f32 * viewport.scale);
-        let color = if band.insert { p.accent } else { 0xff375f };
-        items.push(
-            rect(at.x, at.y, width, height)
-                .bg(rgba((color << 8) | 70))
-                .border_dashed()
-                .border_2()
-                .border_color(rgb(color)),
-        );
+        let color = if band.insert { p.accent } else { p.danger };
+        items.push(rect(at.x, at.y, width, height).bg(rgba((color << 8) | 70)));
+        items.extend(picture_edge(at, Pt::from_xy(width, height), color, p.canvas, true));
     }
     let selected = editor.selected.and_then(|i| editor.picture().layers.get(i));
     let area = editor.crop_box().or_else(|| {
@@ -298,21 +319,10 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
     if let Some(area) = area {
         let a = viewport.screen(Pt::from_xy(area.left(), area.top()));
         let b = viewport.screen(Pt::from_xy(area.right(), area.bottom()));
-        items.push(
-            rect(a.x, a.y, b.x - a.x, b.y - a.y)
-                .border_2()
-                .border_dashed()
-                .border_color(rgb(p.accent)),
-        );
+        items.extend(picture_edge(a, b - a, p.accent, p.canvas, true));
     }
     if editor.tool == Tool::Select && selected.is_none() && area.is_none() {
-        let extent = viewport.size();
-        items.push(
-            rect(viewport.origin.x, viewport.origin.y, extent.x, extent.y)
-                .border_dashed()
-                .border_1()
-                .border_color(rgb(p.line)),
-        );
+        items.extend(picture_edge(viewport.origin, viewport.size(), p.line, p.canvas, true));
         for (at, _) in editor.crop_handles(viewport) {
             items.push(
                 rect(at.x - 4., at.y - 4., 8., 8.)

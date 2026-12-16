@@ -95,9 +95,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::ResetAppearance => {
                 close_active_popover(model, cx);
                 let current = model.read(cx);
-                let safe = theme_catalog::fallback(current.preferences.reduced_motion, current.themes.as_ref());
+                let safe = theme_catalog::reset(&current.preferences, current.themes.as_ref());
                 let recovery = cx.try_global::<theme_catalog::Recovery>().cloned().unwrap_or_default();
                 recovery.request(
+                    safe.saved.catalog.active.clone(),
                     current.launcher_client.clone(),
                     cx.try_global::<theme_catalog::LockReporter>().cloned(),
                 );

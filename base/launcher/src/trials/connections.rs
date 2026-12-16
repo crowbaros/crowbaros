@@ -237,6 +237,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         &d.paths(),
         &AppearanceSetArgs {
             reduced_motion: Some(false),
+            high_contrast: Some(true),
             cursor: crowbar_theme::cursor::CursorEdits {
                 family: Some(crowbar_theme::cursor::Family::Solid),
                 size: Some(crowbar_theme::cursor::Size::try_from(40).unwrap()),
@@ -265,6 +266,10 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     assert_eq!(d.snapshot()["active"]["theme_id"], "harbor");
     assert_eq!(d.snapshot()["active"]["visuals"]["style"], "sharp");
+    assert_eq!(d.snapshot()["preferences"]["high_contrast"], true);
+    assert_eq!(d.snapshot()["active"]["contrast"], "high");
+    assert_ne!(d.snapshot()["active"]["colors"], palette["active"]["colors"]);
+    assert_eq!(palette["active"]["contrast"], "standard");
     let typography = &d.snapshot()["active"]["typography"];
     assert_eq!(typography["locked"]["monospace"]["family"], "jetbrains-mono");
     assert!(typography["adjustment"]["interface"].is_null());
@@ -290,6 +295,9 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         "inter"
     );
     assert_eq!(after["preferences"]["reduced_motion"], false);
+    assert_eq!(after["preferences"]["high_contrast"], true);
+    assert_eq!(after["active"]["contrast"], "high");
+    assert_eq!(after["active"]["colors"]["canvas"], "#000000");
     assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
     assert_eq!(appearance::get(&d.paths()).unwrap(), saved);

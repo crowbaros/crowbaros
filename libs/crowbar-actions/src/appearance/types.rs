@@ -192,6 +192,8 @@ pub struct Appearance {
     pub wallpaper: Wallpaper,
     pub studio: bool,
     pub reduced_motion: bool,
+    pub high_contrast: bool,
+    pub contrast_adjusted: bool,
     pub custom_wallpaper: bool,
     pub automation_paused: bool,
 }
@@ -200,6 +202,7 @@ impl Appearance {
     pub fn from_saved(saved: &SavedAppearance, store: &ThemeStore) -> Self {
         let prefs = saved.preferences();
         let identity = saved.identity(store);
+        let display = saved.display_colors();
         let selected_background = identity.selected_background().map(str::to_owned);
         let pixels = saved.wallpaper_info();
         Self {
@@ -210,7 +213,7 @@ impl Appearance {
             cursor: saved.cursor().into(),
             theme_id: identity.theme_id,
             personal_theme: saved.personal_theme(),
-            accent: saved.accent(),
+            accent: display.accent,
             theme_accent: saved.accents().adjustment,
             background: identity.background,
             background_revision: identity.background_revision,
@@ -227,6 +230,8 @@ impl Appearance {
             wallpaper: prefs.wallpaper,
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
+            high_contrast: prefs.high_contrast,
+            contrast_adjusted: display.contrast == crowbar_theme::accessibility::ContrastMode::Adjusted,
             custom_wallpaper: pixels.is_some(),
             automation_paused: saved.automation_paused(),
         }
@@ -406,6 +411,12 @@ pub struct AppearanceSetArgs {
         deserialize_with = "settings_store::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
+    pub high_contrast: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub accent: Option<AccentEdit>,
     #[serde(
         default,
@@ -431,6 +442,7 @@ impl AppearanceSetArgs {
             && self.wallpaper.is_none()
             && self.studio.is_none()
             && self.reduced_motion.is_none()
+            && self.high_contrast.is_none()
             && self.accent.is_none()
             && self.lock_accent.is_none()
     }
@@ -547,10 +559,16 @@ pub struct AppearanceEdits {
     pub wallpaper: bool,
     pub studio: bool,
     pub reduced_motion: bool,
+    pub high_contrast: bool,
 }
 
 impl AppearanceEdits {
     pub fn any(&self) -> bool {
-        self.personalization.is_some() || self.theme || self.wallpaper || self.studio || self.reduced_motion
+        self.personalization.is_some()
+            || self.theme
+            || self.wallpaper
+            || self.studio
+            || self.reduced_motion
+            || self.high_contrast
     }
 }

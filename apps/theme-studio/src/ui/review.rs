@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: MIT
 use crowbar_theme::{
-    ThemeColors,
+    Appearance, ThemeColors,
     review::{self, DARK_CONTENT, Frame, LIGHT_CONTENT, Overlay, Sample, Scene},
 };
 use crowbar_ui::{RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{prelude::*, *};
 
 pub(super) struct Sheet {
-    variants: Vec<(String, ThemeColors)>,
+    variants: Vec<review::Variant>,
     index: usize,
     scroll: ScrollHandle,
 }
 
 impl Sheet {
-    pub(super) fn new(draft: Option<ThemeColors>) -> Self {
+    pub(super) fn new(draft: Option<(Appearance, ThemeColors)>) -> Self {
         let mut variants = review::variants().collect::<Vec<_>>();
         let mut index = 0;
-        if let Some(colors) = draft {
+        if let Some((appearance, colors)) = draft {
             index = variants.len();
-            variants.push(("Current draft".into(), colors));
+            variants.push(review::Variant {
+                name: "Current draft".into(),
+                appearance,
+                colors,
+                studio: false,
+            });
         }
         Self {
             variants,
@@ -30,7 +35,7 @@ impl Sheet {
     pub(super) fn title(&self) -> String {
         format!(
             "Review · {}  ({}/{})",
-            self.variants[self.index].0,
+            self.variants[self.index].name,
             self.index + 1,
             self.variants.len()
         )
@@ -57,10 +62,19 @@ impl Sheet {
         true
     }
 
-    pub(super) fn content(&self, w: &Window, p: UiPalette) -> impl IntoElement {
-        let c = &self.variants[self.index].1;
-        let checks = review::checks(c);
+    pub(super) fn content(&self, w: &Window, p: UiPalette, studio: bool) -> impl IntoElement {
+        let variant = &self.variants[self.index];
+        let checks = review::checks(&variant.colors);
+        let high = p.contrast == crowbar_theme::accessibility::ContrastMode::High;
+        let accessible = high.then(|| ThemeColors::high_contrast(variant.appearance, studio || variant.studio));
+        let c = accessible.as_ref().unwrap_or(&variant.colors);
         let gaps = checks.iter().filter(|pair| !pair.passes()).collect::<Vec<_>>();
+        let sample = if high { "High contrast samples" } else { "Static scenes" };
+        let summary = format!(
+            "{sample} · {} of {} original color pairs below target.",
+            gaps.len(),
+            checks.len()
+        );
         let columns = columns_for(w.viewport_size().width);
         let grid = || div().grid().grid_cols(columns).gap_4().w_full();
         let heading = |title| {
@@ -71,8 +85,8 @@ impl Sheet {
         };
         div()
             .id("review-scroll")
-            .bg(rgb(c.canvas))
-            .text_color(rgb(c.text))
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -84,16 +98,14 @@ impl Sheet {
                     .p_4()
                     .gap_4()
                     .child(heading("Sample desktop"))
-                    .child(format!(
-                        "Static scenes · {} of {} pairs below target. Use Left and Right to change the palette, Page Down to see more.",
-                        gaps.len(), checks.len()
-                    ))
+                    .child(div().id("review-contrast").role(Role::Status).aria_label(summary.clone()).child(summary))
+                    .child("Left and Right change the palette. Page Down shows more. Escape returns to the editor.")
                     .child(grid().children(review::SCENES.iter().map(|s| scene(s, c, p))))
                     .child(heading("Notification fallbacks"))
                     .child("The same notification over light and dark content, paused halfway through a transition or shown immediately.")
                     .child(grid().children(review::overlays(c).map(|o| overlay(o, p))))
                     .child(heading("Automated contrast checks"))
-                    .child(format!("{} of {} pairs below target. Check layout, focus and legibility by eye.", gaps.len(), checks.len()))
+                    .child(format!("{} of {} original color pairs below target. Check layout, focus and legibility by eye.", gaps.len(), checks.len()))
                     .child(
                         div()
                             .flex()
@@ -288,7 +300,7 @@ fn overlay(sample: Overlay, p: UiPalette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sheet, ThemeColors, columns_for, px, review};
+    use super::{Appearance, Sheet, ThemeColors, columns_for, px, review};
     use crowbar_ui::UiPalette;
 
     #[test]
@@ -308,29 +320,31 @@ mod tests {
         }
         assert_eq!(sheet.title(), first);
         assert!(sheet.key("left"));
-        assert_eq!(sheet.variants[sheet.index].1, ThemeColors::studio_neutral());
+        assert_eq!(sheet.variants[sheet.index].colors, ThemeColors::studio_neutral());
         for key in ["home", "end", "pageup", "pagedown"] {
             assert!(sheet.key(key));
-            assert_eq!(sheet.variants[sheet.index].1, ThemeColors::studio_neutral());
+            assert_eq!(sheet.variants[sheet.index].colors, ThemeColors::studio_neutral());
         }
         assert!(!sheet.key("enter"));
     }
 
     #[test]
-    fn a_draft_supplies_only_its_palette_and_stays_reachable_after_browsing() {
+    fn review_keeps_the_draft_palette_and_tone_after_browsing() {
         let mut draft = ThemeColors::studio_neutral();
         draft.accent = 0x398158;
-        let mut sheet = Sheet::new(Some(draft.clone()));
+        let mut sheet = Sheet::new(Some((Appearance::Light, draft.clone())));
         assert!(sheet.title().contains("Current draft"));
         sheet.step(true);
         assert_eq!(sheet.index, 0);
         sheet.step(false);
-        assert_eq!(sheet.variants[sheet.index].1, draft);
+        assert_eq!(sheet.variants[sheet.index].colors, draft);
+        assert_eq!(sheet.variants[sheet.index].appearance, Appearance::Light);
+        assert!(!sheet.variants[sheet.index].studio);
     }
 
     #[test]
     fn measured_selection_matches_the_native_translucent_fill() {
-        for (_, c) in review::variants() {
+        for review::Variant { colors: c, .. } in review::variants() {
             let rgba = UiPalette::from_colors(&c, false).selection_bg();
             for ground in [c.canvas, c.surface, c.surface_elevated] {
                 let expected = crowbar_theme::mix(ground, rgba >> 8, f64::from(rgba & 0xff) / 255.);

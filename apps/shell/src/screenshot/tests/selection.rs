@@ -488,3 +488,155 @@ fn a_double_click_on_hide_shortcuts_does_not_place_a_mark_open_text_or_sample(cx
         });
     }
 }
+
+fn check_menu_focus(win: &mut VisualTestContext, name: &'static str, selected: bool) {
+    let bounds = inside(win, name);
+    win.update(|window, cx| {
+        let overlay = window.root::<Overlay>().unwrap().unwrap();
+        let p = overlay.read(cx).model.read(cx).palette();
+        let quads = window.painted_quads();
+        let tile = quads.iter().filter(|q| q.bounds == bounds.scale(window.scale_factor()));
+        let border = tile
+            .clone()
+            .find(|q| q.border_style == gpui::BorderStyle::Dashed && q.border_color.is_opaque())
+            .unwrap();
+        let fill = if selected { p.accent } else { p.canvas };
+        if selected {
+            assert!(
+                tile.clone()
+                    .any(|q| q.background.as_solid() == Some(gpui::rgb(fill).into()))
+            );
+        }
+        let edge = u32::from(border.border_color.to_rgb()) >> 8;
+        let ratio = crowbar_theme::contrast_ratio(edge, fill);
+        assert!(ratio >= 3., "{name}: #{edge:06x} over #{fill:06x} at {ratio:.2}");
+    });
+}
+
+#[gpui::test]
+fn the_dashed_keyboard_outline_is_visible_on_filled_and_plain_screenshot_tiles(cx: &mut TestAppContext) {
+    use crate::theme::Theme;
+    for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
+        for high_contrast in [false, true] {
+            let model = test_model(LauncherClient::default(), cx);
+            model.update(cx, |m, _| {
+                m.preferences.theme = theme;
+                m.preferences.high_contrast = high_contrast;
+            });
+            let mut win = show(&model, cx);
+            resize(&mut win, 213., 133.);
+            for (keys, name, current) in [
+                ("m", "Smart", true),
+                ("right", "Region", false),
+                ("escape e ctrl-a f m", "Pen", true),
+                ("right", "Highlight", false),
+            ] {
+                for key in keys.split_whitespace() {
+                    win.simulate_keystrokes(key);
+                    win.run_until_parked();
+                }
+                check_menu_focus(&mut win, name, current);
+            }
+            win.simulate_keystrokes("escape escape");
+            win.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn the_capture_and_crop_edges_survive_matching_picture_colors(cx: &mut TestAppContext) {
+    use crate::theme::Theme;
+    for theme in [Theme::Dark, Theme::Light] {
+        for high_contrast in [false, true] {
+            let model = test_model(LauncherClient::default(), cx);
+            model.update(cx, |m, _| {
+                m.preferences.theme = theme;
+                m.preferences.high_contrast = high_contrast;
+            });
+            let mut win = show(&model, cx);
+            for (keys, dashed) in [("w", false), ("d", false), ("e enter", true)] {
+                win.simulate_keystrokes(keys);
+                win.run_until_parked();
+                win.update(|w, _| {
+                    let scale = w.scale_factor();
+                    let quads = w.painted_quads();
+                    let edges: Vec<_> = quads
+                        .iter()
+                        .filter(|q| {
+                            q.bounds.size.width.0 >= 300. * scale
+                                && q.bounds.size.height.0 >= 200. * scale
+                                && q.content_mask.bounds.origin == q.bounds.origin
+                                && q.border_color.is_opaque()
+                        })
+                        .collect();
+                    assert_eq!(
+                        edges.len(),
+                        2,
+                        "{keys}: expected a contrasting pair over the frozen picture"
+                    );
+                    let (base, ink) = (edges[0], edges[1]);
+                    assert_eq!(base.bounds, ink.bounds);
+                    assert_eq!(ink.border_style == gpui::BorderStyle::Dashed, dashed);
+                    assert!(
+                        dashed
+                            || base.content_mask.bounds.size.height.0 >= ink.content_mask.bounds.size.height.0 + scale
+                    );
+                    let color = |c: gpui::Hsla| u32::from(c.to_rgb()) >> 8;
+                    assert!(crowbar_theme::contrast_ratio(color(base.border_color), color(ink.border_color)) >= 3.);
+                });
+            }
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        }
+    }
+}
+
+#[test]
+fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
+    use crowbar_theme::typography::{Font, Size, Weight};
+    use gpui::{Role, TestDispatcher, TextRun};
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut app);
+    let face = model.update(&mut app, |m, _| {
+        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+        catalog.active.typography.locked.interface = Some(Font {
+            weight: Weight::Bold,
+            size: Size::Large,
+            ..Default::default()
+        });
+        m.themes = Some(catalog);
+        m.palette().interface
+    });
+    let mut win = show(&model, &mut app);
+    assert_eq!((face.weight, face.size), (Weight::Bold, Size::Large));
+    for width in [213., 209.] {
+        resize(&mut win, width, 133.);
+        for _ in 0..4 {
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            let guide = tree
+                .controls
+                .iter()
+                .find(|c| c.role == Role::Status && c.name.contains("Save + copy"))
+                .unwrap();
+            let area = guide.bounds.unwrap();
+            win.update(|w, _| {
+                let run = TextRun {
+                    font: face.font(),
+                    len: guide.name.len(),
+                    ..Default::default()
+                };
+                let line = w
+                    .text_system()
+                    .shape_line(guide.name.clone().into(), px(12.), &[run], None);
+                let needed = f64::from(f32::from(line.width()) * w.scale_factor());
+                assert!(area.width() >= needed, "{} needs {needed}, has {area:?}", guide.name);
+            });
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+        }
+    }
+    win.simulate_keystrokes("escape");
+    assert!(app.read_from_clipboard().is_none());
+}

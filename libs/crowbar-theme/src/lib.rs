@@ -4,6 +4,7 @@
 //! Pure Rust with zero GPUI or Wayland dependencies so it can be shared by
 //! `crowbar-ui`, `apps/shell`, `apps/studio-settings`, `apps/files`, CLI tools, and tests.
 
+pub mod accessibility;
 pub mod builtin;
 pub mod color;
 pub mod cursor;
@@ -120,6 +121,11 @@ impl ThemeColors {
         ensure_contrast(self.text, self.line, 4.5)
     }
 
+    /// The desktop palette for high contrast, including the neutral Studio Mode treatment.
+    pub fn high_contrast(appearance: Appearance, studio: bool) -> Self {
+        builtin::high_contrast_colors(appearance, studio)
+    }
+
     /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
     pub const fn studio_neutral() -> Self {
         builtin::studio_neutral_colors()
@@ -163,6 +169,8 @@ pub struct ActiveTheme {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_revision: Option<String>,
     pub colors: ThemeColors,
+    #[serde(default)]
+    pub contrast: accessibility::ContrastMode,
     #[serde(default, skip_serializing_if = "style::StyleSettings::is_default")]
     pub visuals: style::StyleSettings,
     #[serde(default, skip_serializing_if = "typography::Typography::is_default")]
@@ -195,6 +203,7 @@ impl ActiveTheme {
             background_path: None,
             background_revision: None,
             colors,
+            contrast: accessibility::ContrastMode::Standard,
             visuals: style::StyleSettings::default(),
             typography: typography::Typography::default(),
             icons: icons::Icons::default(),
@@ -209,8 +218,12 @@ impl ActiveTheme {
         self.typography.locked = saved.typography.locked;
         self.icons.locked = saved.icons.locked;
         self.cursor.locked = saved.cursor.locked;
-        if saved.studio {
-            self.studio = true;
+        self.studio = saved.studio;
+        if saved.contrast == accessibility::ContrastMode::High {
+            self.contrast = saved.contrast;
+            self.colors = ThemeColors::high_contrast(self.appearance, self.studio);
+        } else if saved.studio {
+            self.contrast = accessibility::ContrastMode::Standard;
             self.colors = ThemeColors::studio_neutral();
         }
     }

@@ -5,7 +5,9 @@ mod previews;
 mod recovery;
 pub(crate) use locks::LockReporter;
 pub(crate) use previews::Preview;
-pub(crate) use recovery::{Recovery, fallback};
+#[cfg(test)]
+pub(crate) use recovery::fallback;
+pub(crate) use recovery::{Recovery, reset};
 
 use crate::launcher_client::watch::{Wake, poll_sockets};
 use crate::launcher_client::{AppearanceStream, LauncherClient};
@@ -256,6 +258,7 @@ impl Delivery {
             let active = &last.saved.catalog.active;
             let next = &saved.catalog.active;
             active.colors != next.colors
+                || active.contrast != next.contrast
                 || active.visuals != next.visuals
                 || active.cursor.selection() != next.cursor.selection()
                 || active.icons.resolve(active.studio).treatment.value

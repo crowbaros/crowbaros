@@ -732,7 +732,7 @@ and license information to check before sharing. Neither changes the exit
 status or any colors. A structural error names the field in the standard
 `invalid-input` response and exits with code 2.
 
-## Appearance files and reduced motion
+## Appearance files and access preferences
 
 The [theme store](../crowbar-theme/README.md#saved-revisions) publishes the
 active revision under `$XDG_CONFIG_HOME/crowbaros/appearance/active.json`
@@ -764,8 +764,18 @@ These fields identify the saved choice even under Studio Mode.
 | `typography` | Requested [interface and monospace fonts](#typography), their sources and the selected design's adjustments. |
 | `icons` | Displayed [treatment and folder color](#icons), underlying choices, sources and local adjustments. |
 | `cursor` | [Cursor family and size](#cursors), sources and local adjustments. |
-| `studio`, `reduced_motion` | Studio Mode and motion preferences. |
+| `studio`, `reduced_motion`, `high_contrast` | Saved Studio Mode, reduced motion and high contrast switches. |
+| `contrast_adjusted` | The displayed palette needed a readability repair. This stays false in Studio Mode and high contrast. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
+
+Use `crowbar appearance set --high-contrast true` to make the bar, dock
+and frames opaque and skip wallpaper fades. Use `--high-contrast false`
+to reveal the saved style and accent. The reduced motion switch is
+independent. A fade needs both switches off. JSON input accepts the
+same booleans, for example
+`crowbar appearance set --input '{"high_contrast":true,"reduced_motion":false}'`.
+A design with unreadable ink can trigger a local repair even with both
+switches off. The original colors stay in the store.
 
 A motion-only edit preserves the design and skips app configuration when
 there is already a revision. Studio Mode masks the saved palette. An
@@ -818,8 +828,8 @@ refuses stale edits. Revision numbers belong to one store. After replacing
 the store, read the choice again because a number may be reused.
 The equivalent JSON input for a first save is
 `{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
-Omit settings you want to keep. The fields `accent`, `lock_accent`
-and `expected_revision` reject an explicit `null`.
+Omit settings you want to keep. The fields `accent`, `lock_accent`,
+`high_contrast` and `expected_revision` reject an explicit `null`.
 When selecting a preset, an explicit accent or lock request conflicts
 with a concurrent edit to that choice, even if the request was to
 inherit an already inherited accent or release an absent lock.
@@ -987,11 +997,11 @@ frames and shell immediately.
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
 It clears style overrides, personal accents, fonts, icons, cursors and
-their locks, turns off Studio Mode, retains reduced motion and pauses
-appearance rules. The desktop uses
-its standard opaque surfaces, frame geometry, fonts, sizes, icons and
-cursor. Personal themes and their files stay in place. A trial ends
-and a draft started before recovery needs review.
+their locks, turns off Studio Mode and pauses appearance rules. It
+keeps high contrast and reduced motion. If high contrast is on, its
+colors and frame border apply to the embedded desktop too. Personal
+themes and their files stay in place. A trial ends and a draft started
+before recovery needs review.
 Use [history](#history-and-undo) to inspect or restore an earlier choice.
 Restoring an appearance leaves automation paused.
 
@@ -1078,8 +1088,8 @@ for the installed Nord family. `wallpaper next` wraps from the last
 background to the first and refuses to replace a pin. Both commands
 check the saved design against the catalog. Unknown IDs, paths and names
 outside the chosen theme are refused before saving. These commands
-preserve Studio Mode, reduced motion and any accent changes saved while
-the background loads.
+preserve Studio Mode, high contrast, reduced motion and any accent
+changes saved while the background loads.
 
 In `crowbar_actions::appearance`, `list_themes` reads a catalog page.
 `apply_theme_result`, `set_background` and `cycle_background_result`
@@ -1218,6 +1228,10 @@ save works identically on the desktop, at a console, and over SSH.
 
 ### History and Undo
 
+A restore applies the selected revision's high contrast and reduced
+motion settings. Undo checks for overlapping edits before reversing
+a change to either switch. Recovery keeps both preferences.
+
 Read the [local history](../crowbar-theme/README.md#local-history) with
 `crowbar appearance history`. Changes appear newest first, up to 30 per
 page. The terminal shows UTC time, the kind of edit, its changed fields
@@ -1305,8 +1319,8 @@ Restore and Undo return the same saved choice as `appearance get` along
 with `source_revision`, `status`, `fields`, `conflicts` and `warnings`.
 An `applied` result describes the new revision. Both `unchanged` and
 `needs-decision` describe the current revision without adding an entry.
-When Restore or Undo changes the theme, accent or Studio Mode, `applications`
-reports each app's result for that revision and `warnings` names apps
+When Restore or Undo changes the theme, accent, Studio Mode or high
+contrast, `applications` reports each app's result. `warnings` names apps
 that need attention or a restart. A theme change under Studio Mode
 leaves a matching Ghostty palette alone. A missing palette is repaired.
 The revision stays saved if an app update fails. Fix the app configuration

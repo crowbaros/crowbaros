@@ -37,6 +37,15 @@ colors. Extraction uses deterministic, alpha-weighted dominant colors. Text,
 muted text, and accent/status foregrounds reach 4.5:1 on the generated
 surfaces, and focus/lines reach 3:1. Existing named palettes keep their colors.
 
+The desktop preview applies the current Studio Mode and high contrast
+settings. **Contrast adjusted** means a label or edge needed a readability
+repair. The swatches keep the design's colors. Changing a switch in
+Studio Settings updates the preview without editing your draft. **Review
+scenes** measures the original palette even while an access preference
+changes the controls around it.
+
+![The original dark swatches keep their colors beside a light preview in high contrast.](docs/assets/contrast-preview.webp)
+
 Bundles live in `/usr/share/crowbaros/themes/` or
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`). Applying
 commits the palette, background and bounded wallpaper pixels as one
@@ -65,10 +74,14 @@ conversion, review it before trying again.
 
 Choose **Review scenes** in the toolbar. **Previous theme** and **Next theme**
 or Left and Right cycle through the embedded palettes and Studio Mode. After
-extracting colors the review opens on **Current draft**, which supplies only
-its palette. The name, image and paths stay out of the review. Page Up,
-Page Down, Home and End move through the samples. Escape or **Back to editor**
-returns to the draft. Browsing never saves or applies a theme.
+extracting colors the review opens on **Current draft**, which supplies its
+palette and tone. The name, image and paths stay out of the review. Page
+Up, Page Down, Home and End move through the samples. Escape or **Back to
+editor** returns to the draft. Browsing never saves or applies a theme.
+
+High contrast uses each sample’s light or dark tone. With Studio Mode
+also on, all samples stay dark with neutral accents. The contrast report
+always measures the original colors.
 
 The [fixed scenes](../../libs/crowbar-theme/src/review/scenes.rs) use the same
 harbor survey for documents, code, terminal output, notifications and an

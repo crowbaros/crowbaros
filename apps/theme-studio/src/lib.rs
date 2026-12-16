@@ -35,7 +35,7 @@ pub fn review_report() -> String {
         "Automated contrast checks · {} sample scenes · visual review still required",
         review::SCENES.len()
     );
-    for (name, colors) in review::variants() {
+    for review::Variant { name, colors, .. } in review::variants() {
         let checks = review::checks(&colors);
         let failures = checks.iter().filter(|pair| !pair.passes()).collect::<Vec<_>>();
         let _ = write!(

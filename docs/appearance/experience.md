@@ -34,9 +34,18 @@ Ctrl+D toggles a favorite. Ctrl+L clears the search and filters.
 Ctrl+E takes the displayed preview into Studio Settings.
 
 **Reduced motion preference** is on by default. Turn it off and save to
-allow a brief [wallpaper fade](../../apps/shell/README.md#wallpaper-transitions).
-Rapid browsing and cancellation are immediate. Text and surface colors
-change together so they stay readable throughout the fade.
+allow a brief [wallpaper fade](../../apps/shell/README.md#wallpaper-transitions)
+when high contrast is off. Rapid browsing and cancellation are immediate.
+Text and surface colors change together throughout the fade.
+
+**High contrast** keeps labels and focus visible on opaque surfaces.
+It skips the fade even if you allow motion. Turn it off to see the
+theme, accent and material you chose. Both switches apply across themes,
+including desktop previews. Recovery keeps both settings.
+
+A private design can put text and its background too close together.
+Look for **Contrast adjusted** or **Safer colors** in a narrow preview.
+You can still cancel. The original colors stay available in Theme Studio.
 
 ## Customize
 
@@ -215,8 +224,9 @@ In [Studio Settings](../../apps/studio-settings/README.md#appearance-history),
 **Ctrl+H** opens History. Browse beside the current choice with the
 arrows. **P** pins an entry or asks before releasing a pin. **Delete**
 asks before permanently removing a prior unpinned choice. **Enter**
-on the comparison offers to restore it. **Escape** cancels. **Undo
-restore** reverses the latest restore.
+on the comparison offers to restore it. Check the confirmation for
+changes to high contrast or reduced motion. **Escape** cancels.
+**Undo restore** reverses the latest restore.
 
 ![Reviewing an Ember restore beside One Dark, with Cancel focused](assets/restore.webp)
 

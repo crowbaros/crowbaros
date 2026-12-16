@@ -7,14 +7,14 @@
 The [catalog](../../libs/crowbar-theme/src/store/mod.rs) merges embedded,
 system and personal themes. The [store](../../libs/crowbar-theme/src/store/revisions/mod.rs)
 owns the person's active revision. A fresh account starts with Nullkeel
-Dark, Signal Feather, reduced motion on and Studio Mode off. Starting the
-desktop, opening a draft and asking for the active theme leave the store
-empty until the person makes a choice.
+Dark and Signal Feather. Reduced motion starts on. High contrast and
+Studio Mode start off. Starting the desktop, opening a draft and asking
+for the active theme leave the store empty until the person makes a choice.
 
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
 uses [`save_checked`](../../libs/crowbar-actions/src/appearance/preferences.rs)
-to distinguish an explicit built-in selection from a motion or Studio Mode
-edit. The [catalog editor](../../libs/crowbar-actions/src/appearance/themes/editor.rs)
+to distinguish an explicit built-in selection from a change to a switch.
+The [catalog editor](../../libs/crowbar-actions/src/appearance/themes/editor.rs)
 keeps a named design, optional background and any switches the person
 changed together. A single save checks the previewed image digest when
 available and publishes the selection in one revision. An explicit preset
@@ -138,6 +138,29 @@ editor's theme preference. Unlock it and the editor preference wins there.
 Other apps use the profile. The [precedence tests](../../libs/crowbar-theme/tests/personalization.rs)
 exercise that order and the independent presentation requirements.
 
+[Display colors](../../libs/crowbar-theme/src/accessibility.rs) apply the
+same order to a saved design, a switcher tile and a live trial. Resolve
+the requested accent before computing the selected-row tint. Check ink
+on the canvas, both surfaces and their tinted rows. Repair individual
+roles where possible. If the design has no readable ink or its backgrounds
+cannot support a common foreground, use the embedded Nullkeel palette for
+its tone. Report the accent's source against the displayed palette.
+A lock keeps its label when its color is readable on that palette.
+Keep the author's colors in the catalog and revision.
+
+High contrast supplies a light or dark palette, opaque materials, a
+two-pixel frame edge and no shadow. In Studio Mode it uses the dark
+palette with neutral accent and focus. Either access switch prevents
+transitions without changing the other switch.
+The [access tests](../../libs/crowbar-theme/tests/accessibility.rs)
+supply profile and app inputs directly to the resolver. Those editors
+belong to later stages.
+
+The [Settings portal](../../base/portal/README.md) reads color scheme and
+contrast from one saved revision and signals only the keys that changed.
+A repair to an individual design leaves the global contrast preference
+unchanged.
+
 The [field resolver](../../libs/crowbar-theme/src/personalization.rs)
 returns both the displayed value and its source, and the underlying choice
 and its source. Accent is the first editable field to use this model.
@@ -214,8 +237,9 @@ lives in the person's CrowbarOS configuration directory. An account without
 a store reads the embedded defaults as revision zero. Each save records
 the theme ID, installed or personal origin, name, tone, unmasked palette,
 selected background, wallpaper choice, personal accents, fonts, icons,
-cursor choices, locks, desktop style, density, overrides, effects, Studio Mode and
-reduced motion.
+cursor choices, locks, desktop style, density, overrides, effects, Studio
+Mode, reduced motion and high contrast. An absent high contrast field
+means off.
 Records without style settings use Crowbar and Comfortable density.
 Missing effects settings mean Automatic.
 The record binds any displayed pixels to their own origin and revision.
@@ -238,7 +262,7 @@ No source image path goes in the record.
    embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
 
 As variants, placement, further locks, app choices, profiles,
-rules and accessibility settings arrive, extend the record of intent.
+rules and further access settings arrive, extend the record of intent.
 The resolved snapshot and app configs remain reproducible outputs.
 
 ## Apply, preview and recovery
@@ -266,8 +290,8 @@ waits without an idle timer and groups changes over 60 ms. The
 [native UI](../../libs/crowbar-ui/src/theme.rs) keeps the latest pending
 choice for the app's views. A separate channel on the same subscription
 reports saved picture changes even while a preview supplies the colors.
-The portal announces a change only when
-the effective color scheme changes.
+The portal announces changes to the effective color scheme and high
+contrast independently.
 
 Studio Settings subscribes to the saved choice and catalog before loading
 the gallery. A single pending snapshot carries the latest update. A
@@ -311,10 +335,10 @@ of the new palette together. Each participating output holds its old
 picture over the new one at decreasing opacity. A deadline releases the
 old frames even without a redraw. Native painting resumes within the
 existing frame budget. A newer choice retires the outgoing frames.
-Rapid browsing, reduced motion, trial cancellation, the shell recovery
-shortcut, lock, compositor disconnection, Studio Mode and outputs without
-an exact backing size skip the fade. The shell checks opacity once per
-decoded wallpaper from the launcher. If any outgoing pixel is translucent
+Rapid browsing, reduced motion, high contrast, trial cancellation, the
+shell recovery shortcut, lock, compositor disconnection, Studio Mode and
+outputs without an exact backing size skip the fade. The shell checks
+opacity once per decoded wallpaper from the launcher. If any outgoing pixel is translucent
 or transparent, the shell switches directly to the new picture.
 
 A second rapid key press stops any fade in progress, even when it
@@ -373,7 +397,8 @@ A different client cannot take over a personal trial.
 A terminal or Agent thread gets up to 30 seconds. A connected editor
 gets up to two minutes and loses its preview on disconnect. Locking,
 losing the shell's subscription or restarting the launcher ends all trials.
-Studio Mode and reduced motion always follow the latest saved switches.
+Studio Mode, high contrast and reduced motion follow the latest saved
+switches. Theme defaults in the gallery still respect high contrast.
 Cancel reveals the latest committed choice, including intervening edits.
 A preview and its cancellation leave preferences, history, portal
 settings and external app files untouched.
@@ -417,8 +442,9 @@ reverse a named change as a new revision. If any field no longer matches,
 show the overlaps before writing. Identify each accent edit by design
 ID and origin, even for an inactive design. Report the cross-theme
 lock separately. Bind the decision to the reviewed
-revision. A later unrelated edit survives either decision. Restoring or
-undoing a theme or Studio Mode change updates the same managed files.
+revision. A later unrelated edit survives either decision. Restore and
+Undo update the same managed files when the theme, Studio Mode or high
+contrast changes.
 `applications` reports the result for each app and `warnings` lists
 failures and restart needs. History stays local and includes no
 screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)
@@ -473,7 +499,7 @@ whose notice arrived before the reply.
 
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh
-revision, retains reduced motion and pauses appearance rules. The record's
+revision, keeps both access switches and pauses appearance rules. The record's
 `last_reset` is zero until recovery. It survives further saves, Restore
 and Undo. The launcher drops older trials and the editor refuses older
 drafts, even if the visible design is unchanged. Personal themes, pins

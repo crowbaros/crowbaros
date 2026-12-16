@@ -3,6 +3,7 @@
 
 mod about;
 mod accents;
+mod accessibility;
 mod bluetooth;
 mod choices;
 mod compact;
@@ -598,7 +599,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn the_gallery_and_both_switches_fit_above_save_on_a_short_display(cx: &mut TestAppContext) {
+    fn the_gallery_and_all_switches_fit_above_save_on_a_short_display(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(crate::bind_settings_keys);
@@ -610,7 +611,7 @@ pub(crate) mod tests {
             cx.run_until_parked();
             let report = assert_window_tree(cx);
             let footer = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
-            for name in ["Studio Mode", "Reduced motion preference"] {
+            for name in ["Studio Mode", "Reduced motion preference", "High contrast"] {
                 let bounds = report.find(Role::Switch, name).unwrap().bounds.unwrap();
                 assert!(bounds.y1 < footer.y0, "{width} {name} {bounds:?} {footer:?}");
                 let scale = cx.update(|w, _| f64::from(w.scale_factor()));
@@ -637,7 +638,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn dragging_the_short_page_reaches_both_switches_without_editing_the_selection(cx: &mut TestAppContext) {
+    fn dragging_the_short_page_reaches_all_switches_without_editing_the_selection(cx: &mut TestAppContext) {
         use gpui::{MouseButton, point};
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
@@ -660,7 +661,7 @@ pub(crate) mod tests {
         assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         let tree = assert_window_tree(cx);
         let save = tree.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
-        for name in ["Studio Mode", "Reduced motion preference"] {
+        for name in ["Studio Mode", "Reduced motion preference", "High contrast"] {
             assert!(tree.find(Role::Switch, name).unwrap().bounds.unwrap().y1 < save.y0);
         }
         assert_eq!(
@@ -2590,14 +2591,14 @@ pub(crate) mod tests {
                     let page = &mut settings.pages.appearance;
                     assert!(page.can_refresh());
                     assert!(page.state.draft.studio);
-                    assert!(page.state.toggle_studio());
+                    assert!(page.state.toggle(crate::pages::appearance::AppearanceToggle::Studio));
                     assert_eq!(page.active_palette().canvas, 0x1a1b26);
                     if !reload {
                         assert!(page.refresh(cx));
                         assert!(!page.can_refresh());
                         assert!(!page.can_primary());
                         assert!(!page.blocks_close());
-                        assert!(!page.state.toggle_studio());
+                        assert!(!page.state.toggle(crate::pages::appearance::AppearanceToggle::Studio));
                         assert!(!page.state.draft.studio);
                     }
                 });

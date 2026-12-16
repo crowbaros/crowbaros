@@ -591,7 +591,7 @@ impl Render for Dock {
                     .rounded(px(f32::from(style.corners)))
                     .bg(p.surface_fill(style))
                     .border(px(border))
-                    .border_color(rgb(p.line))
+                    .border_color(rgb(p.surface_edge(style)))
                     .when(style.shadow > 0, |d| {
                         d.shadow(vec![
                             BoxShadow::new(px(0.), px(1.), rgba(0x00000030).into())

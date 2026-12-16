@@ -4,14 +4,33 @@ mod scenes;
 
 pub use scenes::{Frame, NOTIFICATION, SCENES, Sample, Scene};
 
-use crate::{ThemeColors, builtin_themes, contrast_ratio, mix};
+use crate::{Appearance, ThemeColors, builtin_themes, contrast_ratio, mix};
+
+/// A review sample carries the design's tone and original ink without any artwork or paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub name: String,
+    pub appearance: Appearance,
+    pub colors: ThemeColors,
+    pub studio: bool,
+}
 
 /// The embedded collection and its neutral override, independent of the installed catalog.
-pub fn variants() -> impl Iterator<Item = (String, ThemeColors)> {
+pub fn variants() -> impl Iterator<Item = Variant> {
     builtin_themes()
         .into_iter()
-        .map(|theme| (theme.name, theme.colors))
-        .chain([("Studio Mode".into(), ThemeColors::studio_neutral())])
+        .map(|theme| Variant {
+            name: theme.name,
+            appearance: theme.appearance,
+            colors: theme.colors,
+            studio: false,
+        })
+        .chain([Variant {
+            name: "Studio Mode".into(),
+            appearance: Appearance::Dark,
+            colors: ThemeColors::studio_neutral(),
+            studio: true,
+        }])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +127,7 @@ impl std::fmt::Display for Contrast {
 
 /// The focus tint used by native list selections, composited onto the row's actual ground.
 pub fn selection(c: &ThemeColors, ground: u32) -> u32 {
-    mix(ground, c.focus, f64::from(0x24) / 255.0)
+    crate::color::selection_background(ground, c.focus)
 }
 
 pub fn ansi(c: &ThemeColors) -> [Contrast; 16] {

@@ -228,7 +228,7 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
             "selected_background": null, "wallpaper_origin": "personal", "wallpaper_pinned":true,
             "wallpaper_revision": before.wallpaper_info().unwrap().revision,
             "theme": "dark", "wallpaper": "signal-feather", "studio": false,
-            "reduced_motion": false, "custom_wallpaper": true, "automation_paused": false
+            "reduced_motion": false, "high_contrast": false, "contrast_adjusted": false, "custom_wallpaper": true, "automation_paused": false
         })
     );
     let after = store.saved_appearance().unwrap().unwrap();

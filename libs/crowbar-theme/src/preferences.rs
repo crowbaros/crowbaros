@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The built-in choices and catalog identity of a saved appearance.
 
-use crate::{ActiveTheme, Appearance, SCHEMA_VERSION, builtin, wallpaper};
+use crate::{
+    ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
+    accessibility::{ContrastMode, DisplayColors},
+    builtin,
+    personalization::{Accent, Field, Resolved},
+    wallpaper,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -185,6 +191,8 @@ pub struct AppearancePreferences {
     pub wallpaper: Wallpaper,
     pub studio: bool,
     pub reduced_motion: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
 }
 
 /// The selected catalog entry and background, even when a different image
@@ -228,11 +236,28 @@ impl Default for AppearancePreferences {
             wallpaper: Wallpaper::SignalFeather,
             studio: false,
             reduced_motion: true,
+            high_contrast: false,
         }
     }
 }
 
 impl AppearancePreferences {
+    /// Whether transitions are enabled. A mandatory system policy wins over every choice.
+    pub fn motion(&self, mut enabled: Field<bool>) -> Resolved<bool> {
+        if self.reduced_motion || self.high_contrast {
+            enabled.accessibility = Some(false);
+        }
+        enabled.resolve(true)
+    }
+
+    pub fn skip_transitions(&self) -> bool {
+        !self.motion(Field::default()).value
+    }
+
+    pub fn display_colors(&self, appearance: Appearance, colors: &ThemeColors, input: Field<Accent>) -> DisplayColors {
+        DisplayColors::resolve(appearance, colors, input, self.studio, self.high_contrast)
+    }
+
     /// Combine the active catalog selection with the wallpaper the desktop uses.
     pub fn identity(
         &self,
@@ -256,7 +281,7 @@ impl AppearancePreferences {
         }
     }
 
-    /// Keep motion and the last built-in wallpaper when selecting a catalog design.
+    /// Keep access preferences and the last built-in wallpaper when selecting a catalog design.
     pub fn beside(active: &ActiveTheme, previous: Option<&Self>) -> Self {
         let wallpaper = active
             .background
@@ -270,6 +295,7 @@ impl AppearancePreferences {
             wallpaper,
             studio: active.studio,
             reduced_motion: previous.is_none_or(|p| p.reduced_motion),
+            high_contrast: previous.map_or(active.contrast == ContrastMode::High, |p| p.high_contrast),
         }
     }
 }

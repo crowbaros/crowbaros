@@ -120,6 +120,13 @@ pub fn mix(a: u32, b: u32, t: f64) -> u32 {
     from_rgb(blend(ar, br), blend(ag, bg), blend(ab, bb))
 }
 
+/// Alpha channel of the focus tint drawn behind a selected row.
+pub const SELECTION_ALPHA: u8 = 0x24;
+
+pub fn selection_background(ground: u32, focus: u32) -> u32 {
+    mix(ground, focus, f64::from(SELECTION_ALPHA) / 255.)
+}
+
 /// Compute WCAG 2.1 relative luminance in `[0.0, 1.0]`.
 pub fn relative_luminance(color: u32) -> f64 {
     let (r, g, b) = rgb_components(color);

@@ -701,11 +701,12 @@ fn bar_material_preserves_text_contrast_and_keeps_the_chosen_opacity(cx: &mut Te
     };
 
     let (model, mut win) = bar(cx);
-    for (muted, opacity, expected) in [
-        (0x242424, Opacity::Inherit, 90),
-        (0x767676, Opacity::Glass, 100),
-        (0x242424, Opacity::Tinted, 96),
-        (0x242424, Opacity::Opaque, 100),
+    for (muted, accent, opacity, expected) in [
+        (0x242424, 0x003545, Opacity::Inherit, 90),
+        (0x767676, 0x003545, Opacity::Glass, 100),
+        (0x242424, 0x909090, Opacity::Glass, 100),
+        (0x242424, 0x003545, Opacity::Tinted, 96),
+        (0x242424, 0x003545, Opacity::Opaque, 100),
     ] {
         let style = model.update(&mut win, |m, cx| {
             let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
@@ -714,13 +715,14 @@ fn bar_material_preserves_text_contrast_and_keeps_the_chosen_opacity(cx: &mut Te
             catalog.active.colors.canvas = 0xffffff;
             catalog.active.colors.text = 0;
             catalog.active.colors.muted = muted;
+            catalog.active.colors.accent = accent;
             catalog.active.colors.focus = 0x080808;
             m.themes = Some(catalog);
             cx.refresh_windows();
             m.surface_style()
         });
         assert_eq!(style.opacity.value, expected);
-        if muted == 0x767676 {
+        if opacity == Opacity::Glass {
             assert_eq!(style.opacity.choice, 90);
             assert_eq!(style.opacity.source, Source::Fallback);
         }

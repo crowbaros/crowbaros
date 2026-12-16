@@ -69,6 +69,16 @@ pub struct Resolved<T> {
 }
 
 impl Resolved<Accent> {
+    pub(crate) fn readable_on(mut self, colors: &crate::ThemeColors) -> Self {
+        if self.source == self.choice_source && self.source != Source::Author {
+            self.value = self.choice.readable(colors);
+            if self.value != self.choice {
+                self.source = Source::Accessibility;
+            }
+        }
+        self
+    }
+
     pub fn explanation(self) -> String {
         let selected = format!("{} · {}", self.choice, self.choice_source.label());
         if self.source == self.choice_source {
@@ -137,6 +147,10 @@ impl Accent {
         format!("This theme: {color}")
     }
 
+    pub(crate) fn from_color(rgb: u32) -> Self {
+        Self(rgb)
+    }
+
     pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
         Self(crate::from_rgb(red, green, blue))
     }
@@ -145,7 +159,7 @@ impl Accent {
         self.0
     }
 
-    fn readable(self, colors: &crate::ThemeColors) -> Self {
+    pub(crate) fn readable(self, colors: &crate::ThemeColors) -> Self {
         let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
         let contrast = |ink| {
             surfaces
@@ -185,26 +199,30 @@ pub struct Accents {
     pub locked: Option<Accent>,
 }
 
+impl From<Accents> for Field<Accent> {
+    fn from(value: Accents) -> Self {
+        Self {
+            locked: value.locked,
+            adjustment: value.adjustment,
+            ..Self::default()
+        }
+    }
+}
+
+impl Field<Accent> {
+    pub(crate) fn requested_accent(mut self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
+        let default = Accent(colors.accent);
+        self.author.get_or_insert(default);
+        if studio {
+            self.studio = Some(Accent(crate::ThemeColors::studio_neutral().accent));
+        }
+        self.resolve(default)
+    }
+}
+
 impl Accents {
     pub fn resolve(self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
-        let mut field = Field {
-            locked: self.locked,
-            adjustment: self.adjustment,
-            author: Some(Accent(colors.accent)),
-            studio: studio.then(|| Accent(crate::ThemeColors::studio_neutral().accent)),
-            ..Field::default()
-        };
-        let default = Accent(colors.accent);
-        let resolved = field.resolve(default);
-        if !matches!(resolved.source, Source::Locked | Source::Adjustment) {
-            return resolved;
-        }
-        let fill = resolved.choice.readable(colors);
-        if fill == resolved.choice {
-            return resolved;
-        }
-        field.accessibility = Some(fill);
-        field.resolve(default)
+        Field::from(self).requested_accent(colors, studio).readable_on(colors)
     }
 
     pub fn colors(self, colors: &crate::ThemeColors, studio: bool) -> crate::ThemeColors {

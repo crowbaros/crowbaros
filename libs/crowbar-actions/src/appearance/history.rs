@@ -337,7 +337,10 @@ fn apply(
         && fields.iter().any(|f| {
             matches!(
                 f,
-                AppearanceField::Theme | AppearanceField::Studio | AppearanceField::Accent
+                AppearanceField::Theme
+                    | AppearanceField::Studio
+                    | AppearanceField::Accent
+                    | AppearanceField::HighContrast
             )
         });
     let applications = update_apps.then(|| {

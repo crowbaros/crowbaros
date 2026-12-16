@@ -10,7 +10,10 @@ pub use wallpaper::{wallpaper_label, watch_user_wallpaper};
 
 pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
 use crowbar_theme::{
-    ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, mix,
+    ActiveTheme, Theme, ThemeColors, ThemeStore,
+    accessibility::{ContrastMode, DisplayColors},
+    contrast_ratio, mix,
+    preferences::AppearancePreferences,
     store::WatchHandle,
     style::{StyleSettings, SurfaceStyle},
 };
@@ -33,6 +36,7 @@ pub struct UiPalette {
     pub warning: u32,
     pub success: u32,
     pub is_dark: bool,
+    pub contrast: ContrastMode,
     pub interface: crate::Typeface,
     pub mono: crate::Typeface,
     pub icons: crate::IconPalette,
@@ -57,7 +61,7 @@ impl UiPalette {
 
     /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
     pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
-        let style = settings.resolve(true);
+        let style = self.contrast.surface_style(settings, true);
         if style.opacity.value == 100 {
             return style;
         }
@@ -66,9 +70,23 @@ impl UiPalette {
             let surface = mix(backdrop, self.canvas, alpha);
             contrast_ratio(self.text, surface) >= 4.5
                 && contrast_ratio(self.muted, surface) >= 4.5
-                && contrast_ratio(self.focus, surface) >= 3.
+                && contrast_ratio(self.focus, surface) >= 4.5
+                && contrast_ratio(self.accent, surface) >= 3.
         });
         if readable { style } else { settings.resolve(false) }
+    }
+
+    /// A control edge over the actual material on any wallpaper.
+    pub fn surface_edge(self, style: SurfaceStyle) -> u32 {
+        let alpha = f64::from(style.opacity.value) / 100.;
+        if [0, 0xffffff]
+            .into_iter()
+            .all(|bg| contrast_ratio(self.line, mix(bg, self.canvas, alpha)) >= 3.)
+        {
+            self.line
+        } else {
+            self.muted
+        }
     }
 
     /// The desktop background fill, leaving foreground labels and icons opaque.
@@ -92,6 +110,7 @@ impl UiPalette {
             warning: colors.warning,
             success: colors.success,
             is_dark: dark,
+            contrast: ContrastMode::Standard,
             interface: crate::Typeface::regular(crate::FONT_UI),
             mono: crate::Typeface::regular(crate::FONT_MONO),
             icons: crate::IconPalette {
@@ -101,19 +120,26 @@ impl UiPalette {
         }
     }
 
+    pub fn from_display(display: &DisplayColors) -> Self {
+        Self {
+            contrast: display.contrast,
+            ..Self::from_colors(&display.colors, display.is_dark)
+        }
+    }
+
     /// Derive a [`UiPalette`] from a live [`ActiveTheme`].
-    ///
-    /// Respects `active.studio` by applying [`ThemeColors::studio_neutral()`] whenever
-    /// Studio Mode is active.
     pub fn from_active(active: &ActiveTheme) -> Self {
         Self::from_book(active, &crate::FontBook::default())
     }
 
     pub fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
-        let colors = if active.studio {
+        let colors = if active.studio && active.contrast != ContrastMode::High {
             Self::studio_neutral()
         } else {
-            Self::from_colors(&active.colors, active.appearance.is_dark())
+            Self {
+                contrast: active.contrast,
+                ..Self::from_colors(&active.colors, active.studio || active.appearance.is_dark())
+            }
         };
         colors
             .with_fonts(fonts.resolve(active.typography))
@@ -122,7 +148,11 @@ impl UiPalette {
 
     /// Derive a [`UiPalette`] from a [`Theme`] bundle.
     pub fn from_theme(theme: &Theme) -> Self {
-        Self::from_colors(&theme.colors, theme.appearance.is_dark())
+        Self::from_display(&AppearancePreferences::default().display_colors(
+            theme.appearance,
+            &theme.colors,
+            Default::default(),
+        ))
     }
 
     /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
@@ -135,16 +165,16 @@ impl UiPalette {
     pub fn on_danger(&self) -> u32 {
         const DARK_INK: u32 = 0x080d12;
         const LIGHT_INK: u32 = 0xffffff;
-        if contrast_ratio(DARK_INK, self.danger) >= contrast_ratio(LIGHT_INK, self.danger) {
-            DARK_INK
-        } else {
+        if contrast_ratio(LIGHT_INK, self.danger) >= 4.5 {
             LIGHT_INK
+        } else {
+            crowbar_theme::ensure_contrast(DARK_INK, self.danger, 4.5)
         }
     }
 
     /// Soft translucent fill (`0xRRGGBBAA`) for active/selected list and menu rows.
     pub const fn selection_bg(&self) -> u32 {
-        ((self.focus & 0x00ff_ffff) << 8) | 0x24
+        ((self.focus & 0x00ff_ffff) << 8) | crowbar_theme::color::SELECTION_ALPHA as u32
     }
 
     /// High-contrast signal accent for icons and section labels on canvas/surface backgrounds.
@@ -330,7 +360,13 @@ pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
         theme.colors.ring = rgb(palette.focus).into();
         theme.colors.caret = rgb(palette.focus).into();
         theme.colors.selection = rgba(palette.selection_bg()).into();
-        theme.colors.input = rgb(palette.surface).into();
+        theme.colors.input = rgb(palette.line).into();
+        let config = if palette.is_dark {
+            &theme.dark_theme
+        } else {
+            &theme.light_theme
+        };
+        theme.shadow = palette.contrast != ContrastMode::High && config.shadow.unwrap_or(true);
         theme.colors.muted_foreground = rgb(palette.muted).into();
     });
 }
@@ -424,6 +460,7 @@ mod tests {
             background_path: None,
             background_revision: None,
             colors: theme.colors,
+            contrast: Default::default(),
             visuals: Default::default(),
             typography: Default::default(),
             icons: Default::default(),
@@ -484,6 +521,11 @@ mod tests {
         assert!(themes.len() > crowbar_theme::BUILTIN_THEME_IDS.len());
         let installed = themes.iter().map(|t| (t.id.as_str(), UiPalette::from_theme(t)));
         for (id, palette) in installed.chain([("studio", UiPalette::studio_neutral())]) {
+            assert_eq!(palette.contrast, ContrastMode::Standard, "{id}");
+            for ground in [palette.canvas, palette.surface, palette.surface_elevated] {
+                let selected = crowbar_theme::color::selection_background(ground, palette.focus);
+                assert!(contrast_ratio(crate::compact::signal(palette), selected) >= 4.5, "{id}");
+            }
             for (opacity, requested) in [(Opacity::Glass, 90), (Opacity::Tinted, 96), (Opacity::Opaque, 100)] {
                 let style = palette.surface_style(StyleSettings {
                     opacity,
@@ -495,7 +537,13 @@ mod tests {
                 assert!((fill.a - f32::from(style.opacity.value) / 100.).abs() < 0.001);
                 for backdrop in [0, 0xffffff] {
                     let surface = mix(backdrop, palette.canvas, f64::from(style.opacity.value) / 100.);
-                    for (ink, minimum) in [(palette.text, 4.5), (palette.muted, 4.5), (palette.focus, 3.)] {
+                    for (ink, minimum) in [
+                        (palette.text, 4.5),
+                        (palette.muted, 4.5),
+                        (palette.focus, 4.5),
+                        (palette.accent, 3.),
+                        (palette.surface_edge(style), 3.),
+                    ] {
                         let ratio = contrast_ratio(ink, surface);
                         assert!(
                             ratio >= minimum,
@@ -505,6 +553,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn all_filled_danger_buttons_keep_their_label_readable() {
+        let mut p = UiPalette::default();
+        for ink in 0..=255 {
+            p.danger = ink * 0x010101;
+            assert!(contrast_ratio(p.on_danger(), p.danger) >= 4.5, "{:06x}", p.danger);
+        }
+    }
+
+    #[test]
+    fn a_private_theme_preview_uses_readable_ink_without_editing_its_source() {
+        let mut theme = builtin::nullkeel_dark();
+        theme.colors.text = theme.colors.canvas;
+        let p = UiPalette::from_theme(&theme);
+        assert!(contrast_ratio(p.text, p.canvas) >= 4.5);
+        assert_eq!(theme.colors.text, theme.colors.canvas);
     }
 
     #[test]
@@ -701,6 +767,39 @@ mod tests {
 
     #[cfg(feature = "gpui-component")]
     #[gpui::test]
+    fn high_contrast_fields_keep_a_visible_border_and_release_the_shadow_override(cx: &mut gpui::TestAppContext) {
+        use gpui::rgb;
+        use gpui_component::Theme;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let prefs = AppearancePreferences {
+                high_contrast: true,
+                ..Default::default()
+            };
+            for design in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+                let normal = UiPalette::from_theme(&design);
+                sync_component_theme(normal, cx);
+                let shadow = Theme::global(cx).shadow;
+                let high = UiPalette::from_display(&prefs.display_colors(
+                    design.appearance,
+                    &design.colors,
+                    Default::default(),
+                ));
+                sync_component_theme(high, cx);
+                let theme = Theme::global(cx);
+                assert_eq!(theme.colors.input, rgb(high.line).into());
+                assert!(contrast_ratio(high.line, high.canvas) >= 3.);
+                assert_eq!(theme.colors.ring, rgb(high.focus).into());
+                assert!(!theme.shadow);
+                sync_component_theme(normal, cx);
+                assert_eq!(Theme::global(cx).shadow, shadow);
+            }
+        });
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[gpui::test]
     fn sync_component_theme_sets_all_palette_and_font_roles(cx: &mut gpui::TestAppContext) {
         use gpui::{rgb, rgba};
         use gpui_component::Theme;
@@ -718,13 +817,13 @@ mod tests {
             assert_eq!(theme.colors.ring, rgb(light.focus).into());
             assert_eq!(theme.colors.caret, rgb(light.focus).into());
             assert_eq!(theme.colors.selection, rgba(light.selection_bg()).into());
-            assert_eq!(theme.colors.input, rgb(light.surface).into());
+            assert_eq!(theme.colors.input, rgb(light.line).into());
             assert_eq!(theme.colors.muted_foreground, rgb(light.muted).into());
             // The library's `Root` paints its tokens' background, not `colors`.
             let canvas: gpui::Hsla = rgb(light.canvas).into();
             assert_eq!(theme.tokens.background, canvas.into());
-            let surface: gpui::Hsla = rgb(light.surface).into();
-            assert_eq!(theme.tokens.input, surface.into());
+            let line: gpui::Hsla = rgb(light.line).into();
+            assert_eq!(theme.tokens.input, line.into());
             let mut fonts = crowbar_theme::typography::Typography::default();
             crowbar_theme::typography::FontEdits {
                 pairing: Some(crowbar_theme::typography::Pairing::Modern),

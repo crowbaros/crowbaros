@@ -350,6 +350,10 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                         let val = take_val(&mut i)?;
                         map.insert("studio".to_string(), Value::from(parse_bool(flag, &val)?));
                     }
+                    "--high-contrast" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("high_contrast".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
                     "--reduced-motion" => {
                         let val = take_val(&mut i)?;
                         map.insert("reduced_motion".to_string(), Value::from(parse_bool(flag, &val)?));

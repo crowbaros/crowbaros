@@ -133,6 +133,7 @@ impl Shared {
 fn valid(active: &ActiveTheme) -> bool {
     active.schema_version == crowbar_theme::SCHEMA_VERSION
         && !active.studio
+        && active.contrast != crowbar_theme::accessibility::ContrastMode::High
         && active.background_path.is_none()
         && crowbar_theme::validate_slug(&active.theme_id).is_ok()
         && !active.theme_name.trim().is_empty()
@@ -145,6 +146,10 @@ fn valid(active: &ActiveTheme) -> bool {
             .background_revision
             .as_ref()
             .is_none_or(|revision| crowbar_theme::wallpaper::valid_revision(revision))
+        && crowbar_theme::preferences::AppearancePreferences::default()
+            .display_colors(active.appearance, &active.colors, Default::default())
+            .colors
+            == active.colors
 }
 
 fn wait(stop: &UnixStream, socket: Option<&UnixStream>, delay: Option<Duration>) -> io::Result<bool> {

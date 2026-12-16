@@ -1,9 +1,9 @@
 # crowbar-portal
 
 Base's backend for the portal's Settings and FileChooser.
-It tells apps whether the desktop is dark or light. Base's
-[README](../README.md#the-portal) says how it fits with the portal and GTK's
-backend.
+It tells apps whether the desktop is dark or light and whether the person
+has chosen high contrast. Base's [README](../README.md#the-portal) explains
+how it fits with the portal and GTK's backend.
 
 For ordinary `OpenFile` and `SaveFile` requests on
 `org.freedesktop.impl.portal.FileChooser`, the backend starts
@@ -23,8 +23,9 @@ and other parent types with their options intact.
 It serves `org.freedesktop.impl.portal.Settings` at
 `/org/freedesktop/portal/desktop`, under the name
 `org.freedesktop.impl.portal.desktop.crowbar`, on the person's session bus,
-which starts it when the portal first asks for it. It has one setting,
-`org.freedesktop.appearance` `color-scheme`:
+which starts it when the portal first asks for it. The two unsigned integer
+keys in `org.freedesktop.appearance` describe one saved revision. The theme
+and Studio Mode set `color-scheme`.
 
 | Saved appearance | `color-scheme` |
 | --- | --- |
@@ -33,12 +34,16 @@ which starts it when the portal first asks for it. It has one setting,
 | Studio mode, over any theme | 1, dark, as its neutral colours are dark and foot's theme takes it |
 | Nothing saved, or a file it cannot read | 1, dark, the default theme, Nullkeel Dark |
 
+The `contrast` key is 1 for High contrast and 0 for no preference. Correcting
+an unreadable private palette leaves this preference alone. A desktop trial
+does not change either key.
+
 The backend subscribes to the [active revision](../../libs/crowbar-theme/README.md#saved-revisions)
-before reading the initial colour scheme. A worker waits for filesystem
-notifications, including the first save on an empty account. It sends
-`SettingChanged` only when the colour scheme changes. Switching between
-two light themes sends no signal. Losing the bus or the backend name
-stops the worker.
+before reading the initial values. A worker waits for filesystem
+notifications, including the first save on an empty account. It publishes
+both values before sending one `SettingChanged` per changed key. Switching
+between two light themes with the same contrast sends no signal. Losing the
+bus or the backend name stops the worker.
 
 ```sh
 cargo fmt --check

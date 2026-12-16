@@ -71,6 +71,7 @@ pub struct CatalogEdit<'a> {
     pub digest: Option<[u8; 32]>,
     pub studio: Option<bool>,
     pub reduced_motion: Option<bool>,
+    pub high_contrast: Option<bool>,
 }
 
 /// Check the draft and the previewed bundle, then publish the entire edit once.
@@ -108,6 +109,9 @@ pub fn save_catalog_checked(
     if edit.reduced_motion.is_some() {
         fields.push(AppearanceField::ReducedMotion);
     }
+    if edit.high_contrast.is_some() {
+        fields.push(AppearanceField::HighContrast);
+    }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, edit.personalization)?;
     if let Some(bg) = &prepared.background
@@ -120,7 +124,8 @@ pub fn save_catalog_checked(
         saved.theme = edit.theme.appearance.into();
         saved.studio = edit.studio.unwrap_or(saved.studio);
         saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
-        with_motion(motion, saved.reduced_motion, || {
+        saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
+        with_motion(motion, saved.skip_transitions(), || {
             lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
         })?;
         return Ok(finish(paths, lock, &before));
@@ -130,16 +135,16 @@ pub fn save_catalog_checked(
         && current.choice().matches_theme(edit.theme)
         && edit.studio.is_none()
         && edit.reduced_motion.is_none()
+        && edit.high_contrast.is_none()
     {
         lock.commit_background(&bg.name, &bg.pixels)
             .map_err(revision::store_error)?;
         return Ok(finish(paths, lock, &before));
     }
     let (active, mut saved) = prepared.selection_for(paths, edit.studio)?;
-    if let Some(reduced) = edit.reduced_motion {
-        saved.reduced_motion = reduced;
-    }
-    with_motion(motion, saved.reduced_motion, || {
+    saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
+    saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
+    with_motion(motion, saved.skip_transitions(), || {
         lock.commit(&saved, Some(active), prepared.picture())
     })?;
     Ok(finish(paths, lock, &before))

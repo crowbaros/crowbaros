@@ -1147,7 +1147,8 @@ A lost subscription retires its receipts immediately. The next launcher
 can start again at sequence one. On disconnect or a stale saved revision
 the shell uses the cached committed choice for that revision or a newer
 one. Without a matching save it shows the built-in fallback with the
-latest Studio Mode and motion settings until a fresh snapshot arrives.
+latest Studio Mode, high contrast and motion settings until a fresh
+snapshot arrives.
 
 A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.
@@ -1161,10 +1162,11 @@ for startup, idle behavior, reconnection and missed updates.
 
 ## Wallpaper transitions
 
-**Reduced motion preference** in Studio Settings is on by default. With it
-off, a settled change fades the previous wallpaper over the new one for
-240 ms. All shell text and surface colors switch together as the fade
-starts. A palette change that keeps the same picture needs no fade.
+**Reduced motion preference** in Studio Settings is on by default.
+When reduced motion and high contrast are both off, a settled change
+fades the previous wallpaper over the new one for 240 ms. All shell text
+and surface colors switch together as the fade starts. A palette change
+that keeps the same picture needs no fade.
 
 Rapid arrow presses, a return from a preview, the shell recovery shortcut
 and Studio Mode take effect immediately. An outgoing picture with transparent
@@ -1178,7 +1180,7 @@ picture is still loading, the shell shows it directly when ready.
 A second rapid arrow press ends a fade even if you return to the live
 tile before the next preview starts. Changing the picture again ends
 the previous fade. Locking the desktop, losing the compositor or enabling
-reduced motion releases the old frames and prevents another fade while
+either access switch releases the old frames and prevents another fade while
 that condition lasts. An output without an exact backing size shows
 the current picture directly. A new output never inherits another
 screen's transition.
@@ -1292,17 +1294,28 @@ both the query and the filter.
 **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Studio Mode keeps the
 desktop neutral. Each card previews the saved desktop style and density.
-**See theme defaults** shows the author's colors and first wallpaper
-with Crowbar style, Comfortable density and Automatic effects. It leaves
-pins and the desktop unchanged.
+**See theme defaults** previews the author's colors and first wallpaper
+with Crowbar style, Comfortable density and Automatic effects. The cards
+still respect high contrast and readability checks. Pins and the desktop
+stay unchanged.
 
 The cards show [personal accents](../studio-settings/README.md#personal-accents)
 when you have chosen one for a design or locked one across themes.
 In the full strip, the line beneath the cards explains the desktop's
 adjustment or lock and any effect of contrast or Studio Mode. Searching
 leaves this line with the desktop until you try a result.
-In Studio Mode you can still compare the original card colors with
-**See theme defaults**.
+**See theme defaults** lets you look past Studio Mode on the cards.
+[**Contrast adjusted**](docs/assets/contrast-adjusted.webp) identifies
+a design that needs more legible ink. On a narrow desktop, look for
+**Safer colors** beside **Keep**. If a search hides the preview, the
+footer names the design still on the desktop. On **Follow theme
+wallpaper**, it warns that the action unpins your picture.
+Cancel returns to the latest saved desktop, including access preferences
+changed during the trial.
+
+| Trying a private theme at 300% | Releasing a pinned picture in high contrast |
+| --- | --- |
+| ![The Haze preview shows Safer colors beside Keep and Cancel at 300% scale.](docs/assets/quick-themes-safer.webp) | ![Follow theme wallpaper has keyboard focus in high contrast. The footer warns that it unpins your picture.](docs/assets/quick-themes-unpin.webp) |
 
 The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).
@@ -1353,6 +1366,13 @@ The controls start at the bottom edge. Press **Space** to move them to
 the other edge. They hide while you drag. Click the current mode or press
 `M` to see all four modes. Use the arrows or Tab to move, then
 Enter or Space to choose. Escape returns to the same selection.
+A check marks the current mode. A dashed outline follows the keyboard
+in both the mode and tool menus. The capture and crop edges carry a
+second stroke to stay visible over matching picture colors. The strokes
+stay out of the saved image.
+
+[Keyboard focus in the mode menu](docs/assets/capture-mode-focus.webp) ·
+[Large text at 300%](docs/assets/capture-compact.webp)
 
 - Click the ratio or press `Tab` or `Shift+Tab` to cycle through free, square,
   3:4 and 16:9. The keys also work during a drag. The dimensions count
@@ -1376,7 +1396,8 @@ Enter or Space to choose. Escape returns to the same selection.
 Click the current tool or press `M` to see the drawing tools, **Fit** and
 **Shortcuts**. On a small screen, point at a tool or move to it with the
 arrow keys to see its name and shortcut. A filled tile marks the tool in
-use. A dashed outline shows where Enter or Space will act.
+use. A [dashed outline](docs/assets/capture-tool-focus.webp) shows
+where Enter or Space will act.
 
 Click the color dot or press `P` to choose a color and size. Use `+` and
 `-` in this menu to adjust the size. While typing a label, click the dot

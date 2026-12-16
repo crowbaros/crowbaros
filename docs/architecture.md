@@ -468,6 +468,14 @@ accent. A cross-theme lock takes priority. Studio Mode and contrast
 requirements preserve the underlying choices. The catalog fingerprint
 continues to describe the author's design.
 
+[Display color resolution](../libs/crowbar-theme/src/accessibility.rs)
+checks the ink on ordinary and selected surfaces. It can repair a role or
+use the embedded palette for the same tone. High contrast supplies its
+own colors and opaque materials after Studio Mode. Either high contrast
+or reduced motion suppresses transitions. The shell, native apps and
+generated app settings share these decisions. The [Settings portal](../base/portal/README.md)
+reads the saved color scheme and contrast preference together.
+
 The [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits)
 serialize catalog, Settings and Viewer writes with one per-person lock.
 An editor keeps a revision with its draft. At commit the action rechecks
@@ -493,8 +501,9 @@ Clients subscribe before reading the initial choice. On the person's
 account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
 uses directory notifications to follow the first publication and later
 replacements. A worker takes one fresh snapshot after a burst or a queue
-overflow. The portal announces changes of light or dark preference. Views
-in a native app share a subscription. [Studio Settings](../apps/studio-settings/README.md#appearance)
+overflow. The portal signals changes to the color scheme and contrast
+independently. Views in a native app share a subscription.
+[Studio Settings](../apps/studio-settings/README.md#appearance)
 also watches the catalog. Its [local preview](appearance/architecture.md#apply-preview-and-recovery)
 keeps the saved design distinct from the draft even when both use the
 same name. Filtering and opening Theme Studio leave the draft intact.
@@ -538,7 +547,8 @@ Fulcrum immediately restores its default frame and colors. The
 `reset_appearance` event tells the shell to draw the embedded defaults
 and ask the launcher for the same [recovery action](../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 the person can run from a terminal. The action verifies the head and
-retains history without needing the previous picture or the catalog.
+retains history, high contrast and reduced motion without needing the
+previous picture or the catalog.
 Each later record keeps the latest reset number. A preview or draft
 from before that revision cannot overwrite recovery.
 

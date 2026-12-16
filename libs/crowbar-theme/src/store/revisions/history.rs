@@ -48,6 +48,8 @@ pub struct HistoryValues {
     pub picture: Option<wallpaper::Info>,
     pub studio: bool,
     pub reduced_motion: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
 }
 
 impl HistoryValues {
@@ -73,6 +75,7 @@ impl From<&SavedAppearance> for HistoryValues {
             picture: saved.wallpaper_info().cloned(),
             studio: saved.studio,
             reduced_motion: saved.reduced_motion,
+            high_contrast: saved.high_contrast,
         }
     }
 }
@@ -170,7 +173,7 @@ impl HistoryPlan {
     }
 
     pub fn reduced_motion(&self) -> bool {
-        self.next.reduced_motion
+        self.next.preferences().skip_transitions()
     }
 }
 
@@ -199,6 +202,8 @@ pub(super) struct Before {
     pub(super) artwork: Option<Artwork>,
     studio: Option<bool>,
     reduced_motion: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    high_contrast: Option<bool>,
 }
 
 impl Before {
@@ -234,6 +239,7 @@ impl Before {
             artwork: wallpaper.then(|| old.artwork.clone()),
             studio: (old.studio != new.studio).then_some(old.studio),
             reduced_motion: (old.reduced_motion != new.reduced_motion).then_some(old.reduced_motion),
+            high_contrast: (old.high_contrast != new.high_contrast).then_some(old.high_contrast),
         }
     }
 
@@ -244,6 +250,7 @@ impl Before {
             self.artwork.as_ref().map(|_| AppearanceField::Wallpaper),
             self.studio.map(|_| AppearanceField::Studio),
             self.reduced_motion.map(|_| AppearanceField::ReducedMotion),
+            self.high_contrast.map(|_| AppearanceField::HighContrast),
         ]
         .into_iter()
         .flatten()
@@ -275,6 +282,9 @@ impl Before {
         if let Some(reduced_motion) = self.reduced_motion {
             choice.reduced_motion = reduced_motion;
         }
+        if let Some(high_contrast) = self.high_contrast {
+            choice.high_contrast = high_contrast;
+        }
     }
 
     fn exclude_overlaps(&mut self, saved: &SavedAppearance, current: &SavedAppearance) -> Vec<AppearanceField> {
@@ -301,6 +311,9 @@ impl Before {
         }
         if later.reduced_motion.is_some() && self.reduced_motion.take().is_some() {
             conflicts.push(AppearanceField::ReducedMotion);
+        }
+        if later.high_contrast.is_some() && self.high_contrast.take().is_some() {
+            conflicts.push(AppearanceField::HighContrast);
         }
         conflicts.extend(
             self.visuals

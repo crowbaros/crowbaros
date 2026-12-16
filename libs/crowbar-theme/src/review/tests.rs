@@ -87,8 +87,9 @@ fn pair<'a>(checks: &'a [Contrast], role: &str, ground: &str) -> &'a Contrast {
 fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_grounds() {
     let palettes = variants().collect::<Vec<_>>();
     assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len() + 1);
-    assert_eq!(palettes.last().unwrap().1, ThemeColors::studio_neutral());
-    for (name, c) in &palettes {
+    assert_eq!(palettes.last().unwrap().colors, ThemeColors::studio_neutral());
+    assert!(palettes.last().unwrap().studio);
+    for Variant { name, colors: c, .. } in &palettes {
         let results = checks(c);
         assert_eq!(results, checks(c), "{name}");
         for (ground, bg, selected) in [
@@ -234,7 +235,7 @@ fn failures_stay_visible_without_rewriting_source_colors_or_rounding_up() {
 
 #[test]
 fn each_overlay_is_measured_after_compositing_and_falls_back_independently() {
-    for (_, c) in variants() {
+    for Variant { colors: c, .. } in variants() {
         let checks = checks(&c);
         let [full, motion, effects, blur, contrast] = overlays(&c);
         for sample in [full, motion, effects, blur, contrast] {
@@ -279,13 +280,16 @@ fn embedded_themes_and_studio_meet_every_review_target() {
     ] {
         let theme = crate::builtin_theme(id).unwrap_or_else(|| panic!("Missing {id}"));
         assert_eq!(theme.appearance, tone);
-        assert!(variants().any(|(name, colors)| name == theme.name && colors == theme.colors));
+        assert!(variants().any(|sample| sample.name == theme.name
+            && sample.colors == theme.colors
+            && sample.appearance == tone
+            && !sample.studio));
         assert!(!palettes.contains(&theme.colors));
         palettes.push(theme.colors);
     }
     assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len());
     assert!(!palettes.contains(&ThemeColors::studio_neutral()));
-    for (name, c) in variants() {
+    for Variant { name, colors: c, .. } in variants() {
         let results = checks(&c);
         assert_eq!(results.len(), 76, "{name}");
         let gaps: Vec<_> = results.into_iter().filter(|pair| !pair.passes()).collect();

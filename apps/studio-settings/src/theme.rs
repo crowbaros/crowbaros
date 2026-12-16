@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! Studio Settings UI palette resolution from `crowbar-actions` and `crowbar-theme`.
 
-use crowbar_actions::appearance::{AppearancePreferences as Preferences, AppearanceRevision};
+use crowbar_actions::appearance::AppearancePreferences as Preferences;
 use crowbar_theme::ActiveTheme;
 pub(crate) use crowbar_ui::UiPalette as Palette;
 
 /// Resolve the [`Palette`] for a Studio Settings [`Preferences`] draft/preview.
 pub(crate) fn palette_for_preferences(p: &Preferences) -> Palette {
-    if p.studio {
-        Palette::studio_neutral()
-    } else {
-        Palette::from_theme(&p.theme.builtin())
-    }
+    let theme = p.theme.builtin();
+    Palette::from_display(&p.display_colors(theme.appearance, &theme.colors, Default::default()))
 }
 
 pub(crate) struct LiveTheme {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) fallback: Preferences,
-    palette: Palette,
+    pub(crate) appearance: crowbar_theme::Appearance,
+    pub(crate) palette: Palette,
 }
 
 impl LiveTheme {
@@ -27,38 +25,20 @@ impl LiveTheme {
         Self {
             id: fallback.theme.theme_id().to_owned(),
             name: fallback.theme.builtin().name,
+            appearance: crowbar_theme::Appearance::Dark,
             palette: palette_for_preferences(&fallback),
             fallback,
         }
     }
 
-    pub(crate) fn from_active(active: ActiveTheme, revision: Option<&AppearanceRevision>) -> Self {
-        let fallback = Preferences::beside(&active, None);
-        let colors = revision.map_or(active.colors, |revision| {
-            let choice = revision.choice();
-            choice.accents().colors(choice.colors(), false)
-        });
+    pub(crate) fn from_active(active: ActiveTheme) -> Self {
         Self {
-            palette: Palette::from_colors(&colors, active.appearance.is_dark()),
-            fallback,
+            fallback: Preferences::beside(&active, None),
+            palette: Palette::from_active(&active),
+            appearance: active.appearance,
             id: active.theme_id,
             name: active.theme_name,
         }
-    }
-
-    pub(crate) fn is_dark(&self) -> bool {
-        self.palette.is_dark
-    }
-
-    pub(crate) fn resolve(&self, preview: Option<&Preferences>, builtin_selected: bool) -> Palette {
-        if let Some(draft) = preview {
-            if builtin_selected || draft.studio {
-                return palette_for_preferences(draft);
-            }
-        } else if self.fallback.studio {
-            return Palette::studio_neutral();
-        }
-        self.palette
     }
 }
 
@@ -168,12 +148,12 @@ mod tests {
             ..Preferences::default()
         };
 
-        let live = LiveTheme::from_active(tokyo, None);
-        let live_palette = live.resolve(None, false);
+        let live = LiveTheme::from_active(tokyo);
+        let live_palette = live.palette;
         assert_eq!(live_palette.canvas, 0x1a1b26);
         assert_eq!(live_palette.accent, 0x7aa2f7);
 
-        let preview_palette = live.resolve(Some(&draft), true);
+        let preview_palette = palette_for_preferences(&draft);
         assert_eq!(preview_palette.canvas, 0xf7f2e8);
         assert_eq!(preview_palette.focus, 0x243934);
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint};
+use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint, menu_item};
 use crate::screenshot::{
     editor::{COLORS, Editor},
     menu::{Choice, EditMenu},
@@ -41,12 +41,9 @@ fn swatch(color: u32, editor: &Editor, p: Palette) -> Stateful<Div> {
         .aria_description(format!("#{color:06X}"))
         .when(index < COLORS.len(), |el| el.aria_keyshortcuts((index + 1).to_string()))
         .child(
-            div()
+            crowbar_ui::compact::color_sample(p.ui, color)
                 .size(px(18.))
                 .rounded_full()
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(color))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -127,6 +124,7 @@ impl Overlay {
                 } else {
                     32.
                 };
+                let filled = choice == Choice::Tool(editor.tool);
                 let btn = choice
                     .tile(editor, p, labels)
                     .when(!matches!(choice, Choice::Tool(_) | Choice::Color(_)), |el| {
@@ -138,11 +136,7 @@ impl Overlay {
                     .h(px(height))
                     .whitespace_nowrap()
                     .when(compact, |el| el.text_size(px(12.)))
-                    .border_2()
-                    .border_color(transparent_black())
-                    .when(cursor == Some(choice), |el| {
-                        el.track_focus(&self.focus).border_dashed().border_color(rgb(p.text))
-                    })
+                    .map(|tile| menu_item(tile, (cursor == Some(choice)).then_some(&self.focus), filled, p))
                     .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                         if !event.is_keyboard() && (event.click_count() == 1 || matches!(choice, Choice::Size(_))) {
                             s.use_choice(choice, w, cx);

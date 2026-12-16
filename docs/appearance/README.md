@@ -51,6 +51,11 @@ Nullkeel Dark and Signal Feather. From the first save, every reader uses the
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
 
+[High contrast and reduced motion](../../apps/studio-settings/README.md#high-contrast-and-reduced-motion)
+apply across themes and previews. Either switch skips wallpaper fades.
+**Contrast adjusted** means the desktop repaired an unreadable palette.
+Theme Studio keeps the original colors.
+
 Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md),
 [Files](../../apps/files/README.md) or Studio Settings to pin a personal
 picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**)
@@ -73,9 +78,9 @@ The shell, frames and participating native apps follow the preview.
 
 If you cannot read the desktop, press **Super+Ctrl+Shift+R** while
 unlocked, or run [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-in a terminal. You get Nullkeel Dark with Signal Feather. Reduced motion,
-personal designs and history stay with the account. Appearance rules
-are paused.
+in a terminal. You get Nullkeel Dark with Signal Feather. Recovery keeps
+high contrast, reduced motion, personal designs and history. It pauses
+appearance rules.
 
 The [headless foundation check](../../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md#one-account-through-the-desktop)
 follows the [first acceptance journey](roadmap.md#1-foundation) from

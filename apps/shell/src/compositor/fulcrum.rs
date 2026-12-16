@@ -246,7 +246,7 @@ impl Adapter for Compositor {
 
     fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
         if let Ok(caps) = self.frame_capabilities() {
-            let mut style = theme.visuals.resolve(caps.blur);
+            let mut style = theme.contrast.surface_style(theme.visuals, caps.blur);
             if !caps.shadows {
                 style.shadow = 0;
             }

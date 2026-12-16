@@ -600,8 +600,13 @@ impl Render for Bar {
             .text_color(rgb(p.text))
             .bg(p.surface_fill(style))
             .when(height > 20. && (!stacked || height > 22.), |d| {
-                d.border_b(px(f32::from(style.frame_border)))
-                    .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
+                d.border_b(px(f32::from(style.frame_border))).border_color(rgb(
+                    if p.contrast == crowbar_theme::accessibility::ContrastMode::High {
+                        p.line
+                    } else {
+                        crowbar_theme::mix(p.canvas, p.text, 0.16)
+                    },
+                ))
             })
             .child(
                 div()

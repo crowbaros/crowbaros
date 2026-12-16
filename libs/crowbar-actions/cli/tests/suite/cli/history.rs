@@ -1141,3 +1141,54 @@ fn cursor_flags_report_both_sources_and_undo_without_an_asset_path() {
         ErrorKind::InvalidInput,
     );
 }
+
+#[test]
+fn high_contrast_and_motion_are_independent_through_history_and_recovery() {
+    let home = TempHome::new("high-contrast");
+    let first = result(&home, &["appearance", "get"]);
+    assert_eq!(first["high_contrast"], false);
+    assert_eq!(first["reduced_motion"], true);
+    for value in ["1", "high", ""] {
+        refused(
+            &home,
+            &["appearance", "set", "--high-contrast", value],
+            ErrorKind::InvalidInput,
+        );
+    }
+    let saved = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--high-contrast",
+            "true",
+            "--reduced-motion",
+            "false",
+            "--style",
+            "glass",
+        ],
+    );
+    assert_eq!(saved["high_contrast"], true);
+    assert_eq!(saved["reduced_motion"], false);
+    assert_eq!(saved["visuals"]["style"], "glass");
+    assert_eq!(saved["accent"]["source"], "accessibility");
+    let human = run(&home, &["appearance", "get"], None);
+    assert!(human.contains("high-contrast: true"));
+    assert!(human.contains("reduced-motion: false"));
+    let second = result(&home, &["appearance", "set", "--theme", "light"]);
+    assert_eq!(second["high_contrast"], true);
+    assert_eq!(second["accent"]["source"], "accessibility");
+    assert_ne!(second["accent"]["value"], saved["accent"]["value"]);
+    let reset = result(&home, &["appearance", "reset"]);
+    assert_eq!(reset["high_contrast"], true);
+    assert_eq!(reset["reduced_motion"], false);
+    assert_eq!(reset["theme"], "dark");
+    let history = result(&home, &["appearance", "history"]);
+    let entry = &history["entries"][2];
+    assert!(entry["fields"].as_array().unwrap().contains(&json!("high-contrast")));
+    assert_eq!(entry["before"]["high_contrast"], false);
+    assert_eq!(entry["after"]["high_contrast"], true);
+    let off = result(&home, &["appearance", "set", "--high-contrast", "false"]);
+    assert_eq!(off["accent"]["value"], first["accent"]["value"]);
+    assert_eq!(off["reduced_motion"], false);
+}

@@ -636,8 +636,9 @@ so the Agent can read a shared `foot` window's visible screen or scrollback as
 plain text. Apps and the shell share one
 clipboard, and a new window takes the keyboard, as on any desktop. The shell reads saved appearance
 through a read-only request to the launcher, and Studio Settings keeps its
-preferences in the person's home. The shell follows the saved reduced motion
-preference for [wallpaper changes](../apps/shell/README.md#wallpaper-transitions).
+preferences in the person's home. The shell skips the
+[wallpaper fade](../apps/shell/README.md#wallpaper-transitions) when reduced
+motion or high contrast is on.
 Fulcrum has no window animations.
 
 Interactive Bash sessions use Starship in desktop terminals. The prompt shows the
@@ -726,12 +727,11 @@ asks.
   Attach and single-file saves, including Wayland parents. Open can return
   several selections. It passes multi-file saves, a preset `current_file`,
   filters, extra choices, nonmodal dialogs and other parent types to GTK.
-  It reports the appearance the person saved in Studio
-  Settings as the portal's colour scheme: Dark and Studio mode are dark, Light
-  and Warm Paper are light, and nothing saved is the default, Nullkeel Dark.
-  It looks at the saved appearance every 600 ms, as the desktop's own apps do,
-  and tells apps when the scheme changes, so an app that follows the portal
-  turns dark or light with no restart.
+  It reports the saved colour scheme and High contrast preference.
+  Dark and Studio Mode are dark, Light and Warm Paper are light, and the
+  default is Nullkeel Dark with no contrast preference. It subscribes to the
+  saved appearance and tells apps which keys change. Apps that follow the
+  portal can update without restarting.
 - `crowbaros-portals.conf`, in `/usr/share/xdg-desktop-portal`, says which
   backend serves what. The portal finds it by the first of the desktop's
   names in `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case, before it
