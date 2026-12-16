@@ -327,3 +327,59 @@ fn a_decision_must_name_keep_or_replace_as_a_string() {
         assert_eq!(result(&home, &["appearance", "history"]), before);
     }
 }
+
+#[test]
+fn exporting_a_saved_design_is_independent_of_agent_history_and_private_pictures() {
+    use crowbar_actions::appearance::{load_for_edit, set_personal_wallpaper};
+
+    let home = TempHome::new("history-export");
+    result(&home, &["theme", "create", "Cove"]);
+    result(
+        &home,
+        &[
+            "theme",
+            "edit",
+            "cove",
+            "--generate=waves",
+            "--seed=47",
+            "--expected-revision=1",
+        ],
+    );
+    let export = |name: &str| {
+        let folder = home.root.join(name);
+        let args = [
+            "theme",
+            "export",
+            "--draft=cove",
+            "--expected-revision=2",
+            "--author=Studio",
+            "--license=CC0-1.0",
+            "--include-generated",
+            "--to",
+            folder.to_str().unwrap(),
+        ];
+        let review = result(&home, &args);
+        let confirm = review["review"].as_str().unwrap();
+        let saved = result(&home, &[&args[..], &["--confirm", confirm]].concat());
+        assert_eq!(saved["written"], true);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(folder.join("wallpapers")).unwrap().count(), 1);
+        ["theme.json", "wallpapers/waves-1.cbart"].map(|file| fs::read(folder.join(file)).unwrap())
+    };
+    let original = export("First");
+    save_at(&home, 1_730_615_459, true, &["--style=glass", "--accent=#7ebdc9"]);
+    let paths = home.appearance_paths();
+    let (draft, _) = load_for_edit(&paths).unwrap();
+    set_personal_wallpaper(&paths, &draft, 1, 1, &[25, 50, 75, 255]).unwrap();
+    let page = local(&home, &["--on=2024-11-03", "--agent"]);
+    assert_eq!(page["lookup"]["status"], "single");
+    let review = result(
+        &home,
+        &["theme", "undo", "1", "--agent", "--expected-revision=2", "--review"],
+    );
+    assert_eq!(review["status"], "review");
+    let history = result(&home, &["appearance", "history"]);
+    assert_eq!(history["entries"][0]["after"]["picture"]["origin"], "personal");
+    assert_eq!(export("Second"), original);
+    assert_eq!(result(&home, &["appearance", "history"]), history);
+}
