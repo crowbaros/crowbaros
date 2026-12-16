@@ -1098,19 +1098,16 @@ pub(super) fn answer_blocks(
 
 /// What the Agent said between its acts, on the way to its answer: smaller
 /// and quieter than the answer, so the two read apart.
-pub(super) fn said_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView, sel: &SelectionRenderCtx<'_>) -> Div {
+pub(super) fn said_blocks(
+    prefix: &str,
+    blocks: Vec<markdown::Block>,
+    p: Palette,
+    code: &CodeView,
+    sel: &SelectionRenderCtx<'_>,
+) -> Div {
     let mut quiet = p;
     quiet.text = p.muted;
-    answer_blocks_at(
-        prefix,
-        markdown::blocks(text),
-        quiet,
-        style::SMALL,
-        SAID_LINE,
-        code,
-        sel,
-    )
-    .py(px(2.))
+    answer_blocks_at(prefix, blocks, quiet, style::SMALL, SAID_LINE, code, sel).py(px(2.))
 }
 
 /// The line height of what the Agent said between its acts.

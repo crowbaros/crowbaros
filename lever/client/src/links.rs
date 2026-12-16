@@ -4,6 +4,7 @@ use crowbar_protocol::lever::LinkTarget;
 pub(crate) struct AnswerLinks {
     pending: String,
     destination: Option<usize>,
+    label_closed: bool,
     code: Code,
     escaped: bool,
     image: bool,
@@ -87,21 +88,22 @@ impl AnswerLinks {
             let literal = self.code.literal(c, self.escaped);
             let escaped = self.escaped;
             let starts = c == '[' && !escaped && !self.image && !literal;
+            let closed = std::mem::replace(&mut self.label_closed, c == ']' && !escaped && !literal);
             self.image = c == '!' && !self.escaped;
             self.escaped = c == '\\' && !self.escaped;
             if !self.pending.is_empty()
                 && (c == '\n'
-                    || c == '['
-                    || ((literal || escaped) && c == ']')
+                    || (c == '[' && (!escaped || literal))
+                    || (literal && c == ']')
                     || self.pending.len() >= 4096
-                    || (self.pending.ends_with(']') && c != '('))
+                    || (closed && c != '('))
             {
                 out.push_str(&self.pending);
                 self.pending.clear();
                 self.destination = None;
             }
             if starts || !self.pending.is_empty() {
-                if c == '(' && !literal && self.destination.is_none() && self.pending.ends_with(']') {
+                if c == '(' && !literal && self.destination.is_none() && closed {
                     self.destination = Some(self.pending.len() + 1);
                 }
                 if c == ')'
@@ -112,7 +114,16 @@ impl AnswerLinks {
                     if let LinkTarget::Thread(id) = LinkTarget::parse(&self.pending[at..])
                         && !title.trim().is_empty()
                     {
-                        out.push_str(title.trim());
+                        let mut chars = title.trim().chars().peekable();
+                        while let Some(ch) = chars.next() {
+                            if ch == '\\'
+                                && let Some(escaped) = chars.next_if(char::is_ascii_punctuation)
+                            {
+                                out.push(escaped);
+                            } else {
+                                out.push(ch);
+                            }
+                        }
                         out.push_str(" (");
                         out.push_str(id);
                         out.push(')');
@@ -134,6 +145,7 @@ impl AnswerLinks {
     pub(crate) fn interrupt(&mut self) -> String {
         self.destination = None;
         self.escaped = false;
+        self.label_closed = false;
         self.image = false;
         std::mem::take(&mut self.pending)
     }
@@ -207,6 +219,18 @@ mod tests {
             display(&raw),
             format!("- Parent\n    - Check (t-abc)\n        * Check (t-abc)\n\n    - {link}\n")
         );
+    }
+
+    #[test]
+    fn escaped_brackets_in_a_label_survive_every_chunk_boundary() {
+        let source = r"[Fix \[CI\] and \](notes)](crowbar-thread://t-abc)";
+        for (split, _) in source.char_indices() {
+            let mut links = AnswerLinks::default();
+            let mut output = links.push(&source[..split]);
+            output.push_str(&links.push(&source[split..]));
+            output.push_str(&links.finish());
+            assert_eq!(output, "Fix [CI] and ](notes) (t-abc)", "{split}");
+        }
     }
 
     #[test]

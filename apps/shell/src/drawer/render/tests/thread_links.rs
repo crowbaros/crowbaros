@@ -382,6 +382,46 @@ fn steering_inside_a_fence_keeps_the_example_literal_in_both_panes(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_fence_split_by_steering_and_an_act_stays_literal_when_work_is_shown_or_hidden(cx: &mut TestAppContext) {
+    let start = "~~~md\n";
+    let example = "[Example](crowbar-thread://t-123)";
+    let before = format!("{start}{example}\n");
+    let answer = format!("{before}{example}\n~~~\n[Live](crowbar-thread://t-abc)");
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        for event in [
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Parent"},
+                {"thread":"t-abc","title":"Live","state":"done"},
+                {"thread":"t-123","title":"Example","state":"done"}
+            ]}),
+            json!({"reply":"resumed","thread":"parent","turns":[{
+                "turn":1,"message":"Read","state":"done","answer":answer,
+                "steered":[{"text":"More","at":start.len()}],
+                "acts":[{"act":"a","kind":"read","title":"sample.txt","state":"done","at":before.len()}]
+            }]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(980.)));
+    win.run_until_parked();
+    for expected in [1, 2, 1] {
+        check_links(win, &["Open thread Live, Done"]);
+        assert_eq!(shown(&view, win).matches(example).count(), expected);
+        win.update(|w, cx| {
+            model.update(cx, |m, _| {
+                m.agent.handle_intent(AgentIntent::Action(ThreadAction::Acts(1)));
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn a_self_link_keeps_its_title_and_status_without_another_jump(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, "[earlier label](crowbar-thread://t-abc)");
     win.update(|w, cx| {
