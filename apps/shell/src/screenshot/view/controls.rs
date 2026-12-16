@@ -179,7 +179,10 @@ impl Overlay {
             .when(!prompt.is_empty(), |el| {
                 el.child(
                     div()
-                        .px(px(if small { 3. } else { 6. }))
+                        .id("capture-guide")
+                        .role(Role::Status)
+                        .aria_label(prompt.clone())
+                        .mx(px(if small { 1. } else { 6. }))
                         .text_color(rgb(p.muted))
                         .min_w_0()
                         .truncate()
@@ -192,7 +195,7 @@ impl Overlay {
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .aria_description(picker.aspect.label())
                     .aria_keyshortcuts("Tab")
-                    .px(px(6.))
+                    .px(px(if small { 4. } else { 6. }))
                     .h(height)
                     .bg(rgb(p.surface))
                     .when(!small, |el| el.child(palette_keycap("Tab", p)))

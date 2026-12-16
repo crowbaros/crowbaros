@@ -590,3 +590,53 @@ fn the_capture_and_crop_edges_survive_matching_picture_colors(cx: &mut TestAppCo
         }
     }
 }
+
+#[test]
+fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
+    use crowbar_theme::typography::{Font, Size, Weight};
+    use gpui::{Role, TestDispatcher, TextRun};
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut app);
+    let face = model.update(&mut app, |m, _| {
+        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+        catalog.active.typography.locked.interface = Some(Font {
+            weight: Weight::Bold,
+            size: Size::Large,
+            ..Default::default()
+        });
+        m.themes = Some(catalog);
+        m.palette().interface
+    });
+    let mut win = show(&model, &mut app);
+    assert_eq!((face.weight, face.size), (Weight::Bold, Size::Large));
+    for width in [213., 209.] {
+        resize(&mut win, width, 133.);
+        for _ in 0..4 {
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            let guide = tree
+                .controls
+                .iter()
+                .find(|c| c.role == Role::Status && c.name.contains("Save + copy"))
+                .unwrap();
+            let area = guide.bounds.unwrap();
+            win.update(|w, _| {
+                let run = TextRun {
+                    font: face.font(),
+                    len: guide.name.len(),
+                    ..Default::default()
+                };
+                let line = w
+                    .text_system()
+                    .shape_line(guide.name.clone().into(), px(12.), &[run], None);
+                let needed = f64::from(f32::from(line.width()) * w.scale_factor());
+                assert!(area.width() >= needed, "{} needs {needed}, has {area:?}", guide.name);
+            });
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+        }
+    }
+    win.simulate_keystrokes("escape");
+    assert!(app.read_from_clipboard().is_none());
+}
