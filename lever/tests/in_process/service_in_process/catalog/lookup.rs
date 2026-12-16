@@ -1,4 +1,5 @@
 mod project_probes;
+mod project_sends;
 
 use super::*;
 use serde_json::Value;
@@ -603,11 +604,22 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
     }
 }
 
+fn register(svc: &mut Service, log: &mut Log, book: &TempDir) {
+    let open = json!({"op":"open-project","path":book.0});
+    assert!(svc.handle_request(1, true, false, &open, log).reply.is_none());
+    assert!(project_reply(svc, log, 1)["project"].is_string());
+}
+
+fn point_to(alias: &TempDir, target: &TempDir) {
+    if alias.0.is_symlink() {
+        std::fs::remove_file(&alias.0).unwrap();
+    }
+    std::os::unix::fs::symlink(&target.0, &alias.0).unwrap();
+}
+
 fn in_project(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, Caller) {
     let (mut svc, handle, mut log, _) = build_service(dir, full_capabilities(), None);
-    let open = json!({"op":"open-project", "path":book.0});
-    assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
-    assert!(project_reply(&mut svc, &mut log, 1)["project"].is_string());
+    register(&mut svc, &mut log, book);
     let caller = Caller::start(&mut svc, &handle, &mut log, book);
     (svc, handle, log, caller)
 }

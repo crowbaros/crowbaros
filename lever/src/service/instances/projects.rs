@@ -397,13 +397,19 @@ impl Service {
     pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
-            if thread.is_none()
+            if turn.is_none()
                 && let Some((Some(peer), ProjectCheck::Destination { request, .. })) = &pending.request
-                && matches!(request.as_ref(), ClientRequest::Send { .. })
+                && let ClientRequest::Send { thread: target, .. } = request.as_ref()
+                && thread.is_none_or(|id| target.as_deref() == Some(id))
             {
+                let message = if target.is_some() {
+                    "The thread was stopped before this message was sent."
+                } else {
+                    "The new thread was stopped before it began."
+                };
                 replies.push(PeerReply {
                     peer_id: *peer,
-                    message: error_reply(ErrorCode::Refused, "The new thread was stopped before it began."),
+                    message: error_reply(ErrorCode::Refused, message),
                     subscribe: None,
                 });
                 pending.request = None;

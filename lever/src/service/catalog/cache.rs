@@ -1,7 +1,7 @@
 use super::super::SendClient;
 use super::{
-    CatalogSource, CatalogState, DirectoryOffers, Folder, FolderFingerprint, InstanceCatalog, Log, Offers, Service,
-    default_cwd, store_failed,
+    CatalogSource, CatalogState, DirectoryOffers, Folder, FolderFingerprint, HarnessKey, InstanceCatalog, Log, Offers,
+    Service, default_cwd, store_failed,
 };
 use crate::store::Store;
 use crowbar_protocol::lever::{ClientRequest, HarnessInstanceConfig};
@@ -163,6 +163,32 @@ impl CatalogState {
 }
 
 impl Service {
+    pub(in super::super) fn needs_send_folder_check(&self, thread: &str, instance: &str, dir: &str) -> bool {
+        self.models_dir(instance, Some(dir)) != default_cwd()
+            && (self.catalog.session_folders.contains_key(thread)
+                || self
+                    .catalog
+                    .instance(instance)
+                    .is_some_and(|slot| slot.offers.contains_key(dir) || slot.unverified.contains_key(dir))
+                || self.harness_would_start(&HarnessKey::Thread(thread.into()), instance))
+    }
+
+    pub(in super::super) fn session_folder_changed(
+        &self,
+        thread: &str,
+        instance: &str,
+        folder: FolderFingerprint,
+    ) -> bool {
+        self.catalog
+            .session_folders
+            .get(thread)
+            .is_some_and(|saved| *saved != folder)
+            && !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
+            && self
+                .thread_harness(thread)
+                .is_some_and(|h| h.session_for_thread(thread).is_some())
+    }
+
     pub(in super::super) fn cached_selection_dir(&self, thread: &str, instance: Option<&str>) -> Option<String> {
         let meta = self.recorded().meta(thread).ok()??;
         if meta.working_turn.is_some() || self.thread_busy(thread) {
@@ -217,8 +243,15 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn note_session_folder(&mut self, thread: &str, folder: FolderFingerprint) {
-        self.catalog.session_folders.insert(thread.to_owned(), folder);
+    pub(in super::super) fn note_starting_session_folder(&mut self, thread: &str, folder: Option<FolderFingerprint>) {
+        if let Some(folder) = folder
+            && self
+                .thread_harness(thread)
+                .and_then(|h| h.session_for_thread(thread))
+                .is_none()
+        {
+            self.catalog.session_folders.insert(thread.to_owned(), folder);
+        }
     }
 
     pub(in super::super) fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {

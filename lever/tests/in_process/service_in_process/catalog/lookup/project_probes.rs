@@ -36,19 +36,6 @@ fn project_result_event(book: &TempDir, efforts: bool, value: &str) -> HarnessEv
     }
 }
 
-fn register(svc: &mut Service, log: &mut Log, book: &TempDir) {
-    let open = json!({"op":"open-project","path":book.0});
-    assert!(svc.handle_request(1, true, false, &open, log).reply.is_none());
-    assert!(project_reply(svc, log, 1)["project"].is_string());
-}
-
-fn point_to(alias: &TempDir, target: &TempDir) {
-    if alias.0.is_symlink() {
-        std::fs::remove_file(&alias.0).unwrap();
-    }
-    std::os::unix::fs::symlink(&target.0, &alias.0).unwrap();
-}
-
 #[test]
 fn selecting_a_saved_offer_cannot_follow_an_alias_out_of_the_threads_project() {
     let dir = TempDir::new();
@@ -77,6 +64,7 @@ fn selecting_a_saved_offer_cannot_follow_an_alias_out_of_the_threads_project() {
         json!({"op":"set-model","thread":thread,"model":"first"}),
         json!({"op":"set-mode","thread":thread,"mode":"plan"}),
         json!({"op":"set-effort","thread":thread,"effort":"high"}),
+        json!({"op":"send","thread":thread,"text":"continue","cwd":first.0}),
     ] {
         let reply = svc
             .handle_request(4, true, false, &request, &mut log)

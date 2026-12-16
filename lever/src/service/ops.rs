@@ -888,12 +888,20 @@ impl Service {
     ) -> RequestOutcome {
         match destination {
             Some(Ok(folders)) => {
-                if let Some((thread, instance, mode)) = selection(&request) {
+                let selected = selection(&request);
+                let target = if let Some((thread, instance, mode)) = selected {
                     if let Err((code, message)) =
                         self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
                     {
                         return error_outcome(code, &message);
                     }
+                    Some(thread)
+                } else if let ClientRequest::Send { thread, .. } = &request {
+                    thread.as_deref()
+                } else {
+                    None
+                };
+                if let Some(thread) = target {
                     let meta = match self.recorded().meta(thread) {
                         Ok(Some(meta)) => meta,
                         Ok(None) => {
@@ -907,9 +915,10 @@ impl Service {
                             "The working folder changed. Check its location and try again.",
                         );
                     }
-                    if let Some(instance) = instance
-                        .map(str::to_owned)
-                        .or_else(|| self.resolve_thread_instance(&meta))
+                    if let Some((_, instance, _)) = selected
+                        && let Some(instance) = instance
+                            .map(str::to_owned)
+                            .or_else(|| self.resolve_thread_instance(&meta))
                     {
                         self.select_catalog_folder(&instance, cwd, FolderFingerprint::checked(&folders));
                     }
@@ -979,7 +988,7 @@ impl Service {
                 images,
                 documents,
             } => {
-                let project = match folders {
+                let project = match folders.filter(|_| thread.is_none()) {
                     Some(checked) => match self.recorded().starting_project(project.as_deref(), checked) {
                         Ok(membership) => Some(membership),
                         Err(error) => return error_outcome(error.code(), error.message()),
@@ -1594,6 +1603,36 @@ impl Service {
         let for_existing = parsed.requested_instance.is_none();
         let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
         let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
+        if let Some(folder) = request.catalog_folder {
+            if self.session_folder_changed(tid, &instance_id, folder) {
+                return Err(error_outcome(
+                    ErrorCode::ProjectError,
+                    "The working folder changed while the session was open. Restore the folder or start a new thread.",
+                ));
+            }
+            self.select_catalog_folder(&instance_id, &meta.cwd, folder);
+        } else if let SendOrigin::Client(client) = origin
+            && !busy
+            && request.recheck.is_none()
+            && queued_share.is_none()
+            && self.needs_send_folder_check(tid, &instance_id, &meta.cwd)
+        {
+            let reserved = self
+                .recorded()
+                .reserved_project_folders()
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
+            if !reserved.is_empty() {
+                return Err(self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::Destination {
+                        client,
+                        request: Box::new(request.clone().into()),
+                        cwd: meta.cwd,
+                        reserved,
+                    },
+                ));
+            }
+        }
         if let Some(m) = parsed.requested_mode {
             self.check_mode(Some(&instance_id), Some(&meta.cwd), m)?;
         }
@@ -1641,53 +1680,33 @@ impl Service {
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
-            if is_cross_instance_move {
+            let loading = if is_cross_instance_move && shared_continuation_key {
+                self.ensure_history_load_on(tid, session_id, &meta.cwd, &instance_id, log)
+            } else if is_cross_instance_move {
                 let old_id = session_inst.as_deref().unwrap_or(&instance_id);
-                if shared_continuation_key {
-                    if let Err((code, msg)) = self.ensure_history_load_on(tid, session_id, &meta.cwd, &instance_id, log)
-                    {
-                        return Err(error_outcome(code, &msg));
-                    }
-                    self.discovery.hold_send(client, tid, request.clone());
-                    return Err(RequestOutcome {
-                        reply: None,
-                        subscribe: None,
-                        broadcasts: Vec::new(),
-                    });
-                }
                 let old_recorded_name = meta
                     .pending_move
                     .as_ref()
                     .and_then(|p| p.harness_name.as_deref())
                     .or(meta.harness_name.as_deref());
-                if self.resolve_runnable_instance(old_id, true, old_recorded_name).is_ok() {
-                    if let Err((code, msg)) = self.ensure_history_load_on(tid, session_id, &meta.cwd, old_id, log) {
-                        return Err(error_outcome(code, &msg));
-                    }
-                    self.discovery.hold_send(client, tid, request.clone());
-                    return Err(RequestOutcome {
-                        reply: None,
-                        subscribe: None,
-                        broadcasts: Vec::new(),
-                    });
+                if self.resolve_runnable_instance(old_id, true, old_recorded_name).is_err() {
+                    let old_name = self
+                        .resolve_thread_harness_name(Some(old_id), old_recorded_name)
+                        .unwrap_or_else(|| old_id.to_string());
+                    return Err(error_outcome(
+                        ErrorCode::NeedsHistory,
+                        &format!("Turn {old_name} back on to load this thread's history before moving it."),
+                    ));
                 }
-                let old_name = self
-                    .resolve_thread_harness_name(Some(old_id), old_recorded_name)
-                    .unwrap_or_else(|| old_id.to_string());
-                return Err(error_outcome(
-                    ErrorCode::NeedsHistory,
-                    &format!("Turn {old_name} back on to load this thread's history before moving it."),
-                ));
-            }
-            if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
-                return Err(error_outcome(code, &msg));
-            }
-            self.discovery.hold_send(client, tid, request.clone());
-            return Err(RequestOutcome {
-                reply: None,
-                subscribe: None,
-                broadcasts: Vec::new(),
-            });
+                self.ensure_history_load_on(tid, session_id, &meta.cwd, old_id, log)
+            } else {
+                self.ensure_history_load(tid, session_id, &meta.cwd, log)
+            };
+            loading.map_err(|(code, msg)| error_outcome(code, &msg))?;
+            let mut pending = request.clone();
+            self.note_starting_session_folder(tid, pending.catalog_folder.take());
+            self.discovery.hold_send(client, tid, pending);
+            return Err(RequestOutcome::default());
         }
 
         let wanted = Wanted {
@@ -2304,9 +2323,6 @@ impl Service {
         };
         match written {
             Ok(turn) => {
-                if let Some(folder) = request.catalog_folder {
-                    self.note_session_folder(&target.thread_id, folder);
-                }
                 if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }
@@ -2766,6 +2782,9 @@ impl Service {
             self.stop_harness_slot(&thread_key, "to verify the review session again", log);
         }
         let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
+        if harness_start.is_ok() {
+            self.note_starting_session_folder(&target.thread_id, request.catalog_folder);
+        }
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
