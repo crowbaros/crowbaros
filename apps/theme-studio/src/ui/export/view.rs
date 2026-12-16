@@ -165,9 +165,9 @@ impl View<'_> {
             .gap_1()
             .w_full()
             .map(|d| {
-                if matches!(page.error, Some(Failure::MissingCredit)) {
+                if let Some(Failure::Credit(message)) = page.error {
                     d.child(
-                        self.status("export-credit-error", "Enter a public credit.".into())
+                        self.status("export-credit-error", message.into())
                             .text_color(rgb(p.danger)),
                     )
                 } else {

@@ -28,8 +28,18 @@ struct Review {
 }
 
 enum Failure {
-    MissingCredit,
+    Credit(&'static str),
     Export(String),
+}
+
+fn credit_error(author: &str) -> Option<Failure> {
+    if author.trim().is_empty() {
+        Some(Failure::Credit("Enter a public credit."))
+    } else if !crowbar_theme::validation::public_label(author.trim()) {
+        Some(Failure::Credit("Use a name without paths or addresses."))
+    } else {
+        None
+    }
 }
 
 pub(super) struct Workspace {
@@ -99,10 +109,9 @@ impl Workspace {
         let credit = cx.subscribe_in(&author, w, |s, field, event, _, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(page) = &mut s.export
-                && matches!(page.error, Some(Failure::MissingCredit))
-                && !field.read(cx).value().trim().is_empty()
+                && matches!(page.error, Some(Failure::Credit(_)))
             {
-                page.error = None;
+                page.error = credit_error(&field.read(cx).value());
                 cx.notify();
             }
         });
@@ -152,8 +161,8 @@ impl Workspace {
             Command::Artwork if self.generated > 0 => self.include = !self.include,
             Command::Choose => {
                 let author = self.author.read(cx).value().trim().to_owned();
-                if author.is_empty() {
-                    self.error = Some(Failure::MissingCredit);
+                if let Some(error) = credit_error(&author) {
+                    self.error = Some(error);
                     self.author.read(cx).focus_handle(cx).focus(w, cx);
                     return Outcome::Stay;
                 }

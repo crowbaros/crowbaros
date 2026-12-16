@@ -58,6 +58,14 @@ fn export_uses_the_picker_and_needs_a_separate_confirmation_after_review(cx: &mu
     assert!(!cx.did_prompt_for_new_path());
     keys(cx, "space");
     status(cx, "public credit");
+    for value in ["studio@example.org", "/private/photo", "Studio 127.0.0.1."] {
+        keys(cx, "ctrl-a");
+        cx.simulate_input(value);
+        keys(cx, "enter");
+        assert!(!cx.did_prompt_for_new_path(), "{value}");
+        status(cx, "paths or addresses");
+    }
+    keys(cx, "ctrl-a");
     keys(
         cx,
         "b a y ctrl-s ctrl-shift-s ctrl-o ctrl-l ctrl-shift-c ctrl-e ctrl-shift-g ctrl-n",
@@ -66,7 +74,8 @@ fn export_uses_the_picker_and_needs_a_separate_confirmation_after_review(cx: &mu
         !assert_window_tree(cx)
             .controls
             .iter()
-            .any(|node| node.role == Role::Status && node.name.contains("public credit"))
+            .any(|node| node.role == Role::Status
+                && (node.name.contains("public credit") || node.name.contains("paths or addresses")))
     );
     assert!(!cx.did_prompt_for_paths());
     let tree = assert_window_tree(cx);

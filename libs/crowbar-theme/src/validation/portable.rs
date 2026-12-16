@@ -111,7 +111,8 @@ impl PortableBundle {
     }
 }
 
-fn public_label(text: &str) -> bool {
+/// Check a public design name or author credit before opening an export destination.
+pub fn public_label(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= 128
         && !text.contains(['/', '\\', ':', '~', '@'])
@@ -122,7 +123,7 @@ fn public_label(text: &str) -> bool {
         ])
         && !text
             .split(|c: char| !c.is_ascii_digit() && c != '.')
-            .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok())
+            .any(|part| part.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok())
 }
 
 impl Attribution {
