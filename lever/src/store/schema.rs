@@ -512,7 +512,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         &migration,
         "threads",
         "project_state",
-        "TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen'))",
+        "TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))",
     )?;
     migration
         .execute_batch(

@@ -59,12 +59,8 @@ impl<'a> Recorded<'a> {
         self.store.projects()
     }
 
-    pub(super) fn reserved_project_paths(&self) -> Result<Vec<String>, ProjectError> {
-        Ok(self
-            .projects()?
-            .into_iter()
-            .flat_map(|p| std::iter::once(p.primary).chain(p.folders))
-            .collect())
+    pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
+        self.store.reserved_project_folders()
     }
 
     pub(super) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
@@ -629,7 +625,7 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn match_projects(
         &self,
-        paths: std::collections::BTreeMap<String, Vec<Folder>>,
+        paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
     ) -> Result<bool, ProjectError> {
         self.store.match_projects(paths)
     }

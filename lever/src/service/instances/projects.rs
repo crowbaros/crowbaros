@@ -49,7 +49,7 @@ impl From<&crate::store::ThreadMeta> for ProjectSource {
 pub(in super::super) struct ProjectMove {
     pub(in super::super) thread: String,
     pub(in super::super) target: ProjectTarget,
-    pub(in super::super) reserved: Vec<String>,
+    pub(in super::super) reserved: Vec<crate::project::Folder>,
     pub(in super::super) caller: Option<ProjectCaller>,
     pub(in super::super) expected: ProjectSource,
 }

@@ -81,7 +81,7 @@ fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<
         params![id, folder.path, folder.identity, add_to.is_none()],
     )?;
     conn.execute(
-        "UPDATE threads SET project_state='pending' WHERE project_state='matched'",
+        "UPDATE threads SET project_state='pending' WHERE project_state IN ('matched','unavailable')",
         [],
     )?;
     Ok(id)
@@ -100,6 +100,19 @@ fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, Proj
 }
 
 impl Store {
+    pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
+        let mut query = self
+            .conn
+            .prepare("SELECT DISTINCT path, identity FROM project_folders")?;
+        let rows = query.query_map([], |row| {
+            Ok(Folder {
+                path: row.get(0)?,
+                identity: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
         projects(&self.conn)
     }
@@ -109,7 +122,7 @@ impl Store {
         let id = register(&tx, folder, project)?;
         tx.execute(
             "UPDATE threads SET project_state='pending'
-             WHERE project_state='matched' AND project_id IS NULL AND project_choices IS NULL",
+             WHERE project_state='unavailable'",
             [],
         )?;
         tx.commit()?;
@@ -160,10 +173,17 @@ impl Store {
         Ok(paths)
     }
 
-    pub(crate) fn match_projects(&self, paths: BTreeMap<String, Vec<Folder>>) -> Result<bool, ProjectError> {
+    pub(crate) fn match_projects(&self, paths: BTreeMap<String, Option<Vec<Folder>>>) -> Result<bool, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let mut changed = false;
         for (cwd, folders) in paths {
+            let Some(folders) = folders else {
+                tx.execute(
+                    "UPDATE threads SET project_state='unavailable' WHERE cwd=?1 AND project_state IN ('pending','opening')",
+                    [cwd],
+                )?;
+                continue;
+            };
             let opening = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM threads WHERE cwd=?1 AND project_state='opening')",
                 [&cwd],
@@ -214,7 +234,7 @@ impl Store {
     ) -> Result<(), ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let offered = tx.query_row(
-            "SELECT project_choices FROM threads WHERE id=?1 AND cwd=?2 AND project_state='matched' AND project_choices IS NOT NULL",
+            "SELECT project_choices FROM threads WHERE id=?1 AND cwd=?2 AND project_state IN ('matched','unavailable') AND project_choices IS NOT NULL",
             params![thread, cwd],
             |r| r.get::<_, String>(0),
         ).optional()?;

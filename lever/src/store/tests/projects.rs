@@ -206,7 +206,7 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&parent, &alias).unwrap();
     let target = crate::project::ProjectTarget::Exact("~/Link/Book".into());
-    let reserved = [saved.to_str().unwrap().to_owned()];
+    let reserved = [folder(&saved)];
     let original = target.clone().prepare(&home, &reserved).unwrap();
     assert_eq!(original.folder, folder(&saved));
     fs::rename(&saved, home.join("Original")).unwrap();
@@ -215,6 +215,116 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     let nested = crate::project::ProjectTarget::Exact("~/Link/Book/Notes".into());
     assert!(nested.prepare(&home, &reserved).is_err());
     assert!(!other.join("Notes").exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn every_hop_to_a_saved_project_keeps_the_original_location() {
+    use crate::project::ProjectTarget;
+    use std::os::unix::fs::symlink;
+    for redirect in ["parent", "book", "replacement"] {
+        let store = store_in_temp("project-hops");
+        let home = store.path().parent().unwrap().to_owned();
+        let parent = home.join("Code");
+        let book = parent.join("Book");
+        let other = home.join("Elsewhere");
+        fs::create_dir_all(&book).unwrap();
+        fs::create_dir_all(other.join("Sub")).unwrap();
+        symlink("Code", home.join("Link")).unwrap();
+        symlink("Link", home.join("Again")).unwrap();
+        symlink("Code/Book", home.join("Direct")).unwrap();
+        let reserved = vec![folder(&book)];
+        let saved = if redirect == "parent" { &parent } else { &book };
+        fs::rename(saved, home.join("Original")).unwrap();
+        if redirect == "replacement" {
+            fs::create_dir(saved).unwrap();
+        } else {
+            symlink(&other, saved).unwrap();
+        }
+        let mut targets = vec!["~/Direct/Notes", "~/Again/Book/Notes"];
+        if redirect == "parent" {
+            targets.extend(["~/Code/Sub/../Book", "~/Again/Sub/../Book", "~/Link/Book"]);
+            assert!(
+                ProjectTarget::Named {
+                    name: "Book".into(),
+                    place: Some("~/Again/Sub/..".into())
+                }
+                .prepare(&home, &reserved)
+                .is_err()
+            );
+        }
+        if redirect == "book" {
+            targets.push("~/Direct");
+        }
+        for path in targets {
+            for job in [
+                FolderJob::Create {
+                    path: path.into(),
+                    reserved: reserved.clone(),
+                },
+                FolderJob::Open {
+                    path: path.into(),
+                    project: None,
+                    reserved: reserved.clone(),
+                },
+            ] {
+                assert!(job.run(&home).is_err(), "{redirect} {path}");
+            }
+            assert!(
+                ProjectTarget::Exact(path.into()).prepare(&home, &reserved).is_err(),
+                "{redirect} {path}"
+            );
+        }
+        assert!(!other.join("Book").exists());
+        assert!(!other.join("Notes").exists());
+        assert!(!book.join("Notes").exists());
+        store.close().unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn an_inferred_owner_is_rechecked_after_a_subfolder_returns() {
+    let store = store_in_temp("project-retry-inferred");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    let draft = pages.join("Draft");
+    fs::create_dir_all(&draft).unwrap();
+    let one = store.open_project(&folder(&book), None).unwrap();
+    store
+        .create_discovered_thread(
+            "work",
+            "Work",
+            draft.to_str().unwrap(),
+            None,
+            None,
+            "work",
+            STARTING_MODE,
+            1,
+            1,
+        )
+        .unwrap();
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "work").project.as_ref(), Some(&one));
+    fs::rename(&draft, home.join("Old")).unwrap();
+    let two = store.open_project(&folder(&pages), None).unwrap();
+    index(&store, &home);
+    fs::rename(home.join("Old"), &draft).unwrap();
+    store.open_project(&folder(&book), None).unwrap();
+    index(&store, &home);
+    let row = summary_of(&store, "work");
+    assert!(row.project.is_none());
+    let mut expected = vec![one, two];
+    expected.sort();
+    assert_eq!(row.project_choices, expected);
+    store
+        .choose_project("work", &row.cwd, &Folder::ancestors(&row.cwd), None)
+        .unwrap();
+    store.open_project(&folder(&book), None).unwrap();
+    assert_eq!(index(&store, &home), 0);
+    assert!(summary_of(&store, "work").project_choices.is_empty());
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }

@@ -135,7 +135,7 @@ impl Service {
             Ok(meta) => meta,
             Err((code, message)) => return refused(bridge, code, &message),
         };
-        let reserved = match self.recorded().reserved_project_paths() {
+        let reserved = match self.recorded().reserved_project_folders() {
             Ok(paths) => paths,
             Err(error) => return refused(bridge, error.code(), error.message()),
         };

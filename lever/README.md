@@ -2752,7 +2752,7 @@ home stays outside projects.
   three of eight folder workers can be matching threads at a time. If all
   three stall, matching resumes when one returns. Other folder actions
   can still use the remaining workers. Opening a project retries
-  unplaced threads whose folders were unavailable. An explicit
+  inferred matches whose folders were unavailable. An explicit
   **No project** choice stays in effect.
   The actual working directory stays with the thread.
   `{"op":"choose-project","thread":"t-book","project":"p-book"}` chooses

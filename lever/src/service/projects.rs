@@ -34,7 +34,7 @@ impl Service {
         create: bool,
         project: Option<String>,
     ) -> RequestOutcome {
-        let reserved = match self.recorded().reserved_project_paths() {
+        let reserved = match self.recorded().reserved_project_folders() {
             Ok(paths) => paths,
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
