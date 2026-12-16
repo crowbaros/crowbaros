@@ -54,7 +54,7 @@ impl ColorFormat {
             }
             Self::Oklch => {
                 let [l, c, h] = oklch(rgb);
-                format!("{} {} {}", decimal(l, 5), decimal(c, 5), decimal(h, 3))
+                format!("{} {} {}", decimal(l, 5), decimal(c, 6), decimal(h, 3))
             }
         }
     }

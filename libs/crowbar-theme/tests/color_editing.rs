@@ -49,6 +49,17 @@ fn precise_color_entry_and_round_trips_use_the_same_srgb_swatch() {
 }
 
 #[test]
+fn inspecting_a_saturated_srgb_color_in_oklch_does_not_report_a_gamut_correction() {
+    let format = ColorFormat::Oklch;
+    for rgb in [0x0659ff, 0x273aff, 0x347fff, 0xff0000, 0x00ff00, 0x0000ff] {
+        let label = format.format(rgb);
+        let swatch = format.parse(&label).unwrap();
+        assert_eq!(swatch.rgb, rgb);
+        assert!(!swatch.gamut_mapped, "{rgb:06x} as {label}");
+    }
+}
+
+#[test]
 fn ramps_and_vision_simulations_are_display_only_and_use_linear_light() {
     use crowbar_theme::editing::{Vision, ramp};
     let tones = ramp(0x49d7e8);
