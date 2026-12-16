@@ -36,7 +36,8 @@ and produces the [title bar masks](../../../../compositor/assets/README.md)
 for all three treatments. The files share the source drawings' MIT license.
 Base installs the scalable icons for Calc, Editor, Files, Monitor, Software,
 Studio Settings, Theme Studio and Viewer. These are fallback images for
-menus that do not follow a CrowbarOS appearance.
+menus that do not follow a CrowbarOS appearance. Each tile has a single
+SVG viewport so readers with SVG Tiny support can draw the symbol.
 
 Run `cargo run --locked -p crowbar-ui --example frame_icons` to export
 and `cargo test --locked -p crowbar-ui --example frame_icons` to compare

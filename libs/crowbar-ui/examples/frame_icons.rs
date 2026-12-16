@@ -62,12 +62,19 @@ fn desktop_icons() -> gpui::Result<BTreeMap<String, String>> {
         if icon.name() != name {
             return Err(io::Error::other(format!("window and desktop disagree on {id}")).into());
         }
-        let drawing = std::str::from_utf8(icon.svg(Treatment::Outline))?.replace("#000", "#49D7E8");
+        let drawing = std::str::from_utf8(icon.svg(Treatment::Outline))?
+            .trim()
+            .split_once('>')
+            .and_then(|(_, body)| body.strip_suffix("</svg>"))
+            .ok_or_else(|| io::Error::other(format!("missing SVG root for {id}")))?
+            .trim()
+            .replace("#000", "#49D7E8");
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
   <rect width="32" height="32" rx="7" fill="#080D12"/>
-  <g transform="translate(4 4)" fill="#49D7E8">
-{drawing}  </g>
+  <g transform="translate(4 4)" fill="#49D7E8" stroke-linecap="round" stroke-linejoin="round">
+    {drawing}
+  </g>
 </svg>
 "##
         );
@@ -107,6 +114,7 @@ fn native_desktop_entries_use_the_same_silhouettes_as_the_shell() -> gpui::Resul
     let side = DevicePixels(64);
     for (file, drawing) in &expected {
         let svg = fs::read_to_string(desktop_directory().join(file))?;
+        assert_eq!(svg.matches("<svg").count(), 1, "{file} needs a single SVG viewport");
         assert_eq!(svg, *drawing, "{file}");
         let icon = renderer.parse_svg(svg.as_bytes())?;
         let image = renderer.render_parsed(&icon, SvgSize::ExactSize(size(side, side)))?;
