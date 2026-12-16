@@ -1685,6 +1685,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-protocol",
+ "crowbar-spelling",
  "crowbar-ui",
  "gpui-component",
  "gpui-kit-assets",

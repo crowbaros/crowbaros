@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+crowbar-spelling = { path = "../../libs/crowbar-spelling" }
 serde_json = { workspace = true }
 gpui-kit-assets = { workspace = true }
 gpui = { workspace = true }
@@ -18,6 +19,8 @@ crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 [dev-dependencies]
+crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
+crowbar-spelling = { path = "../../libs/crowbar-spelling", features = ["test-support"] }
 tempfile = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
 
