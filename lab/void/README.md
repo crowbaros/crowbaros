@@ -16,7 +16,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 30 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -186,7 +186,8 @@ Open `drawer-*.png` in order in the printed run directory.
 | Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
 | Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
 | Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
-| Super+Space, Ctrl+L, click **+** beside CrowbarOS | 10 → 11 | The folded heading keeps its button. Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
+| Super+Space, Ctrl+L, click **+** beside Reading | 10 → 10a | The folded heading keeps its button. The empty draft points at the cloned checkout. No message has gone to that project. |
+| Ctrl+L, click **+** beside CrowbarOS | 11 | Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
 | Ctrl+Shift+P, search by path, Enter, try to send | 12 → 13 | One Manuscript lacks Spare One. The other folder is temporarily missing. Each refusal explains the problem and keeps the message. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
 | Ctrl+L, Down to the **+**, Enter, then repeat by pointer twice | 15 | Three more threads have finished while the first is still working. Each runs `pwd` as its first task. |

@@ -399,15 +399,17 @@ class FocusedDrawer(unittest.TestCase):
         stub = agent_threads.StubModelSession(s)
         root = stub.tmp + '/Folders'
         repo, book, other = root + '/CrowbarOS', root + '/Manuscript', root + '/other/Manuscript'
+        checkout = stub.home + '/Projects/Reading'
         projects = [dict(id=key, name=Path(path).name, primary=path)
-                    for key, path in [('book', book), ('repo', repo), ('other', other)]]
+                    for key, path in [('book', book), ('repo', repo), ('other', other), ('clone', checkout)]]
         stub.lever_surface = Mock(return_value=dict(projects=projects))
         stub.write_opencode_cfg = Mock()
         anchor = 'project-hold original'
         messages = [anchor] + [f'project-pwd-check child-{index}' for index in range(3)]
         original = dict(thread='0', working=True)
         starts = [dict(has_tools=True, prompt=m, model='spare-1', effort='high', decision='tool_call') for m in messages]
-        stub.stub_requests = Mock(side_effect=[[dict(has_tools=True, prompt=drawer.DRAFT)], starts[:1], starts])
+        sent = [dict(has_tools=True, prompt=drawer.DRAFT)]
+        stub.stub_requests = Mock(side_effect=[sent, sent, starts[:1], starts])
         models = [dict(id='stub/stub-1'), dict(id='spare/spare-1')]
 
         def view(*controls, draft='', **state):
@@ -425,9 +427,10 @@ class FocusedDrawer(unittest.TestCase):
             thread = dict(thread=str(i), cwd=repo, project='repo')
             return view(thread=str(i), turns=[turn], threads=[thread, original] if i else [thread])
 
-        listed = view('new-thread-in:repo', 'thread:0', 'new-thread', list_view=True)
+        listed = view('new-thread-in:repo', 'new-thread-in:clone', 'thread:0', 'new-thread', list_view=True)
         home = view('copy:md-1', thread='home', turns=[dict(state=dict(kind='done'))])
-        views = [home, listed, listed, view('draft-destination', cwd=repo, models=models),
+        views = [home, listed, listed, view('draft-destination', cwd=checkout, models=models[:1]),
+                 listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
                  dict(view(pending_model='spare/spare-1', draft='/effort '), list=dict(items=['choice:high', 'choice:low'])),
                  dict(view(), list=dict(items=['choice:high'])), view(pending_model='spare/spare-1', pending_effort='high'),
@@ -458,7 +461,7 @@ class FocusedDrawer(unittest.TestCase):
         with patch.object(drawer, 'frame') as capture:
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
-                         ['10-folded', '11-project', '12-model', '13-unavailable', '14-working',
+                         ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable', '14-working',
                           '15-concurrent', '16-complete', '17-no-project', '18-closed'])
         self.assertEqual(s.key.call_args_list.count(call('down')), 3)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)
