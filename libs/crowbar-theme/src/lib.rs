@@ -164,6 +164,8 @@ pub struct ActiveTheme {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_revision: Option<String>,
     pub colors: ThemeColors,
+    #[serde(default)]
+    pub contrast: accessibility::ContrastMode,
     #[serde(default, skip_serializing_if = "style::StyleSettings::is_default")]
     pub visuals: style::StyleSettings,
     #[serde(default, skip_serializing_if = "typography::Typography::is_default")]
@@ -196,6 +198,7 @@ impl ActiveTheme {
             background_path: None,
             background_revision: None,
             colors,
+            contrast: accessibility::ContrastMode::Standard,
             visuals: style::StyleSettings::default(),
             typography: typography::Typography::default(),
             icons: icons::Icons::default(),
@@ -210,8 +213,12 @@ impl ActiveTheme {
         self.typography.locked = saved.typography.locked;
         self.icons.locked = saved.icons.locked;
         self.cursor.locked = saved.cursor.locked;
-        if saved.studio {
-            self.studio = true;
+        self.studio = saved.studio;
+        if saved.contrast == accessibility::ContrastMode::High {
+            self.contrast = saved.contrast;
+            self.colors = ThemeColors::high_contrast(self.appearance, self.studio);
+        } else if saved.studio {
+            self.contrast = accessibility::ContrastMode::Standard;
             self.colors = ThemeColors::studio_neutral();
         }
     }

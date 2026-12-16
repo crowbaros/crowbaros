@@ -49,6 +49,7 @@ pub enum AppearanceField {
     Wallpaper,
     Studio,
     ReducedMotion,
+    HighContrast,
     #[serde(untagged)]
     Visual(StyleField),
 }
@@ -68,6 +69,7 @@ impl AppearanceField {
             Self::Wallpaper => "wallpaper",
             Self::Studio => "Studio Mode",
             Self::ReducedMotion => "reduced motion",
+            Self::HighContrast => "high contrast",
             Self::Visual(field) => field.label(),
         }
     }
@@ -118,6 +120,8 @@ pub struct SavedAppearance {
     artwork: Artwork,
     studio: bool,
     reduced_motion: bool,
+    #[serde(default)]
+    high_contrast: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +234,7 @@ impl SavedAppearance {
             },
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
+            high_contrast: prefs.high_contrast,
         }
     }
 
@@ -255,6 +260,7 @@ impl SavedAppearance {
             wallpaper: self.artwork.wallpaper,
             studio: self.studio,
             reduced_motion: self.reduced_motion,
+            high_contrast: self.high_contrast,
         }
     }
 
@@ -274,6 +280,7 @@ impl SavedAppearance {
 
     /// Resolve a committed palette and design without looking up artwork on disk.
     pub fn active_without_path(&self) -> ActiveTheme {
+        let display = self.display_colors();
         ActiveTheme {
             schema_version: SCHEMA_VERSION,
             theme_id: self.design.theme_id.clone(),
@@ -283,7 +290,8 @@ impl SavedAppearance {
             background: self.background.filename.clone(),
             background_path: None,
             background_revision: self.background.revision.clone(),
-            colors: self.effective_colors(),
+            colors: display.colors,
+            contrast: display.contrast,
             visuals: self.personalization.visuals,
             typography: self.typography(),
             icons: self.icons(),
@@ -352,7 +360,8 @@ impl SavedAppearance {
     }
 
     pub fn display_colors(&self) -> DisplayColors {
-        DisplayColors::resolve(self.design.appearance, self.colors(), self.accents(), self.studio)
+        self.preferences()
+            .display_colors(self.design.appearance, self.colors(), self.accents().into())
     }
 
     /// The displayed palette, leaving the saved design intact.
@@ -598,6 +607,7 @@ impl AppearanceLock {
         let current = read_choice(&store.appearance_directory(), Head::load_choice)?.map_or_default(|(_, saved)| saved);
         let next = SavedAppearance {
             reduced_motion: current.reduced_motion,
+            high_contrast: current.high_contrast,
             generation: current.generation.saturating_add(1),
             ..SavedAppearance::default()
         };
@@ -743,7 +753,10 @@ impl AppearanceLock {
         }
         let source = if !next.same_design(&self.current) {
             ChangeSource::Theme
-        } else if next.studio != self.current.studio || next.reduced_motion != self.current.reduced_motion {
+        } else if next.studio != self.current.studio
+            || next.reduced_motion != self.current.reduced_motion
+            || next.high_contrast != self.current.high_contrast
+        {
             ChangeSource::Appearance
         } else {
             ChangeSource::Wallpaper
@@ -765,7 +778,7 @@ impl AppearanceLock {
             }
             let theme = self.store.get_theme(&active.theme_id);
             let personal = theme.as_ref().is_some_and(|entry| !entry.builtin);
-            if active.studio {
+            if active.studio || active.contrast != crate::accessibility::ContrastMode::Standard {
                 active.colors = theme.ok_or_else(|| invalid("The selected theme is missing."))?.colors;
             }
             Some(SavedAppearance::from_active(active, prefs, personal))
@@ -795,11 +808,12 @@ impl AppearanceLock {
             choice
         } else {
             let mut next = self.current.clone();
-            if prefs.studio != next.studio {
+            if prefs.studio != next.studio || prefs.high_contrast != next.high_contrast {
                 next.generation = next.generation.saturating_add(1);
             }
             next.studio = prefs.studio;
             next.reduced_motion = prefs.reduced_motion;
+            next.high_contrast = prefs.high_contrast;
             next
         };
         if personalization != self.current.personalization {

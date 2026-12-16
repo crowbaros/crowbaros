@@ -108,7 +108,7 @@ impl std::fmt::Display for Contrast {
 
 /// The focus tint used by native list selections, composited onto the row's actual ground.
 pub fn selection(c: &ThemeColors, ground: u32) -> u32 {
-    mix(ground, c.focus, f64::from(0x24) / 255.0)
+    crate::color::selection_background(ground, c.focus)
 }
 
 pub fn ansi(c: &ThemeColors) -> [Contrast; 16] {

@@ -144,7 +144,7 @@ impl UiPalette {
 
     /// Soft translucent fill (`0xRRGGBBAA`) for active/selected list and menu rows.
     pub const fn selection_bg(&self) -> u32 {
-        ((self.focus & 0x00ff_ffff) << 8) | 0x24
+        ((self.focus & 0x00ff_ffff) << 8) | crowbar_theme::color::SELECTION_ALPHA as u32
     }
 
     /// High-contrast signal accent for icons and section labels on canvas/surface backgrounds.
@@ -424,6 +424,7 @@ mod tests {
             background_path: None,
             background_revision: None,
             colors: theme.colors,
+            contrast: Default::default(),
             visuals: Default::default(),
             typography: Default::default(),
             icons: Default::default(),

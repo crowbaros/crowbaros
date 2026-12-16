@@ -103,6 +103,7 @@ impl ThemeStore {
             background_path,
             background_revision,
             colors,
+            contrast: Default::default(),
             visuals: prev_active.visuals,
             typography: prior.personalization().typography(&theme),
             icons: prior.personalization().icons(&theme),

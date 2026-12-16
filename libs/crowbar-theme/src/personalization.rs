@@ -149,7 +149,7 @@ impl Accent {
         self.0
     }
 
-    fn readable(self, colors: &crate::ThemeColors) -> Self {
+    pub(crate) fn readable(self, colors: &crate::ThemeColors) -> Self {
         let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
         let contrast = |ink| {
             surfaces
@@ -189,26 +189,37 @@ pub struct Accents {
     pub locked: Option<Accent>,
 }
 
+impl From<Accents> for Field<Accent> {
+    fn from(value: Accents) -> Self {
+        Self {
+            locked: value.locked,
+            adjustment: value.adjustment,
+            ..Self::default()
+        }
+    }
+}
+
+impl Field<Accent> {
+    pub(crate) fn accent(mut self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
+        let default = Accent(colors.accent);
+        self.author.get_or_insert(default);
+        if studio {
+            self.studio = Some(Accent(crate::ThemeColors::studio_neutral().accent));
+        }
+        let mut result = self.resolve(default);
+        if result.source == result.choice_source && result.source != Source::Author {
+            result.value = result.choice.readable(colors);
+            if result.value != result.choice {
+                result.source = Source::Accessibility;
+            }
+        }
+        result
+    }
+}
+
 impl Accents {
     pub fn resolve(self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
-        let mut field = Field {
-            locked: self.locked,
-            adjustment: self.adjustment,
-            author: Some(Accent(colors.accent)),
-            studio: studio.then(|| Accent(crate::ThemeColors::studio_neutral().accent)),
-            ..Field::default()
-        };
-        let default = Accent(colors.accent);
-        let resolved = field.resolve(default);
-        if !matches!(resolved.source, Source::Locked | Source::Adjustment) {
-            return resolved;
-        }
-        let fill = resolved.choice.readable(colors);
-        if fill == resolved.choice {
-            return resolved;
-        }
-        field.accessibility = Some(fill);
-        field.resolve(default)
+        Field::from(self).accent(colors, studio)
     }
 
     pub fn colors(self, colors: &crate::ThemeColors, studio: bool) -> crate::ThemeColors {

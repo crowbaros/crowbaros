@@ -185,6 +185,8 @@ pub struct AppearancePreferences {
     pub wallpaper: Wallpaper,
     pub studio: bool,
     pub reduced_motion: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
 }
 
 /// The selected catalog entry and background, even when a different image
@@ -228,6 +230,7 @@ impl Default for AppearancePreferences {
             wallpaper: Wallpaper::SignalFeather,
             studio: false,
             reduced_motion: true,
+            high_contrast: false,
         }
     }
 }
@@ -256,7 +259,7 @@ impl AppearancePreferences {
         }
     }
 
-    /// Keep motion and the last built-in wallpaper when selecting a catalog design.
+    /// Keep access preferences and the last built-in wallpaper when selecting a catalog design.
     pub fn beside(active: &ActiveTheme, previous: Option<&Self>) -> Self {
         let wallpaper = active
             .background
@@ -270,6 +273,9 @@ impl AppearancePreferences {
             wallpaper,
             studio: active.studio,
             reduced_motion: previous.is_none_or(|p| p.reduced_motion),
+            high_contrast: previous.map_or(active.contrast == crate::accessibility::ContrastMode::High, |p| {
+                p.high_contrast
+            }),
         }
     }
 }

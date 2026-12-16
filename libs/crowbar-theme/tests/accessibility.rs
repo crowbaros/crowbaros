@@ -63,3 +63,163 @@ fn a_private_muted_label_is_checked_on_the_selected_row_after_compositing() {
     colors.muted = active.colors.muted;
     assert_eq!(active.colors, colors);
 }
+
+#[test]
+fn saving_high_contrast_keeps_the_design_and_adjustments_through_switches_and_recovery() {
+    use crowbar_theme::{
+        accessibility::ContrastMode,
+        personalization::Source,
+        store::{AppearanceField, WallpaperEdit},
+        style::{Border, Effects, Opacity, Style, StyleSettings},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    let theme = store
+        .save_custom_theme("Aurora", builtin::nord().colors, Appearance::Dark, &[])
+        .unwrap();
+    store.apply_theme(&theme.id, None, Some(false)).unwrap();
+    let mut edit = store.lock_appearance().unwrap();
+    let original = edit.current().clone();
+    let mut draft = original.personalization().draft();
+    let locked = "#ff8c42".parse().unwrap();
+    draft.values.locked_accent = Some(locked);
+    draft.values.visuals = StyleSettings {
+        style: Style::Glass,
+        opacity: Opacity::Glass,
+        frame_border: Border::None,
+        effects: Effects::Full,
+        ..Default::default()
+    };
+    edit.stage_personalization(&original, &draft).unwrap();
+    let mut prefs = original.preferences();
+    prefs.reduced_motion = false;
+    edit.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    let normal = edit.current().active_without_path();
+    prefs.high_contrast = true;
+    edit.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    let high = edit.current().active_without_path();
+    assert!(edit.current().matches_theme(&theme));
+    assert_eq!(high.contrast, ContrastMode::High);
+    assert_eq!(high.colors.canvas, 0);
+    assert_eq!(high.colors.text, 0xffffff);
+    assert_eq!(high.visuals, normal.visuals);
+    assert_eq!(edit.current().accent().choice, locked);
+    assert_eq!(edit.current().accent().source, Source::Accessibility);
+    assert_eq!(edit.current().accent().value.rgb(), high.colors.accent);
+    for translucent in [false, true] {
+        let style = high.contrast.surface_style(high.visuals, translucent);
+        assert_eq!((style.opacity.value, style.opacity.choice), (100, 90));
+        assert_eq!(style.opacity.source, Source::Accessibility);
+        assert_eq!((style.frame_border, style.shadow), (2, 0));
+    }
+    let undo = edit.prepare_undo(3).unwrap();
+    assert_eq!(undo.fields(), [AppearanceField::HighContrast]);
+    edit.apply_history(undo).unwrap();
+    assert!(!edit.current().preferences().high_contrast);
+    assert_eq!(edit.current().effective_colors(), normal.colors);
+    let restore = edit.prepare_restore(3).unwrap();
+    edit.apply_history(restore).unwrap();
+    assert_eq!(edit.current().effective_colors(), high.colors);
+    assert!(
+        edit.prepare_undo(4)
+            .unwrap()
+            .conflicts()
+            .contains(&AppearanceField::HighContrast)
+    );
+    drop(edit);
+
+    let paper = store.apply_theme("warm-paper", None, Some(false)).unwrap();
+    assert_eq!(paper.colors.canvas, 0xffffff);
+    assert_eq!(paper.colors.text, 0);
+    let neutral = store.apply_theme("warm-paper", None, Some(true)).unwrap();
+    assert_eq!(neutral.colors.canvas, 0);
+    assert_eq!(neutral.colors.accent, neutral.colors.text);
+    store.reset_appearance(false).unwrap();
+    let reset = store.display_appearance().unwrap();
+    assert!(reset.preferences().high_contrast);
+    assert!(!reset.preferences().reduced_motion);
+    assert_eq!(reset.active_without_path().contrast, ContrastMode::High);
+    assert_eq!(reset.colors(), &builtin::nullkeel_dark().colors);
+    assert_eq!(store.get_theme(&theme.id).unwrap().colors, theme.colors);
+}
+
+#[test]
+fn a_theme_or_app_request_cannot_reenable_motion_or_replace_high_contrast_ink() {
+    use crowbar_theme::{
+        personalization::{Field, Source},
+        preferences::AppearancePreferences,
+    };
+
+    let mut prefs = AppearancePreferences::default();
+    let mut motion = Field {
+        app: Some(true),
+        profile: Some(true),
+        author: Some(true),
+        ..Default::default()
+    };
+    let mut ink = Field {
+        app: Some("#ffc370".parse().unwrap()),
+        profile: Some("#b9caff".parse().unwrap()),
+        author: Some("#ffbbbb".parse().unwrap()),
+        ..Default::default()
+    };
+    for source in [Source::App, Source::Profile, Source::Author] {
+        for high in [false, true] {
+            for reduced in [true, false] {
+                prefs.high_contrast = high;
+                prefs.reduced_motion = reduced;
+                let value = prefs.motion(motion.clone());
+                assert_eq!(value.value, !(reduced || high));
+                assert_eq!(value.choice_source, source);
+                assert!(value.choice);
+                let shown = prefs.display_colors(Appearance::Dark, &builtin::nord().colors, ink.clone());
+                assert_eq!(shown.accent.choice_source, source);
+                if high {
+                    assert_eq!(shown.accent.source, Source::Accessibility);
+                    assert_ne!(shown.accent.value, shown.accent.choice);
+                    assert_eq!(shown.accent.value.rgb(), shown.colors.accent);
+                } else {
+                    assert_eq!(shown.accent.value, shown.accent.choice);
+                }
+            }
+        }
+        if source == Source::App {
+            motion.app = None;
+            ink.app = None;
+        } else {
+            motion.profile = None;
+            ink.profile = None;
+        }
+    }
+}
+
+#[test]
+fn high_contrast_has_readable_selections_and_boundaries_in_every_tone() {
+    use crowbar_theme::{accessibility::ContrastMode, preferences::AppearancePreferences};
+
+    for studio in [false, true] {
+        let prefs = AppearancePreferences {
+            studio,
+            high_contrast: true,
+            ..Default::default()
+        };
+        for tone in Appearance::ALL {
+            let view = prefs.display_colors(tone, &builtin::nord().colors, Default::default());
+            let c = view.colors;
+            assert_eq!(view.contrast, ContrastMode::High);
+            readable(&c);
+            for ground in [c.canvas, c.surface, c.surface_elevated] {
+                for row in [ground, review::selection(&c, ground)] {
+                    for ink in [c.text, c.muted, c.focus] {
+                        assert!(contrast_ratio(ink, row) >= 7., "{ink:06x} on {row:06x}");
+                    }
+                    assert!(contrast_ratio(c.line, row) >= 3.);
+                }
+            }
+            for pair in review::checks(&c) {
+                assert!(pair.passes(), "{pair}");
+            }
+        }
+    }
+}
