@@ -118,7 +118,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ThemeApply => format!(
-            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --draft <id> --expected-revision <number> --expected-appearance <number> [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperSet => format!(

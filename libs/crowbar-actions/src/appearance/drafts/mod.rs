@@ -7,13 +7,14 @@ mod pictures;
 mod storage;
 mod suggestions;
 mod trial;
+pub(super) use actions::reviewed;
 pub(super) use storage::summary;
 #[cfg(test)]
 mod tests;
 
 pub use actions::{
-    DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
-    list, save, save_as_theme,
+    DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, apply_saved,
+    create, edit, list, save, save_as_theme,
 };
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};

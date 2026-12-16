@@ -268,3 +268,45 @@ fn equal_seeds_survive_mixed_artwork_publication_and_follow_respects_a_personal_
     assert_eq!(info.origin, WallpaperOrigin::Bundled);
     assert_eq!(pixels, moved.render(info.width, info.height, &|| false).unwrap());
 }
+
+#[test]
+fn applying_an_edited_suggestion_checks_the_selected_picture_and_keeps_the_other_art_in_order() {
+    use appearance::drafts::{apply_saved, suggest};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+    let store = paths.theme_store();
+    let report = suggest(&paths, Some("nord")).unwrap();
+    let mut work = open_draft(&paths, &report.choices[1].id).unwrap();
+    let image = dir.path().join("Shore.bmp");
+    write_bitmap(&image);
+    work.picture(&image, PictureUse::Add).unwrap();
+    let scene = render(&work, 42);
+    work.use_wallpaper(&scene, None).unwrap();
+    let saved = save_draft(&paths, &work).unwrap();
+    let selected = paths
+        .config_dir()
+        .join("theme-drafts")
+        .join(saved.id().unwrap())
+        .join("1")
+        .join(saved.pictures()[1].name());
+    let original = fs::read(&selected).unwrap();
+    let other = render(&work, 43).recipe().encode().unwrap();
+    fs::write(&selected, other).unwrap();
+    assert_eq!(apply_saved(&paths, &saved, 0).unwrap_err().kind, ErrorKind::Conflict);
+    assert!(store.get_theme("nord-clay").is_none());
+    assert!(store.saved_appearance().unwrap().is_none());
+    fs::write(selected, original).unwrap();
+    let result = apply_saved(&paths, &saved, 0).unwrap();
+    let theme = store.get_theme(&result.appearance.theme_id).unwrap();
+    assert_eq!(theme.backgrounds.len(), 2);
+    assert_eq!(
+        result.appearance.selected_background.as_ref(),
+        theme.backgrounds.first()
+    );
+    assert_eq!(
+        Draft::duplicate(&paths, &theme.id).unwrap().pictures()[0].recipe(),
+        Some(scene.recipe())
+    );
+    assert_eq!(theme.backgrounds[1], "shore.bmp");
+    assert_eq!(store.appearance_history().unwrap().len(), 1);
+}

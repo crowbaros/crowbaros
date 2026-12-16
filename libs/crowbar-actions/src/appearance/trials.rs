@@ -22,6 +22,17 @@ use std::{
 /// The committed choice and the application settings projected from the same revision.
 pub type ThemeApplied = TrialApplied<Appearance, AppReport>;
 
+impl super::SaveResult {
+    pub(super) fn into_applied(self) -> Result<ThemeApplied, ActionError> {
+        Ok(TrialApplied {
+            appearance: self.appearance,
+            applications: self
+                .applications
+                .ok_or_else(|| ActionError::internal("Missing application report."))?,
+        })
+    }
+}
+
 /// A desktop preview that ends when its owner drops this handle.
 pub struct ConnectedTrial {
     info: TrialInfo,
@@ -57,6 +68,7 @@ impl ConnectedTrial {
         apply_on(
             socket,
             &ThemeApplyArgs {
+                draft: None,
                 id: self.info.theme_id.clone(),
                 background: if self.info.keeps_photo {
                     None
@@ -362,9 +374,18 @@ pub fn cancel_trial(paths: &AppearancePaths, args: &ThemeCancelArgs) -> Result<T
     )
 }
 
-/// Keep a trial or apply a catalog selection directly when the launcher is offline.
+/// Keep a catalog trial, select a theme, or publish a separately reviewed saved draft.
 pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Result<ThemeApplied, ActionError> {
     check_choice(&args.id, args.background.as_deref())?;
+    if let Some(review) = args.draft {
+        if args.background.is_some() || args.trial_id.is_some() || review.expected_revision == 0 {
+            return Err(ActionError::invalid_input(
+                "Choose a saved draft without a preview or background.",
+            ));
+        }
+        let draft = drafts::reviewed(paths, &args.id, review.expected_revision)?;
+        return drafts::apply_saved(paths, &draft, review.expected_appearance);
+    }
     if let Some(id) = &args.trial_id {
         check_id(id)?;
     }
@@ -374,10 +395,7 @@ pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Resu
         }
         let saved = apply_theme_result(paths, &args.id, args.background.as_deref())
             .map_err(|error| ActionError::new(error.kind(), error.to_string()))?;
-        return Ok(TrialApplied {
-            appearance: saved.appearance,
-            applications: saved.applications.ok_or_else(invalid_reply)?,
-        });
+        return saved.into_applied();
     };
     apply_on(socket, args)
 }

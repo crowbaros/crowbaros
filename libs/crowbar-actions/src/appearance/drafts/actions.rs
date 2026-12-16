@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, THEME_PAGE_LIMIT, themes},
+    appearance::{AppearancePaths, SaveResult, THEME_PAGE_LIMIT, ThemeApplied, current_trial, themes},
 };
 use crowbar_theme::{
     Appearance,
@@ -207,7 +207,11 @@ pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage
     })
 }
 
-fn reviewed(paths: &AppearancePaths, id: &str, expected_revision: u64) -> Result<Draft, ActionError> {
+pub(in crate::appearance) fn reviewed(
+    paths: &AppearancePaths,
+    id: &str,
+    expected_revision: u64,
+) -> Result<Draft, ActionError> {
     let draft = open_draft(paths, id)?;
     if draft.revision() != expected_revision {
         return Err(ActionError::conflict(
@@ -300,7 +304,7 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
 /// Add the exact reviewed draft to the personal catalog without activating it.
 pub fn save(paths: &AppearancePaths, args: &ThemeSaveArgs) -> Result<SavedTheme, ActionError> {
     let draft = reviewed(paths, &args.id, args.expected_revision)?;
-    add_to_catalog(paths, &draft, args.name.as_deref().unwrap_or(&draft.name))
+    add_to_catalog(paths, &draft, args.name.as_deref().unwrap_or(&draft.name), None).map(|r| r.0)
 }
 
 /// Save the exact revision opened by the editor as a new theme, leaving working edits private.
@@ -310,10 +314,37 @@ pub fn save_as_theme(paths: &AppearancePaths, draft: &Draft, name: &str) -> Resu
         .as_deref()
         .ok_or_else(|| ActionError::invalid_input("Save the draft first."))?;
     let reviewed = storage::open_record(paths, saved.clone())?;
-    add_to_catalog(paths, &reviewed, name)
+    add_to_catalog(paths, &reviewed, name, None).map(|r| r.0)
 }
 
-fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<SavedTheme, ActionError> {
+/// Add this exact saved design to the library and select it in one appearance revision.
+pub fn apply_saved(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    expected_appearance: u64,
+) -> Result<ThemeApplied, ActionError> {
+    if !draft.unchanged() {
+        return Err(ActionError::invalid_input(
+            "Save your changes before applying this draft.",
+        ));
+    }
+    if current_trial(paths)?.is_some() {
+        return Err(ActionError::conflict(
+            "End the desktop preview before applying a draft.",
+        ));
+    }
+    let (_, applied) = add_to_catalog(paths, draft, &draft.name, Some(expected_appearance))?;
+    applied
+        .ok_or_else(|| ActionError::internal("Missing appearance receipt."))?
+        .into_applied()
+}
+
+fn add_to_catalog(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    name: &str,
+    apply_at: Option<u64>,
+) -> Result<(SavedTheme, Option<SaveResult>), ActionError> {
     let slug = storage::name_id(name)?;
     if paths.theme_store().get_theme(&slug).is_some() {
         return Err(ActionError::conflict("Name already used."));
@@ -327,13 +358,13 @@ fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<
         .saved
         .as_ref()
         .ok_or_else(|| ActionError::internal("Missing draft identity."))?;
-    let theme = themes::save_reviewed_design(
+    let (theme, applied) = themes::save_reviewed_design(
         paths,
         name,
-        draft.colors(),
-        draft.variant,
+        draft,
         &sources,
         expected.palette_credit(),
+        apply_at,
         |copies| {
             storage::check_current(paths, expected)?;
             if copies
@@ -347,8 +378,11 @@ fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<
         },
     )
     .map_err(|e| ActionError::new(e.kind(), e.to_string()))?;
-    Ok(SavedTheme {
-        id: theme.id,
-        name: theme.name,
-    })
+    Ok((
+        SavedTheme {
+            id: theme.id,
+            name: theme.name,
+        },
+        applied,
+    ))
 }
