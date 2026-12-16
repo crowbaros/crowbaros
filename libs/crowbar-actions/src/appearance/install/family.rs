@@ -20,7 +20,7 @@ pub(super) fn resolve(store: &ThemeStore, package: &Package) -> Result<(Resolved
     let mut parents = Vec::<PackageFiles>::new();
     let mut pins = Vec::<Dependency>::new();
     let mut prior = package.artwork;
-    let mut expected = None;
+    let mut expected = Vec::new();
     while let Some(pin) = package_parent(parents.last().unwrap_or(&package.files)).map_err(invalid)? {
         if pins.len() >= 7 || pins.iter().any(|p| p.id == pin.id && p.version == pin.version) {
             return Err(ActionError::invalid_input(
@@ -42,7 +42,7 @@ pub(super) fn resolve(store: &ThemeStore, package: &Package) -> Result<(Resolved
             if digest != release.content_sha256 {
                 return Err(ActionError::conflict(format!("Installed parent {pin} changed.")));
             }
-            expected.get_or_insert(release.parents);
+            expected.push((pins.len() + 1, release.parents));
         }
         pins.push(Dependency {
             id: pin.id,
@@ -52,7 +52,10 @@ pub(super) fn resolve(store: &ThemeStore, package: &Package) -> Result<(Resolved
         });
         parents.push(parent.files);
     }
-    if expected.is_some_and(|ancestors| ancestors != pins[1..]) {
+    if expected
+        .into_iter()
+        .any(|(offset, ancestors)| ancestors != pins[offset..])
+    {
         return Err(ActionError::conflict(
             "An installed parent uses different dependencies.",
         ));

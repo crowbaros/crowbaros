@@ -438,6 +438,37 @@ fn a_derived_release_requires_the_exact_installed_parent_and_keeps_its_own_pixel
     assert!(active["wallpaper_revision"].is_string());
 }
 
+#[test]
+fn every_installed_parent_must_agree_on_the_releases_it_inherits() {
+    let home = TempHome::new("parent-record");
+    let root = bundle(&home, "source", &harbor());
+    success(&home, &["theme", "install", root.to_str().unwrap(), "--json"]);
+    let child = |id: &str, parent: &str| {
+        let mut family = harbor();
+        family["id"] = json!(id);
+        family["variants"]["dark"] = json!({});
+        family["extends"] = json!({"id":parent,"version":"1.0.0","variant":"dark"});
+        bundle(&home, id, &family)
+    };
+    for source in [child("amber", "harbor"), child("lagoon", "amber")] {
+        success(&home, &["theme", "install", source.to_str().unwrap(), "--json"]);
+    }
+    let source = child("beach", "lagoon");
+    let install = ["theme", "install", source.to_str().unwrap(), "--json"];
+    let releases = home.appearance_paths().theme_store().releases_dir();
+    let index = releases.join("amber/release.json");
+    let original = fs::read(&index).unwrap();
+    let mut altered: Value = serde_json::from_slice(&original).unwrap();
+    altered["parents"][0]["content_sha256"] = json!("f".repeat(64));
+    fs::write(&index, serde_json::to_vec(&altered).unwrap()).unwrap();
+    let before = success(&home, &["theme", "list", "--json"]);
+    assert!(refuse(&home, &install, "conflict").contains("dependencies"));
+    assert!(!releases.join("beach").exists());
+    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+    fs::write(&index, original).unwrap();
+    assert_eq!(success(&home, &install)["id"], "beach");
+}
+
 fn append_entry(out: &mut tar::Builder<Vec<u8>>, name: &str, kind: u8, data: &[u8]) {
     let mut header = tar::Header::new_ustar();
     header.set_entry_type(tar::EntryType::new(kind));
