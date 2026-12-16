@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
-from scenarios import project_history, thread_links
+from scenarios import project_desktop, project_history, thread_links
 
 void_base = guest.void_base
 
@@ -100,6 +100,15 @@ def run_thread_links(session, built):
     run_drawer(session, built, thread_links)
 
 
+def run_project_desktop(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent',
+                                    'crowbar-launcher', 'crowbar', 'crowbaros-files', 'crowbaros-editor',
+                                    'crowbaros-viewer'),
+                   'The project desktop, Agent, launcher, actions and document apps match the build')
+    project_desktop.run(session)
+
+
 def run_editor(session, built):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-editor', 'crowbaros-shell', 'crowbar-compositor'),
@@ -157,7 +166,8 @@ def run_snapshots(session, built):
 
 
 ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer, 'editor': run_editor,
-        'portal': run_portal, 'launcher': run_launcher_entries, 'project-history': run_project_history,
+        'portal': run_portal, 'launcher': run_launcher_entries,
+        'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'notifications': run_notifications, 'thread-links': run_thread_links, 'viewer': run_viewer}
 

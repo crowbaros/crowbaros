@@ -1,0 +1,151 @@
+import copy
+import json
+import unittest
+from unittest.mock import Mock, call, patch
+
+import desktop_check
+import stub_model
+from desktop_session import qmp_keys_for_text
+from scenarios import project_desktop as projects
+
+
+class ProjectDesktop(unittest.TestCase):
+    def setUp(self):
+        self.session = Mock()
+        self.session.wait.side_effect = self.wait
+        self.session.check.side_effect = lambda name, passed, *_: self.assertTrue(passed, name)
+        self.stub = Mock(session=self.session)
+
+    def wait(self, name, probe, **_):
+        value = probe()
+        self.assertTrue(value, name)
+        return value
+
+    def test_only_project_desktop_checks_the_real_build_then_runs_the_script(self):
+        programs = ['crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent',
+                    'crowbar-launcher', 'crowbar', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-viewer']
+        built = {program: 'digest-' + program for program in programs}
+        self.session.run.return_value = '\n'.join(f'{built[p]}  /usr/local/bin/{p}' for p in programs)
+        run = desktop_check.ONLY['project-desktop']
+        with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(projects, 'run') as exercise:
+            run(self.session, built)
+            unlock.assert_called_once_with(self.session)
+            exercise.assert_called_once_with(self.session)
+            self.session.run.return_value = self.session.run.return_value.replace('digest-crowbaros-editor', 'stale')
+            with self.assertRaisesRegex(AssertionError, 'match the build'):
+                run(self.session, built)
+            exercise.assert_called_once()
+
+    def test_script_uses_named_actions_and_the_two_live_personal_window_ids(self):
+        cases = [(projects.OPEN, 'crowbar_apps_open_folder', {'app': 'files', 'path': projects.ATLAS}),
+                 (projects.MOVE, 'crowbar_windows_move', {'window': 'editor', 'workspace': 2}),
+                 (projects.READ, 'crowbar_read_terminal', {'id': 'foot', 'scope': 'visible'})]
+        script = {'rules': projects.script()}
+        for text, name, arguments in cases:
+            self.assertTrue(qmp_keys_for_text(text))
+            body = {'tools': [name], 'messages': [{'role': 'user', 'content': text}]}
+            with patch('stub_model.Path.exists', return_value=True), \
+                    patch('stub_model.Path.read_text', return_value=json.dumps(arguments)) as read:
+                decision = stub_model.decide_response(script, body)
+            self.assertEqual((decision['kind'], decision['name']), ('tool_call', name))
+            self.assertEqual(json.loads(decision['arguments']), arguments)
+            self.assertEqual(read.called, name != 'crowbar_apps_open_folder')
+            body['messages'].append({'role': 'tool', 'content': 'Result'})
+            self.assertIn('Result', stub_model.decide_response(script, body)['text'])
+
+    def test_each_terminal_must_report_its_own_folder_and_take_the_keyboard(self):
+        for index, folder in enumerate([projects.ATLAS, projects.MAPS]):
+            with self.subTest(index=index):
+                self.session.key.reset_mock()
+                before = {'clients': [{'address': 'existing', 'class': 'foot'}]}
+                started = {'clients': before['clients'] + [{'address': 'new', 'class': 'foot'}]}
+                focused = {'active': {'address': 'new'}}
+                self.session.snapshot.side_effect = [before, started, focused, focused] * 2
+                self.session.agent_view.return_value = {'drawer_up': False}
+                self.session.guest.ssh.return_value.stdout = folder + '\n'
+                self.assertEqual(projects.open_folder(self.stub, 'p-a', index, 'terminal', folder, keyboard=True), 'new')
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * (3 + index * 2) + [call('ret')] * 2)
+                self.session.type.assert_called_with(f'pwd > {projects.ROOT}/pwd-{index}')
+                self.session.guest.ssh.return_value.stdout = projects.BEACON + '\n'
+                with self.assertRaisesRegex(AssertionError, 'terminal runs in'):
+                    projects.open_folder(self.stub, 'p-a', index, 'terminal', folder)
+
+    def test_a_matching_title_on_an_old_or_agent_window_cannot_prove_a_personal_launch(self):
+        for address, owner, title in [('old', None, projects.MAPS), ('new', 'agent', projects.MAPS),
+                                      ('new', None, projects.ATLAS)]:
+            before = {'clients': [{'address': 'old'}]}
+            client = dict(address=address, thread=owner, title='Files — ' + title)
+            client['class'] = 'com.crowbaros.Files'
+            self.session.snapshot.side_effect = [before, {'clients': [client]}]
+            with self.assertRaisesRegex(AssertionError, 'chosen folder'):
+                projects.open_folder(self.stub, 'p-a', 1, 'files', projects.MAPS)
+            self.stub.click_control.assert_called_with('project-files:p-a:1', click=self.session.click)
+
+    @staticmethod
+    def review():
+        project = dict(id='p-a', primary=projects.ATLAS)
+        thread = dict(thread='one', cwd=projects.ATLAS, project='p-a')
+        return dict(drawer_up=True, projects=[project], draft='',
+                    controls=[dict(id='project:p-a'), dict(id='staged-quote:2'), dict(id='send')],
+                    state=dict(thread='one', threads=[thread], cwd=projects.ATLAS, list_view=False, sending=False,
+                               loading=False, turns=[dict(message='First')]))
+
+    def test_review_requires_the_exact_destination_and_one_unsent_quote(self):
+        view = self.review()
+        self.assertTrue(projects.in_review(view, projects.ATLAS, 'p-a', 'one'))
+        self.assertFalse(projects.in_review(view, projects.BEACON, 'p-a', 'one'))
+        self.assertFalse(projects.in_review(view, projects.ATLAS, 'p-b', 'one'))
+        self.assertFalse(projects.in_review(view, projects.ATLAS, 'p-a', 'two'))
+        for changed in [dict(sending=True), dict(loading=True), dict(list_view=True)]:
+            self.assertFalse(projects.in_review(dict(view, state={**view['state'], **changed}), projects.ATLAS, 'p-a', 'one'))
+        view['controls'].pop(1)
+        self.assertFalse(projects.in_review(view, projects.ATLAS, 'p-a', 'one'))
+        view['controls'] += [dict(id='staged-quote:1'), dict(id='staged-quote:3')]
+        self.assertFalse(projects.in_review(view, projects.ATLAS, 'p-a', 'one'))
+        self.assertTrue(projects.at_destination(view, projects.ATLAS, 'p-a'))
+        view['state']['threads'][0]['project'] = 'p-b'
+        self.assertFalse(projects.at_destination(view, projects.ATLAS, 'p-a'))
+
+    def drive_quote(self, *, early=False, extra=False, window='editor'):
+        self.session.key.reset_mock()
+        self.session.snapshot.side_effect = [{'active': {'address': 'editor'}}, {'active': {'address': ''}}]
+        view = self.review()
+        sent = copy.deepcopy(view)
+        message = f'From Editor (window id: {window}, app_id: com.crowbaros.Editor):\n> The crossing\n\nReview'
+        if extra:
+            message += '\n> Other words'
+        sent['state']['turns'].append(dict(message=message, state=dict(kind='done')))
+        self.session.agent_view.side_effect = [view, sent]
+        request = dict(has_tools=True, prompt=message)
+        self.stub.stub_requests.side_effect = [[], [request] if early else [], [request]]
+        with patch.object(projects, 'capture'):
+            return projects.quote(self.stub, {projects.ATLAS: 'p-a'}, projects.ATLAS, 'editor', 'Editor',
+                                  'The crossing', '10', thread='one')
+
+    def test_review_precedes_send_and_the_prompt_must_match_its_source(self):
+        self.assertEqual(self.drive_quote(), 'one')
+        self.assertEqual(self.session.key.call_args_list, [call('ctrl', 'shift', 'a'), call('ctrl', 'p'),
+                                                           call('ret'), call('ctrl', 'ret'), call('ret')])
+        with self.assertRaisesRegex(AssertionError, 'sends nothing'):
+            self.drive_quote(early=True)
+        for change in [dict(extra=True), dict(window='another')]:
+            with self.assertRaisesRegex(AssertionError, 'exactly the quoted material'):
+                self.drive_quote(**change)
+
+    def test_refusal_needs_a_real_denial_and_no_private_data_in_any_request(self):
+        share = dict(state='answered', kind='use_window', target='terminal', answer='no')
+        turn = dict(share_requests=[share])
+        state = dict(turns=[turn])
+        view = dict(state=state)
+        request = dict(has_tools=True, prompt=projects.READ, tool_output='The person chose not to share the window.',
+                       forbidden_found=False, history_tool_outputs=[])
+        self.assertTrue(projects.refused(view, 'terminal', [request]))
+        self.assertFalse(projects.refused(view, 'other', [request]))
+        self.assertFalse(projects.refused(view, 'terminal', []))
+        for change in [dict(forbidden_found=True), dict(history_tool_outputs=['<shared-terminal>']),
+                       dict(prompt=projects.READ + ' ' + projects.HELD), dict(tool_output=None), dict(has_tools=False)]:
+            self.assertFalse(projects.refused(view, 'terminal', [{**request, **change}]))
+        for change in [dict(active_allowances=['a']), dict(active_uses=['a']),
+                       dict(turns=[dict(turn, shares=['delivered'])]),
+                       dict(turns=[dict(share_requests=[dict(share, answer='once')])])]:
+            self.assertFalse(projects.refused(dict(state={**state, **change}), 'terminal', [request]))
