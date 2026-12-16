@@ -653,3 +653,25 @@ fn a_missing_broken_or_invisible_startup_arrow_uses_the_readable_bundled_cursor(
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn losing_a_system_arrow_on_a_scale_change_preserves_a_readable_cursor_when_switching_back() {
+    let (compositor, log, output, dir) = themed_with_plane(&[(16, ARROW)], 120, (128, 128));
+    compositor.pointer(100, 100);
+    let shown = || {
+        compositor.wait_until_still();
+        log.lock().unwrap().showing.get(&output).cloned().unwrap()
+    };
+    assert_eq!(shown().image.pixels[0], ARROW);
+    std::fs::remove_file(dir.join("Test/cursors/default")).unwrap();
+    for scale in [150, 360, 180, 120] {
+        compositor.with(move |state| state.set_output_scale(output, scale).unwrap());
+        let fallback = shown();
+        let side = (scale / 5) as i32;
+        assert_eq!((fallback.image.width, fallback.image.height), (side, side));
+        assert_eq!(fallback.hotspot, ((3 * side + 12) / 24, (2 * side + 12) / 24));
+        assert!(fallback.image.pixels.contains(&0xff10_151a));
+        assert!(fallback.image.pixels.contains(&0xffff_ffff));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
