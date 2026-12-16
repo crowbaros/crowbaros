@@ -1,0 +1,145 @@
+import json
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import desktop_check
+from scenarios import draft_relay, drafts
+
+
+def send(peer, data):
+    payload = json.dumps(data).encode()
+    peer.sendall(struct.pack('>I', len(payload)) + payload)
+
+
+class DraftRelay(unittest.TestCase):
+    def test_another_connection_must_wait_for_the_interrupted_drawer_to_restart(self):
+        with tempfile.TemporaryDirectory() as path, socket.socket(socket.AF_UNIX) as listener:
+            root = Path(path)
+            upstream = str(root / 'lever')
+            listener.bind(upstream)
+            listener.listen()
+            listener.settimeout(3)
+            with subprocess.Popen([sys.executable, draft_relay.__file__, path, upstream]) as relay:
+                try:
+                    deadline = time.monotonic() + 3
+                    while not (root / 'ready').exists():
+                        self.assertIsNone(relay.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    (root / 'cut').write_text('before')
+                    with socket.socket(socket.AF_UNIX) as drawer:
+                        drawer.settimeout(3)
+                        drawer.connect(str(root / 'socket'))
+                        with listener.accept()[0] as lever:
+                            lever.settimeout(3)
+                            send(drawer, {'op': 'send', 'draft_key': 'attempt'})
+                            self.assertEqual(draft_relay.frame(lever)[1]['draft_key'], 'attempt')
+                            send(lever, {'reply': 'sent', 'thread': 't-1', 'turn': 1})
+                            self.assertEqual(drawer.recv(1), b'')
+                    self.assertTrue((root / 'paused').is_file())
+                    with socket.socket(socket.AF_UNIX) as drawer:
+                        drawer.settimeout(3)
+                        drawer.connect(str(root / 'socket'))
+                        send(drawer, {'version': 1})
+                        self.assertEqual(select.select([listener], [], [], 0.2)[0], [])
+                        (root / 'paused').unlink()
+                        with listener.accept()[0] as lever:
+                            lever.settimeout(3)
+                            self.assertEqual(draft_relay.frame(lever)[1], {'version': 1})
+                            send(lever, {'version': 1})
+                            self.assertEqual(draft_relay.frame(drawer)[1], {'version': 1})
+                finally:
+                    relay.terminate()
+
+    def test_each_cut_forwards_exactly_the_expected_frames(self):
+        for when in ('unsent', 'before', 'after'):
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as path:
+                root = Path(path)
+                (root / 'cut').write_text(when)
+                drawer, downstream = socket.socketpair()
+                lever, upstream = socket.socketpair()
+                with drawer, lever, upstream, downstream:
+                    drawer.settimeout(2)
+                    lever.settimeout(2)
+                    relay = threading.Thread(target=draft_relay.forward, args=(root, downstream, upstream), daemon=True)
+                    relay.start()
+                    for source, destination, data in [
+                            (drawer, lever, {'version': 1}), (lever, drawer, {'version': 1}),
+                            (drawer, lever, {'op': 'resolve-draft', 'key': 'earlier'}),
+                            (lever, drawer, {'reply': 'draft-resolved', 'thread': None}),
+                            (drawer, lever, {'op': 'models'}), (lever, drawer, {'reply': 'models'})]:
+                        send(source, data)
+                        self.assertEqual(draft_relay.frame(destination)[1], data)
+                    message = {'op': 'send', 'draft_key': 'attempt', 'text': 'a private message'}
+                    send(drawer, message)
+                    if when != 'unsent':
+                        self.assertEqual(draft_relay.frame(lever)[1], message)
+                        event = {'event': 'activity'}
+                        send(lever, event)
+                        self.assertEqual(draft_relay.frame(drawer)[1], event)
+                        reply = {'reply': 'sent', 'thread': 'result', 'turn': 1}
+                        send(lever, reply)
+                        if when == 'after':
+                            self.assertEqual(draft_relay.frame(drawer)[1], reply)
+                    relay.join(2)
+                    self.assertFalse(relay.is_alive())
+                    self.assertFalse((root / 'cut').exists())
+                    downstream.close()
+                    upstream.close()
+                    self.assertEqual(drawer.recv(1), b'')
+                    self.assertEqual(lever.recv(1), b'')
+                    self.assertEqual(json.loads((root / 'paused').read_text()), {
+                        'when': when, 'key': 'attempt', 'thread': None if when == 'unsent' else 'result',
+                    })
+                    self.assertEqual([json.loads(line) for line in (root / 'events').read_text().splitlines()], [
+                        {'op': 'resolve-draft', 'key': 'earlier'}, {'op': 'send', 'key': 'attempt'},
+                    ])
+
+
+class DraftJourney(unittest.TestCase):
+    def test_only_drafts_uses_the_drawer_build_and_the_recovery_scenario(self):
+        with patch.object(desktop_check, 'run_drawer') as run:
+            desktop_check.ONLY['drafts']('session', 'build')
+            run.assert_called_once_with('session', 'build', drafts)
+
+    def test_each_draft_must_keep_its_own_destination_choices_and_staging(self):
+        a, b, c = 'draft:1', 'draft:2', 'draft:3'
+        project = dict(id='p-1', primary='/work')
+        note = '/work/intro.txt'
+        first = dict(id=a, project=project, instance='opencode', model='spare/spare-1', effort='high')
+        second = dict(id=b, project=project, instance='work', model='stub/stub-1', effort='low')
+        home = dict(id=c, project=None, model=None, effort=None)
+        quotes = [dict(markdown=drafts.SOURCE, source=dict(file_path=note))]
+        record = dict(drafts=[first, second, home], quotes={a: quotes}, documents={a: [dict(path=note)]}, pending=None)
+
+        def intact(**changes):
+            return drafts.intact({**record, **changes}, a, b, c, 'p-1', '/work', note)
+
+        self.assertTrue(intact())
+        self.assertFalse(intact(drafts=[first, second, second]))
+        self.assertFalse(intact(drafts=[first, second, home, home]))
+        self.assertFalse(intact(drafts=[first, dict(second, project=None), home]))
+        self.assertFalse(intact(drafts=[first, dict(second, instance='opencode'), home]))
+        self.assertFalse(intact(drafts=[first, second, dict(home, model='spare/spare-1')]))
+        self.assertFalse(intact(drafts=[first, second, dict(home, effort='high')]))
+        self.assertFalse(intact(quotes={b: quotes}))
+        self.assertFalse(intact(documents={c: [dict(path=note)]}))
+        self.assertFalse(intact(pending=dict(owner=a)))
+
+    def test_recovery_must_not_restore_a_live_permission(self):
+        self.assertTrue(drafts.no_access(dict(state={})))
+        for field in ('active_allowances', 'active_uses', 'active_streams', 'root_allowances', 'yolo_mode'):
+            self.assertFalse(drafts.no_access(dict(state={field: ['t-1']})))
+
+
+if __name__ == '__main__':
+    unittest.main()
