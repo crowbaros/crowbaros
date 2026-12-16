@@ -86,6 +86,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
                 desc.description
             )
         }
+        ActionId::ThemeSuggest => format!(
+            "Usage: crowbar theme suggest [--from <theme-id> | --cancel <request>] [--json]\n       crowbar theme suggest --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeExport => format!(
             "Usage: crowbar theme export --draft <id> --expected-revision <number> --author <credit> --license <terms> [--include-generated] --to <folder> [--confirm <review>] [--json]\n\
              \x20      crowbar theme export --bundle <path> [--parent <path>]... [--include <wallpaper-id>]... --to <folder> [--confirm <review>] [--json]\n\
@@ -114,7 +118,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ThemeApply => format!(
-            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --draft <id> --expected-revision <number> --expected-appearance <number> [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperSet => format!(

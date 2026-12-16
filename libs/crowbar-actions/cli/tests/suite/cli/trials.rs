@@ -399,3 +399,40 @@ fn private_preview_requires_a_reviewed_draft_and_never_offers_to_apply() {
     assert!(paths.theme_store().saved_appearance().unwrap().is_none());
     assert!(paths.theme_store().get_theme("foam").is_none());
 }
+
+#[test]
+fn a_draft_must_leave_preview_before_the_separate_publish_and_apply_step() {
+    let home = TempHome::new("chosen-preview");
+    let paths = home.appearance_paths();
+    let options = appearance::drafts::suggest(&paths, Some("nord")).unwrap();
+    let id = &options.choices[0].id;
+    let draft = appearance::drafts::open_draft(&paths, id).unwrap();
+    let review = draft.saved().unwrap().review(draft.variant).unwrap();
+    let receipt = json!({"ok":true,"trial":{
+        "trial_id":ID,"sequence":2,"base_revision":0,"theme_id":review.preview_id(),
+        "draft":review.choice,"background":null,"keeps_photo":false,"expires_in_seconds":29
+    }});
+    let args = [
+        "theme",
+        "apply",
+        "--draft",
+        id,
+        "--expected-revision=1",
+        "--expected-appearance=0",
+        "--json",
+    ];
+    let out = run(&home, &args, json!({"action":"current"}), receipt);
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "conflict", "{error}");
+    assert!(error["error"]["message"].as_str().unwrap().contains("preview"));
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+    assert!(paths.theme_store().get_theme("nord-honey").is_none());
+    let saved = read(run(
+        &home,
+        &args,
+        json!({"action":"current"}),
+        json!({"ok":true,"trial":null}),
+    ));
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["theme_id"], "nord-honey");
+}

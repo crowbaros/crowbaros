@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Action, Appearance, Command, Comparison, Control, Design, Side, Studio};
-use crate::ui::{ControlSpec, display_preferences, review, toggled};
+use crate::ui::{ControlSpec, Samples, review, toggled};
 use crowbar_theme::{accessibility::DisplayColors, hex, review::SCENES};
 use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, bind_activate, compact, scroll};
 use gpui::{prelude::*, *};
@@ -12,7 +12,7 @@ impl Comparison {
         &self,
         controls: &mut FocusPool<Control>,
         palette: UiPalette,
-        studio_mode: bool,
+        samples: Samples,
         w: &Window,
         cx: &mut Context<Studio>,
     ) -> (Div, Div) {
@@ -25,30 +25,25 @@ impl Comparison {
         if let Some(index) = self.picker {
             return (bar, view.picker(index, w, cx));
         }
-        let preferences = display_preferences(palette, studio_mode);
         let displays = self
             .panes
             .each_ref()
-            .map(|pane| preferences.display_colors(pane.tone, &pane.colors, Default::default()));
+            .map(|pane| samples.display(palette, pane.tone, &pane.colors));
         let width = w.viewport_size().width;
-        let notice = if width >= px(680.) {
-            displays.iter().find_map(|d| d.contrast.notice())
+        let contrast = if width >= px(680.) {
+            displays
+                .iter()
+                .map(|d| d.contrast)
+                .find(|c| c.notice().is_some())
+                .unwrap_or_default()
         } else {
-            displays[self.active as usize].contrast.notice()
+            displays[self.active as usize].contrast
         };
         if width < px(960.)
-            && let Some(note) = notice.or(studio_mode.then_some("Studio Mode"))
+            && let Some(note) = samples.notice(contrast)
         {
             let tiny = width < px(340.);
-            let visible = if tiny {
-                match note {
-                    "Contrast adjusted" => "Safer\ncolors",
-                    "High contrast" => "High\ncontrast",
-                    _ => "Studio\nMode",
-                }
-            } else {
-                note
-            };
+            let visible = Samples::short_notice(note, tiny);
             bar = bar.child(
                 view.notice("compare-display", tiny)
                     .aria_label(note)
@@ -56,7 +51,7 @@ impl Comparison {
                     .child(visible),
             );
         }
-        (bar, view.scenes(&displays, studio_mode, w, cx))
+        (bar, view.scenes(&displays, samples, w, cx))
     }
 }
 
@@ -282,7 +277,7 @@ impl View<'_> {
         &mut self,
         side: Side,
         display: &DisplayColors,
-        studio: bool,
+        samples: Samples,
         w: &Window,
         cx: &mut Context<Studio>,
     ) -> Div {
@@ -299,12 +294,15 @@ impl View<'_> {
             ""
         };
         let label = format!("{} · {name} · {tone}{suffix}", side.label());
+        let compact_idea = active
+            && w.viewport_size().width < px(340.)
+            && design.saved().is_some_and(|row| row.info.suggestion.is_some());
         let primary = if active {
             ButtonLabel::leading(Icon::Check, side.label())
         } else {
             ButtonLabel::from(side.label())
         };
-        let notice = display.contrast.notice().or(studio.then_some("Studio Mode"));
+        let notice = samples.notice(display.contrast);
         let details = notice.map_or_else(|| label.clone(), |note| format!("{label} · {note}"));
         let select = self
             .button(Command::Select(side), primary, w, cx)
@@ -319,7 +317,35 @@ impl View<'_> {
             .px_1()
             .gap_1()
             .when(active, |d| d.bg(rgba(p.selection_bg())))
-            .when(!small || active, |d| {
+            .when(compact_idea, |d| {
+                let style = name
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .trim_end()
+                    .rsplit(' ')
+                    .next()
+                    .unwrap_or(&name);
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(12.))
+                        .text_size(p.interface.px(10.))
+                        .child(
+                            div()
+                                .debug_selector(|| "Compared suggestion".into())
+                                .truncate()
+                                .child(style.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "Compared tone".into())
+                                .child(short_tone(c.pane(side).tone)),
+                        ),
+                )
+            })
+            .when(!compact_idea && (!small || active), |d| {
                 d.child(div().flex_1().min_w_0().truncate().child(name)).child(
                     div()
                         .when(active, |d| d.debug_selector(|| "Compared tone".into()))
@@ -447,7 +473,7 @@ impl View<'_> {
         bar.child(step(false)).child(details).child(step(true))
     }
 
-    fn scenes(&mut self, displays: &[DisplayColors; 2], studio: bool, w: &Window, cx: &mut Context<Studio>) -> Div {
+    fn scenes(&mut self, displays: &[DisplayColors; 2], samples: Samples, w: &Window, cx: &mut Context<Studio>) -> Div {
         let c = self.comparison;
         let p = self.palette;
         let width = w.viewport_size().width;
@@ -467,7 +493,7 @@ impl View<'_> {
                     .flex()
                     .flex_none()
                     .gap_3()
-                    .children(Side::BOTH.map(|side| self.heading(side, &displays[side as usize], studio, w, cx))),
+                    .children(Side::BOTH.map(|side| self.heading(side, &displays[side as usize], samples, w, cx))),
             );
         if c.trial.is_none() {
             content = content.child(self.differences(w, cx));

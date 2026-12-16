@@ -9,7 +9,7 @@ use crowbar_theme::{editing::ColorPlan, personalization::Accent, slugify, valida
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
@@ -31,6 +31,31 @@ struct Record {
 }
 
 impl Record {
+    fn new(draft: &Draft, design: DraftInfo, assets: Vec<Asset>) -> Self {
+        Self {
+            schema_version: VERSION,
+            design,
+            assets,
+            original: draft.original.clone(),
+            plan: draft.plan.clone(),
+        }
+    }
+
+    fn valid(&self, id: &str) -> bool {
+        let info = &self.design;
+        self.schema_version == VERSION
+            && info.id == id
+            && info.revision > 0
+            && name_id(&info.name).is_ok()
+            && (1..=8).contains(&info.samples.len())
+            && info.pictures == self.assets.len()
+            && info.pictures <= PICTURE_LIMIT
+            && match info.selected {
+                None => info.pictures == 0,
+                Some(i) => i < info.pictures,
+            }
+    }
+
     fn summary(self) -> DraftSummary {
         let info = self.design;
         let colors = self.plan.palette(
@@ -48,6 +73,27 @@ impl Record {
         }
     }
 }
+
+impl DraftInfo {
+    fn new(draft: &Draft, id: String, revision: u64, suggestion: Option<String>) -> Self {
+        Self {
+            id,
+            revision,
+            suggestion,
+            name: draft.name.trim().into(),
+            variant: draft.variant,
+            study: draft.study,
+            accent: draft.accent,
+            samples: draft.samples.clone(),
+            selected: draft.selected(),
+            pictures: draft.pictures.len(),
+        }
+    }
+}
+
+mod requests;
+pub use requests::cancel_suggestions;
+pub(super) use requests::publish;
 
 pub(super) fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
     let root = paths.config_dir().join(DIRECTORY);
@@ -75,6 +121,9 @@ pub(super) fn name_id(name: &str) -> Result<String, ActionError> {
 
 fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
     validate_slug(id).map_err(|_| ActionError::invalid_input("Invalid draft ID."))?;
+    if let Some(idea) = requests::find(root, id) {
+        return idea;
+    }
     let file = root.join(id).join(MANIFEST);
     crowbar_fs::refuse_symlink_ancestors(&file).map_err(revision::store_error)?;
     let invalid = || ActionError::corrupt_state("This draft is damaged or uses an unsupported format.");
@@ -87,19 +136,7 @@ fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
         crowbar_fs::ReadError::TooLarge { .. } | crowbar_fs::ReadError::NotRegularFile => invalid(),
     })?;
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let info = &record.design;
-    if record.schema_version != VERSION
-        || info.id != id
-        || info.revision == 0
-        || name_id(&info.name).is_err()
-        || !(1..=8).contains(&info.samples.len())
-        || info.pictures != record.assets.len()
-        || info.pictures > PICTURE_LIMIT
-        || match info.selected {
-            None => info.pictures != 0,
-            Some(i) => i >= info.pictures,
-        }
-    {
+    if !record.valid(id) || record.design.suggestion.is_some() {
         return Err(invalid());
     }
     Ok(record)
@@ -108,13 +145,13 @@ fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
 fn entries(root: &Path) -> Result<impl Iterator<Item = Record> + '_, ActionError> {
     let entries = match fs::read_dir(root) {
         Ok(dir) => Some(dir),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(revision::store_error(e)),
     };
-    Ok(entries.into_iter().flatten().filter_map(|entry| {
-        let name = entry.ok()?.file_name();
-        let id = name.to_str()?;
-        record(root, id).ok()
+    Ok(entries.into_iter().flatten().flatten().flat_map(|entry| {
+        let name = entry.file_name();
+        let id = name.to_str().unwrap_or_default();
+        requests::list(root, id).unwrap_or_else(|| record(root, id).into_iter().collect())
     }))
 }
 
@@ -191,20 +228,11 @@ pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<
 pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
     let name = draft.name.trim();
     let slug = name_id(name)?;
-    let info = DraftInfo {
-        id: draft.id().unwrap_or(&slug).to_owned(),
-        revision: draft
-            .revision()
-            .checked_add(1)
-            .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?,
-        name: name.into(),
-        variant: draft.variant,
-        study: draft.study,
-        accent: draft.accent,
-        samples: draft.samples.clone(),
-        selected: draft.selected(),
-        pictures: draft.pictures.len(),
-    };
+    let next = draft
+        .revision()
+        .checked_add(1)
+        .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?;
+    let info = DraftInfo::new(draft, draft.id().unwrap_or(&slug).to_owned(), next, None);
     let root = directory(paths)?;
     crowbar_fs::ensure_dir(&root, 0o700).map_err(revision::store_error)?;
     let staging = tempfile::Builder::new()
@@ -220,13 +248,7 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         .enumerate()
         .map(|(i, picture)| picture.stage(staging.path(), &target, i))
         .collect::<Result<_, _>>()?;
-    let record = Record {
-        assets,
-        original: saved.original.clone(),
-        plan: saved.plan.clone(),
-        schema_version: VERSION,
-        design: info,
-    };
+    let record = Record::new(&saved, info, assets);
     let bytes = serde_json::to_vec_pretty(&record).map_err(|_| ActionError::internal("Could not encode the draft."))?;
     if bytes.len() > MAX_MANIFEST {
         return Err(ActionError::invalid_input(
@@ -236,7 +258,8 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
     crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
     let _lock = revision::lock(paths)?;
     draft.check_saved(paths)?;
-    let flags = if draft.saved.is_some() {
+    let replace = draft.saved().is_some_and(|row| row.info.suggestion.is_none());
+    let flags = if replace {
         RenameFlags::EXCHANGE
     } else {
         RenameFlags::NOREPLACE
@@ -249,7 +272,7 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
             revision::store_error(e.into())
         }
     })?;
-    if draft.saved.is_none() {
+    if !replace {
         let _ = staging.keep();
     }
     let _ = crowbar_fs::sync_parent_dir(&target);

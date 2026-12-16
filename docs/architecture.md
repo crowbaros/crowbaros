@@ -528,8 +528,12 @@ The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
 renders the shared review scenes with two palettes. Browsing the scenes
 works without a running desktop. A live preview is a separate request for a
 verified, saved draft and tone. It never acquires the appearance writer.
-Catalog publication and desktop activation are separate writes. See
-[editable drafts](appearance/architecture.md#editable-drafts).
+The [suggestion action](appearance/architecture.md#warmer-suggestions)
+prepares three editable drafts from a palette without reading pictures
+or changing the desktop. A catalog save leaves activation separate.
+Applying a chosen draft checks its saved design and the reviewed desktop
+revision under the same writer lock, then installs the personal theme and
+publishes one appearance change. See [editable drafts](appearance/architecture.md#editable-drafts).
 
 [Portable export](appearance/architecture.md#portable-export) uses
 `crowbar-theme` for resolving local parents, flattening palettes and

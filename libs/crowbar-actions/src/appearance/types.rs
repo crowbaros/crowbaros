@@ -290,9 +290,22 @@ pub struct ThemeCancelArgs {
     pub trial_id: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftApplyArgs {
+    pub expected_revision: u64,
+    pub expected_appearance: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeApplyArgs {
+    #[serde(
+        default,
+        deserialize_with = "settings_edits",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub draft: Option<DraftApplyArgs>,
     #[serde(
         default,
         deserialize_with = "settings_store::deserialize_some",
