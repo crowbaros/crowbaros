@@ -79,7 +79,17 @@ diff --git a/gpui/src/window.rs b/gpui/src/window.rs
  
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
-@@ -6264,6 +6283,8 @@ impl Window {
+@@ -6229,6 +6248,9 @@ impl Window {
+         self.last_input_modality = match &event {
+             PlatformInput::KeyDown(_) => InputModality::Keyboard,
+             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
++            PlatformInput::FileDrop(
++                FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. } | FileDropEvent::Submit { .. },
++            ) => InputModality::Mouse,
+             PlatformInput::Touch(_) => InputModality::Touch,
+             _ => self.last_input_modality,
+         };
+@@ -6264,6 +6286,8 @@ impl Window {
              }
              PlatformInput::MouseExited(mouse_exited) => {
                  self.modifiers = mouse_exited.modifiers;
@@ -88,7 +98,7 @@ diff --git a/gpui/src/window.rs b/gpui/src/window.rs
                  PlatformInput::MouseExited(mouse_exited)
              }
              PlatformInput::ModifiersChanged(modifiers_changed) => {
-@@ -6356,6 +6377,20 @@ impl Window {
+@@ -6356,6 +6380,20 @@ impl Window {
              PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
          };
  
@@ -109,7 +119,7 @@ diff --git a/gpui/src/window.rs b/gpui/src/window.rs
          if let Some(any_mouse_event) = event.mouse_event() {
              self.dispatch_mouse_event(any_mouse_event, cx);
          } else if let Some(any_key_event) = event.keyboard_event() {
-@@ -6573,7 +6608,7 @@ impl Window {
+@@ -6573,7 +6611,7 @@ impl Window {
      }
  
      fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {

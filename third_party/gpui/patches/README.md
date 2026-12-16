@@ -193,6 +193,9 @@ that places it, and nothing is under it meanwhile. A drag of files that
 leaves the window counts as the pointer leaving; one that ends, or a change
 of pressure, places nothing. The window draws again, so hover styles go, and
 a tooltip goes, or is not shown if it was waiting to show.
+When a file drag enters, moves over or lands in a window it places the
+pointer too. That lets a person type a draft name in Theme Studio, then
+drop a picture from Files without moving the mouse in the editor first.
 `libs/crowbar-ui/tests/pointer_leave.rs` drives it through GPUI's test window.
 
 ### layer-shell-map: a layer window can unmap and map again without recreating its surface

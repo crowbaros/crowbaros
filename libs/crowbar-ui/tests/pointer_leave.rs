@@ -192,3 +192,26 @@ fn hover_and_tooltip_come_back_when_the_pointer_comes_back(cx: &mut TestAppConte
     leave(cx, AT_HOVER_CONTROL);
     show_tip(&seen, cx);
 }
+
+#[gpui::test]
+fn an_external_drop_after_typing_needs_no_mouse_motion_in_the_destination(cx: &mut TestAppContext) {
+    use gpui::ExternalPaths;
+    let (_, cx) = open(cx);
+    cx.simulate_keystrokes("a");
+    assert!(cx.update(|w, _| w.last_input_was_keyboard()));
+    let position = AT_HOVER_CONTROL;
+    let paths = ExternalPaths([std::path::PathBuf::from("cloud.png")].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    frame(cx);
+    assert!(!cx.update(|w, _| w.last_input_was_keyboard()));
+    cx.simulate_keystrokes("b");
+    cx.simulate_event(FileDropEvent::Pending { position });
+    frame(cx);
+    assert!(!cx.update(|w, _| w.last_input_was_keyboard()));
+    cx.simulate_keystrokes("c");
+    cx.simulate_event(FileDropEvent::Submit { position });
+    assert!(!cx.update(|w, _| w.last_input_was_keyboard()));
+    cx.simulate_keystrokes("d");
+    cx.simulate_event(FileDropEvent::Ended);
+    assert!(cx.update(|w, _| w.last_input_was_keyboard()));
+}
