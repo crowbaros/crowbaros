@@ -75,12 +75,21 @@ fn read_tar(reader: &mut dyn Read, into: &mut ThemeArchive<'_>) -> Result<(), Ac
         if mode > 0o777 || size > stream.limit() {
             return Err(invalid());
         }
-        let directory = match header.entry_type().as_byte() {
-            0 | b'0' if mode & 0o111 == 0 => false,
-            b'5' if size == 0 => true,
+        match header.entry_type().as_byte() {
+            0 | b'0' if mode & 0o111 == 0 => into.entry(name, false, size, &mut stream)?,
+            b'5' if size == 0 => into.entry(name, true, size, &mut stream)?,
+            b'g' if name == "pax_global_header" && size == 52 && mode & 0o111 == 0 => {
+                let mut record = [0; 52];
+                stream.read_exact(&mut record).map_err(|_| invalid())?;
+                let hash = std::str::from_utf8(&record)
+                    .ok()
+                    .and_then(|s| s.strip_prefix("52 comment="))
+                    .and_then(|s| s.strip_suffix('\n'))
+                    .ok_or_else(invalid)?;
+                into.git_commit(hash)?;
+            }
             _ => return Err(invalid()),
-        };
-        into.entry(name, directory, size, &mut stream)?;
+        }
         let padding = (512 - size as usize % 512) % 512;
         stream.read_exact(&mut block[..padding]).map_err(|_| invalid())?;
         if block[..padding].iter().any(|&b| b != 0) {

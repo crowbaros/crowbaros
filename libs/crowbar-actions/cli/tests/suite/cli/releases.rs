@@ -408,3 +408,45 @@ fn a_derived_release_requires_the_exact_installed_parent_and_keeps_its_own_pixel
     assert_eq!(active["theme_id"], "harbor-amber");
     assert!(active["wallpaper_revision"].is_string());
 }
+
+fn append_entry(out: &mut tar::Builder<Vec<u8>>, name: &str, kind: u8, data: &[u8]) {
+    let mut header = tar::Header::new_ustar();
+    header.set_entry_type(tar::EntryType::new(kind));
+    header.set_size(data.len() as u64);
+    header.set_mode(if kind == b'5' { 0o775 } else { 0o664 });
+    out.append_data(&mut header, name, data).unwrap();
+}
+
+fn release_tar(revision: &str, metadata: &str) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    append_entry(&mut builder, "pax_global_header", b'g', metadata.as_bytes());
+    let root = format!("harbor-{revision}/");
+    append_entry(&mut builder, &root, b'5', b"");
+    append_entry(
+        &mut builder,
+        &format!("{root}theme.json"),
+        b'0',
+        &serde_json::to_vec(&harbor()).unwrap(),
+    );
+    gzip(&builder.into_inner().unwrap())
+}
+
+#[test]
+fn a_git_archive_allows_only_the_commit_comment_and_one_package_root() {
+    let home = TempHome::new("git-archive");
+    let path = home.root.join("release.tar.gz");
+    let revision = "a".repeat(40);
+    let run = ["theme", "install", path.to_str().unwrap(), "--review", "--json"];
+    for info in [
+        "",
+        "16 path=outside\n",
+        "52 comment=not-a-commit\n",
+        &format!("52 comment={revision}\n12 size=300\n"),
+    ] {
+        fs::write(&path, release_tar(&revision, info)).unwrap();
+        refuse(&home, &run, "invalid-input");
+    }
+    fs::write(&path, release_tar(&revision, &format!("52 comment={revision}\n"))).unwrap();
+    assert_eq!(success(&home, &run)["id"], "harbor");
+    assert!(!home.xdg_config.exists());
+}

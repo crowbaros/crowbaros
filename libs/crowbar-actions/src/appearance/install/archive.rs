@@ -17,6 +17,7 @@ pub struct ThemeArchive<'a> {
     package: Package,
     directories: BTreeSet<String>,
     prefix: Option<String>,
+    commit: Option<String>,
     cancelled: &'a dyn Fn() -> bool,
 }
 
@@ -25,6 +26,15 @@ fn invalid() -> ActionError {
 }
 
 impl ThemeArchive<'_> {
+    /// Accept one leading Git archive comment, with no other extended metadata.
+    pub fn git_commit(&mut self, revision: &str) -> Result<(), ActionError> {
+        if self.prefix.is_some() || self.commit.is_some() || !super::super::hex(revision, 40) {
+            return Err(invalid());
+        }
+        self.commit = Some(revision.to_owned());
+        Ok(())
+    }
+
     /// Check a directory or consume exactly one regular file's declared bytes.
     pub fn entry(&mut self, name: &str, directory: bool, size: u64, reader: &mut dyn Read) -> Result<(), ActionError> {
         if (self.cancelled)() {
@@ -93,6 +103,7 @@ pub(super) fn unpack(
         package: Package::default(),
         directories: BTreeSet::new(),
         prefix: None,
+        commit: None,
         cancelled,
     };
     let port = port
