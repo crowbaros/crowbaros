@@ -28,6 +28,27 @@ sides hold.
   [Lever defaults](docs/development/lever-plan.md#defaults-for-building-lever).
   They apply to prompts, shipped skills, tools and delegated work.
 
+## Check UI/UX changes
+
+For a change to what a person sees or does, start with the
+[desktop feature map](lab/void/README.md#check-a-desktop-change).
+Choose the shortest route that reaches the changed behavior. Run one
+check at a time from the repository root.
+
+- [Studio Settings appearance](lab/void/README.md#review-an-appearance-change) — `lab/void/desktop_check.py --only appearance`
+
+Graphical checks run locally and are optional unless asked for. Open the
+numbered captures in the printed run directory in order. Check focus,
+readability, clipping and whether the controls and feedback match each
+step. Compare the same frames before and after a fix. Use a recording
+for motion and timing data for speed.
+
+Report the input, what you saw and any states you could not reach, even
+when the checks pass. For pull request evidence use a fresh build, the
+tested revision, its base on `main` and relevant results from the evidence
+log or `desktop.log` and `results.json`. Keep local paths and machine
+details out of public evidence. Use `--no-build` only to try driver edits.
+
 ## Branches and pull requests
 
 - Before working on an issue, check it with
@@ -92,12 +113,6 @@ sides hold.
   GitHub does not support a VM inside its runners: then show the check's
   `.lab/base/boot-<time>.log` and open an issue.
 - A bug fix comes with a test that fails without the fix.
-- Graphical guest checks are optional and run locally. A request to verify
-  a graphical flow covers the [focused lab check](lab/void/README.md)
-  and its captures. Use a fresh build for pull request evidence. Include
-  the tested revision, its base on `main`, and the relevant checks from
-  the evidence log or the desktop run's `desktop.log` and `results.json`.
-  Keep local paths and machine details out of public evidence.
 - While you iterate, run the quickest thing that can fail: the component's
   own tests (`cargo test` in its directory, or the `test_*.py` beside a
   script), and a lab check with `--no-build` when only the check itself
