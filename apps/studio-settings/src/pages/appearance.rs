@@ -48,6 +48,16 @@ pub(crate) enum AppearanceToggle {
     HighContrast,
 }
 
+impl AppearanceToggle {
+    fn value(self, preferences: &Preferences) -> bool {
+        match self {
+            Self::Studio => preferences.studio,
+            Self::ReducedMotion => preferences.reduced_motion,
+            Self::HighContrast => preferences.high_contrast,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadState {
     Ready,
@@ -587,6 +597,26 @@ impl AppearanceState {
         true
     }
 
+    pub(crate) fn toggle(&mut self, switch: AppearanceToggle) -> bool {
+        if self.in_flight() {
+            return false;
+        }
+        let value = !switch.value(&self.displayed());
+        let changed = value != switch.value(self.latest());
+        let draft = if changed { value } else { switch.value(self.baseline()) };
+        match switch {
+            AppearanceToggle::Studio => (self.selection.studio, self.draft.studio) = (changed, draft),
+            AppearanceToggle::ReducedMotion => {
+                (self.selection.reduced_motion, self.draft.reduced_motion) = (changed, draft);
+            }
+            AppearanceToggle::HighContrast => {
+                (self.selection.high_contrast, self.draft.high_contrast) = (changed, draft);
+            }
+        }
+        self.mark_changed();
+        true
+    }
+
     fn mark_changed(&mut self) {
         self.trial = None;
         self.previewing = self.has_unsaved_edits();
@@ -923,9 +953,7 @@ pub(crate) struct AppearancePage {
     pictures: pictures::Pictures,
     wallpaper: wallpaper::Controls,
     pub(crate) scroll: gpui::ScrollHandle,
-    studio_handle: FocusHandle,
-    reduced_motion_handle: FocusHandle,
-    high_contrast_handle: FocusHandle,
+    switches: switches::Controls,
 }
 
 impl AppearancePage {
@@ -946,9 +974,7 @@ impl AppearancePage {
             pictures: pictures::Pictures::default(),
             wallpaper: wallpaper::Controls::new(cx),
             scroll: gpui::ScrollHandle::new(),
-            studio_handle: tab_focus(cx),
-            reduced_motion_handle: tab_focus(cx),
-            high_contrast_handle: tab_focus(cx),
+            switches: switches::Controls::new(cx),
         }
     }
 
@@ -1421,7 +1447,10 @@ impl SettingsPage for AppearancePage {
             .when(short_window(window), gpui::Styled::gap_2)
             .child(self.inspector(p, window, cx).flex_shrink_0())
             .child(self.themes(p, window, cx).flex_shrink_0())
-            .child(self.switches(p, window, cx))
+            .child(
+                self.switches
+                    .render(&self.state, self.inspector.expanded(), Tools { palette: p, window, cx }),
+            )
     }
 }
 

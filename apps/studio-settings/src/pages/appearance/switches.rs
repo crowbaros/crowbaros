@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearancePage, AppearanceState, AppearanceToggle, Hint, Palette, Settings, content_width, short_window, toggled,
+    AppearanceState, AppearanceToggle, Hint, Settings, Tools, content_width, short_window, tab_focus, toggled,
 };
 use crowbar_ui::{compact::focus_ring, toggle_pill};
-use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Stateful, div, prelude::*, px, rgb};
 
 struct ToggleRowSpec<'a> {
     id: &'static str,
@@ -16,40 +16,27 @@ struct ToggleRowSpec<'a> {
     description: &'static str,
 }
 
-impl AppearanceToggle {
-    fn value(self, preferences: &super::Preferences) -> bool {
-        match self {
-            Self::Studio => preferences.studio,
-            Self::ReducedMotion => preferences.reduced_motion,
-            Self::HighContrast => preferences.high_contrast,
-        }
-    }
+pub(super) struct Controls {
+    studio_handle: FocusHandle,
+    reduced_motion_handle: FocusHandle,
+    high_contrast_handle: FocusHandle,
 }
 
-impl AppearanceState {
-    pub(crate) fn toggle(&mut self, switch: AppearanceToggle) -> bool {
-        if self.in_flight() {
-            return false;
+impl Controls {
+    pub(super) fn new(cx: &mut Context<Settings>) -> Self {
+        Self {
+            studio_handle: tab_focus(cx),
+            reduced_motion_handle: tab_focus(cx),
+            high_contrast_handle: tab_focus(cx),
         }
-        let value = !switch.value(&self.displayed());
-        let changed = value != switch.value(self.latest());
-        let draft = if changed { value } else { switch.value(self.baseline()) };
-        match switch {
-            AppearanceToggle::Studio => (self.selection.studio, self.draft.studio) = (changed, draft),
-            AppearanceToggle::ReducedMotion => {
-                (self.selection.reduced_motion, self.draft.reduced_motion) = (changed, draft);
-            }
-            AppearanceToggle::HighContrast => {
-                (self.selection.high_contrast, self.draft.high_contrast) = (changed, draft);
-            }
-        }
-        self.mark_changed();
-        true
     }
-}
 
-impl AppearancePage {
-    pub(super) fn switches(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+    pub(super) fn render(&self, state: &AppearanceState, expanded: bool, tools: Tools<'_, '_>) -> Div {
+        let window = tools.window;
+        let descriptions = !short_window(window)
+            || window.viewport_size().height >= px(620.)
+                && !expanded
+                && state.results.as_ref().is_some_and(|indices| indices.len() <= 3);
         div()
             .flex()
             .flex_shrink_0()
@@ -62,25 +49,21 @@ impl AppearancePage {
                     AppearanceToggle::ReducedMotion,
                     AppearanceToggle::HighContrast,
                 ]
-                .map(|toggle| self.toggle_row(toggle, p, window, cx)),
+                .map(|toggle| self.toggle_row(toggle, state, descriptions, &tools)),
             )
-    }
-
-    fn show_switch_descriptions(&self, window: &Window) -> bool {
-        !short_window(window)
-            || window.viewport_size().height >= px(620.)
-                && !self.inspector.expanded()
-                && self.state.results.as_ref().is_some_and(|indices| indices.len() <= 3)
     }
 
     fn toggle_row(
         &self,
         toggle: AppearanceToggle,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
+        state: &AppearanceState,
+        descriptions: bool,
+        tools: &Tools<'_, '_>,
     ) -> Stateful<Div> {
-        let displayed = self.state.displayed();
+        let p = tools.palette;
+        let window = tools.window;
+        let cx = tools.cx;
+        let displayed = state.displayed();
         let paused = displayed.high_contrast && !displayed.reduced_motion;
         let spec = match toggle {
             AppearanceToggle::Studio => ToggleRowSpec {
@@ -90,7 +73,7 @@ impl AppearancePage {
                 title: "Studio Mode",
                 caption: "Neutral colors",
                 description: "Use neutral grays across the desktop.",
-                changed: self.state.selection.studio,
+                changed: state.selection.studio,
             },
             AppearanceToggle::ReducedMotion => ToggleRowSpec {
                 id: "toggle-reduced-motion",
@@ -103,7 +86,7 @@ impl AppearancePage {
                 } else {
                     "Skip the fade between wallpapers."
                 },
-                changed: self.state.selection.reduced_motion,
+                changed: state.selection.reduced_motion,
             },
             AppearanceToggle::HighContrast => ToggleRowSpec {
                 id: "toggle-high-contrast",
@@ -112,7 +95,7 @@ impl AppearancePage {
                 title: "High contrast",
                 caption: "Stronger colors",
                 description: "Use stronger colors and opaque controls.",
-                changed: self.state.selection.high_contrast,
+                changed: state.selection.high_contrast,
             },
         };
         let focus_click = spec.handle.clone();
@@ -129,10 +112,10 @@ impl AppearancePage {
             .role(Role::Switch)
             .aria_label(spec.title)
             .aria_description(spec.description)
-            .when(!self.show_switch_descriptions(window), |d| {
+            .when(!descriptions, |d| {
                 d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description.into(), p)).into())
             })
-            .aria_disabled(self.state.in_flight())
+            .aria_disabled(state.in_flight())
             .aria_toggled(toggled(on))
             .track_focus(spec.handle)
             .map(|d| crate::scroll::target(d, spec.handle.is_focused(window)))
@@ -174,7 +157,7 @@ impl AppearancePage {
                             .font_weight(p.interface.emphasis())
                             .child(name),
                     )
-                    .when(self.show_switch_descriptions(window), |d| {
+                    .when(descriptions, |d| {
                         d.child(
                             div()
                                 .text_size(p.interface.px(12.))
