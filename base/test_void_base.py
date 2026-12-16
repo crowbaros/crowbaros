@@ -1109,6 +1109,20 @@ class Desktop(BuildFixture):
         self.assertEqual(install[install.index('--sha256') + 1], '$sha256')
         self.assertIn('Apply separately', section)
 
+    def test_installed_guides_review_one_release_before_accepting_and_keep_apply_separate(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        section = guide.read_text().split('## Updating themes\n', 1)[1].split('\n## ', 1)[0]
+        commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme [^`]+)`', section)]
+        inspect, compare, accept = commands
+        self.assertEqual(inspect, ['crowbar', 'theme', 'update', '$id', '--json'])
+        self.assertEqual(compare, [*inspect[:-1], '$path', '--json'])
+        self.assertEqual(accept, [*compare[:-1], '--accept', '$review', '--json'])
+        for choice in ('--pin', '--unpin', '--rollback', '--download'):
+            self.assertIn(choice, section)
+        self.assertIn('Apply separately', section)
+        self.assertIn('conflicts', section)
+
     def test_the_image_step_has_a_mount_namespace_to_lend_the_lab_packages_dev(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build(lab_account=True)

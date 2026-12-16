@@ -67,3 +67,18 @@ ask for it. Download only when requested.
 
 Stop on a mismatch. Apply separately only if the person wants to
 change the desktop.
+
+## Updating themes
+
+Use the installed family ID or its local alias, even for a variant.
+Inspect with `crowbar theme update "$id" --json`. Compare a local
+package with `crowbar theme update "$id" "$path" --json`.
+Show the source, versions, digests, changes, missing assets and
+conflicts. Stop if there is no `review` code.
+
+Only after the person approves that comparison, use its code in
+`crowbar theme update "$id" "$path" --accept "$review" --json`.
+For a verified download, pin, unpin or rollback, replace `"$path"`
+on both calls with `--download "$download"`, `--pin`, `--unpin` or
+`--rollback`. Never unpin to get around a conflict. If anything
+changes, review again. Apply separately only when requested.
