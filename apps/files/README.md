@@ -56,7 +56,8 @@ with the containing folder resolved. The calling app writes the file.
   the picture into an open editor to replace its selected image. In a narrow
   list, Files makes room for names by hiding dates first, then sizes. The
   inspector still shows both. The creation action is unavailable in Trash
-  and in the picker.
+  and in the picker. See the [picture menu](docs/assets/create-theme.webp)
+  and [a drop beside the inspector](docs/assets/drop-theme.webp).
 - **Space quick preview**: Instant full-size preview overlay for images,
   text/code files, and folder contents.
 - **Sidebar**: `HOME` directories, pinned folders (`Ctrl+P`), `Views`

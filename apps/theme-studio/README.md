@@ -34,17 +34,20 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
    Theme Studio checks the pictures again and copies them into the private
    draft. Once it's saved you can move the originals.
 2. Open **Drafts** (Ctrl+B). Use Up, Down, Home and End to browse. Click
-   a draft or press Enter to open it. Ctrl+R refreshes the library.
+   a draft or press Enter to [reopen it](docs/assets/draft-reopened.webp).
+   Ctrl+R refreshes the library.
 3. To use a saved draft on the desktop, choose **Save as new theme…**
    (Ctrl+Shift+S). Review the name and choose **Save theme**. The new
    design is selected in **Themes**. Choose **Apply** when you want it
    on the desktop. Editing the draft again leaves that copy alone.
 
-If a name is in use, type a different one and retry. If another window
-has saved the draft, **Edit a copy** keeps your working choices under a
-new name. You can also reopen the saved draft. If a picture has changed,
-choose it again before saving. Canceling the picker or choosing an
-unreadable image leaves your work in place.
+If a [name is in use](docs/assets/draft-collision.webp), type a different
+one and retry. You can [review the new theme](docs/assets/draft-created.webp)
+before applying it. If another window has saved the draft,
+[**Edit a copy**](docs/assets/draft-conflict.webp) keeps your work under a
+new name. You can [reopen either version](docs/assets/draft-copy.webp).
+If a picture has changed, choose it again before saving. Canceling the
+picker or choosing an unreadable image leaves your work in place.
 
 In a narrow window, use **Library** to browse themes and drafts. Escape
 returns to the editor. F11 enters or leaves full screen. Tab and Shift+Tab
@@ -56,7 +59,8 @@ editing** and Escape return to the draft.
 ![The compact close prompt keeps both choices visible with large bold text.](docs/assets/draft-close.webp)
 
 To remove a personal theme, select it in **Themes** and choose the trash
-icon. Cancel has focus first. Removing the active design reveals the
+icon. The [confirmation](docs/assets/delete-theme.webp) names the replacement
+for an active theme. Cancel has focus first. Removing the active design reveals the
 installed theme with the same ID or falls back to Nullkeel Dark. The
 separate draft stays in **Drafts**.
 
