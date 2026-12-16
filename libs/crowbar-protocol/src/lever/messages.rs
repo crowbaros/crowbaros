@@ -11,9 +11,9 @@ use super::serde_helpers::{
     deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
 use super::thread::{
-    ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, QueuedWire,
-    RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory,
-    TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
+    ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, ProjectSummary,
+    QueuedWire, RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire,
+    TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -241,6 +241,23 @@ pub enum ClientRequest {
     /// The thread as Markdown: its title, then each message and its answer.
     Transcript {
         thread: String,
+    },
+    Projects {
+        #[serde(default, skip_serializing_if = "is_false")]
+        watch: bool,
+    },
+    OpenProject {
+        path: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        create: bool,
+    },
+    AddProjectFolder {
+        project: String,
+        path: String,
+    },
+    ChooseProject {
+        thread: String,
+        project: Option<String>,
     },
     MakeProject {
         thread: String,
@@ -470,6 +487,12 @@ pub enum Reply {
         #[serde(default)]
         warning: Option<String>,
     },
+    Projects {
+        projects: Vec<ProjectSummary>,
+    },
+    ProjectSaved {
+        project: Option<String>,
+    },
     ProjectMade {
         thread: String,
         cwd: String,
@@ -653,6 +676,9 @@ pub enum Event {
         working: Vec<String>,
         #[serde(default)]
         waiting: Vec<String>,
+    },
+    Projects {
+        projects: Vec<ProjectSummary>,
     },
     Threads {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]
