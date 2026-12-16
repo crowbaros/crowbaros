@@ -7,6 +7,7 @@ mod icons;
 pub(crate) mod inspector;
 pub(crate) mod overlays;
 pub(crate) mod panes;
+mod selection;
 pub(crate) mod sidebar;
 
 use crate::FilesApp;
@@ -33,10 +34,13 @@ impl Render for FilesApp {
 
         let mut panes_row = div().flex_1().min_h(px(0.)).flex();
         for idx in 0..self.controller.panes.len() {
-            panes_row = panes_row.child(panes::render_pane(self, idx, p, cx));
+            panes_row = panes_row.child(panes::render_pane(self, idx, p, window, cx));
         }
 
         self.root_element(p, window, cx)
+            .id("file-browser")
+            .role(gpui::Role::Group)
+            .aria_label("Files")
             .child(header::render_header(self, window, p, cx))
             .child(
                 div()

@@ -104,6 +104,12 @@ In Files and the picker, the header buttons tell assistive technology
 which view and sort order are active and whether the inspector is open.
 Back and Forward report when they are unavailable.
 
+In List, Grid and Columns, a short bar marks each selected item. A
+dashed outline follows the keyboard within a selection. Press **Ctrl+L**
+to enter a path. The marks stay in place while you type. The picker
+uses the same cues. Files shows scissors beside items you cut and
+keeps their names at full contrast.
+
 Documents, Downloads, Music, Pictures and Videos have distinct folder
 symbols. A video file keeps a play symbol without a folder tab. You can
 tell them apart even with neutral colors.

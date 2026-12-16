@@ -19,6 +19,14 @@ pub(super) fn save_picker<'a>(
         wayland_parent: None,
         save_name: Some(name.into()),
     };
+    picker_window(cx, folder, spec)
+}
+
+fn picker_window<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    folder: &Path,
+    spec: Picker,
+) -> (gpui::Entity<FilesApp>, &'a mut gpui::VisualTestContext) {
     cx.update(|cx| {
         bootstrap_app(cx);
         crowbar_ui::bind_text_input_keys(cx);
@@ -144,4 +152,103 @@ fn icon_controls_name_sidebar_actions_and_dismissals(cx: &mut gpui::TestAppConte
     });
     click_control(cx, Role::Button, "Dismiss notice");
     cx.update(|_, cx| assert!(app.read(cx).controller.status.is_none()));
+}
+
+fn assert_entry_cues(cx: &mut gpui::VisualTestContext, keyboard: bool) {
+    let update = crowbar_ui::capture_window_tree(cx).unwrap();
+    let tree = crowbar_ui::audit_tree(Some(&update)).unwrap();
+    let quads = cx.update(|w, _| w.painted_quads());
+    let scale = cx.update(|w, _| w.scale_factor());
+    for (name, selected, focused) in [
+        ("Artwork", true, false),
+        ("Drafts", true, keyboard),
+        ("Notes", false, false),
+    ] {
+        let item = tree
+            .find(Role::ListBoxOption, name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(item.selected, Some(selected), "{name}");
+        assert_eq!(item.id == update.focus, focused, "announced keyboard focus for {name}");
+        let rect = item.bounds.unwrap();
+        let inside = quads.iter().filter(|quad| {
+            let center = quad.bounds.center();
+            (rect.x0..rect.x1).contains(&f64::from(center.x.0)) && (rect.y0..rect.y1).contains(&f64::from(center.y.0))
+        });
+        let mark = inside.clone().any(|q| {
+            (2.5..=4.).contains(&(q.bounds.size.width.0 / scale))
+                && q.bounds.size.height.0 / scale >= 14.
+                && q.background.as_solid().is_some_and(|ink| ink.is_opaque())
+        });
+        let ring = inside
+            .clone()
+            .any(|q| q.border_style == gpui::BorderStyle::Dashed && q.border_color.is_opaque());
+        assert_eq!(mark, selected, "selection marker for {name}");
+        assert_eq!(ring, focused, "keyboard focus for {name}");
+    }
+}
+
+#[gpui::test]
+fn selection_marks_remain_when_the_keyboard_leaves_a_range_in_each_view(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Artwork", "Drafts", "Notes"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let spec = Picker {
+        title: "Choose folders".into(),
+        accept: "Open".into(),
+        directory: true,
+        multiple: true,
+        folder: None,
+        wayland_parent: None,
+        save_name: None,
+    };
+    let (_app, cx) = picker_window(cx, dir.path(), spec);
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(720.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home shift-down");
+    cx.run_until_parked();
+    for key in ["ctrl-2", "ctrl-3", "ctrl-1"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_entry_cues(cx, true);
+        cx.simulate_keystrokes("ctrl-l");
+        cx.run_until_parked();
+        assert_entry_cues(cx, false);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn cut_items_stay_identifiable_when_selection_moves_in_each_view(cx: &mut gpui::TestAppContext) {
+    use crate::state::ViewMode;
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Drafts", "Notes"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    cx.update(|cx| {
+        bootstrap_app(cx);
+        cx.bind_keys(key_bindings(false));
+    });
+    let (app, cx) =
+        cx.add_window_view(|w, cx| FilesApp::new(dir.path().to_owned(), false, None, SavedState::default(), w, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home ctrl-x down");
+    cx.run_until_parked();
+    for mode in [ViewMode::List, ViewMode::Grid, ViewMode::Columns] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.controller.set_view_mode(mode);
+                cx.notify();
+            });
+        });
+        let update = crowbar_ui::capture_window_tree(cx).unwrap();
+        let tree = crowbar_ui::audit_tree(Some(&update)).unwrap();
+        for (name, cut) in [("Drafts", true), ("Notes", false)] {
+            let item = tree.find(Role::ListBoxOption, name).unwrap();
+            let (_, node) = update.nodes.iter().find(|(id, _)| *id == item.id).unwrap();
+            assert_eq!(node.description(), cut.then_some("Cut"), "{mode:?} {name}");
+            assert_eq!(item.selected, Some(!cut));
+        }
+    }
 }

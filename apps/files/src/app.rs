@@ -1307,6 +1307,18 @@ impl FilesApp {
         }
     }
 
+    pub(crate) fn keyboard_entry(&self, window: &Window) -> Option<usize> {
+        if self.focus.is_focused(window)
+            && window.last_input_was_keyboard()
+            && self.controller.prompt.is_none()
+            && self.controller.overlay.is_none()
+        {
+            self.controller.pane().selected
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> UiPalette {
         if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
             self.controller.cancel_prompt();

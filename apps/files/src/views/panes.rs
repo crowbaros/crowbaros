@@ -2,7 +2,7 @@
 //! Center pane views (List, Grid, Miller Columns), inline rename/new-folder prompt bar, and footer
 //! notice bar. Reads strictly from cached state snapshots with zero paint-time disk I/O.
 
-use super::{elide_end, icons::icon_button};
+use super::{elide_end, icons::icon_button, selection::Selection};
 use crate::{
     FilesApp,
     fs_model::{self, Entry},
@@ -10,7 +10,9 @@ use crate::{
     state::{ClipboardOp, Location, PromptMode, ViewMode},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
-use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, ObjectFit, div, img, prelude::*, px, rgb, rgba};
+use gpui::{
+    AnyElement, Context, Div, MouseButton, MouseDownEvent, ObjectFit, Role, Window, div, img, prelude::*, px, rgb, rgba,
+};
 use std::{collections::HashSet, path::Path};
 
 fn drop_target<E: InteractiveElement>(
@@ -47,7 +49,13 @@ fn render_entry_icon(entry: &Entry, p: UiPalette, selected: bool, size_px: f32) 
         .child(entry.icon(p, color, size_px))
 }
 
-fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
+fn render_list_pane(
+    app: &FilesApp,
+    pane_idx: usize,
+    p: UiPalette,
+    selection: &Selection<'_>,
+    cx: &mut Context<FilesApp>,
+) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let is_active_pane = pane_idx == ctrl.active_pane;
@@ -88,6 +96,8 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
 
     let mut list = div()
         .id(("pane-list", pane_idx))
+        .role(Role::ListBox)
+        .aria_label("Folder contents")
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
@@ -98,15 +108,8 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
         .flex_col()
         .gap(px(1.));
 
-    let cut_paths: HashSet<_> = ctrl
-        .clipboard
-        .iter()
-        .filter(|c| c.op == ClipboardOp::Cut)
-        .map(|c| &c.path)
-        .collect();
     for (row_idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.is_selected(row_idx);
-        let is_cut = cut_paths.contains(&entry.path);
         let meta_col = if entry.is_dir {
             fs_model::format_item_count(entry.child_count)
         } else {
@@ -128,11 +131,8 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                 .items_center()
                 .gap(px(10.))
                 .rounded(px(4.))
-                .cursor_pointer()
-                .when(selected, |d| d.bg(rgba(p.selection_bg())))
-                .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
-                .when(is_cut, |d| d.opacity(0.5))
                 .child(render_entry_icon(entry, p, selected, 15.))
+                .map(|d| selection.option(d, entry, row_idx, selected, p))
                 .child(
                     div()
                         .flex_1()
@@ -182,19 +182,27 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
     list.into_any_element()
 }
 
-fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
+fn render_grid_pane(
+    app: &FilesApp,
+    pane_idx: usize,
+    p: UiPalette,
+    selection: &Selection<'_>,
+    cx: &mut Context<FilesApp>,
+) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let is_active_pane = pane_idx == ctrl.active_pane;
 
     if pane.entries.is_empty() {
-        return render_list_pane(app, pane_idx, p, cx);
+        return render_list_pane(app, pane_idx, p, selection, cx);
     }
 
     let none = HashSet::new();
     let thumbnails = ctrl.grid_thumbnails.get(pane_idx).unwrap_or(&none);
     let mut grid = div()
         .id(("pane-grid", pane_idx))
+        .role(Role::ListBox)
+        .aria_label("Folder contents")
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
@@ -240,16 +248,8 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                 .items_center()
                 .justify_between()
                 .rounded(px(6.))
-                .cursor_pointer()
-                .when(selected, |d| {
-                    d.bg(rgba(p.selection_bg())).border_1().border_color(rgb(p.focus))
-                })
-                .when(!selected, |d| {
-                    d.border_1()
-                        .border_color(rgb(p.canvas))
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                })
                 .child(thumb)
+                .map(|d| selection.option(d, entry, idx, selected, p))
                 .child(
                     div()
                         .w_full()
@@ -278,11 +278,17 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
     grid.into_any_element()
 }
 
-fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
+fn render_columns_pane(
+    app: &FilesApp,
+    pane_idx: usize,
+    p: UiPalette,
+    selection: &Selection<'_>,
+    cx: &mut Context<FilesApp>,
+) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let Location::Directory(current_dir) = &pane.location else {
-        return render_list_pane(app, pane_idx, p, cx);
+        return render_list_pane(app, pane_idx, p, selection, cx);
     };
 
     let ancestors = fs_model::miller_ancestors(current_dir, &ctrl.home);
@@ -365,6 +371,8 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
     let is_active_pane = pane_idx == ctrl.active_pane;
     let mut active_col = div()
         .id(("cur-col", pane_idx))
+        .role(Role::ListBox)
+        .aria_label("Folder contents")
         .w(px(240.))
         .flex_shrink_0()
         .h_full()
@@ -411,10 +419,8 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                 .items_center()
                 .gap(px(8.))
                 .rounded(px(4.))
-                .cursor_pointer()
-                .when(selected, |d| d.bg(rgba(p.selection_bg())))
-                .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
                 .child(render_entry_icon(entry, p, selected, 14.))
+                .map(|d| selection.option(d, entry, row_idx, selected, p))
                 .child(
                     div()
                         .flex_1()
@@ -525,14 +531,21 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
     strip.into_any_element()
 }
 
-pub(crate) fn render_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_pane(
+    app: &FilesApp,
+    pane_idx: usize,
+    p: UiPalette,
+    window: &Window,
+    cx: &mut Context<FilesApp>,
+) -> Div {
     let ctrl = &app.controller;
     let is_split = ctrl.panes.len() > 1;
     let is_active = pane_idx == ctrl.active_pane;
+    let selection = Selection::new(app, pane_idx, window);
     let content = match ctrl.saved.view_mode {
-        ViewMode::List => render_list_pane(app, pane_idx, p, cx),
-        ViewMode::Grid => render_grid_pane(app, pane_idx, p, cx),
-        ViewMode::Columns => render_columns_pane(app, pane_idx, p, cx),
+        ViewMode::List => render_list_pane(app, pane_idx, p, &selection, cx),
+        ViewMode::Grid => render_grid_pane(app, pane_idx, p, &selection, cx),
+        ViewMode::Columns => render_columns_pane(app, pane_idx, p, &selection, cx),
     };
     let mut wrap = div()
         .flex_1()
