@@ -744,7 +744,10 @@ impl AgentSurface {
             ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
             ProjectStep::Clone => match &proj.panel {
                 ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],
-                ProjectPanel::Clone(CloneStep::Review(_)) => &["Ctrl+Enter clone", "Esc edit"],
+                ProjectPanel::Clone(CloneStep::Review(_)) if proj.clone_available(state) => {
+                    &["Ctrl+Enter clone", "Esc edit"]
+                }
+                ProjectPanel::Clone(CloneStep::Review(_)) => &["Esc edit"],
                 ProjectPanel::Clone(CloneStep::Running(_)) => &["Esc cancel"],
                 ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],

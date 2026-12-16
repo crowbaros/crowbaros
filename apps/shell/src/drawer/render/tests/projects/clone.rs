@@ -267,6 +267,43 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
 }
 
 #[gpui::test]
+fn clone_review_offers_confirmation_only_when_lever_is_available(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"projects","home":"/home/person","projects":[]}),
+    );
+    win.simulate_keystrokes("ctrl-p down down enter");
+    win.simulate_input("https://example.org/Book.git");
+    win.simulate_keystrokes("enter");
+    let check = |win: &mut VisualTestContext, enabled: bool| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, button) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Clone and open"))
+            .unwrap();
+        assert_eq!(button.is_disabled(), !enabled);
+        assert_eq!(button.keyboard_shortcut(), enabled.then_some("Control+Enter"));
+        assert_eq!(has(win, Role::Label, "Ctrl+Enter clone · Esc edit"), enabled);
+        assert_eq!(has(win, Role::Label, "Esc edit"), !enabled);
+    };
+    check(win, true);
+    apply_event(&view, win, AgentEvent::Disconnected);
+    check(win, false);
+    win.simulate_keystrokes("ctrl-enter");
+    assert!(!model.read_with(win, |m, _| m.agent.project().saving));
+    apply_event(&view, win, connected_before_first_model());
+    check(win, true);
+}
+
+#[gpui::test]
 fn the_cloned_folder_offers_enter_only_when_lever_can_open_it(cx: &mut TestAppContext) {
     bind(cx);
     let dir = tempfile::tempdir().unwrap();

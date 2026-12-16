@@ -129,7 +129,7 @@ impl AgentSurface {
                             p,
                             cx,
                         )
-                        .aria_keyshortcuts("Control+Enter"),
+                        .when(available, |button| button.aria_keyshortcuts("Control+Enter")),
                     )
                     .child(self.button("clone-edit", "Edit", ThreadAction::EditClone, true, p, cx));
             }
