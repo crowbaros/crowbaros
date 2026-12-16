@@ -110,7 +110,7 @@ impl Service {
         } else if meta.working_turn.is_some()
             || self.thread_busy(thread)
             || record.session_at_work(thread)
-            || self.discovery.has_pending_send(thread)
+            || self.pending_discovery_send(thread)
         {
             return Err((
                 ErrorCode::Working,

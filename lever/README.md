@@ -2774,6 +2774,11 @@ list watches), and schedules a new harness session in the project folder with a
 the current folder a project keeps the existing session and registers
 that folder even when the thread matched an enclosing project.
 
+Lever prepares the folder in a worker. Before moving a thread it checks
+that the thread, session and turn still match. If another turn has
+started, the thread stays in place. A folder created by the first
+request can be used again without changing its contents.
+
 Request:
 
 ```json

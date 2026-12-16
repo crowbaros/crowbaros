@@ -439,6 +439,10 @@ impl DiscoveryCoordinator {
 }
 
 impl Service {
+    pub(super) fn pending_discovery_send(&self, thread: &str) -> bool {
+        self.discovery.has_pending_send(thread)
+    }
+
     /// Sets how long a running harness has to answer a `session/list`.
     pub fn set_live_list_timeout(&mut self, timeout: Duration) {
         self.discovery.live_list_timeout = timeout;
