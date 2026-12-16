@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+
+mod omarchy;
+
+use super::{Draft, PICTURE_LIMIT, Picture, storage};
+use crate::ActionError;
+use crowbar_theme::{Appearance, ThemeColors, images, validate_filename, validation::public_label_issue};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+};
+
+const MAX_PALETTE: u64 = 256 * 1024;
+const MAX_ART: u64 = 128 * 1024 * 1024;
+const MAX_ENTRIES: usize = 64;
+const EXPORT: &str = "Imported pictures stay private. Share colors only with permission and keep the credits.";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportFormat {
+    Omarchy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSource {
+    pub format: ImportFormat,
+    pub path: PathBuf,
+}
+
+pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
+    let fields = serde_json::Map::deserialize(d)?;
+    ImportSource::deserialize(serde_json::Value::Object(fields))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportReport {
+    source: String,
+    pub(super) credits: String,
+    inferred: String,
+    skipped: String,
+    export: String,
+}
+
+impl ImportReport {
+    pub fn rows(&self) -> [(&'static str, &str); 5] {
+        [
+            ("Source", &self.source),
+            ("Credits", &self.credits),
+            ("Inferred", &self.inferred),
+            ("Skipped", &self.skipped),
+            ("Export", &self.export),
+        ]
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        self.export == EXPORT
+            && public_label_issue(&self.credits).is_none()
+            && self
+                .rows()
+                .iter()
+                .all(|(_, text)| !text.is_empty() && text.len() <= 4096 && !text.contains(char::is_control))
+    }
+}
+
+struct Palette {
+    name: String,
+    source: String,
+    credits: String,
+    tone: Appearance,
+    colors: ThemeColors,
+    inferred: Vec<String>,
+    skipped: Vec<String>,
+    pictures: Vec<Picture>,
+}
+
+/// Read a local palette and approved artwork into an unsaved draft for review.
+pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
+    let palette = match source.format {
+        ImportFormat::Omarchy => omarchy::read(&source.path)?,
+    };
+    let report = ImportReport {
+        source: palette.source,
+        credits: palette.credits,
+        inferred: palette.inferred.join(", "),
+        skipped: if palette.skipped.is_empty() {
+            "Nothing".into()
+        } else {
+            palette.skipped.join(", ")
+        },
+        export: EXPORT.to_owned(),
+    };
+    if !report.valid() {
+        return Err(ActionError::invalid_input(
+            "Use short, plain labels and public credits in the palette.",
+        ));
+    }
+    let name = if storage::name_id(&palette.name).is_ok() {
+        palette.name
+    } else {
+        "Imported colors".into()
+    };
+    let mut draft = Draft::from_palette(name, palette.tone, palette.colors, None);
+    draft.import = Some(Box::new(report));
+    draft.pictures = palette.pictures;
+    Ok(draft)
+}
+
+fn invalid() -> ActionError {
+    ActionError::invalid_input("Choose a local palette with regular, non-executable files and no links.")
+}
+
+fn local(path: &Path) -> Result<&Path, ActionError> {
+    let path = path.components().as_path();
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(invalid());
+    }
+    crowbar_fs::refuse_symlink_ancestors(path).map_err(|_| invalid())?;
+    Ok(path)
+}
+
+fn read(root: &Path, relative: &Path, limit: u64) -> Result<(File, Vec<u8>), ActionError> {
+    let (mut file, meta) =
+        crowbar_fs::open_regular_beneath_nofollow(root, relative, Some(limit)).map_err(|_| invalid())?;
+    if meta.nlink() != 1 || meta.mode() & 0o7111 != 0 {
+        return Err(invalid());
+    }
+    let mut data = vec![0; meta.len() as usize];
+    file.read_exact(&mut data).map_err(|_| invalid())?;
+    if !matches!(file.read(&mut [0]), Ok(0)) {
+        return Err(invalid());
+    }
+    Ok((file, data))
+}
+
+fn raster(path: &Path) -> Option<String> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jpeg" | "jpg" => Some("jpg".into()),
+        "tif" | "tiff" => Some("tiff".into()),
+        other @ ("png" | "webp" | "bmp" | "gif") => Some(other.into()),
+        _ => None,
+    }
+}
+
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, ActionError> {
+    let entries = match fs::read_dir(local(dir)?) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(invalid()),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        if names.len() == MAX_ENTRIES {
+            return Err(ActionError::invalid_input(
+                "Choose a backgrounds folder with at most 64 entries.",
+            ));
+        }
+        names.push(PathBuf::from(entry.map_err(|_| invalid())?.file_name()));
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn backgrounds(root: &Path, palette: &mut Palette) -> Result<(), ActionError> {
+    let folder = root.join("backgrounds");
+    let mut budget = MAX_ART;
+    let mut skipped = 0;
+    for name in entries(&folder)? {
+        let Some(format) = raster(&name) else {
+            skipped += 1;
+            continue;
+        };
+        if palette.pictures.len() == PICTURE_LIMIT {
+            return Err(ActionError::invalid_input("A draft holds at most 16 wallpapers."));
+        }
+        let label = name.to_str().ok_or_else(invalid)?;
+        if validate_filename(label).is_err() || label.contains(char::is_control) || label.contains(':') {
+            return Err(invalid());
+        }
+        let (file, bytes) = read(
+            root,
+            &Path::new("backgrounds").join(&name),
+            budget.min(images::MAX_FILE),
+        )?;
+        budget -= bytes.len() as u64;
+        let detected = images::picture_name(&name, &bytes).map_err(ActionError::invalid_input)?;
+        if raster(Path::new(&detected)).as_ref() != Some(&format) {
+            return Err(ActionError::invalid_input(
+                "A background does not match its image format.",
+            ));
+        }
+        let picture = Picture::imported(folder.join(&name), label.to_owned(), file, bytes)?;
+        palette.pictures.push(picture);
+    }
+    if palette.pictures.is_empty() {
+        palette.skipped.push("No backgrounds found".into());
+    }
+    if skipped > 0 {
+        palette.skipped.push(format!("Other background entries ({skipped})"));
+    }
+    Ok(())
+}

@@ -4,6 +4,7 @@
 mod actions;
 mod artwork;
 mod colors;
+mod imports;
 mod pictures;
 mod storage;
 mod suggestions;
@@ -19,6 +20,7 @@ pub use actions::{
 };
 pub use artwork::{ArtworkResult, ThemeArtworkArgs, artwork_offer, discard_artwork, keep_artwork};
 pub use colors::{ColorChange, ColorReport, RoleColor};
+pub use imports::{ImportFormat, ImportReport, ImportSource, import_palette};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};
 pub use suggestions::{Suggestion, SuggestionResult, Suggestions, ThemeSuggestArgs, suggest};
@@ -37,6 +39,8 @@ pub struct DraftInfo {
     pub suggestion: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub artwork: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<Box<ImportReport>>,
     pub name: String,
     pub variant: Appearance,
     pub study: Study,
@@ -93,6 +97,7 @@ fn copy_name(mut name: String) -> String {
 #[derive(Clone, Debug)]
 pub struct Draft {
     pub plan: ColorPlan,
+    import: Option<Box<ImportReport>>,
     original: Option<Original>,
     saved: Option<Box<DraftSummary>>,
     pub name: String,
@@ -126,6 +131,7 @@ impl Draft {
         .map(|(r, g, b)| Accent::from_rgb(r, g, b));
         Self {
             plan: ColorPlan::default(),
+            import: None,
             original: None,
             saved: None,
             name: String::new(),
@@ -190,6 +196,7 @@ impl Draft {
             study: Study::Natural,
             accent: Accent::from_color(colors.accent),
             plan,
+            import: None,
             original: Some(Original {
                 variant,
                 colors,
@@ -231,6 +238,7 @@ impl Draft {
             && self.samples == info.samples
             && self.selected() == info.selected
             && self.plan == saved.plan
+            && self.import == info.import
             && self.original == saved.original
             && self.pictures.len() == saved.assets.len()
             && saved
@@ -251,6 +259,10 @@ impl Draft {
 
     pub fn revision(&self) -> u64 {
         self.saved.as_ref().map_or(0, |row| row.info.revision)
+    }
+
+    pub fn import_report(&self) -> Option<&ImportReport> {
+        self.import.as_deref()
     }
 
     pub fn samples(&self) -> &[Accent] {

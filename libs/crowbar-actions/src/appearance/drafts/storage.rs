@@ -52,6 +52,10 @@ impl Record {
                     && info.suggestion.is_none()
                     && info.pictures == 1
                     && self.assets.iter().all(Asset::is_returned)))
+            && info
+                .import
+                .as_ref()
+                .is_none_or(|report| !info.artwork && info.suggestion.is_none() && report.valid())
             && name_id(&info.name).is_ok()
             && (1..=8).contains(&info.samples.len())
             && info.pictures == self.assets.len()
@@ -87,6 +91,7 @@ impl DraftInfo {
             revision,
             suggestion,
             artwork: false,
+            import: draft.import.clone(),
             name: draft.name.trim().into(),
             variant: draft.variant,
             study: draft.study,
@@ -219,6 +224,7 @@ pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<
     check_current(paths, &row)?;
     Ok(Draft {
         original: row.original.clone(),
+        import: info.import.clone(),
         plan: row.plan.clone(),
         name: info.name.clone(),
         variant: info.variant,

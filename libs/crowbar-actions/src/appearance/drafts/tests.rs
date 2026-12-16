@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod imports;
+
 use super::super::{AppearancePaths, tests::ONE_BLUE_PIXEL_PNG};
 use crate::{
     ErrorKind,

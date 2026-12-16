@@ -689,6 +689,18 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 (&flag[2..], Value::from(value()?))
             }
             (ActionId::ThemeCreate, "--from") => ("from", Value::from(value()?)),
+            (ActionId::ThemeCreate, "--import") => {
+                let format = value()?;
+                let source = words
+                    .next()
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .ok_or_else(usage)?;
+                let path = std::path::absolute(source).map_err(|_| usage())?;
+                (
+                    "import",
+                    json!({"format":format, "path":path.to_str().ok_or_else(usage)?}),
+                )
+            }
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--image") | (ActionId::ThemeEdit, "--add") => {
                 let path = std::path::absolute(value()?).map_err(|_| usage())?;
                 (&flag[2..], Value::from(path.to_str().ok_or_else(usage)?))
