@@ -584,6 +584,121 @@ fn a_thread_cannot_use_either_client_socket_to_launch_as_the_person() {
 }
 
 #[test]
+fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_history_bridge() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_with_config(
+        &dir,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::OpenCode,
+            ..fake_config()
+        },
+    );
+    let open = json!({"op":"open-project","path":dir.0});
+    let opened = svc
+        .handle_request(1, true, false, &open, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let project = opened["project"].as_str().unwrap();
+    let start = json!({"op":"send","cwd":dir.0,"project":project,"mode":"ask-first","text":"Review my notes"});
+    let sent = svc
+        .handle_request(1, true, false, &start, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let thread = sent["thread"].as_str().unwrap();
+    drive_harness_start(&mut svc, &mut log, thread);
+    handle.set_session_mode("main", "ask-first");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.into(),
+        session_id: "main".into(),
+        afresh: false,
+        catalog: Some(one_model_catalog("example")),
+        current_model: Some("example".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let (auth, token) = mcp_credentials(&handle, thread);
+    let launch = json!({"op":"mcp-call","auth":auth,"session":token,"meta_session":"main","tool":"launch_thread",
+        "arguments":{"project":project,"instance":"fake","model":"example","mode":"ask-first","message":"Private first message"}});
+    let pending = svc.handle_request(2, false, true, &launch, &mut log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let card = loop {
+        let effects = svc.on_wake(&mut log);
+        if let Some(request) = effects.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
+            break request.message;
+        }
+        assert!(
+            effects.replies.is_empty(),
+            "{:?}",
+            effects.replies.first().map(|r| &r.message)
+        );
+        assert!(std::time::Instant::now() < deadline, "missing launch approval");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(card["title"], "Start an independent thread?");
+    assert!(card["detail"].as_str().unwrap().contains("Private first message"));
+    let link = json!({"thread":thread,"turn":1,"request":card["request"]});
+    for person in [true, false] {
+        let list = svc
+            .handle_request(5, person, false, &json!({"op":"list"}), &mut log)
+            .reply
+            .unwrap();
+        let row = &list["threads"][0];
+        assert_eq!(row["project"], project);
+        assert_eq!(row["waiting"], true);
+        assert!(!list.to_string().contains("Private first message"));
+        if person {
+            assert!(row.get("pending").is_none());
+        } else {
+            assert_eq!(row["pending"], json!([{"link":link,"title":card["title"]}]));
+        }
+    }
+    let open_card = json!({"op":"open-request","link":link});
+    let opened = svc.handle_request(5, false, false, &open_card, &mut log);
+    assert_eq!(opened.subscribe.as_deref(), Some(thread));
+    let record = opened.reply.unwrap();
+    assert_eq!(record["source"]["turns"][0]["requests"][0]["detail"], card["detail"]);
+    let answer = json!({"op":"answer","thread":thread,"request":card["request"],"answer":"once"});
+    for person in [false, true] {
+        let thread_answer = svc.handle_thread_request(3, person, thread, &answer, &mut log);
+        let unknown = svc.handle_request_from(3, person, false, None, &answer, &mut log);
+        for result in [thread_answer, unknown] {
+            assert!(result.broadcasts.is_empty() && result.subscribe.is_none());
+            assert_eq!(result.reply.unwrap()["code"], "unauthorized");
+        }
+    }
+    let mut decline = answer;
+    decline["answer"] = json!("no");
+    let declined = svc.handle_request(1, true, false, &decline, &mut log).reply.unwrap();
+    assert_eq!(declined["reply"], "ok");
+    let stale = svc.handle_request(5, false, false, &open_card, &mut log);
+    assert!(stale.subscribe.is_none() && stale.reply.unwrap()["source"].is_null());
+    let db = rusqlite::Connection::open(path).unwrap();
+    let saved: String = db
+        .query_row("SELECT detail FROM requests WHERE thread_id=?1", [thread], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(saved.contains("Private first message"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM threads", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let history = json!({"op":"mcp-call","auth":auth,"session":token,"meta_session":"main","tool":"read_thread",
+        "arguments":{"view":"activity","turn":1}});
+    let result = svc.handle_request(4, false, true, &history, &mut log).reply.unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    let text = result["text"].as_str().unwrap();
+    assert!(text.contains("Start an independent thread?"));
+    assert!(!text.contains("Private first message"));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_thread_cannot_make_an_assignment_independent_through_either_client_socket() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, _db, thread, _, _) = caller(&dir, HarnessKind::OpenCode);

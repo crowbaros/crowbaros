@@ -185,6 +185,8 @@ pub(crate) fn is_main_tool(tool: &str) -> bool {
     MAIN_TOOLS.contains(&tool)
 }
 
+pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
+
 pub(crate) fn parse_launch(input: &Value) -> Option<crowbar_protocol::lever::LaunchThread> {
     if input.as_object()?.values().any(Value::is_null) {
         return None;
@@ -280,6 +282,9 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
 }
 
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
+    if title == LAUNCH_APPROVAL_TITLE {
+        return true;
+    }
     let lower = title.trim().to_ascii_lowercase();
     [TOOL_READ_THREAD, TOOL_LIST_THREADS, TOOL_WAIT_THREAD]
         .iter()

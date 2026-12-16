@@ -340,7 +340,7 @@ impl Service {
                 act: None,
                 subagent: None,
                 kind: "other",
-                title: "Start an independent thread?",
+                title: crate::mcp::LAUNCH_APPROVAL_TITLE,
                 detail: Some(&detail),
                 path: None,
                 answers: &answers,
