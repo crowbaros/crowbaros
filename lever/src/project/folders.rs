@@ -25,6 +25,15 @@ fn checked_text(path: &Path) -> Result<&str, ProjectError> {
         .ok_or_else(|| ProjectError::Invalid("Choose a folder with a displayable path.".into()))
 }
 
+pub(crate) fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
+    if real.parent().is_none() || real == home || home.canonicalize().is_ok_and(|path| real == path) {
+        return Err(ProjectError::Filesystem(
+            "Choose a project folder other than home or the filesystem root.".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Folder {
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
@@ -45,6 +54,9 @@ impl Folder {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
+        if name.len() > libc::NAME_MAX as usize {
+            return Err(ProjectError::Invalid("Choose a shorter folder name.".into()));
+        }
         let check = |target: &Path| {
             let path = checked_text(target)?;
             if reserved.iter().any(|saved| saved == path) {
@@ -91,6 +103,7 @@ impl Folder {
                 path.display()
             ))
         })?;
+        check_root(&real, home)?;
         let folder = Self::inspect(&real)?;
         fs::read_dir(&real)
             .map_err(|err| ProjectError::Filesystem(format!("Could not read {}. {err}", folder.path)))?;
@@ -206,11 +219,13 @@ impl FolderJob {
                 paths
                     .into_iter()
                     .map(|path| {
-                        let folders = if Path::new(&path) == home {
-                            Vec::new()
-                        } else {
-                            Folder::ancestors(&path)
-                        };
+                        let mut folders = Folder::ancestors(&path);
+                        if folders
+                            .first()
+                            .is_some_and(|folder| check_root(Path::new(&folder.path), home).is_err())
+                        {
+                            folders.clear();
+                        }
                         (path, folders)
                     })
                     .collect(),

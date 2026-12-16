@@ -147,7 +147,7 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(name))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
             );
-        } else if thread.is_some_and(|t| !t.project_choices.is_empty()) {
+        } else if thread.is_some_and(|t| !t.archived && !t.project_choices.is_empty()) {
             bar = bar.child(
                 self.button(
                     "choose-project",
@@ -454,7 +454,7 @@ impl AgentSurface {
             ProjectStep::Name => {
                 let name = proj.name.trim();
                 let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
-                let can_confirm = available && checked.is_ok();
+                let can_confirm = available && !proj.browse_loading && checked.is_ok();
                 let says = match (&checked, name.is_empty()) {
                     (_, true) => "Choose a name for the folder in ~/Projects.".to_string(),
                     (Ok(_), _) => "Create folder at".to_string(),
@@ -562,8 +562,12 @@ impl AgentSurface {
                                 }),
                         );
                     }
-                    let can_use = available && !proj.browse_loading && query.is_empty();
-                    let button = if busy {
+                    let can_use = available && proj.can_use_folder() && query.is_empty();
+                    let button = if proj.browse_loading {
+                        "Reading folders…"
+                    } else if dir == "/" || Some(dir.as_str()) == home {
+                        "Choose a subfolder"
+                    } else if busy {
                         "Saving…"
                     } else if inspecting {
                         "Add this folder"
@@ -670,6 +674,21 @@ impl AgentSurface {
                                         )),
                                 ),
                         );
+                } else if proj.browse_failed
+                    && !proj.browse_loading
+                    && let Some((name, _, path)) = folder_rows(proj, &query).into_iter().next()
+                {
+                    card = card.child(self.folder_row(
+                        FolderRowSpec {
+                            id: "retry-project-folder".into(),
+                            name,
+                            note: None,
+                            action: ThreadAction::BrowseProjectDir(path),
+                            on: true,
+                        },
+                        p,
+                        cx,
+                    ));
                 } else {
                     card = card.child(
                         div()

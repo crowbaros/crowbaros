@@ -31,6 +31,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) place: Option<String>,
     pub(crate) browse_open: bool,
     pub(crate) browse_loading: bool,
+    pub(crate) browse_failed: bool,
     pub(crate) browse_again: bool,
     pub(crate) browse_dir: Option<String>,
     pub(crate) browse_parent: Option<String>,
@@ -198,6 +199,17 @@ impl ProjectFormState {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
+    pub(crate) fn can_use_folder(&self) -> bool {
+        self.browse_open
+            && !self.browse_loading
+            && !self.browse_failed
+            && !self.saving
+            && self
+                .browse_dir
+                .as_deref()
+                .is_some_and(|dir| dir != "/" && Some(dir) != self.browse_home.as_deref())
+    }
+
     pub(super) fn start_browsing(&mut self, effects: &mut Vec<AgentEffect>) {
         self.error = None;
         self.browse_open = true;
@@ -226,6 +238,7 @@ impl ProjectFormState {
             self.start_browsing(effects);
             return;
         }
+        self.browse_failed = result.is_err();
         match result {
             Ok(listing) => {
                 self.browse_home = Some(listing.home);

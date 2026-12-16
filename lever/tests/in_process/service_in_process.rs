@@ -841,6 +841,20 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
     svc.on_harness_readable(&mut log);
     handle.take_calls();
 
+    for path in ["~", "/"] {
+        let refused = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"make-project","thread":tid,"path":path}),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(refused["code"], "project-error");
+        assert!(handle.take_calls().is_empty());
+    }
     let project_path = dir.0.join("my-app");
     let moved = svc
         .handle_request(

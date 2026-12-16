@@ -37,6 +37,9 @@ pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &st
     if let Some(path) = typed_path(query, proj.browse_home.as_deref()) {
         return vec![(format!("Go to {}", query.trim()), false, path)];
     }
+    if proj.browse_dir.is_none() && proj.browse_failed {
+        return vec![("Go home".into(), false, "~".into())];
+    }
     let query = query.trim().to_lowercase();
     let repository = proj.repository.iter().filter(|_| query.is_empty()).map(|root| {
         (

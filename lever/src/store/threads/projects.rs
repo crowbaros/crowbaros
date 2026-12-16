@@ -113,7 +113,7 @@ impl Store {
 
     pub(crate) fn promote_current_folder(&self, thread: &str) -> Result<(), ProjectError> {
         self.conn.execute(
-            "UPDATE threads SET project_state='opening' WHERE id=?1 AND project_id IS NULL AND project_choices IS NULL",
+            "UPDATE threads SET project_state='opening',project_id=NULL,project_choices=NULL WHERE id=?1",
             [thread],
         )?;
         Ok(())

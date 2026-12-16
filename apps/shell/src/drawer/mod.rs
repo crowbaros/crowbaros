@@ -842,10 +842,12 @@ impl AgentSurface {
             }
             ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
             ProjectStep::Name | ProjectStep::Folder => {
+                self.project_step = ProjectStep::Sources;
                 if self.model.read(cx).agent.project().browse_open {
                     self.action(ThreadAction::ToggleProjectBrowse, window, cx);
+                } else {
+                    self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
                 }
-                self.project_step = ProjectStep::Sources;
                 self.project_row = 0;
                 self.project_search.update(cx, |input, cx| input.set_text("", cx));
                 window.focus(&self.focus, cx);

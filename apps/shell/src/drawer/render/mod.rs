@@ -986,10 +986,8 @@ impl Render for AgentSurface {
                             }
                         }
                         (ProjectStep::Sources, "enter") if plain => {
-                            if let Some(item) = project_items(this.model.read(cx).agent.project())
-                                .into_iter()
-                                .nth(this.project_row)
-                            {
+                            let items = project_items(this.model.read(cx).agent.project());
+                            if let Some(item) = items.get(this.project_row.min(items.len().saturating_sub(1))) {
                                 item.activate(this, w, cx);
                             }
                         }

@@ -2726,6 +2726,8 @@ The person and the drawer can manage projects without starting a
 harness. Each project has an ID, a display name, a primary folder and
 optionally more folders. Two projects can have the same name. Follow
 the ID when selecting one and show the path to tell them apart.
+Home and the filesystem root cannot be project folders. A question at
+home stays outside projects.
 
 - `{"op":"projects","watch":true}` returns `reply: "projects"` with
   `projects` and the home directory in `home`. It subscribes to
@@ -2763,7 +2765,8 @@ it in Lever's record, emits `thread-updated` with the new `cwd` (and refreshes
 list watches), and schedules a new harness session in the project folder with a
 `<thread-history>` handoff on the next turn. Either `name` (with optional
 `place`, defaulting to `~/Projects`) or an exact `path` is given. Making
-the current folder a project keeps the existing session.
+the current folder a project keeps the existing session and registers
+that folder even when the thread matched an enclosing project.
 
 Request:
 

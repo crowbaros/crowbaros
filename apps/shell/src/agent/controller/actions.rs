@@ -261,8 +261,6 @@ impl AgentController {
                     && !self.project.saving
                 {
                     self.project.error = None;
-                    self.project.browse_dir = None;
-                    self.project.repository = None;
                     self.project.browse_loading = true;
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs {
                         path: Some(dir),
@@ -271,11 +269,7 @@ impl AgentController {
                 }
             }
             ThreadAction::UseProjectFolder(folder) => {
-                if self.project.saving
-                    || self.project.browse_loading
-                    || !self.project.browse_open
-                    || self.project.browse_dir.as_ref() != Some(&folder)
-                {
+                if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {
                     return false;
                 }
                 self.project.place = None;

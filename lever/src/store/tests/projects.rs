@@ -188,3 +188,60 @@ fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice(
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
+    let store = store_in_temp("project-current");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    let chapter = pages.join("One");
+    fs::create_dir_all(&chapter).unwrap();
+    let outer = store.open_project(&folder(&book), None).unwrap();
+    for (id, path) in [("pages", &pages), ("chapter", &chapter), ("other", &chapter)] {
+        store
+            .create_discovered_thread(id, id, path.to_str().unwrap(), None, None, id, STARTING_MODE, 1, 1)
+            .unwrap();
+    }
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "pages").project, Some(outer.clone()));
+    for (id, path) in [("pages", &pages), ("chapter", &chapter)] {
+        store.promote_current_folder(id).unwrap();
+        index(&store, &home);
+        let row = summary_of(&store, id);
+        let project = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.primary == path.to_str().unwrap())
+            .unwrap();
+        assert_eq!(row.project, Some(project.id));
+        assert!(row.project_choices.is_empty());
+        assert!(summary_of(&store, "other").project_choices.contains(&outer));
+    }
+    assert_eq!(summary_of(&store, "other").project_choices.len(), 3);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_nothing() {
+    let store = store_in_temp("project-home");
+    let home = store.path().parent().unwrap().to_owned();
+    std::os::unix::fs::symlink(&home, home.join("link")).unwrap();
+    for path in ["~", "~/link"] {
+        let job = FolderJob::Open {
+            path: path.into(),
+            project: None,
+        };
+        assert!(job.run(&home).is_err());
+    }
+    let job = FolderJob::Create {
+        path: format!("~/Projects/{}", "a".repeat(256)),
+        reserved: vec![],
+    };
+    assert!(job.run(&home).is_err());
+    assert!(!home.join("Projects").exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}

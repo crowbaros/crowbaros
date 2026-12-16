@@ -885,6 +885,10 @@ impl Service {
             ));
         };
         super::delegation::check_review_change(self.recorded(), thread_id, Some(meta))?;
+        let home = default_cwd();
+        let real = target.canonicalize();
+        project::check_root(real.as_deref().unwrap_or(target), Path::new(&home))
+            .map_err(|e| (e.code(), e.message().to_string()))?;
         let created = project::ensure_project_dir(target).map_err(|e| (e.code(), e.message().to_string()))?;
         if target_str == meta.cwd {
             self.record().promote_current_folder(thread_id).map_err(|err| {
