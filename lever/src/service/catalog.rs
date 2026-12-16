@@ -985,6 +985,7 @@ impl Service {
         &mut self,
         peer_id: u64,
         requested_instance: Option<&str>,
+        cwd: Option<&str>,
         model: &str,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -993,6 +994,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let instance_id = inst.id.clone();
+        let dir = self.models_dir(&instance_id, cwd);
 
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
@@ -1007,7 +1009,7 @@ impl Service {
                 broadcasts: Vec::new(),
             };
         }
-        if let Some(catalog) = self.home_catalog(&instance_id)
+        if let Some(catalog) = self.model_catalog(&instance_id, &dir)
             && catalog.supported
             && !catalog.models.is_empty()
             && !catalog.models.iter().any(|m| m.id == model)
@@ -1030,7 +1032,7 @@ impl Service {
         if let Some(harness) = self.probe_harness_mut(&instance_id)
             && harness.is_initialized()
         {
-            harness.probe_efforts(&default_cwd(), model);
+            harness.probe_efforts(&dir, model);
         }
         RequestOutcome {
             reply: None,

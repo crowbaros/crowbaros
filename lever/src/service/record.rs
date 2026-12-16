@@ -55,6 +55,14 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn starting_project(
+        &self,
+        requested: Option<&str>,
+        folders: &[Folder],
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        self.store.starting_project(requested, folders)
+    }
+
     pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
         self.store.projects()
     }

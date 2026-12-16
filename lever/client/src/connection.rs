@@ -535,6 +535,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    project: None,
                     thread: Some("t-1".into()),
                     text: "hi".into(),
                     cwd: None,
@@ -571,6 +572,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    project: None,
                     thread: Some("t-1".into()),
                     text: "hi".into(),
                     cwd: None,

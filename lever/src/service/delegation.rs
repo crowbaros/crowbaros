@@ -952,6 +952,7 @@ mod tests {
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
         let parent = NewThread {
+            project: None,
             title: "Review",
             cwd: "/project",
             harness_instance: None,

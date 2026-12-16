@@ -244,6 +244,7 @@ pub(super) fn start_with_stream_clone(
                     images,
                     documents,
                 } => ClientRequest::Send {
+                    project: None,
                     thread,
                     text,
                     cwd: None,
@@ -266,7 +267,11 @@ pub(super) fn start_with_stream_clone(
                     instance,
                 },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
-                AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts { instance, model },
+                AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts {
+                    instance,
+                    model,
+                    cwd: None,
+                },
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
                 AgentCommand::Answer {
                     thread,

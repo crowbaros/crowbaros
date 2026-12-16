@@ -46,10 +46,19 @@ pub(crate) struct NewQueuedTurn<'a> {
 
 impl Store {
     pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
+        let (state, project, choices) = match thread.project {
+            None => ("pending", None, None),
+            Some(ThreadProject::Chosen(id)) => ("chosen", Some(id), None),
+            Some(ThreadProject::Matched(ids)) => match ids.as_slice() {
+                [] => ("matched", None, None),
+                [id] => ("matched", Some(id), None),
+                _ => ("matched", None, Some(ids.join(","))),
+            },
+        };
         self.conn
             .execute(
-                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at, \
+                 project_state, project_id, project_choices) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     thread.title,
@@ -57,7 +66,10 @@ impl Store {
                     thread.harness_instance,
                     thread.harness_name,
                     thread.mode,
-                    now
+                    now,
+                    state,
+                    project,
+                    choices
                 ],
             )
             .map_err(|e| format!("could not create thread: {e}"))?;

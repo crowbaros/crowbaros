@@ -12904,6 +12904,7 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
             .begin_turn(
                 "t-0123456789ab",
                 Some(crowbar_lever::store::NewThread {
+                    project: None,
                     title: "Archived",
                     cwd: "/tmp",
                     harness_instance: None,
@@ -13208,6 +13209,7 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
             .begin_turn(
                 "t-0123456789ad",
                 Some(crowbar_lever::store::NewThread {
+                    project: None,
                     title: "Stopped",
                     cwd: "/tmp",
                     harness_instance: None,

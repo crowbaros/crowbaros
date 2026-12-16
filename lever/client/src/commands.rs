@@ -566,6 +566,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
 /// `crowbar-agent efforts [--harness ID] M`: list the effort levels of a Model.
 pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Efforts {
+        cwd: crate::connection::current_cwd(),
         instance: instance.map(str::to_string),
         model: model.to_string(),
     })?;

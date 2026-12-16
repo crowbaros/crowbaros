@@ -412,6 +412,7 @@ impl Store {
                             .clone()
                             .unwrap_or_else(|| format!("{} with {name}", request.kind().label()));
                         let thread = NewThread {
+                            project: None,
                             title: &title,
                             cwd,
                             harness_instance: Some(&choice.instance),
