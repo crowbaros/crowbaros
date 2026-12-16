@@ -433,7 +433,7 @@ impl AgentSurface {
                             .child("Waiting for you"),
                     )
                     .child(
-                        style::icon_button("close-waiting", "x", "Close waiting requests", true, p)
+                        style::icon_button("close-waiting", "close", "Close waiting requests", true, p)
                             .child(tracked(&self.frame, "close-waiting".into(), false))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.dismiss_requests(w, cx);

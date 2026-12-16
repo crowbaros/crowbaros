@@ -1206,3 +1206,82 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
         comment: comment.into(),
     }
 }
+
+pub(super) fn project_list() -> Vec<AgentEvent> {
+    use crowbar_protocol::lever::{PendingRequest, ProjectSummary, RequestLink};
+
+    let project = |id: &str, name: &str, path: &str| ProjectSummary {
+        id: id.into(),
+        name: name.into(),
+        primary: format!("{HOME}/{path}"),
+        folders: Vec::new(),
+    };
+    let book = project("book", "Manuscript", "Writing/Manuscript");
+    let old = project("old", "Manuscript", "Archive/Manuscript");
+    let photos = project("photos", "Photographs from the Pacific Northwest", "Pictures/Northwest");
+    let checking = |id: &str, title: &str, folder: &ProjectSummary, question: &str| {
+        let mut row = summary(id, title, &folder.primary, "waiting", 30, 0);
+        row.project = Some(folder.id.clone());
+        row.effort = Some("high".into());
+        row.pending.push(PendingRequest {
+            link: RequestLink {
+                thread: id.into(),
+                turn: 2,
+                request: "r-check".into(),
+                share: false,
+            },
+            title: question.into(),
+        });
+        row
+    };
+    let mut working = summary(
+        "t-footnotes",
+        "Check the footnotes and references in the last three chapters",
+        &book.primary,
+        "working",
+        10,
+        1,
+    );
+    working.project = Some(book.id.clone());
+    working.effort = Some("high".into());
+    let mut finished = summary("t-map", "A map for chapter six", &old.primary, "done", 600, 0);
+    finished.project = Some(old.id.clone());
+    finished.unread = true;
+    let threads = vec![
+        working,
+        checking(
+            "t-notes",
+            "Fix the captions in the first chapter",
+            &book,
+            "Use the shorter captions?",
+        ),
+        checking(
+            "t-prints",
+            "Select images for the autumn exhibition",
+            &photos,
+            "Which size should I print?",
+        ),
+        finished,
+        summary("t-chrome", "Set Chrome as the default browser", HOME, "done", 420, 0),
+        summary(
+            "t-weather",
+            "What is the forecast for the weekend?",
+            HOME,
+            "done",
+            7200,
+            0,
+        ),
+    ];
+    vec![
+        connected(None),
+        home(),
+        instances(),
+        AgentEvent::Projects(vec![book, photos, old], Some(HOME.to_owned())),
+        AgentEvent::Threads {
+            threads,
+            finished: false,
+        },
+        offer(),
+        efforts(),
+    ]
+}

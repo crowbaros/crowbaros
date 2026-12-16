@@ -9,8 +9,26 @@ from unittest.mock import MagicMock, Mock, call, patch
 import desktop_check
 from desktop_session import AGENT_TERMINAL_SETUP, CANVAS
 import guest
+import project_gallery
 import stub_model
 from scenarios import agent_threads, drawer
+
+
+class ProjectGallery(unittest.TestCase):
+    def test_a_blink_or_a_blank_display_does_not_stand_in_for_a_new_state(self):
+        def frame(pixels, previous=None):
+            return project_gallery.changed_frame(b'P6\n100 100\n255\n' + pixels, 100, 100, 'dark', previous)
+
+        blank = bytes(30000)
+        canvas = bytes(CANVAS['dark']) * 10000
+        self.assertIsNone(frame(blank))
+        folded = frame(canvas)
+        self.assertIsNotNone(folded)
+        self.assertIsNone(frame(canvas, folded))
+        self.assertIsNone(frame(canvas[:-60] + bytes([255]) * 60, folded))
+        self.assertIsNotNone(frame(canvas[:-9000] + bytes([255]) * 9000, folded))
+        with self.assertRaisesRegex(ValueError, 'complete RGB image'):
+            frame(canvas[:-1])
 
 
 class FocusedDrawer(unittest.TestCase):

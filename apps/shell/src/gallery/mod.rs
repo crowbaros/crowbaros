@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 67] = [
+pub(crate) const SCENES: [&str; 68] = [
     "thread",
     "thread-more",
     "quotes-one",
@@ -89,6 +89,7 @@ pub(crate) const SCENES: [&str; 67] = [
     "share-use-menu",
     "mark-using",
     "list",
+    "project-list",
     "list-menu",
     "list-menu-copy",
     "list-rename",
@@ -588,6 +589,16 @@ mod tests {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
+                "project-list" => {
+                    assert!(state.list_view());
+                    let activity = crate::drawer::rows::Activity::all(state.threads());
+                    assert_eq!((activity.waiting, activity.working), (2, 1));
+                    let [first, second] = activity.links.as_slice() else {
+                        unreachable!()
+                    };
+                    assert_eq!(first.request, second.request);
+                    assert_ne!(first.thread, second.thread);
+                }
                 "list-delete" => {
                     assert!(controller.confirm_delete(), "{name}");
                     assert_eq!(
