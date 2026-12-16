@@ -4049,6 +4049,61 @@ fn catalog_peer(listener: &UnixListener) -> UnixStream {
 }
 
 #[test]
+fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
+    use serde_json::json;
+    let dir = short_temp_dir("cs-recheck");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut peer = accept_status_request(&listener);
+    send_bootstrap_status(&mut peer);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_watches(&mut peer);
+    let old = CatalogScope {
+        cwd: Some("/work/Old".into()),
+        epoch: 1,
+    };
+    let current = CatalogScope {
+        cwd: Some("/work/New".into()),
+        epoch: 2,
+    };
+    let models = |scope| AgentCommand::FetchModes {
+        scope,
+        instance: None,
+        refresh: false,
+    };
+    sender.dispatch(models(old.clone()));
+    let mut first = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut first).unwrap()["cwd"], "/work/Old");
+    sender.dispatch(AgentCommand::FetchEfforts {
+        scope: old.clone(),
+        instance: None,
+        model: "writer".into(),
+    });
+    sender.dispatch(models(current.clone()));
+    assert_eq!(first.read(&mut [0]).unwrap(), 0);
+    let mut next = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut next).unwrap(), json!({"op":"models","cwd":"/work/New"}));
+    next.write_all(&encode_frame(&json!({
+        "reply":"models","supported":true,"free_hosted_models":false,
+        "models":[{"id":"new","name":"New"}],"default":"new","modes":[]
+    })))
+    .unwrap();
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
+        if let AgentEvent::Catalog { scope, reply, .. } = event {
+            assert_eq!(scope, current);
+            assert!(matches!(&*reply, AgentEvent::Offer(offer) if offer.default_model.as_deref()==Some("new")));
+            return true;
+        }
+        false
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
     use serde_json::json;
     let dir = short_temp_dir("cs-folder-offer");

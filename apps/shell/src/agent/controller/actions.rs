@@ -108,7 +108,8 @@ impl AgentController {
                 } else {
                     None
                 };
-                let recheck_at_home = self.state.cwd().is_some() && self.state.last_model().is_some();
+                let recheck_at_home =
+                    self.state.last_model().is_some() && (self.state.cwd().is_some() || !self.project.saved.is_empty());
                 let same = self.state.draft_project().map(|p| (&p.id, &p.primary))
                     == project.as_ref().map(|p| (&p.id, &p.primary));
                 if self.state.thread().is_none()
@@ -207,7 +208,10 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                if saved.destination_chosen || saved.project.is_some() {
+                if saved.destination_chosen
+                    || saved.project.is_some()
+                    || (!self.project.saved.is_empty() && self.state.last_model().is_some())
+                {
                     self.state.choose_destination(saved.project);
                 }
                 self.state.restore_new_thread_pick(

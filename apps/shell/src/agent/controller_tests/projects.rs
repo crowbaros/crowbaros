@@ -544,6 +544,33 @@ fn a_pending_first_send_never_sends_an_edit_a_retarget_or_anything_after_stop() 
 }
 
 #[test]
+fn reopening_an_ordinary_draft_rechecks_the_last_model_used_in_another_folder() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::New);
+    assert!(!ctrl.state().destination_chosen());
+    ctrl.handle_intent(AgentIntent::DraftChanged("At home".into()));
+    let draft = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("In project".into()));
+    act(&mut ctrl, ThreadAction::OpenDraft(draft));
+    assert_eq!(ctrl.current_draft(), "At home");
+    let scope = ctrl.state().catalog_scope();
+    assert_eq!(scope.cwd, None);
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let mut offer = sample_offer();
+    offer.models.truncate(1);
+    let sent = ctrl.handle_event(catalog(scope, AgentEvent::Offer(offer)));
+    assert!(has_command(&sent, |cmd| matches!(cmd,
+        AgentCommand::Send { thread: None, project: None, text, model: None, effort: None, .. }
+        if text == "At home"
+    )));
+}
+
+#[test]
 fn sending_immediately_at_home_cannot_carry_over_a_projects_incompatible_model_or_effort() {
     use crate::agent::slash::Run;
     for same_model in [false, true] {

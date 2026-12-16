@@ -130,9 +130,39 @@ pub(super) fn start_with_options(
     start_with_stream_clone(path, events, init_deadline, state_path, UnixStream::try_clone)
 }
 
-fn catalog_reply(path: &Path, request: &ClientRequest) -> Option<AgentEvent> {
+#[derive(Default)]
+struct CatalogLookup {
+    scope: CatalogScope,
+    peer: Option<UnixStream>,
+}
+
+impl CatalogLookup {
+    fn select(&mut self, scope: &CatalogScope) {
+        if self.scope != *scope {
+            if let Some(peer) = self.peer.take() {
+                let _ = peer.shutdown(std::net::Shutdown::Both);
+            }
+            self.scope.clone_from(scope);
+        }
+    }
+}
+
+fn catalog_reply(
+    path: &Path,
+    request: &ClientRequest,
+    scope: &CatalogScope,
+    active: &Mutex<CatalogLookup>,
+) -> Option<AgentEvent> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut stream = FramedStream::from_stream(UnixStream::connect(path).ok()?, MAX_FRAME);
+    let peer = UnixStream::connect(path).ok()?;
+    {
+        let mut lookup = active.lock().ok()?;
+        if lookup.scope != *scope {
+            return None;
+        }
+        lookup.peer = Some(peer.try_clone().ok()?);
+    }
+    let mut stream = FramedStream::from_stream(peer, MAX_FRAME);
     stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
     stream.write_frame_before(request, deadline).ok()?;
     let reply = read_reply(
@@ -158,19 +188,31 @@ fn catalog_reply(path: &Path, request: &ClientRequest) -> Option<AgentEvent> {
     agent_event_of_reply(reply)
 }
 
-fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> mpsc::Sender<(CatalogScope, ClientRequest)> {
+fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(CatalogScope, ClientRequest) {
     let (tx, rx) = mpsc::channel::<(CatalogScope, ClientRequest)>();
+    let lookup = Arc::new(Mutex::new(CatalogLookup::default()));
+    let active = lookup.clone();
     std::thread::spawn(move || {
         for (scope, request) in rx {
+            if !active.lock().is_ok_and(|lookup| lookup.scope == scope) {
+                continue;
+            }
             let instance = match &request {
                 ClientRequest::Models { instance, .. } | ClientRequest::Efforts { instance, .. } => instance.clone(),
                 _ => continue,
             };
-            let reply = catalog_reply(&path, &request).unwrap_or_else(|| AgentEvent::Error {
+            let reply = catalog_reply(&path, &request, &scope, &active).unwrap_or_else(|| AgentEvent::Error {
                 code: DISCONNECTED.into(),
                 message: "Could not check choices for this folder. Try again.".into(),
                 request: None,
             });
+            {
+                let Ok(mut lookup) = active.lock() else { break };
+                lookup.peer = None;
+                if lookup.scope != scope {
+                    continue;
+                }
+            }
             if events
                 .send(AgentEvent::Catalog {
                     scope,
@@ -183,7 +225,12 @@ fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> mpsc::Sender<(
             }
         }
     });
-    tx
+    move |scope, request| {
+        if let Ok(mut lookup) = lookup.lock() {
+            lookup.select(&scope);
+        }
+        let _ = tx.send((scope, request));
+    }
 }
 
 pub(super) fn start_with_stream_clone(
@@ -334,7 +381,7 @@ pub(super) fn start_with_stream_clone(
                         model,
                         cwd: scope.cwd.clone(),
                     };
-                    let _ = catalog.send((scope, request));
+                    catalog(scope, request);
                     continue;
                 }
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
@@ -397,7 +444,7 @@ pub(super) fn start_with_stream_clone(
                         refresh,
                         include_hidden: false,
                     };
-                    let _ = catalog.send((scope, request));
+                    catalog(scope, request);
                     continue;
                 }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
