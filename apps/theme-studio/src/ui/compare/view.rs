@@ -21,13 +21,55 @@ impl Comparison {
             controls,
             palette,
         };
-        let bar = view.toolbar(w, cx);
-        let panel = if let Some(index) = self.picker {
-            view.picker(index, w, cx)
+        let mut bar = view.toolbar(w, cx);
+        if let Some(index) = self.picker {
+            return (bar, view.picker(index, w, cx));
+        }
+        let preferences = display_preferences(palette, studio_mode);
+        let displays = self
+            .panes
+            .each_ref()
+            .map(|pane| preferences.display_colors(pane.tone, &pane.colors, Default::default()));
+        let width = w.viewport_size().width;
+        let notice = if width >= px(680.) {
+            displays.iter().find_map(|d| d.contrast.notice())
         } else {
-            view.scenes(studio_mode, w, cx)
+            displays[self.active as usize].contrast.notice()
         };
-        (bar, panel)
+        if width < px(960.)
+            && let Some(note) = notice.or(studio_mode.then_some("Studio Mode"))
+        {
+            let tiny = width < px(340.);
+            let visible = if tiny {
+                match note {
+                    "Contrast adjusted" => "Safer\ncolors",
+                    "High contrast" => "High\ncontrast",
+                    _ => "Studio\nMode",
+                }
+            } else {
+                note
+            };
+            bar = bar.child(
+                div()
+                    .id("compare-display")
+                    .role(Role::Status)
+                    .aria_label(note)
+                    .aria_description("Samples follow display settings. Color differences use the draft values.")
+                    .text_color(rgb(palette.muted))
+                    .text_size(palette.interface.px(if tiny { 10. } else { 12. }))
+                    .when(tiny, |d| d.line_height(px(13.)).text_center())
+                    .child(visible),
+            );
+        }
+        (bar, view.scenes(&displays, studio_mode, w, cx))
+    }
+}
+
+fn short_tone(tone: Appearance) -> &'static str {
+    if tone == Appearance::WarmPaper {
+        "Paper"
+    } else {
+        tone.label()
     }
 }
 
@@ -86,7 +128,7 @@ impl View<'_> {
             let label = if compact {
                 ButtonLabel::icon(Icon::Brightness, tone.clone())
             } else {
-                ButtonLabel::leading(Icon::Brightness, format!("Tone {side}"))
+                ButtonLabel::leading(Icon::Brightness, tone.clone())
             };
             bar = bar.child(
                 self.button(Command::Tone, label, w, cx)
@@ -117,7 +159,7 @@ impl View<'_> {
     fn picker(&mut self, cursor: usize, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let c = self.comparison;
-        let mut list = div()
+        let mut list = scroll::follow(div(), &c.list, false, None)
             .id("compare-list")
             .flex_1()
             .min_h_0()
@@ -149,6 +191,7 @@ impl View<'_> {
                 .aria_toggled(toggled(chosen))
                 .aria_disabled(false)
                 .track_focus(&handle)
+                .map(|d| scroll::target(d, focused))
                 .cursor_pointer()
                 .w_full()
                 .h(px(52.))
@@ -176,7 +219,15 @@ impl View<'_> {
                                 .truncate()
                                 .text_color(rgb(p.muted))
                                 .text_size(p.interface.px(12.))
-                                .child(caption),
+                                .child(if w.viewport_size().width < px(320.) {
+                                    let shade = short_tone(tone);
+                                    design.saved().map_or_else(
+                                        || format!("{shade} · Unsaved"),
+                                        |row| format!("{shade} · Rev. {}", row.info.revision),
+                                    )
+                                } else {
+                                    caption
+                                }),
                         ),
                 )
                 .when(chosen, |d| {
@@ -238,6 +289,7 @@ impl View<'_> {
         let select = self
             .button(Command::Select(side), primary, w, cx)
             .aria_label(label)
+            .when(c.trying(), |d| d.opacity(1.))
             .aria_toggled(toggled(active))
             .aria_keyshortcuts(side.label())
             .when_some(notice, StatefulInteractiveElement::aria_description)
@@ -254,11 +306,7 @@ impl View<'_> {
                         .flex_none()
                         .text_size(p.interface.px(12.))
                         .child(if small {
-                            if c.pane(side).tone == Appearance::WarmPaper {
-                                "Paper".into()
-                            } else {
-                                tone.to_owned()
-                            }
+                            short_tone(c.pane(side).tone).to_owned()
                         } else {
                             format!("{tone}{suffix}")
                         }),
@@ -379,14 +427,9 @@ impl View<'_> {
         bar.child(step(false)).child(details).child(step(true))
     }
 
-    fn scenes(&mut self, studio: bool, w: &Window, cx: &mut Context<Studio>) -> Div {
+    fn scenes(&mut self, displays: &[DisplayColors; 2], studio: bool, w: &Window, cx: &mut Context<Studio>) -> Div {
         let c = self.comparison;
         let p = self.palette;
-        let preferences = display_preferences(p, studio);
-        let displays = c
-            .panes
-            .each_ref()
-            .map(|pane| preferences.display_colors(pane.tone, &pane.colors, Default::default()));
         let width = w.viewport_size().width;
         let dual = width >= px(680.);
         let tight = w.viewport_size().height < px(260.);
@@ -418,8 +461,15 @@ impl View<'_> {
                     .text_center()
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
-                    .when(tight, Styled::truncate)
-                    .child(message.clone())
+                    .child(
+                        div()
+                            .debug_selector(|| "Preview message".into())
+                            .child(if tight && width < px(570.) {
+                                c.brief()
+                            } else {
+                                message.clone()
+                            }),
+                    )
                     .tooltip(move |w, cx| Tooltip::new(message.clone()).build(w, cx)),
             );
         }

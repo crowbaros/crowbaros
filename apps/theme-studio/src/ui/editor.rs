@@ -654,7 +654,9 @@ impl Studio {
     }
 
     fn single_row(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        if !self.fullscreen.is_focused(w) {
+        let trying = self.comparison.as_ref().is_some_and(super::compare::Comparison::trying);
+        let cancel = Control::Compare(CompareCommand::Try);
+        if !(self.fullscreen.is_focused(w) || trying && self.controls.get(&cancel).is_some_and(|h| h.is_focused(w))) {
             self.compact_focus = w.focused(cx);
             self.fullscreen.focus(w, cx);
         }
@@ -664,7 +666,30 @@ impl Studio {
             .items_center()
             .px_1()
             .gap_1()
-            .child(div().flex_1().min_w_0().truncate().child("Theme Studio"))
+            .when(trying, |row| {
+                row.child(
+                    self.control(
+                        ControlSpec::new(
+                            "cancel-small-trial",
+                            cancel,
+                            "Cancel",
+                            Action::Compare(CompareCommand::Try),
+                        ),
+                        w,
+                        cx,
+                    )
+                    .aria_label("Cancel desktop preview")
+                    .px_1()
+                    .h(px(26.)),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(if trying { "Live" } else { "Theme Studio" }),
+            )
             .child(self.screen_button(true, w))
     }
 
@@ -868,13 +893,15 @@ impl Render for Studio {
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
             .when(w.is_fullscreen(), |d| d.py(px(2.)))
-            .key_context(if comparing && !single {
-                "ThemeStudio ThemeStudioCompare"
-            } else if editing_colors && !minimal && !single {
-                "ThemeStudio ThemeStudioColors"
-            } else {
-                "ThemeStudio"
-            })
+            .key_context(
+                if comparing && (!single || self.comparison.as_ref().is_some_and(super::compare::Comparison::trying)) {
+                    "ThemeStudio ThemeStudioCompare"
+                } else if editing_colors && !minimal && !single {
+                    "ThemeStudio ThemeStudioColors"
+                } else {
+                    "ThemeStudio"
+                },
+            )
             .on_action(cx.listener(|s, _: &super::CompareDrafts, w, cx| {
                 s.execute(Action::Compare(CompareCommand::Open), w, cx);
             }))

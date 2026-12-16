@@ -95,6 +95,12 @@ impl Pane {
     }
 }
 
+enum Message {
+    Canceled,
+    Ended,
+    Error(crowbar_actions::ActionError),
+}
+
 pub(super) struct Comparison {
     designs: Vec<Design>,
     panes: [Pane; 2],
@@ -106,7 +112,7 @@ pub(super) struct Comparison {
     picker: Option<usize>,
     list: ScrollHandle,
     trial: Option<trial::Live>,
-    message: Option<String>,
+    message: Option<Message>,
 }
 
 impl Comparison {
@@ -161,21 +167,53 @@ impl Comparison {
         view
     }
 
+    pub(super) fn trying(&self) -> bool {
+        self.trial.is_some()
+    }
+
+    fn brief(&self) -> String {
+        use crowbar_actions::ErrorKind;
+        if let Some(live) = &self.trial {
+            return if live.info.is_some() {
+                format!("Previewing {} on desktop", self.active.label())
+            } else {
+                "Starting preview…".into()
+            };
+        }
+        match &self.message {
+            Some(Message::Canceled) => "Preview canceled.",
+            Some(Message::Ended) => "Preview ended.",
+            Some(Message::Error(error)) => match error.kind {
+                ErrorKind::Unavailable => "Preview unavailable.",
+                ErrorKind::PermissionDenied => "Access denied.",
+                ErrorKind::CorruptState => "Check saved draft.",
+                ErrorKind::Conflict | ErrorKind::IoError | ErrorKind::InvalidInput | ErrorKind::Internal => {
+                    "Preview refused."
+                }
+            },
+            None => "Save draft to try it.",
+        }
+        .into()
+    }
+
     pub(super) fn status(&self) -> Option<String> {
         if let Some(live) = &self.trial {
             Some(match &live.info {
                 None => "Starting desktop preview…".into(),
                 Some(info) => format!(
-                    "Trying {} on desktop · {}s{}",
+                    "Trying {} on desktop for up to {} seconds.{}",
                     self.active.label(),
                     info.expires_in_seconds,
-                    if info.keeps_photo { " · Keeping your photo" } else { "" }
+                    if info.keeps_photo { " Keeping your photo." } else { "" }
                 ),
             })
         } else {
-            self.message
-                .clone()
-                .or_else(|| (!self.enabled(Command::Try)).then(|| "Save draft to try it on the desktop.".into()))
+            match &self.message {
+                Some(Message::Canceled) => Some("Desktop preview canceled.".into()),
+                Some(Message::Ended) => Some("Desktop preview ended.".into()),
+                Some(Message::Error(e)) => Some(e.message.clone()),
+                None => (!self.enabled(Command::Try)).then(|| "Save draft to try it on the desktop.".into()),
+            }
         }
     }
 
@@ -271,7 +309,7 @@ impl Comparison {
             Command::Open => return None,
             Command::Back | Command::Try if self.trial.is_some() => {
                 self.trial = None;
-                self.message = Some("Desktop preview canceled.".into());
+                self.message = Some(Message::Canceled);
                 Command::Try
             }
             Command::Back if self.picker.take().is_some() => Command::Choose(side),

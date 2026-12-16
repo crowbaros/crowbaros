@@ -197,6 +197,18 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
             .await;
             cx.run_until_parked();
             status(cx, "Keeping your photo");
+            cx.simulate_resize(size(px(209.), px(27.)));
+            cx.run_until_parked();
+            let tiny = assert_window_tree(cx);
+            let cancel = tiny
+                .find(Role::Button, "Cancel desktop preview")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let expand = tiny.find(Role::Button, "Full screen").unwrap().bounds.unwrap();
+            assert!(cancel.x1 <= expand.x0);
+            cx.simulate_resize(size(px(960.), px(640.)));
+            cx.run_until_parked();
         }
         keys(cx, "left ctrl-b ctrl-l ctrl-s ctrl-shift-s");
         selected(cx, "B · River · Light");
@@ -292,4 +304,60 @@ fn compact_navigation_reveals_the_changed_control_and_respects_manual_scrolling(
                 .is_some_and(|r| view.contains(&r.center()))
         );
     }
+}
+
+#[gpui::test]
+fn compact_comparison_names_the_display_override_and_keeps_offline_help_in_view(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx);
+    status(cx, "High contrast");
+    keys(cx, "ctrl-t");
+    status(cx, "launcher");
+    let message = cx.debug_bounds("Preview message").unwrap();
+    assert!(
+        message.left() >= px(0.) && message.right() <= px(213.) && message.size.height < px(24.),
+        "{message:?}"
+    );
+    let tree = assert_window_tree(cx);
+    for name in [
+        "Back to draft",
+        "Change tone for A",
+        "Try A on desktop",
+        "Exit full screen",
+    ] {
+        let button = tree.find(Role::Button, name).unwrap().bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            button.x0 >= 0. && button.x1 <= 213. * scale && button.height() >= 24. * scale,
+            "{name} {button:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_picker_keeps_its_keyboard_row_inside_the_list_after_resizing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let mut work = Draft::blank();
+    for i in 0..18 {
+        work.name = format!("Tide {i:02}");
+        save_draft(&paths, &work).unwrap();
+    }
+    cx.update(init);
+    let (_studio, cx) = window(cx, store, None);
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-shift-c right ctrl-b end");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    cx.run_until_parked();
+    let last = "Tide 17 · Dark · Revision 1";
+    let report = assert_window_tree(cx);
+    let row = report
+        .find(Role::Button, last)
+        .unwrap()
+        .bounds
+        .expect("last draft has hidden keyboard focus");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(row.height() >= 50. * scale && row.y1 <= 133. * scale, "{row:?}");
+    keys(cx, "enter");
+    selected(cx, "B · Tide 17 · Dark");
 }

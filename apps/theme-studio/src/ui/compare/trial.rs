@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Appearance, Comparison, DraftSummary, Studio};
+use super::{Appearance, Comparison, DraftSummary, Message, Studio};
+use crowbar_actions::ActionError;
 use crowbar_actions::appearance::{AppearancePaths, TrialInfo, TrialWatch, connect_draft_trial};
 use gpui::{Context, Task, Window};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ impl Comparison {
         self.trial.as_mut().filter(|live| Arc::ptr_eq(&live.token, token))
     }
 }
+
 impl Live {
     pub(super) fn begin(
         paths: AppearancePaths,
@@ -38,12 +40,12 @@ impl Live {
                 let Some(live) = view.current(&pending) else {
                     return false;
                 };
-                let watch = connection.map_err(|e| e.message).and_then(|socket| {
+                let watch = connection.and_then(|socket| {
                     socket
                         .watch(move |state| {
                             let _ = tx.try_send(state);
                         })
-                        .map_err(|_| "Cannot start the desktop preview.".to_owned())
+                        .map_err(|_| ActionError::io("Cannot start the desktop preview."))
                 });
                 match watch {
                     Ok(owner) => {
@@ -52,7 +54,7 @@ impl Live {
                     }
                     Err(reason) => {
                         view.trial = None;
-                        view.message = Some(reason);
+                        view.message = Some(Message::Error(reason));
                         cx.notify();
                         false
                     }
@@ -69,11 +71,7 @@ impl Live {
                         Ok(Some(info)) => live.info = Some(info),
                         ended => {
                             view.trial = None;
-                            view.message = Some(
-                                ended
-                                    .err()
-                                    .map_or_else(|| "Desktop preview ended.".into(), |e| e.message),
-                            );
+                            view.message = Some(ended.err().map_or(Message::Ended, Message::Error));
                         }
                     }
                     cx.notify();
