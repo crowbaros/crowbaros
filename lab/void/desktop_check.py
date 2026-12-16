@@ -172,30 +172,10 @@ def main():
         parser.error('--case requires --profile compact')
     if args.profile and args.only != 'notifications':
         parser.error('--profile compact requires --only notifications')
-    # What building and booting the image need, before the build spends its time.
-    void_base.preflight(vm=True, build=True)
-    previous = signal.signal(signal.SIGTERM, terminate)
-    try:
-        return run_check(args)
-    finally:
-        signal.signal(signal.SIGTERM, previous)
+    run = ONLY[args.only] if args.only else run_suite
 
-
-def run_check(args):
-    vm = guest.Guest.create(guest.ROOT / '.lab/void-desktop-checks', 'crowbaros-desktop-check')
-    session = desktop_session.DesktopSession(vm)
-    session.log(f'Evidence and new guest disk: {vm.work}')
-    terminated = False
-    try:
-        build_log = vm.work / 'build.log'
-        if args.build:
-            session.log(f"Building the image with Base's build; its output goes to {build_log}")
-        else:
-            session.log(guest.NOT_EVIDENCE)
-        built = guest.build_base(build_log, build=args.build)
-        vm.start()
-        vm.wait_ssh()
-        run = ONLY[args.only] if args.only else run_suite
+    def scenario(session, built):
+        vm = session.guest
         if args.profile:
             session.log(f'Notification profile {args.profile} at {vm.revision} (dirty={vm.dirty})')
             cases = run(session, built, profile=args.profile, case=args.case)
@@ -205,6 +185,34 @@ def run_check(args):
             (vm.work / name).write_text(json.dumps(evidence, indent=2) + '\n')
         else:
             run(session, built)
+
+    return run_guest(args.build, scenario)
+
+
+def run_guest(build, scenario):
+    void_base.preflight(vm=True, build=build)
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        return run_check(build, scenario)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run_check(build, scenario):
+    vm = guest.Guest.create(guest.ROOT / '.lab/void-desktop-checks', 'crowbaros-desktop-check')
+    session = desktop_session.DesktopSession(vm)
+    session.log(f'Evidence and new guest disk: {vm.work}')
+    terminated = False
+    try:
+        build_log = vm.work / 'build.log'
+        if build:
+            session.log(f"Building the image with Base's build; its output goes to {build_log}")
+        else:
+            session.log(guest.NOT_EVIDENCE)
+        built = guest.build_base(build_log, build=build)
+        vm.start()
+        vm.wait_ssh()
+        scenario(session, built)
     except BaseException as error:
         # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
         terminated = isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM
@@ -221,15 +229,15 @@ def run_check(args):
                     session.diagnostics()
             finally:
                 vm.stop()
-        results_name = 'results.json' if args.build else 'results-not-evidence.json'
+        results_name = 'results.json' if build else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)
         failed = len(session.failed())
-        if not args.build:
+        if not build:
             session.log(guest.NOT_EVIDENCE)
         if not failed and not vm.discard_disk():
             session.log('The guest did not stop, so its disk is kept.')
-        session.log(session.summary(not_evidence=not args.build))
-        session.log(f'{"Evidence" if args.build else "Not evidence"}: {vm.work}')
+        session.log(session.summary(not_evidence=not build))
+        session.log(f'{"Evidence" if build else "Not evidence"}: {vm.work}')
         session.close()
     return int(failed != 0)
 
