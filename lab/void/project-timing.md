@@ -29,9 +29,12 @@ The small fixture has 2 folders and 20 threads, the large one 30 folders and
 titles, timestamps and one completed turn per thread. The [scenario](scenarios/project_timing.py)
 stops Lever to fill the empty guest store, then restarts it. The candidate
 opens each folder through Lever and waits for it to recognize the saved
-threads. The check verifies every thread's folder and membership. Only the local scripted Model is configured. A catalog
-refresh can start OpenCode during setup. Navigation must cause no further
-harness start and the stub must receive no Model requests.
+threads. The check verifies every thread's folder and membership, then
+waits for the same projects in the drawer. It tracks folded headings
+on the candidate and thread rows on the baseline. Only the local
+scripted Model is configured. A catalog refresh can start OpenCode during
+setup. Navigation must cause no further harness start and the stub must
+receive no Model requests.
 
 One untimed pass establishes the expected pixels on the 1280 × 960 Dark
 desktop. Each of eight trials times QMP input to the first matching display

@@ -75,6 +75,12 @@ class Fixtures(unittest.TestCase):
 
 class Observations(unittest.TestCase):
     def test_warmup_and_stale_frames_do_not_count_as_results(self):
+        for row in ['thread:timing-0000', 'project-heading:book']:
+            for scroll in [False, True]:
+                with self.subTest(row=row, scroll=scroll):
+                    self.check_navigation(row, scroll)
+
+    def check_navigation(self, row_id, scroll):
         session = Mock()
         current, stale, now = 'draft', None, 0
 
@@ -91,9 +97,10 @@ class Observations(unittest.TestCase):
 
         def view():
             listed = current in ('list', 'scroll')
-            row = {'id': 'thread:timing-0000', 'y': 240 if current == 'list' else 200}
+            row = {'id': row_id, 'y': 240 if current == 'list' else 200}
             return dict(drawer_up=True, draft='m' if current == 'type' else '',
                         state=dict(list_view=listed, connected=True, thread=None, turns=[]),
+                        projects=[{'id': 'book'}] if row_id.startswith('project-heading:') else [],
                         controls=[row if listed else {'id': 'send'}])
 
         def wait(name, probe, **kwargs):
@@ -107,12 +114,17 @@ class Observations(unittest.TestCase):
         session.qmp.command.side_effect = lambda name, events: send(
             events[0]['data']['button'] if events[0]['type'] == 'btn' else events[1]['data']['key']['data'])
         with patch.object(drawer.interactions.time, 'monotonic', lambda: now):
-            trace = drawer.exercise(session, read, 2)
+            trace = drawer.exercise(session, read, 2, scroll)
         for samples in trace.values():
             self.assertEqual([s['polls_ms'] for s in samples], [[5, 10], [5, 10]])
-        self.assertEqual(trace['scroll'][0]['distance_px'], 40)
-        self.assertEqual([c.args[0] for c in session.capture.call_args_list],
-                         ['project-01-list', 'project-02-scroll', 'project-03-draft', 'project-04-type'])
+        if scroll:
+            self.assertEqual(trace['scroll'][0]['distance_px'], 40)
+            captures = ['project-01-list', 'project-02-scroll', 'project-03-draft', 'project-04-type']
+        else:
+            self.assertNotIn('scroll', trace)
+            session.qmp.pointer.assert_not_called()
+            captures = ['project-01-list', 'project-02-draft', 'project-03-type']
+        self.assertEqual([c.args[0] for c in session.capture.call_args_list], captures)
 
     def test_chords_arrive_in_one_qmp_command(self):
         qmp = Mock()
@@ -141,6 +153,17 @@ class Observations(unittest.TestCase):
         self.assertEqual(drawer.visible_rows(view), {'project-heading:book': 220})
         view['state']['list_view'] = False
         self.assertEqual(drawer.visible_rows(view), {})
+
+    def test_an_unrelated_or_expanded_row_cannot_confirm_the_folded_fixture(self):
+        view = dict(state=dict(list_view=True), projects=[dict(id='book')], controls=[])
+        for key in ['project-heading:none', 'project-heading:other', 'thread:timing-0000']:
+            with self.subTest(key=key):
+                view['controls'] = [dict(id=key, y=220)]
+                self.assertEqual(drawer.visible_rows(view), {})
+        view['controls'] = [dict(id='project-heading:book', y=190), dict(id='thread:timing-0000', y=220)]
+        self.assertEqual(drawer.visible_rows(view), {})
+        view['controls'].pop()
+        self.assertEqual(drawer.visible_rows(view), {'project-heading:book': 190})
 
     def test_a_replaced_or_stationary_row_does_not_confirm_a_scroll(self):
         before = {'one': 200, 'two': 280}
