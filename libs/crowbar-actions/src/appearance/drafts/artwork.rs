@@ -8,7 +8,7 @@ use crate::{
 };
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
 use crowbar_protocol::lever::{
-    ClientRequest, CommandKind, HarnessInfo, HarnessKind, InstanceState, Reply, ThreadState, read_reply,
+    ClientRequest, CommandKind, HarnessInfo, HarnessKind, InstanceState, Reply, is_valid_instance_id, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -176,7 +176,7 @@ impl ArtworkResult {
     }
 }
 
-/// Check this thread's advertised commands without sending a prompt or opening a picture.
+/// Check the enabled harness's commands without sending a prompt or opening a picture.
 pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
     offer_within(paths, CHECK_TIMEOUT)
 }
@@ -217,41 +217,25 @@ fn check(socket: &std::path::Path, thread: Option<&str>, until: Instant) -> Resu
     let Some(thread) = thread.filter(|_| status.harness_started) else {
         return Ok(Status::AskAgent);
     };
-    let Reply::List { threads } = ask(ClientRequest::List {
-        watch: false,
-        archived: false,
-    })?
-    else {
+    let [active] = status.harnesses.as_slice() else {
         return Ok(Status::Unknown);
     };
-    let Some(active) = threads
-        .iter()
-        .find(|t| t.thread == thread && !t.archived && t.working && t.state == ThreadState::Working)
-    else {
-        return Ok(Status::AskAgent);
-    };
-    let Some(model) = active.model.as_deref().filter(|id| !id.trim().is_empty()) else {
-        return Ok(Status::NoModel);
-    };
-    let Some(instance) = active.instance.as_deref().filter(|id| !id.is_empty()) else {
+    if !is_valid_instance_id(&active.id) {
         return Ok(Status::Unknown);
-    };
-    if !status.harnesses.iter().any(|h| h.id == instance && ready(h)) {
-        return Ok(Status::Unavailable);
     }
     let Reply::Commands {
-        thread: Some(owner),
+        thread: None,
         instance: Some(source),
         known: true,
         commands,
     } = ask(ClientRequest::Commands {
-        thread: Some(thread.into()),
-        instance: None,
+        thread: None,
+        instance: Some(active.id.clone()),
     })?
     else {
         return Ok(Status::Unknown);
     };
-    if owner != thread || source != instance {
+    if source != active.id {
         return Ok(Status::Unknown);
     }
     let Some(generator) = commands.iter().find(|cmd| {
@@ -260,7 +244,7 @@ fn check(socket: &std::path::Path, thread: Option<&str>, until: Instant) -> Resu
     }) else {
         return Ok(Status::Unsupported);
     };
-    let identity = serde_json::to_vec(&(thread, active.turns, instance, model, generator.kind, &generator.name))?;
+    let identity = serde_json::to_vec(&(thread, &active.id, active.kind, generator.kind, &generator.name))?;
     Ok(Status::Offered {
         offer: format!("{:x}", Sha256::digest(identity)),
     })

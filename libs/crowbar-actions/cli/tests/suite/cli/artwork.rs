@@ -24,13 +24,12 @@ fn invoke(home: &TempHome, thread: Option<&str>, replies: &[Value], args: &[&str
                 };
                 assert_eq!(version, json!({"version":1}));
                 peer.write_version_before(VERSION_1, until).unwrap();
-                let start = (3 * i).min(replies.len().saturating_sub(3));
+                let start = (2 * i).min(replies.len().saturating_sub(2));
                 let replies = &replies[start..];
                 while let Ok(request) = peer.read_frame_before::<Value>(until) {
                     let answer = match request {
                         q if q == json!({"op":"status"}) => &replies[0],
-                        q if q == json!({"op":"list"}) => &replies[1],
-                        q if q == json!({"op":"commands","thread":thread.unwrap()}) => &replies[2],
+                        q if q == json!({"op":"commands","instance":"work"}) => &replies[1],
                         other => panic!("Unexpected request {other}"),
                     };
                     peer.write_frame_before(answer, until).unwrap();
@@ -46,14 +45,11 @@ fn invoke(home: &TempHome, thread: Option<&str>, replies: &[Value], args: &[&str
     out
 }
 
-fn available() -> [Value; 3] {
+fn available() -> [Value; 2] {
     [
         json!({"reply":"status","version":"1","models_chosen":true,"harness_started":true,
-            "harnesses":[{"id":"work","name":"Example","state":"ready"}]}),
-        json!({"reply":"list","threads":[
-            {"thread":"other","working":true,"model":"different","title":"private note"},
-            {"thread":"current","instance":"work","model":"paint","turns":4,"state":"working","working":true,"cwd":"/private-example"}]}),
-        json!({"reply":"commands","known":true,"thread":"current","instance":"work",
+            "harnesses":[{"id":"work","kind":"codex","name":"Example","state":"ready"}]}),
+        json!({"reply":"commands","known":true,"instance":"work",
             "commands":[{"kind":"skill","name":"imagegen","description":"Private example"}]}),
     ]
 }
@@ -68,7 +64,7 @@ fn success(out: &Output) -> Value {
 }
 
 #[test]
-fn only_an_active_model_with_an_advertised_image_generator_offers_artwork() {
+fn artwork_checks_the_only_enabled_harness_without_requesting_thread_history() {
     let home = TempHome::new("art-offer");
     let query = |thread, replies: &[Value]| success(&invoke(&home, thread, replies, &["theme", "artwork", "--json"]));
     let thread = Some("current");
@@ -82,20 +78,18 @@ fn only_an_active_model_with_an_advertised_image_generator_offers_artwork() {
     assert_eq!(query(None, &inactive[..1])["status"], "unavailable");
     assert_eq!(query(thread, &inactive[..1])["status"], "unavailable");
     let mut lost = replies.clone();
-    lost[1]["threads"][1]["working"] = json!(false);
-    assert_eq!(query(thread, &lost[..2])["status"], "ask-agent");
-    lost[1]["threads"][1]["working"] = json!(true);
-    lost[2]["instance"] = json!("other");
+    lost[0]["harness_started"] = json!(false);
+    assert_eq!(query(thread, &lost[..1])["status"], "ask-agent");
+    lost[0]["harness_started"] = json!(true);
+    lost[1]["instance"] = json!("other");
     assert_eq!(query(thread, &lost)["status"], "unknown");
-    lost[2]["instance"] = json!("work");
-    lost[2]["thread"] = json!("other");
+    lost[1]["instance"] = json!("work");
+    lost[1]["thread"] = json!("current");
     assert_eq!(query(thread, &lost)["status"], "unknown");
-    replies[2]["commands"] = json!([{"name":"view-image","description":"imagegen"},{"name":"capture"}]);
+    replies[1]["commands"] = json!([{"name":"view-image","description":"imagegen"},{"name":"capture"}]);
     assert_eq!(query(thread, &replies)["status"], "unsupported");
-    replies[2]["known"] = json!(false);
+    replies[1]["known"] = json!(false);
     assert_eq!(query(thread, &replies)["status"], "unknown");
-    replies[1]["threads"][1]["model"] = Value::Null;
-    assert_eq!(query(thread, &replies[..2])["status"], "no-model");
     replies[0]["models_chosen"] = json!(false);
     assert_eq!(query(None, &replies[..1])["status"], "no-model");
     let disconnected = home.run_with_env(
@@ -155,7 +149,7 @@ fn stage(home: &TempHome, image: &Path) -> Value {
 }
 
 #[test]
-fn only_the_same_live_offer_accepts_a_returned_picture_and_no_other_context() {
+fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_context() {
     let home = TempHome::new("art-stale");
     let offer = offered(&home);
     let image = result_image(&home);
@@ -205,13 +199,20 @@ fn only_the_same_live_offer_accepts_a_returned_picture_and_no_other_context() {
         )
     };
     let mut stale = available();
-    stale[1]["threads"][1]["turns"] = json!(5);
+    stale[1]["commands"][0]["name"] = json!("generate-image");
     rejected(&send(&stale, &offer), ErrorKind::Conflict);
     let lost_mid_import = [available(), stale.clone()].concat();
     rejected(&send(&lost_mid_import, &offer), ErrorKind::Conflict);
-    stale[1]["threads"][1]["turns"] = json!(4);
-    stale[1]["threads"][1]["model"] = json!("other");
+    stale[1]["commands"][0]["name"] = json!("imagegen");
+    stale[0]["harnesses"][0]["kind"] = json!("opencode");
     rejected(&send(&stale, &offer), ErrorKind::Conflict);
+    let other = invoke(
+        &home,
+        Some("other"),
+        &available(),
+        &["theme", "artwork", "--input", &json!({"returned":result}).to_string(), "--json"],
+    );
+    rejected(&other, ErrorKind::Conflict);
     rejected(&send(&available(), &"0".repeat(64)), ErrorKind::Conflict);
     assert!(!home.xdg_config.exists());
     assert_eq!(success(&send(&available(), &offer))["status"], "review");
@@ -224,7 +225,7 @@ fn an_offer_withdrawn_after_import_never_publishes_a_review_draft() {
     let image = result_image(&home);
     let returned = json!({"returned": {"offer": offer, "image": image}});
     let mut stopped = available();
-    stopped[1]["threads"][1]["working"] = json!(false);
+    stopped[0]["harness_started"] = json!(false);
     let replies = [available(), available(), stopped].concat();
     let out = invoke(
         &home,
@@ -476,15 +477,16 @@ fn a_free_model_in_the_calling_harness_can_offer_its_generator_without_sign_in()
     let mut replies = available();
     replies[0]["harnesses"][0]["state"] = json!("not-signed-in");
     replies[0]["harnesses"][0]["kind"] = json!("opencode");
-    replies[2]["commands"] = json!([{"name":"generate-image"}]);
+    replies[1]["commands"] = json!([{"name":"generate-image"}]);
     assert_eq!(query(&replies[..1])["status"], "unavailable");
     replies[0]["free_hosted_models"] = json!(true);
     assert_eq!(query(&replies)["status"], "offered");
     let other = json!({"id":"elsewhere","kind":"opencode","name":"Elsewhere","state":"ready"});
     replies[0]["harnesses"].as_array_mut().unwrap().push(other);
-    assert_eq!(query(&replies[..2])["status"], "unavailable");
+    assert_eq!(query(&replies[..1])["status"], "unknown");
+    replies[0]["harnesses"].as_array_mut().unwrap().pop();
     replies[0]["harnesses"][0]["kind"] = json!("codex");
-    assert_eq!(query(&replies[..2])["status"], "unavailable");
+    assert_eq!(query(&replies[..1])["status"], "unavailable");
     assert!(!home.xdg_config.exists());
 }
 
