@@ -161,8 +161,13 @@ numbers and strings. Terminal inks have their own assignments.
 Every variant can serve as a pinned parent of an MIT palette with no extra
 credit line. Flattening that child keeps the parent ID, release, variant,
 author, credits and license within the 128-character limit. Additional
-credits can exceed the limit. A flattened draft is private until the
-distributor supplies the required notices and checks rights to all assets.
+credits can exceed the limit. [Portable export](theme-spec.md#portable-folders)
+uses the [collection credits and notices](../../libs/crowbar-theme/src/validation/notices.rs)
+compiled into the theme library. It writes the project license for an
+original and the listed notice files for a community palette. A duplicate
+in Theme Studio keeps the source credit even if the original leaves the
+catalog. Keep the notice files with the exported folder and verify rights
+to all the work you distribute.
 
 ## Crops and open review
 

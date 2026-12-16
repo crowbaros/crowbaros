@@ -531,6 +531,14 @@ verified, saved draft and tone. It never acquires the appearance writer.
 Catalog publication and desktop activation are separate writes. See
 [editable drafts](appearance/architecture.md#editable-drafts).
 
+[Portable export](appearance/architecture.md#portable-export) uses
+`crowbar-theme` for resolving local parents, flattening palettes and
+checking the standalone result. The shared `theme export` action owns
+the review, confirmation and creation of a new local directory. Theme
+Studio gets the proposed name from Files. The CLI follows the same
+review and verification steps. Export leaves the appearance store and
+catalog alone.
+
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,
 catalog and wallpaper header together on a separate request. The launcher

@@ -9,6 +9,8 @@ Use `crowbar theme validate` to check a bundle offline with at most one
 explicitly supplied standalone parent. The
 [theme library](../../libs/crowbar-theme/README.md#resolve-a-local-family)
 also resolves chains of local releases and flattens private v2 drafts.
+Use [`crowbar theme export`](../../libs/crowbar-actions/README.md#export-a-theme)
+to review and write a [portable folder](#portable-folders).
 Base installs [seven original and eight community families](collection.md#offline-installation)
 as v2 bundles. The catalog presents their variants through the same
 [theme type](../../libs/crowbar-theme/src/lib.rs) as v1 bundles such as
@@ -117,8 +119,10 @@ those details. It starts without private locks or history.
 
 ## A derived theme
 
-This example depends on Harbor. The same creator can export a flattened
-copy if the parent's license permits redistribution.
+This example depends on Harbor. Both examples omit attribution so they
+can be used for private study. To export a flattened copy, supply public
+attribution and matching design terms in both manifests. Check the
+parent's redistribution rights first.
 
 ```json
 {
@@ -234,3 +238,47 @@ required. Reject duplicate or unknown keys and unsupported versions.
   Flattening must resolve references and copy permitted assets without local
   paths, personal photos, private settings or history. Show excluded items
   before export and verify the result in an empty catalog.
+
+### Portable folders
+
+Export writes a new, self-contained v2 folder. Its UTF-8 `theme.json`
+inlines each variant's appearance, palette, color details and permitted
+wallpaper choices. It has no `extends`, family defaults, variant file
+references or previews. An editor can read it with an empty catalog.
+Keep any `wallpapers/` directory and license files beside the manifest.
+
+| Source | Palettes and identity | Artwork |
+| --- | --- | --- |
+| Saved draft | Dark, Light and Warm Paper with the saved tone as the default. The ID comes from the public draft name. Version `1.0.0`. | Opt in to share recipes generated in the draft. Imported pictures and copied recipes stay private. |
+| Local v2 family | All resolved variants and the original default, ID and release. Supply up to seven exact local parents, nearest first. | Choose up to 16 distinct wallpaper IDs. Only selected, referenced works with public attribution and supported terms can travel. |
+| Local v1 theme | The original tone, colors, name and ID. Version `1.0.0`. Preserve an existing author. | The format has no per-picture terms. Omit all backgrounds. |
+
+For drafts and v1, supply a public author and either `CC-BY-4.0` or
+`CC0-1.0` for work you can license. In v2, each design and each included
+wallpaper needs an author or credit and one of `CC0`, `CC0-1.0`,
+`CC-BY-4.0`, `CC-BY-SA-4.0` or `MIT`. A derived design requires the
+same license string throughout its chain. Wallpaper terms stay with each
+work. Keep names and credits public and free of local paths and contact
+details. The combined credit, including parent pins and attribution,
+must fit 128 characters. Export refuses an incomplete design credit or
+incompatible design terms. Review lists each omitted picture and why.
+
+The [shipped collection](collection.md) has known public credits and
+permission notices. Other MIT works carry the supplied attribution
+with the MIT permission text. The exporter never copies arbitrary side
+files from a source directory. Review the actual rights, credits and
+required notices before distributing a copy.
+
+Keep the order of eligible pictures in each variant. Preserve its
+selected default when possible, otherwise use its first remaining
+picture. With none, use the canvas color. Rebuild raster images as
+oriented PNGs without source metadata and encode recipes from their
+validated settings and colors. Use the wallpaper ID for each filename.
+The [file limits](../../libs/crowbar-theme/README.md#theme-bundles)
+and 128 MiB combined artwork budget also apply to the new copy.
+
+The [review and confirmation](architecture.md#portable-export) stay
+local. Personal wallpaper pins, desktop preferences, history, draft
+paths and revisions, device data and the review code stay outside the
+folder. Changing the design or its assets for distribution requires
+checking the rights and assigning the appropriate release version.

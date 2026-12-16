@@ -33,6 +33,13 @@ with the containing folder resolved. The calling app writes the file.
 
 ![Reviewing an existing filename with Replace and Go back](docs/assets/replace.webp)
 
+In a small Save window, the current folder and Up button stay above the
+browser. The name, Cancel and Save stay together below it. Use Ctrl+L
+to go to another folder. When [Theme Studio](../theme-studio/README.md#export-a-theme)
+asks for an export destination, enter an unused folder name. **Save**
+returns the choice for review. Even if you choose **Replace** for an
+existing file, Studio refuses the name and leaves that file alone.
+
 ## Features
 
 - **Three views**: Finder-style Miller columns (`Ctrl+1`), a detail list with

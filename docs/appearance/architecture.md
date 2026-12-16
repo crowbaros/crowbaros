@@ -648,6 +648,36 @@ The [desktop trial rules](#apply-preview-and-recovery) govern expiry,
 lock and restoration. A private trial cannot publish a theme or a desktop
 revision. To keep the design, publish a catalog copy and apply it separately.
 
+### Portable export
+
+[Theme Studio](../../apps/theme-studio/README.md#export-a-theme) asks
+Files for a new name and runs the [export action](../../libs/crowbar-actions/src/appearance/export/mod.rs)
+on a worker. The editor checks its opened snapshot against the saved
+draft. The command requires a draft ID and revision or an explicit local
+bundle. All callers supply the destination before review.
+
+The draft retains the public credit for a copied collection palette and
+records which recipes the author generated. Reopening the draft preserves
+both. Updating a copied recipe with identical settings keeps it private.
+The action checks the saved recipe digests and the draft manifest and
+resolves all three tones independently of desktop preferences.
+
+For a local release, [resolution](../../libs/crowbar-theme/src/validation/resolution.rs)
+reads only the supplied parent chain. The [portable copy](theme-spec.md#portable-folders)
+contains the resolved choices and cleared art. Review reports the public
+credits, license files, exclusions and each variant's wallpaper order and
+fallback. The SHA-256 review code covers the request, the destination
+directory's identity, the report, the manifest, the notices and the
+output artwork digests. A draft also contributes its saved fingerprint.
+The code is local to the review and stays outside the bundle.
+
+Confirmation repeats preparation. A mismatch stops the operation.
+The action stages a private sibling directory, opens it with an empty
+catalog and compares the resolved manifest, artwork, permission notices
+and exact file list. A no-replace rename publishes the directory only
+after verification. A concurrent creator keeps the name. Export never
+takes the appearance writer, installs a theme or starts a trial.
+
 ## Action contracts
 
 The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
@@ -694,7 +724,7 @@ Update the command, generated catalog and readers together.
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
 | `theme drafts`, `theme create` | Offset, or name and optional source and choices | Page of draft summaries, or a new draft at revision 1 |
 | `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |
-| `theme export` | Design and destination | Excluded assets or package result |
+| [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
 | `theme install`, `theme update` | Validated local bundle or pinned source | Installed identity or update comparison, with activation separate |
 | `profile apply`, `profile save` | Profile ID or named combination | Applied revision or saved definition |
 

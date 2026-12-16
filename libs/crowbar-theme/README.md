@@ -523,6 +523,24 @@ The private draft keeps the child's ID and version. Give a changed design a
 new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.
 
+### Prepare a portable folder
+
+`validation::resolve_chain(path, parents)` checks a list of local parents
+in order from the immediate parent to the root. A missing, mismatched
+or extra parent fails resolution. Use
+[`ResolvedBundle::portable`](src/validation/portable.rs) with the IDs of
+the wallpapers cleared for distribution. The result contains a complete
+v2 manifest, encoded wallpaper bytes, permission notices, exclusions and
+each variant's wallpaper choices. It requires public credits and matching
+design terms across the chain. See the [interchange rules](../../docs/appearance/theme-spec.md#portable-folders).
+
+`PortableBundle::verify` resolves the staged folder with an empty
+`LocalCatalog` and checks the flattened manifest, artwork bytes, notices
+and directory contents against the review. The
+[export action](../crowbar-actions/README.md#export-a-theme) owns
+confirmation and publication. It can also prepare a release from a saved
+draft or a v1 source with explicit author and license details.
+
 ## Wallpaper recipes
 
 Use [`artwork::Recipe`](src/artwork.rs) with a resolved palette and
