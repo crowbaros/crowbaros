@@ -47,13 +47,11 @@ fn icon_changes() -> Value {
     )
 }
 
+const PAIR_CHANGE: &str = "Null in both before and after means unchanged. Null on one side means inherited for a theme or unlocked for a lock.";
+
 fn cursor_changes() -> Value {
     let pair = super::cursor::pair();
-    scoped_changes(
-        &pair,
-        &pair,
-        "Null in both before and after means unchanged. Null on one side means inherited for a theme or unlocked for a lock.",
-    )
+    scoped_changes(&pair, &pair, PAIR_CHANGE)
 }
 
 fn scoped_changes(lock: &Value, adjustment: &Value, description: &str) -> Value {
@@ -79,7 +77,7 @@ fn scoped_changes(lock: &Value, adjustment: &Value, description: &str) -> Value 
 fn font_changes() -> Value {
     json!({
         "type":"array",
-        "description":"Only affected roles are shown. Null means inherited for a theme and unlocked for a lock.",
+        "description":PAIR_CHANGE,
         "items":{
             "type":"object","additionalProperties":false,"required":["scope","before","after"],
             "properties":{
@@ -267,7 +265,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Restore a saved appearance as a new revision.".into(),
-        description: "Restore the saved theme, its accent adjustment, the accent lock, wallpaper, Studio Mode and reduced motion. Keep other themes' adjustments. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        description: "Restore the saved theme, wallpaper, style, density, effects, Studio Mode and reduced motion. Restore that theme's accent, font, icon and cursor choices and the saved cross-theme locks. Keep other themes' adjustments. Matching settings stay unchanged. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
         input_schema: target(),

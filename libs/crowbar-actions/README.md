@@ -896,7 +896,9 @@ give the requested `family`, `size`, `weight` and `source`. A source of
 `adjustment` holds the local value or null. Apps check the fonts
 available to them. Studio Settings shows the actual fallback.
 History records `font_changes` and reports overlapping edits in
-`font_conflicts` when reviewing Undo.
+`font_conflicts` when reviewing Undo. A role that is null in both
+`before` and `after` stayed unchanged. On one side only, null means
+inherited for a theme or unlocked for a lock.
 
 ### Icons
 
@@ -1288,8 +1290,8 @@ without disturbing later edits. Each entry in `accent_conflicts` shows
 the current color in `before` and what replacing it would restore in
 `after`. Choosing `keep` skips those changes. Choosing `replace` includes
 them in the applied changes. Empty lists are omitted. Restore brings
-back the recorded design's local accent and the saved lock while
-keeping the adjustments for other designs.
+back the recorded design's local accent, fonts, icons and cursor along
+with the saved locks across themes. Other designs keep their adjustments.
 
 To restore a retained appearance, use a command such as
 `crowbar appearance restore 28 --expected-revision 36` while 28 is

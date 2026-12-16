@@ -369,6 +369,24 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
 }
 
 #[test]
+fn appearance_descriptions_name_the_choices_and_locks_at_stake() {
+    for id in [
+        ActionId::AppearanceGet,
+        ActionId::AppearanceReset,
+        ActionId::AppearanceRestore,
+    ] {
+        let action = descriptor_for(id);
+        for choice in ["accent", "font", "icon", "cursor", "lock"] {
+            assert!(
+                action.description.contains(choice),
+                "appearance {} omits {choice}",
+                action.act
+            );
+        }
+    }
+}
+
+#[test]
 fn recovery_is_a_personal_write_with_no_optional_choices() {
     let reset = descriptor_for(ActionId::AppearanceReset);
     assert!(reset.mutates);
@@ -500,6 +518,9 @@ fn typography_documents_each_control_and_the_history_of_both_roles() {
     let saved = &set.output_schema["properties"]["typography"];
     let history = descriptor_for(ActionId::AppearanceHistory);
     let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
+    let changes = &entry["font_changes"];
+    let description = changes["description"].as_str().unwrap();
+    assert!(description.contains("unchanged") && description.contains("inherited"));
     for role in ["interface", "monospace"] {
         assert_eq!(
             saved["properties"][role]["properties"]["family"],

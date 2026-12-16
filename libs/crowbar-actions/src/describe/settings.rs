@@ -251,7 +251,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision and theme ID, the displayed and chosen accent with their sources, the theme's own adjustment, its family and background, desktop style, density and overrides, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
+            description: "Read the saved revision, theme ID, family and background. Check accent, font, icon and cursor choices, their sources and adjustments under locks, desktop style, density, effects and overrides. Includes the built-in wallpaper, the origin and revision of a separate picture, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -269,7 +269,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Restore a readable desktop and pause appearance rules.".into(),
-            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Restore Crowbar style and Comfortable density and clear style overrides. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
+            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Clear font, icon and cursor choices and their locks for every theme. Restore Crowbar style, Comfortable density and Automatic effects and clear style overrides. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),
