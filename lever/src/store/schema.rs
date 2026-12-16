@@ -220,6 +220,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  text TEXT NOT NULL,\n\
                  seq INTEGER NOT NULL\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS subagent_message_order ON subagent_messages(subagent_id, seq);\n\
              CREATE TABLE IF NOT EXISTS steers (\n\
                  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
