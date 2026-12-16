@@ -537,14 +537,16 @@ impl AppearancePage {
         } else {
             picture_description(state).0
         };
+        let changed = state.has_unsaved_edits();
         let context = if neutral {
             format!("{variant} · Studio Mode · {label}")
         } else if state.photo_lock() && !state.selection.wallpaper && image.is_some() {
             format!("{variant} · {label} across themes")
+        } else if changed && title.ends_with(variant) {
+            label.clone()
         } else {
             format!("{variant} · {label}")
         };
-        let changed = state.has_unsaved_edits();
         let detail = if !ready || state.load_error {
             saved.clone()
         } else if changed {

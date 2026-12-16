@@ -269,3 +269,21 @@ fn fullscreen_keeps_switch_and_save_rings_inside_the_desktop_focus_frame(cx: &mu
     keypress(cx, "tab");
     ring(cx, Role::Button, "Save changes");
 }
+
+#[gpui::test]
+fn a_preview_with_the_variant_in_its_title_leaves_room_for_the_picture_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 1280., 690.);
+    click_control(cx, Role::RadioButton, "Theme: Warm Paper");
+    let report = assert_window_tree(cx);
+    let picture = report.find(Role::Status, "Signal Feather").unwrap().bounds.unwrap();
+    let saved = report
+        .find(Role::Status, "Active theme: Nullkeel Dark")
+        .unwrap()
+        .bounds
+        .unwrap();
+    assert!(picture.x1 < saved.x0, "{picture:?} {saved:?}");
+}
