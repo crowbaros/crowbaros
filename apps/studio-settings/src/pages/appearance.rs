@@ -2718,6 +2718,8 @@ mod tests {
             let mut edits = store.appearance_history().unwrap();
             assert_eq!(edits.len(), 1);
             assert!(edits[0].unix_seconds > 0);
+            let local_time = edits[0].local_time.take().unwrap();
+            assert_eq!(u64::try_from(local_time.timestamp()).unwrap(), edits[0].unix_seconds);
             edits[0].unix_seconds = 0;
             (appearance::get(&fx.paths).unwrap(), saved.active(&store), edits)
         };
