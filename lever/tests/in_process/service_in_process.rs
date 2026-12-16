@@ -1455,6 +1455,17 @@ fn emit_fake_context_snapshot(
     prev_displays: &mut std::collections::HashSet<String>,
     prev_windows: &mut std::collections::HashSet<String>,
 ) {
+    queue_fake_context_snapshot(conn, context_id, snap, prev_displays, prev_windows);
+    fake_wl_flush(conn);
+}
+
+fn queue_fake_context_snapshot(
+    conn: &mut fulcrum_wire::Connection,
+    context_id: u32,
+    snap: &serde_json::Value,
+    prev_displays: &mut std::collections::HashSet<String>,
+    prev_windows: &mut std::collections::HashSet<String>,
+) {
     use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_context_v1;
     let workspace = snap["workspace"].as_u64().unwrap_or(1) as u32;
     let active_window = snap["active"].as_str().map(str::to_string);
@@ -1535,7 +1546,7 @@ fn emit_fake_context_snapshot(
                     thread: w["thread"].as_str().map(str::to_string),
                 },
             );
-            fake_wl_send(
+            fake_wl_queue(
                 conn,
                 context_id,
                 crowbar_agent_context_v1::Event::WindowMinimized {
@@ -1555,7 +1566,6 @@ fn emit_fake_context_snapshot(
     *prev_windows = next_windows;
 
     fake_wl_queue(conn, context_id, crowbar_agent_context_v1::Event::Done);
-    fake_wl_flush(conn);
 }
 
 struct FakeFulcrum {
@@ -2470,6 +2480,31 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let term_rec = check_store.get_thread(&term_tid).unwrap().unwrap();
     assert!(term_rec.turns[0].context.is_none());
+}
+
+#[test]
+fn fake_fulcrum_keeps_the_sync_reply_queued_until_the_snapshot_is_complete() {
+    use fulcrum_wire::{Connection, protocol::wayland::wl_callback};
+    use std::os::unix::net::UnixStream;
+
+    let (server, client) = UnixStream::pair().unwrap();
+    let mut server = Connection::new(server).unwrap();
+    let mut client = Connection::new(client).unwrap();
+    assert!(fake_wl_queue(
+        &mut server,
+        2,
+        wl_callback::Event::Done { callback_data: 0 }
+    ));
+    queue_fake_context_snapshot(
+        &mut server,
+        3,
+        &enriched_snapshot_a(),
+        &mut Default::default(),
+        &mut Default::default(),
+    );
+    assert_eq!(client.fill().unwrap(), 0);
+    assert!(server.flush().unwrap());
+    assert!(client.fill().unwrap() > 0);
 }
 
 #[test]
