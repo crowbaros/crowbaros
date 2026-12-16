@@ -745,7 +745,7 @@ impl Render for Studio {
         let p = self.palette;
         let width = w.viewport_size().width;
         let short = w.viewport_size().height < px(260.);
-        let single = w.viewport_size().height < px(115.);
+        let single = Self::single_row_only(w);
         if !single && let Some(focus) = self.compact_focus.take() {
             focus.focus(w, cx);
         }
@@ -969,6 +969,9 @@ impl Render for Studio {
                 if s.interactive()
                     && let Some(view) = &mut s.comparison
                 {
+                    if Self::single_row_only(w) {
+                        return;
+                    }
                     if let Some(command) = view.key(event) {
                         s.execute(Action::Compare(command), w, cx);
                     } else if !view.scroll(event) {

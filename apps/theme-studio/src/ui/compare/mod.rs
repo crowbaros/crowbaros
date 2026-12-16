@@ -117,16 +117,17 @@ pub(super) struct Comparison {
 
 impl Comparison {
     pub(super) fn new(work: &Draft, library: &[Arc<DraftSummary>]) -> Self {
-        let current = work.saved().filter(|_| work.unchanged());
-        let first = current.map_or_else(
-            || Design::Working(Box::new(work.clone())),
-            |row| Design::Saved(Arc::new(row.clone())),
-        );
-        let mut designs = vec![first];
+        let mut designs = Vec::new();
+        if !work.unchanged() {
+            designs.push(Design::Working(Box::new(work.clone())));
+        }
+        if let Some(opened) = work.saved() {
+            designs.push(Design::Saved(Arc::new(opened.clone())));
+        }
         designs.extend(
             library
                 .iter()
-                .filter(|row| Some(row.as_ref()) != current)
+                .filter(|row| !work.matches_saved(row))
                 .cloned()
                 .map(Design::Saved),
         );

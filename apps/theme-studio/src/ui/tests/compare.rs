@@ -136,6 +136,53 @@ fn unsaved_work_compares_to_its_last_save_and_narrow_switching_preserves_edits(c
 }
 
 #[gpui::test]
+fn unsaved_comparison_uses_the_opened_revision_when_the_library_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    pair(&paths);
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-l");
+    let mut elsewhere = open_draft(&paths, "brook").unwrap();
+    elsewhere.name = "Tide".into();
+    elsewhere.variant = Appearance::WarmPaper;
+    save_draft(&paths, &elsewhere).unwrap();
+    keys(cx, "ctrl-r");
+    keys(cx, "ctrl-shift-c");
+    selected(cx, "A · Brook · Light · Unsaved");
+    keys(cx, "b");
+    selected(cx, "B · Brook · Dark");
+    keys(cx, "ctrl-b");
+    selected(cx, "Brook · Dark · Revision 1");
+    click(cx, "Tide · Warm Paper · Revision 2");
+    selected(cx, "B · Tide · Warm Paper");
+    keys(cx, "escape");
+    cx.update(|_, cx| studio.update(cx, |s, _| s.library.drafts.clear()));
+    keys(cx, "ctrl-shift-c b");
+    selected(cx, "B · Brook · Dark");
+    keys(cx, "left");
+    selected(cx, "A · Brook · Light · Unsaved");
+    assert_eq!(open_draft(&paths, "brook").unwrap().name, "Tide");
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn single_row_layout_ignores_hidden_comparison_commands(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, pair);
+    cx.simulate_resize(size(px(209.), px(27.)));
+    cx.run_until_parked();
+    keys(cx, "b n end ctrl-l ctrl-b");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    cx.run_until_parked();
+    selected(cx, "A · Brook · Dark");
+    status(cx, "Keyword · Editor");
+    let view = cx.debug_bounds("Comparison viewport").unwrap();
+    assert!(view.contains(&cx.debug_bounds("Compared sample").unwrap().center()));
+}
+
+#[gpui::test]
 async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_window_close(cx: &mut TestAppContext) {
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -162,7 +209,7 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
     cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.clone()));
     keys(cx, "ctrl-b home enter");
     keys(cx, "ctrl-l ctrl-shift-c right ctrl-b end enter ctrl-l");
-    for finish in ["pending", "escape", "ctrl-t", "expire", "ctrl-q"] {
+    for finish in ["pending", "escape", "ctrl-t", "tiny", "expire", "ctrl-q"] {
         selected(cx, "B · River · Light");
         keys(cx, "ctrl-t");
         status(cx, "Starting desktop preview");
@@ -207,8 +254,17 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
                 .unwrap();
             let expand = tiny.find(Role::Button, "Full screen").unwrap().bounds.unwrap();
             assert!(cancel.x1 <= expand.x0);
+            if finish == "tiny" {
+                keys(cx, "ctrl-t");
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+            }
             cx.simulate_resize(size(px(960.), px(640.)));
             cx.run_until_parked();
+        }
+        if finish == "tiny" {
+            status(cx, "Desktop preview canceled.");
+            selected(cx, "B · River · Light");
+            continue;
         }
         keys(cx, "left ctrl-b ctrl-l ctrl-s ctrl-shift-s");
         selected(cx, "B · River · Light");

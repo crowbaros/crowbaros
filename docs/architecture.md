@@ -522,7 +522,7 @@ resolve role links, locks, companion tones and correction proposals in
 `crowbar-theme`. The desktop and Editor draw the shared readable colors.
 The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
 renders the shared review scenes with two palettes. Browsing the scenes
-requires no desktop session. A live preview is a separate request for a
+works without a running desktop. A live preview is a separate request for a
 verified, saved draft and tone. It never acquires the appearance writer.
 Catalog publication and desktop activation are separate writes. See
 [editable drafts](appearance/architecture.md#editable-drafts).

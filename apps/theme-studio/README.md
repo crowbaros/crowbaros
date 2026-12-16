@@ -130,8 +130,9 @@ draft. Finish sampling or reviewing a correction before saving.
 ## Compare drafts
 
 Choose **Compare** beside the picture (Ctrl+Shift+C). **A** starts with
-your work. If you have unsaved edits to an existing draft, **B** shows
-its [saved version](docs/assets/compare-edits.webp). Otherwise B shows
+your work. If you have unsaved edits, **B** shows the [revision you
+opened or last saved](docs/assets/compare-edits.webp) when one exists.
+You can choose a newer revision from the draft list. Otherwise B shows
 another draft when one is available, or a second tone of the same design.
 
 ![The same code in Breakwater and River. The underlined keyword changes from cyan to orange.](docs/assets/compare-code.webp)
@@ -183,8 +184,8 @@ history intact.
 
 If [the draft changed](docs/assets/compare-stale.webp), return to the
 editor, refresh with Ctrl+R and review it again. You can compare drafts
-without a desktop session. A live preview needs a running CrowbarOS
-session. To keep a design, choose its tone in the editor and follow the
+without a running desktop. A live preview needs the CrowbarOS desktop.
+To keep a design, choose its tone in the editor and follow the
 [save steps](#save-and-reopen).
 
 ## Save and reopen

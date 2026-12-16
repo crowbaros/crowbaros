@@ -509,7 +509,14 @@ impl Studio {
         Some(result)
     }
 
+    fn single_row_only(w: &Window) -> bool {
+        w.viewport_size().height < px(115.)
+    }
+
     fn compare_command(&mut self, command: CompareCommand, w: &mut Window, cx: &mut Context<Self>) {
+        if Self::single_row_only(w) && !self.comparison.as_ref().is_some_and(compare::Comparison::trying) {
+            return;
+        }
         let target = if let Some(view) = &mut self.comparison {
             let Some(target) = view.command(command, &self.paths, w, cx) else {
                 return;
