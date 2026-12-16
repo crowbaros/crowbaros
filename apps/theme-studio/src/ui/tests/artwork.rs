@@ -140,3 +140,53 @@ fn checking_agent_artwork_offers_local_generation_without_a_picture_or_a_model(c
     assert!(store.saved_appearance().unwrap().is_none());
     assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
 }
+
+#[gpui::test]
+fn compact_review_fits_the_keep_warning_and_unsaved_status(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, _) = trial(&dir);
+    let (studio, cx) = compact(cx, store);
+    keys(cx, "ctrl-b home enter");
+    for (shortcut, status) in [("ctrl-shift-a", "Keep the draft first."), ("ctrl-2", "Unsaved changes")] {
+        keys(cx, shortcut);
+        let tree = assert_window_tree(cx);
+        let bounds = tree.find(Role::Status, status).unwrap().bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(bounds.width() / scale >= 75., "{status} in {bounds:?}");
+        if shortcut == "ctrl-shift-a" {
+            let text = cx.debug_bounds("Draft message").unwrap();
+            assert!(
+                f64::from(f32::from(text.size.height)) * scale <= bounds.height(),
+                "{text:?} in {bounds:?}"
+            );
+        }
+        for action in ["Discard artwork…", "Keep draft"] {
+            assert!(tree.find(Role::Button, action).unwrap().bounds.unwrap().width() / scale >= 24.);
+        }
+    }
+    cx.update(|_, cx| assert!(studio.read(cx).draft.is_dirty()));
+}
+
+#[gpui::test]
+fn a_short_window_shows_the_returned_picture_before_the_person_decides(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, _) = trial(&dir);
+    let (studio, cx) = compact(cx, store);
+    keys(cx, "ctrl-b home enter");
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(
+            s.controls
+                .get(&super::super::StudioControl::Wallpaper(0))
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    let tree = assert_window_tree(cx);
+    let artwork = tree.find(Role::Button, "artwork.png").unwrap().bounds.unwrap();
+    let footer = tree.find(Role::Button, "Keep draft").unwrap().bounds.unwrap();
+    assert!(
+        artwork.y0 >= 0. && artwork.y1 <= footer.y0,
+        "{artwork:?} and {footer:?}"
+    );
+}

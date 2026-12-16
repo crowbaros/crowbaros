@@ -212,7 +212,8 @@ impl Studio {
             let compact_warning = has_draft && small && warning && w.viewport_size().height < px(180.);
             let status_line = if compact_warning { 17. } else { 18. };
             let stacked = small && warning && !compact_warning;
-            let hide_status = small && has_draft && clean && !warning;
+            let compact_artwork = has_draft && self.reviewing_artwork() && !stale && width < 300.;
+            let hide_status = small && has_draft && clean && !warning && !compact_artwork;
             let message = if !self.message.is_empty() {
                 self.message.clone()
             } else if stale {
@@ -261,6 +262,7 @@ impl Studio {
                         .when(!small || !has_draft || warning, |d| {
                             d.child(div().debug_selector(|| "Draft message".into()).child(visible))
                         })
+                        .when(compact_artwork && clean && !warning, |d| d.child("Trial"))
                         .when(small && has_draft && !clean && !warning, |d| {
                             d.child(if self.draft.is_dirty() { "Unsaved" } else { "New" })
                         }),
@@ -288,7 +290,11 @@ impl Studio {
                                 ControlSpec::new(
                                     "discard-artwork",
                                     Control::DiscardArtwork,
-                                    "Discard…",
+                                    if compact_artwork {
+                                        ButtonLabel::icon(Icon::Trash, "Discard artwork…")
+                                    } else {
+                                        "Discard…".into()
+                                    },
                                     Action::DiscardArtwork,
                                 ),
                                 w,
@@ -296,17 +302,25 @@ impl Studio {
                             )
                             .aria_label("Discard artwork…")
                             .when(small, Styled::px_1)
-                            .tooltip(|w, cx| Tooltip::new("Review before removing this trial").build(w, cx)),
+                            .when(compact_artwork, |b| b.px_0().w(px(32.)))
+                            .tooltip(|w, cx| Tooltip::new("Discard artwork after review").build(w, cx)),
                         )
                         .child(
                             self.control(
-                                ControlSpec::new("keep-artwork", Control::DraftAction, "Keep draft", Action::Save)
-                                    .primary(true),
+                                ControlSpec::new(
+                                    "keep-artwork",
+                                    Control::DraftAction,
+                                    if compact_artwork { "Keep" } else { "Keep draft" },
+                                    Action::Save,
+                                )
+                                .primary(true),
                                 w,
                                 cx,
                             )
+                            .aria_label("Keep draft")
                             .aria_keyshortcuts("Control+S")
                             .when(small, Styled::px_1)
+                            .when(compact_artwork, |b| b.w(px(62.)))
                             .tooltip(|w, cx| {
                                 Tooltip::new("Save this private draft and your edits · Ctrl+S").build(w, cx)
                             }),

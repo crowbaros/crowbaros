@@ -514,7 +514,14 @@ impl Studio {
         } else {
             ((width - 24.) / 4.).clamp(112., 164.)
         };
-        let picture_width = if short { 56. } else { tile_width - 12. };
+        let review = self.reviewing_artwork();
+        let picture_width = if !short {
+            tile_width - 12.
+        } else if review && w.viewport_size().height >= px(130.) {
+            78.
+        } else {
+            56.
+        };
         for (i, item) in draft.pictures().iter().enumerate() {
             let handle = self.controls.handle(Control::Wallpaper(i), cx).tab_stop(enabled);
             let selected = draft.selected() == Some(i);
@@ -570,7 +577,7 @@ impl Studio {
                         .w(px(picture_width))
                         .h(px(picture_width * 9. / 16.))
                         .rounded(px(6.))
-                        .object_fit(ObjectFit::Cover),
+                        .object_fit(if review { ObjectFit::Contain } else { ObjectFit::Cover }),
                 )
                 .child(
                     div()

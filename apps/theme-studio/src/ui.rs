@@ -576,7 +576,9 @@ impl Studio {
             Outcome::Opened(artwork) => {
                 let duplicate = artwork.draft.id().is_none();
                 self.set_design(artwork, duplicate, w, cx);
-                if duplicate {
+                if self.reviewing_artwork() && w.viewport_size().height < px(320.) {
+                    self.controls.handle(StudioControl::Wallpaper(0), cx).focus(w, cx);
+                } else if duplicate {
                     self.name.update(cx, |field, cx| field.select_all(w, cx));
                 }
             }
@@ -1049,6 +1051,7 @@ impl Studio {
             {
                 self.focus_editor(w, cx);
                 self.message = "Keep the draft first.".into();
+                self.brief_notice = Some((self.message.clone(), "Keep first."));
                 self.error = true;
                 self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
             }
