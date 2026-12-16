@@ -41,13 +41,18 @@ class Fixtures(unittest.TestCase):
         projects = [dict(primary=path, name=Path(path).name, id=str(i)) for i, path in enumerate(folders)]
         threads = [dict(thread=tid, title=title, cwd=path, turns=1, state='done') for tid, title, path, _ in rows]
         stub = Mock(home='/home/person', person='person')
-        stub.session.wait.side_effect = lambda name, probe: self.assertTrue(probe(), name)
+
+        def wait(name, probe):
+            value = probe()
+            if value is None:
+                threads[0]['project'] = '0'
+                value = probe()
+            self.assertTrue(value, name)
+            return value
+
+        stub.session.wait.side_effect = wait
 
         def reply(request):
-            if request['op'] == 'choose-project':
-                self.assertEqual(request, {'op': 'choose-project', 'thread': 'timing-0000', 'project': '0'})
-                threads[0]['project'] = request['project']
-                return {'reply': 'project-saved'}
             return {'status': {'reply': 'status'}, 'list': {'threads': threads},
                     'open-project': {'reply': 'project-saved'}, 'projects': {'projects': projects}}[request['op']]
 

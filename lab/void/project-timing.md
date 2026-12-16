@@ -26,9 +26,8 @@ The small fixture has 2 folders and 20 threads, the large one 30 folders and
 600 threads. Both builds get the same synthetic folders, working directories,
 titles, timestamps and one completed turn per thread. The [scenario](scenarios/project_timing.py)
 stops Lever to fill the empty guest store, then restarts it. The candidate
-opens each folder through Lever and explicitly assigns any unplaced threads
-to their folder's project. The check verifies every thread's folder and
-membership. Only the local scripted Model is configured. A catalog
+opens each folder through Lever and waits for it to recognize the saved
+threads. The check verifies every thread's folder and membership. Only the local scripted Model is configured. A catalog
 refresh can start OpenCode during setup. Navigation must cause no further
 harness start and the stub must receive no Model requests.
 

@@ -77,14 +77,12 @@ def seed(stub, size, baseline):
     session.wait('Lever reopened the fixture', ready)
     request = stub.lever_surface
     projects = {} if baseline else register_projects(request, folders)
-    threads = request({'op': 'list'})['threads']
-    unplaced = [t for t in threads if t.get('project') is None and t['cwd'] in projects]
-    for thread in unplaced:
-        choice = {'op': 'choose-project', 'thread': thread['thread'], 'project': projects[thread['cwd']]}
-        if request(choice)['reply'] != 'project-saved':
-            raise AssertionError('Lever did not associate an unplaced fixture thread')
-    if unplaced:
+
+    def placed():
         threads = request({'op': 'list'})['threads']
+        return threads if all(t.get('project') or t['cwd'] not in projects for t in threads) else None
+
+    threads = session.wait('Lever recognized the project of each thread', placed)
     verify_threads(threads, rows, projects)
     session.log(f'Verified {len(threads)} threads, {len(folders)} folders and {len(projects)} projects')
     return len(projects), threads
