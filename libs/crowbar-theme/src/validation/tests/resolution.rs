@@ -480,6 +480,49 @@ fn a_portable_copy_reopens_with_reviewed_pixels_credits_and_fallbacks() {
 }
 
 #[test]
+fn a_portable_parent_keeps_each_ancestor_credit_through_another_export() {
+    let originals = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let mut base = harbor();
+    base["author"] = json!("Bay");
+    base["license"] = json!("MIT");
+    let parent = install(originals.path(), &mut catalog, &base);
+    let mut middle = derived("tide", "harbor");
+    middle["author"] = json!("Tide");
+    middle["license"] = json!("MIT");
+    let middle = install(originals.path(), &mut catalog, &middle);
+    let standalone = resolve_chain(&middle, &[parent]).unwrap().portable(&[]).unwrap();
+    let publish = |folder: &Path, copy: &PortableBundle| {
+        write(folder, &copy.manifest);
+        for (file, text) in &copy.notices {
+            fs::write(folder.join(file), text).unwrap();
+        }
+        copy.verify(folder).unwrap();
+    };
+    let first = tempfile::tempdir().unwrap();
+    publish(first.path(), &standalone);
+    let mut leaf = derived("sea", "tide");
+    leaf["author"] = json!("Sea");
+    leaf["license"] = json!("MIT");
+    let leaf = install(originals.path(), &mut catalog, &leaf);
+    let release = resolve_chain(&leaf, &[first.path().to_owned()])
+        .unwrap()
+        .portable(&[])
+        .unwrap();
+    first.close().unwrap();
+    originals.close().unwrap();
+    let final_copy = tempfile::tempdir().unwrap();
+    publish(final_copy.path(), &release);
+    let again = resolve_chain(final_copy.path(), &[]).unwrap().portable(&[]).unwrap();
+    assert_eq!(again.manifest.to_string(), release.manifest.to_string());
+    assert_eq!(again.notices, release.notices);
+    for pin in ["harbor@1.0.0 (dark) — Bay, MIT", "tide@1.0.0 (dark) — Tide, MIT"] {
+        assert!(again.manifest["credits"].as_str().unwrap().contains(pin));
+        assert!(again.notices["MIT.txt"].contains(pin));
+    }
+}
+
+#[test]
 fn a_portable_list_without_a_default_starts_with_its_first_permitted_wallpaper() {
     let root = tempfile::tempdir().unwrap();
     let mut design = harbor();
