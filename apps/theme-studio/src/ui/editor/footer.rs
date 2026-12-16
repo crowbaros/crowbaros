@@ -204,7 +204,7 @@ impl Studio {
                     if stale {
                         d.child(
                             self.control(
-                                ControlSpec::new("edit-copy", Control::EditCopy, "Edit a copy", Action::EditCopy)
+                                ControlSpec::new("edit-copy", Control::DraftAction, "Edit a copy", Action::EditCopy)
                                     .primary(true),
                                 w,
                                 cx,
@@ -225,7 +225,7 @@ impl Studio {
                         };
                         d.child(
                             self.control(
-                                ControlSpec::new("name-theme", Control::NameTheme, label, Action::NameTheme)
+                                ControlSpec::new("name-theme", Control::DraftAction, label, Action::NameTheme)
                                     .primary(true),
                                 w,
                                 cx,
@@ -238,7 +238,7 @@ impl Studio {
                         let label = if compact_warning { "Save" } else { "Save draft" };
                         d.child(
                             self.control(
-                                ControlSpec::new("save-draft", Control::Save, label, Action::Save)
+                                ControlSpec::new("save-draft", Control::DraftAction, label, Action::Save)
                                     .enabled(self.draft.is_dirty())
                                     .primary(true),
                                 w,

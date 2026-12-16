@@ -1107,7 +1107,12 @@ fn a_missing_draft_can_be_saved_as_a_copy_with_its_open_picture(cx: &mut TestApp
     cx.update(|w, cx| {
         let s = studio.read(cx);
         assert!(s.draft.is_dirty() && s.error);
-        assert!(s.controls.get(&super::StudioControl::EditCopy).unwrap().is_focused(w));
+        assert!(
+            s.controls
+                .get(&super::StudioControl::DraftAction)
+                .unwrap()
+                .is_focused(w)
+        );
     });
     cx.simulate_keystrokes("enter g u l f ctrl-s");
     cx.run_until_parked();
@@ -1163,7 +1168,12 @@ fn replace_open_draft(cx: &mut TestAppContext, edit: &str, revision: u64) {
     cx.update(|w, cx| {
         let s = studio.read(cx);
         assert!(!s.naming_theme && s.error);
-        assert!(s.controls.get(&super::StudioControl::EditCopy).unwrap().is_focused(w));
+        assert!(
+            s.controls
+                .get(&super::StudioControl::DraftAction)
+                .unwrap()
+                .is_focused(w)
+        );
     });
     cx.simulate_keystrokes("enter g u s t ctrl-s");
     cx.run_until_parked();
@@ -1186,4 +1196,65 @@ fn saving_a_theme_cannot_publish_the_picture_of_a_recreated_draft(cx: &mut TestA
 #[gpui::test]
 fn refreshing_offers_a_copy_when_a_recreated_draft_has_a_lower_revision(cx: &mut TestAppContext) {
     replace_open_draft(cx, "ctrl-r", 2);
+}
+
+#[gpui::test]
+fn saving_an_unreadable_draft_keeps_the_reason_beside_edit_a_copy(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_keystrokes("ctrl-n r e e f ctrl-s");
+    cx.run_until_parked();
+    let file = dir.path().join("config/theme-drafts/reef/draft.json");
+    let original = fs::read(&file).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let reason = if fs::File::open(&file).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
+        "No permission to read this draft."
+    } else {
+        fs::write(&file, b"{}").unwrap();
+        "This draft is damaged or uses an unsupported format."
+    };
+    cx.simulate_keystrokes("ctrl-l ctrl-s");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, reason).is_some());
+    assert!(tree.find(Role::Button, "Edit a copy").is_some());
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty() && s.error);
+        assert!(
+            s.controls
+                .get(&super::StudioControl::DraftAction)
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(file, original).unwrap();
+    cx.simulate_keystrokes("ctrl-r");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Save draft").is_some());
+    cx.update(|w, cx| {
+        assert!(
+            studio
+                .read(cx)
+                .controls
+                .get(&super::StudioControl::DraftAction)
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(!s.draft.is_dirty() && !s.error);
+        assert_eq!(s.design.as_ref().unwrap().revision(), 2);
+    });
+    assert!(store.saved_appearance().unwrap().is_none());
 }

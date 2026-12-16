@@ -54,6 +54,9 @@ If another window saves the draft, or the draft folder disappears or changes,
 new name, including wallpapers removed in the other window. You can
 [reopen either version](docs/assets/draft-copy.webp). To use the other
 window's version, open it from **Drafts** and confirm **Discard & open**.
+If access to the draft is temporarily unavailable, restore access and
+press Ctrl+R. If the saved design still matches the one you opened,
+**Save draft** is available for your edits again.
 
 If a picture has changed, choose it again before saving. Canceling the
 picker or choosing an unreadable image leaves your work in place.

@@ -429,3 +429,25 @@ fn a_draft_distinguishes_unreadable_missing_and_damaged_manifests() {
     fs::write(dir, b"").unwrap();
     assert_eq!(error(), ErrorKind::IoError);
 }
+
+#[test]
+fn a_copy_of_a_long_name_keeps_its_own_id_and_can_be_saved_as_suggested() {
+    for name in [
+        "a".repeat(80),
+        format!("{} copy", "b".repeat(59)),
+        format!("{}{}", "é".repeat(21), "z".repeat(38)),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+        let mut draft = Draft::blank();
+        draft.name = name.clone();
+        let mut copy = save_draft(&paths, &draft).unwrap();
+        let original = copy.id().unwrap().to_owned();
+        copy.edit_copy();
+        assert!(copy.name.ends_with(" copy"));
+        let saved = save_draft(&paths, &copy).unwrap();
+        assert!(saved.id().unwrap().ends_with("-copy"));
+        assert_ne!(saved.id(), Some(original.as_str()));
+        assert_eq!(open_draft(&paths, &original).unwrap().name, name);
+    }
+}

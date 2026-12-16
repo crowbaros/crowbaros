@@ -102,9 +102,7 @@ enum StudioControl {
     Refresh,
     Review,
     StepTheme(bool),
-    Save,
-    EditCopy,
-    NameTheme,
+    DraftAction,
     CreateTheme,
     CancelTheme,
     KeepEditing,
@@ -240,9 +238,11 @@ impl Studio {
 
     fn offer_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.naming_theme = false;
-        self.message.clear();
+        if !self.error {
+            self.message.clear();
+        }
         self.error = true;
-        self.controls.handle(StudioControl::EditCopy, cx).focus(w, cx);
+        self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
     }
 
     fn preview_palette(&self) -> UiPalette {
@@ -563,7 +563,7 @@ impl Studio {
                 self.naming_theme = false;
                 self.error = false;
                 self.message.clear();
-                self.controls.handle(StudioControl::NameTheme, cx).focus(w, cx);
+                self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
             }
             Action::CreateTheme if self.naming_theme => {
                 self.run_job(Job::Create(self.theme_name.read(cx).value().to_string()), w, cx);

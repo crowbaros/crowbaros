@@ -14,7 +14,7 @@ pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
 pub use storage::{open_draft, save_draft, summaries};
 
 use crate::{ActionError, appearance::AppearancePaths};
-use crowbar_theme::{Appearance, ThemeColors, extract::Study, personalization::Accent, rgb_components};
+use crowbar_theme::{Appearance, ThemeColors, extract::Study, personalization::Accent, rgb_components, slugify};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,11 +47,16 @@ struct Original {
 }
 
 fn copy_name(mut name: String) -> String {
-    while name.len() > 75 {
+    let original = slugify(&name);
+    name.truncate(name.floor_char_boundary(75));
+    while !name.is_empty() {
+        let id = format!("{}-copy", slugify(&name));
+        if id.len() <= 64 && id != original {
+            break;
+        }
         name.pop();
     }
-    name.push_str(" copy");
-    name
+    format!("{} copy", name.trim_end())
 }
 
 fn sample(rgb: u32) -> Accent {
