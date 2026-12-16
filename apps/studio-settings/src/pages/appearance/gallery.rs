@@ -19,9 +19,12 @@ const MAX_COLUMNS: usize = 5;
 const MAX_ROWS: usize = 3;
 const PICTURES: usize = 3;
 const SCROLL_WIDTH: f32 = 18.;
-const SEARCH_HEIGHT: f32 = 38.;
 const ROW_GAP: f32 = 4.;
 const FOCUS_OUTSET: f32 = 4.;
+
+fn search_height(window: &Window) -> f32 {
+    if Layout::short(window) { 34. } else { 38. }
+}
 
 fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
     let width = super::content_width(window);
@@ -663,7 +666,7 @@ impl AppearancePage {
             .items_center()
             .gap_1()
             .h(px(if themes {
-                SEARCH_HEIGHT
+                search_height(window)
             } else if separate {
                 64.
             } else {
@@ -744,7 +747,7 @@ impl AppearancePage {
             return None;
         }
         let search = if row == Row::Theme {
-            SEARCH_HEIGHT + ROW_GAP + FOCUS_OUTSET
+            search_height(window) + ROW_GAP + FOCUS_OUTSET
         } else {
             0.
         };
@@ -1009,7 +1012,8 @@ impl AppearancePage {
         let strip = &self.gallery.themes;
         let together = strip.capacity == strip.columns
             && self.mini_card(Row::Theme, window).is_some_and(|height| {
-                SEARCH_HEIGHT + ROW_GAP + height + FOCUS_OUTSET <= super::compact_content_height(&self.state, window)
+                search_height(window) + ROW_GAP + height + FOCUS_OUTSET
+                    <= super::compact_content_height(&self.state, window)
             });
         let choices = self
             .choices(Row::Theme, p, window, cx)
