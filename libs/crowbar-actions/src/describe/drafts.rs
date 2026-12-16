@@ -146,6 +146,19 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
     )
 }
 
+pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
+    action(
+        id,
+        "Check this thread for an advertised image generator before requesting original artwork.",
+        "Call without arguments. Confirm the native generator is available before sharing only the person's chosen brief or attached image. Use local Generate otherwise.",
+        json!({"type":"object","additionalProperties":false,"properties":{}}),
+        json!({"type":"object","additionalProperties":false,"required":["status"],"properties":{
+            "status":{"enum":["unavailable","no-model","ask-agent","unknown","unsupported","offered"]},
+            "offer":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }}),
+    )
+}
+
 pub(super) fn suggest(id: ActionId) -> ActionDescriptor {
     let choice = json!({
         "type":"object","additionalProperties":false,"required":["id","name","revision","changes"],

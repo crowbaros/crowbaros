@@ -2,6 +2,7 @@
 //! Private editable designs, independent of installed themes and the live appearance.
 
 mod actions;
+mod artwork;
 mod colors;
 mod pictures;
 mod storage;
@@ -16,6 +17,7 @@ pub use actions::{
     DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
     list, save, save_as_theme,
 };
+pub use artwork::{ArtworkResult, ThemeArtworkArgs, artwork_offer};
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};

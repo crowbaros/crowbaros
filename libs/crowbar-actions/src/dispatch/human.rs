@@ -229,6 +229,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             |_| output.to_string(),
             |info| format!("Saved draft {}. Desktop unchanged.", draft(&info)),
         ),
+        ActionId::ThemeArtwork => serde_json::from_value::<crate::appearance::drafts::ArtworkResult>(output.clone())
+            .map_or_else(|_| output.to_string(), |result| result.message()),
         ActionId::ThemeSuggest => {
             serde_json::from_value::<SuggestionResult>(output.clone()).map_or_else(|_| output.to_string(), suggestions)
         }
