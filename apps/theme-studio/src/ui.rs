@@ -139,6 +139,7 @@ struct Studio {
     review: Option<review::Sheet>,
     palette: UiPalette,
     message: String,
+    copy_notice: Option<&'static str>,
     error: bool,
     busy: bool,
     confirm_delete: Option<Box<crowbar_actions::appearance::ThemeRemoval>>,
@@ -206,6 +207,7 @@ impl Studio {
             review: None,
             palette,
             message: String::new(),
+            copy_notice: None,
             error: false,
             busy: false,
             confirm_delete: None,
@@ -308,6 +310,7 @@ impl Studio {
         let current = self.design.clone();
         self.busy = true;
         self.error = false;
+        self.copy_notice = None;
         self.message = match job {
             Job::Picture(..) => "Reading picture…",
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
@@ -352,9 +355,10 @@ impl Studio {
                         }
                     }
                     Err(error) => {
-                        s.message = error;
+                        s.message = error.message;
                         s.error = true;
                         if (s.naming_theme || saving_draft) && s.superseded() {
+                            s.copy_notice = error.brief;
                             s.offer_copy(w, cx);
                         } else if s.naming_theme || saving_draft {
                             let name = if s.naming_theme { &s.theme_name } else { &s.name };

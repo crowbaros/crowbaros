@@ -163,8 +163,6 @@ impl Studio {
             let hide_status = small && has_draft && clean && !warning;
             let message = if !self.message.is_empty() {
                 self.message.clone()
-            } else if compact_warning && stale {
-                "Draft changed.".into()
             } else if stale {
                 "Draft changed elsewhere.".into()
             } else if clean {
@@ -173,6 +171,11 @@ impl Studio {
                 "Unsaved changes".into()
             } else {
                 "Choose an accent and name your draft.".into()
+            };
+            let visible = if compact_warning && stale {
+                self.copy_notice.unwrap_or("Draft changed.").to_owned()
+            } else {
+                message.clone()
             };
             div()
                 .flex()
@@ -185,7 +188,7 @@ impl Studio {
                     div()
                         .id("draft-status")
                         .role(Role::Status)
-                        .aria_label(message.clone())
+                        .aria_label(message)
                         .when(!stacked && !hide_status, Styled::flex_1)
                         .when(hide_status, |d| d.w(px(0.)))
                         .when(stacked, Styled::w_full)
@@ -195,7 +198,9 @@ impl Studio {
                         .min_w_0()
                         .text_size(p.interface.px(12.))
                         .text_color(rgb(if warning { p.danger } else { p.muted }))
-                        .when(!small || !has_draft || warning, |d| d.child(message))
+                        .when(!small || !has_draft || warning, |d| {
+                            d.child(div().debug_selector(|| "Draft message".into()).child(visible))
+                        })
                         .when(small && has_draft && !clean && !warning, |d| {
                             d.child(if self.draft.is_dirty() { "Unsaved" } else { "New" })
                         }),

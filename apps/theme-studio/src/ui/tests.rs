@@ -1212,6 +1212,15 @@ fn saving_an_unreadable_draft_keeps_the_reason_beside_edit_a_copy(cx: &mut TestA
     cx.run_until_parked();
     let file = dir.path().join("config/theme-drafts/reef/draft.json");
     let original = fs::read(&file).unwrap();
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = crowbar_theme::typography::Size::Large;
+            s.palette.interface.weight = crowbar_theme::typography::Weight::Bold;
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("f11");
+    cx.simulate_resize(gpui::size(gpui::px(213.), gpui::px(133.)));
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
     let reason = if fs::File::open(&file).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
         "No permission to read this draft."
@@ -1222,7 +1231,13 @@ fn saving_an_unreadable_draft_keeps_the_reason_beside_edit_a_copy(cx: &mut TestA
     cx.simulate_keystrokes("ctrl-l ctrl-s");
     cx.run_until_parked();
     let tree = assert_window_tree(cx);
-    assert!(tree.find(Role::Status, reason).is_some());
+    let status = tree.find(Role::Status, reason).unwrap().bounds.unwrap();
+    let text = cx.debug_bounds("Draft message").unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        f64::from(f32::from(text.bottom())) * scale <= status.y1 + 1.,
+        "{text:?} in {status:?}"
+    );
     assert!(tree.find(Role::Button, "Edit a copy").is_some());
     cx.update(|w, cx| {
         let s = studio.read(cx);
