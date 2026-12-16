@@ -56,7 +56,18 @@ pub fn save_custom_theme(
     sources: &[PathBuf],
     apply: bool,
 ) -> Result<Theme, AppearanceError> {
-    PersonalDesign::prepare(paths, name, colors, mode, sources, apply)?.commit(paths)
+    PersonalDesign::prepare(paths, name, colors, mode, sources, apply)?.commit(paths, |_| Ok(()))
+}
+
+pub(in crate::appearance) fn save_reviewed_design(
+    paths: &AppearancePaths,
+    name: &str,
+    colors: ThemeColors,
+    mode: Appearance,
+    sources: &[PathBuf],
+    verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
+) -> Result<Theme, AppearanceError> {
+    PersonalDesign::prepare(paths, name, colors, mode, sources, false)?.commit(paths, verify)
 }
 
 struct PersonalDesign {
@@ -107,7 +118,11 @@ impl PersonalDesign {
         })
     }
 
-    fn commit(self, paths: &AppearancePaths) -> Result<Theme, AppearanceError> {
+    fn commit(
+        self,
+        paths: &AppearancePaths,
+        verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
+    ) -> Result<Theme, AppearanceError> {
         let Self {
             staging,
             mut theme,
@@ -119,6 +134,7 @@ impl PersonalDesign {
         let source = scratch.user_themes_dir().join(&theme.id);
         let target = store.user_themes_dir().join(&theme.id);
         let mut lock = revision::lock(paths)?;
+        verify(&other_images)?;
         if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
             return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
         }
@@ -234,7 +250,7 @@ mod tests {
             )
             .unwrap();
             fs::write(design.theme.root_dir.as_ref().unwrap().join(file), b"damaged").unwrap();
-            let error = design.commit(&paths).unwrap_err();
+            let error = design.commit(&paths, |_| Ok(())).unwrap_err();
             assert_eq!(error.kind(), crate::ErrorKind::Conflict, "{file}");
             assert!(!paths.theme_store().user_themes_dir().join("study").exists());
             assert!(!paths.theme_store().active_path().exists());

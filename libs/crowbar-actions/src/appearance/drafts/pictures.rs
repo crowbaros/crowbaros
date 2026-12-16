@@ -24,7 +24,7 @@ pub enum PictureUse {
 
 #[derive(Clone, Debug)]
 pub struct Picture {
-    source: PathBuf,
+    pub(super) source: PathBuf,
     name: String,
     preview: Arc<BackgroundPreview>,
 }

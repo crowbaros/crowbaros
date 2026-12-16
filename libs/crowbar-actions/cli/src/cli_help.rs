@@ -69,6 +69,27 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar appearance sync [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemeDrafts => format!(
+            "Usage: crowbar theme drafts [--offset <number>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ThemeCreate | ActionId::ThemeEdit => {
+            let arguments = if id == ActionId::ThemeCreate {
+                "<name> [--from <theme-id> | --image <path>]"
+            } else {
+                "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>]"
+            };
+            format!(
+                "Usage: crowbar theme {} {arguments}\n       [--variant dark|light|warm-paper] [--study natural|muted|vivid|monochrome]\n       [--accent '#rrggbb'] [--json]\n       crowbar theme {} --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
+                id.act(),
+                id.act(),
+                desc.description
+            )
+        }
+        ActionId::ThemeSave => format!(
+            "Usage: crowbar theme save <draft-id> --expected-revision <number> [--name <name>] [--json]\n       crowbar theme save --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeFavorite => format!(
             "Usage: crowbar theme favorite <id> [--remove] [--json]\n       crowbar theme favorite --input <json|-> [--json]\n\n{}\n",
             desc.description

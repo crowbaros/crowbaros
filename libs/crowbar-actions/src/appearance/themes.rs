@@ -8,6 +8,7 @@ pub use trial::ThemeTrial;
 
 pub use editor::{CatalogEdit, preview_background, preview_wallpaper, save_catalog_checked, theme_catalog};
 
+pub(super) use catalog::save_reviewed_design;
 pub use catalog::{delete_custom_theme, save_custom_theme};
 
 use super::{

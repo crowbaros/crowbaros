@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Private editable designs, independent of installed themes and the live appearance.
 
+mod actions;
 mod pictures;
 mod storage;
+#[cfg(test)]
+mod tests;
 
+pub use actions::{DraftPage, SavedTheme, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
-
 pub use storage::{open_draft, save_draft};
 
 use crate::{ActionError, appearance::AppearancePaths};

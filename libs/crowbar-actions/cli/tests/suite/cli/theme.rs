@@ -365,3 +365,85 @@ fn a_structural_error_names_the_field_and_never_changes_the_installed_theme() {
     assert_eq!(store.saved_appearance().unwrap(), Some(before));
     assert!(!home.xdg_config.join("crowbaros/themes/harbor-amber").exists());
 }
+
+#[test]
+fn editable_theme_drafts_cross_command_invocations_without_replacing_a_theme() {
+    let home = TempHome::new("editable-design");
+    let run = |args: &[&str]| {
+        let result = home.run(args, None);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let before = run(&["appearance", "get", "--json"]);
+    let created = run(&[
+        "theme",
+        "create",
+        "Sea Glass",
+        "--variant=light",
+        "--accent",
+        "#103b64",
+        "--json",
+    ]);
+    assert_eq!(created["id"], "sea-glass");
+    assert_eq!(created["pictures"], 0);
+    let store = home.appearance_paths().theme_store();
+    let black = store.get_theme("nullkeel-black").unwrap();
+    let file = store.resolve_background_path(&black, Some("black.png")).unwrap();
+    let input = home.root.join("Picture with spaces.png");
+    fs::copy(file, &input).unwrap();
+    let path = input.to_str().unwrap();
+    let edit = run(&[
+        "theme",
+        "edit",
+        "sea-glass",
+        "--expected-revision",
+        "1",
+        "--image",
+        path,
+        "--study=monochrome",
+        "--json",
+    ]);
+    assert_eq!(edit["study"], "monochrome");
+    assert_eq!(edit["variant"], "light");
+    assert_eq!(edit["pictures"], 1);
+    assert_eq!(edit["revision"], 2);
+    fs::remove_file(input).unwrap();
+    let listed = run(&["theme", "drafts", "--offset=0", "--json"]);
+    assert_eq!(listed["drafts"], json!([edit]));
+    assert!(!store.user_themes_dir().exists());
+    let installed = run(&[
+        "theme",
+        "save",
+        "sea-glass",
+        "--expected-revision=2",
+        "--name",
+        "Ink",
+        "--json",
+    ]);
+    assert_eq!(installed, json!({"name":"Ink","id":"ink"}));
+    let copy = run(&["theme", "create", "Ink Wash", "--from", "ink", "--json"]);
+    assert_eq!(copy["variant"], "light");
+    assert_eq!(copy["pictures"], 1);
+    for args in [
+        vec!["create", "Ink"],
+        vec!["create", "Blue", "--variant", "blue"],
+        vec!["create", "--image", "x"],
+        vec!["create", "Blue", "--from", "ink", "--image", "no"],
+        vec!["create", "Blue", "--from", "ink", "--from", "ink"],
+        vec!["edit", "ink-wash", "--name", "Blue"],
+        vec!["edit", "ink-wash", "--expected-revision", "1", "--remove", "2"],
+        vec!["edit", "sea-glass", "--expected-revision", "1", "--name", "Changed"],
+        vec!["save", "ink-wash", "--expected-revision", "1", "--name", "Ink"],
+        vec!["save", "ink-wash", "--expected-revision", "1", "--apply"],
+        vec!["create", "--input", r#"{"name":"Other","image":"relative.png"}"#],
+    ] {
+        let args = [vec!["theme"], args].concat();
+        assert!(!home.run(&args, None).status.success(), "{args:?}");
+    }
+    assert_eq!(run(&["appearance", "get", "--json"]), before);
+    assert!(store.get_theme("sea-glass").is_none());
+    assert_eq!(
+        run(&["theme", "drafts", "--json"])["drafts"].as_array().unwrap().len(),
+        2
+    );
+}

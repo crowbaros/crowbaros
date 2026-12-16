@@ -33,7 +33,7 @@ fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
     Ok(root)
 }
 
-fn name_id(name: &str) -> Result<String, ActionError> {
+pub(super) fn name_id(name: &str) -> Result<String, ActionError> {
     let name = name.trim();
     let slug = slugify(name);
     if name.len() > 80
@@ -88,6 +88,20 @@ fn entries(root: &Path) -> Result<impl Iterator<Item = DraftInfo> + '_, ActionEr
         let id = name.to_str()?;
         record(root, id).ok().map(|r| r.design)
     }))
+}
+
+pub(super) fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftInfo>, ActionError> {
+    let mut designs: Vec<_> = entries(&directory(paths)?)?.collect();
+    designs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    Ok(designs)
+}
+
+pub(super) fn check_current(paths: &AppearancePaths, expected: &DraftInfo) -> Result<(), ActionError> {
+    let current = record(&directory(paths)?, &expected.id)?;
+    if current.design != *expected {
+        return Err(ActionError::conflict("This draft changed. Reopen it or save a copy."));
+    }
+    Ok(())
 }
 
 fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -> Result<(), ActionError> {
@@ -173,10 +187,7 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
     crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
     let _lock = revision::lock(paths)?;
     let flags = if let Some(expected) = &draft.saved {
-        let current = record(&root, &expected.id)?;
-        if current.design != *expected {
-            return Err(ActionError::conflict("This draft changed. Reopen it or save a copy."));
-        }
+        check_current(paths, expected)?;
         RenameFlags::EXCHANGE
     } else {
         RenameFlags::NOREPLACE

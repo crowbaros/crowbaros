@@ -5,6 +5,7 @@ mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
 mod cursor;
+mod drafts;
 mod history;
 mod icons;
 mod settings;
@@ -85,11 +86,15 @@ pub enum ActionId {
     SpellingSet,
     SpellingAdd,
     SpellingRemove,
+    ThemeDrafts,
+    ThemeCreate,
+    ThemeEdit,
+    ThemeSave,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 59;
+    pub const COUNT: usize = 63;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -152,6 +157,10 @@ impl ActionId {
         Self::SpellingSet,
         Self::SpellingAdd,
         Self::SpellingRemove,
+        Self::ThemeDrafts,
+        Self::ThemeCreate,
+        Self::ThemeEdit,
+        Self::ThemeSave,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -216,6 +225,10 @@ impl ActionId {
             Self::SpellingSet => 56,
             Self::SpellingAdd => 57,
             Self::SpellingRemove => 58,
+            Self::ThemeDrafts => 59,
+            Self::ThemeCreate => 60,
+            Self::ThemeEdit => 61,
+            Self::ThemeSave => 62,
         }
     }
 
@@ -264,6 +277,10 @@ impl ActionId {
             | Self::ThemeUndo
             | Self::ThemePreview
             | Self::ThemeFavorite
+            | Self::ThemeDrafts
+            | Self::ThemeCreate
+            | Self::ThemeEdit
+            | Self::ThemeSave
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
         }
@@ -284,11 +301,13 @@ impl ActionId {
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
-            Self::SnapshotsCreate => "create",
+            Self::SnapshotsCreate | Self::ThemeCreate => "create",
+            Self::ThemeDrafts => "drafts",
+            Self::ThemeEdit => "edit",
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
             Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
-            Self::VendorAppsSave => "save",
+            Self::VendorAppsSave | Self::ThemeSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
             Self::SpellingAdd => "add",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
@@ -388,6 +407,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),
         ActionId::AppearanceReset => settings::describe(id, settings::Action::AppearanceReset),
         ActionId::ThemeList => theme::list(id),
+        ActionId::ThemeDrafts => drafts::drafts(id),
+        ActionId::ThemeCreate => drafts::create(id),
+        ActionId::ThemeEdit => drafts::edit(id),
+        ActionId::ThemeSave => drafts::save(id),
         ActionId::ThemeFavorite => theme::favorite(id),
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),

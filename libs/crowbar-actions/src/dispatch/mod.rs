@@ -9,6 +9,7 @@ pub use human::format_human;
 #[cfg(test)]
 use human::format_window_list;
 
+use crate::appearance::drafts::{self, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs};
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
     AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
@@ -127,6 +128,10 @@ pub fn run_json_streaming_in(
             | ActionId::SpellingSet
             | ActionId::SpellingAdd
             | ActionId::SpellingRemove
+            | ActionId::ThemeDrafts
+            | ActionId::ThemeCreate
+            | ActionId::ThemeEdit
+            | ActionId::ThemeSave
             | ActionId::ThemeList
             | ActionId::ThemeFavorite
             | ActionId::ThemePreview
@@ -200,6 +205,26 @@ pub fn run_json_streaming_in(
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
             saved_appearance(appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?)?
+        }
+        ActionId::ThemeDrafts => {
+            let parsed: ThemeListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme drafts: {e}")))?;
+            serde_json::json!(drafts::list(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ThemeCreate => {
+            let parsed: ThemeCreateArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme create: {e}")))?;
+            serde_json::json!(drafts::create(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ThemeEdit => {
+            let parsed: ThemeEditArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme edit: {e}")))?;
+            serde_json::json!(drafts::edit(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ThemeSave => {
+            let parsed: ThemeSaveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme save: {e}")))?;
+            serde_json::json!(drafts::save(appearance_paths()?, &parsed)?)
         }
         ActionId::ThemeFavorite => {
             let parsed: ThemeFavoriteArgs = serde_json::from_value(args)
