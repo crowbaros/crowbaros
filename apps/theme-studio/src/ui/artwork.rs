@@ -69,6 +69,11 @@ impl Studio {
             self.artwork_scroll.scroll_to_item(i);
         }
         self.editor_scroll.set_offset(Default::default());
+        self.show_draft(draft, w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn show_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
         let name = draft.name.clone();
         self.design = Some(draft);
         if self.name.read(cx).value().as_str() != name {
@@ -76,7 +81,6 @@ impl Studio {
         }
         self.focus_editor(w, cx);
         self.update_title(w);
-        cx.notify();
     }
 
     pub(super) fn update_title(&self, w: &mut Window) {

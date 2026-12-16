@@ -71,7 +71,11 @@ fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
     let invalid = || ActionError::corrupt_state("This draft is damaged or uses an unsupported format.");
     let bytes = crowbar_fs::read_regular_bounded(&file, 32 * 1024).map_err(|err| match err {
         crowbar_fs::ReadError::NotFound(_) => ActionError::unavailable("Draft not found."),
-        _ => invalid(),
+        crowbar_fs::ReadError::PermissionDenied(_) => {
+            ActionError::permission_denied("No permission to read this draft.")
+        }
+        crowbar_fs::ReadError::Io(_) => ActionError::io("Could not read this draft. Try again."),
+        crowbar_fs::ReadError::TooLarge { .. } | crowbar_fs::ReadError::NotRegularFile => invalid(),
     })?;
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     let info = &record.design;

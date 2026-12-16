@@ -401,7 +401,7 @@ fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying
     cx.simulate_resize(size(px(780.), px(520.)));
     cx.run_until_parked();
     assert!(assert_window_tree(cx).find(Role::Button, "Start blank").is_some());
-    cx.simulate_keystrokes("ctrl-n s a i l ctrl-2 ctrl-l");
+    cx.simulate_keystrokes("ctrl-n space s a i l space ctrl-2 ctrl-l");
     cx.run_until_parked();
     let report = assert_window_tree(cx);
     assert_eq!(report.find(Role::Button, "Muted").unwrap().toggled, Some(Toggled::True));
@@ -410,6 +410,17 @@ fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying
     cx.simulate_keystrokes("ctrl-s");
     cx.run_until_parked();
     let saved = open_draft(&paths, "sail").unwrap();
+    assert_eq!(saved.name, "sail");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Save as new theme…").is_some());
+    assert_eq!(
+        report
+            .find(Role::TextInput, "Name your draft")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("sail")
+    );
     assert_eq!(saved.study, Study::Muted);
     assert_eq!(saved.variant, Appearance::Light);
     assert!(saved.pictures().is_empty());

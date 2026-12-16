@@ -400,3 +400,32 @@ fn a_duplicate_can_be_saved_after_the_personal_source_is_deleted() {
     assert!(paths.theme_store().get_theme("port").is_none());
     assert!(paths.theme_store().saved_appearance().unwrap().is_none());
 }
+
+#[test]
+fn a_draft_distinguishes_unreadable_missing_and_damaged_manifests() {
+    use crowbar_actions::ErrorKind;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut draft = Draft::blank();
+    draft.name = "Reef".into();
+    let error = || open_draft(&paths, "reef").unwrap_err().kind;
+    assert_eq!(error(), ErrorKind::Unavailable);
+    save_draft(&paths, &draft).unwrap();
+    let dir = paths.config_dir().join("theme-drafts/reef");
+    let file = dir.join("draft.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+    if fs::File::open(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        assert_eq!(error(), ErrorKind::PermissionDenied);
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(open_draft(&paths, "reef").unwrap().name, "Reef");
+    fs::write(&file, b"{}").unwrap();
+    assert_eq!(error(), ErrorKind::CorruptState);
+    fs::write(&file, vec![b' '; 32 * 1024 + 1]).unwrap();
+    assert_eq!(error(), ErrorKind::CorruptState);
+    fs::remove_dir_all(&dir).unwrap();
+    fs::write(dir, b"").unwrap();
+    assert_eq!(error(), ErrorKind::IoError);
+}

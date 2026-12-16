@@ -1472,8 +1472,8 @@ the programs a crate starts is
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
   `crowbar-fs`), the system's themes folder and the shell's assets folder
   (named by `crowbar-theme`), the shipped recipes and private `theme-drafts`
-  folders (named by `crowbar-actions`) and the spelling dictionary folder (named by
-  `crowbar-spelling`) are held the same way.
+  folders (named by `crowbar-actions`) and the spelling dictionary folder
+  (named by `crowbar-spelling`) are held the same way.
 - **Words that carry a meaning between programs**: the words the root helper
   reports a no at Fulcrum's ask with, which only `crowbar-ipc` writes and
   reads, and the prefix of the names a harness calls the Agent's tools by,

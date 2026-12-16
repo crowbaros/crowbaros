@@ -111,9 +111,10 @@ metadata. Drafts are separate from the installed themes and desktop history.
 
 Saving a personal theme and deleting one use the same
 [appearance lock](../../libs/crowbar-actions/README.md#concurrent-edits)
-as other catalog writers. If the design, a wallpaper or the effect of
-deleting the theme changes during confirmation, review it again. The saved theme uses the
-selected picture first, followed by the others in their existing order.
+as other catalog writers. The saved theme uses the selected picture first,
+followed by the others in their existing order. If the design, a wallpaper
+or the effect of deleting the theme changes during confirmation, review
+it again.
 
 ## Open a picture
 

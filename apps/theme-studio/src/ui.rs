@@ -406,12 +406,8 @@ impl Studio {
                     "Draft saved. Desktop unchanged."
                 }
                 .into();
-                self.name
-                    .update(cx, |field, cx| field.set_value(draft.name.clone(), w, cx));
                 self.library.reveal(Section::Drafts, draft.id());
-                self.design = Some(draft);
-                self.update_title(w);
-                self.focus_editor(w, cx);
+                self.show_draft(draft, w, cx);
             }
             Outcome::Created(theme) => {
                 self.naming_theme = false;
