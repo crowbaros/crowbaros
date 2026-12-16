@@ -832,7 +832,7 @@ class Changes(unittest.TestCase):
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
         self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', "
-                      "'.github/workflows/cache/zstdmt')", key)
+                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt')", key)
 
     def test_build_caches_compress_distant_repeats_and_restore_with_stock_unzstd(self):
         path = self.repo / 'path'
