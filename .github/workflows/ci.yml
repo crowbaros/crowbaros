@@ -344,19 +344,9 @@ jobs:
       - name: Use the linker defaults for Fontconfig
         id: fontconfig
         run: |
-          set -o pipefail
-          version=$(pkg-config --modversion fontconfig)
-          flags=$(pkg-config --libs --cflags fontconfig)
-          key=$(printf '%s\n' "$version" "$flags" | sha256sum | cut -c1-16)
-          tool="$RUNNER_TEMP/pkg-config-$key"
-          cat > "$tool" <<'SH'
-          #!/bin/sh
-          case " $* " in *" fontconfig "*) unset PKG_CONFIG_ALLOW_SYSTEM_LIBS ;; esac
-          exec pkg-config "$@"
-          SH
-          chmod +x "$tool"
+          tool=$(sh base/host/fontconfig.sh "$RUNNER_TEMP")
           echo "PKG_CONFIG=$tool" >> "$GITHUB_ENV"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "key=${tool##*-}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cargo cache
         id: cache

@@ -712,15 +712,17 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-calc'])
         self.assertEqual(needs['interface_packages'].split(), ['crowbaros-calc', 'crowbaros-shell'])
 
-    def test_gpui_patches_run_every_interface_crate(self):
-        head = self.commit({'third_party/gpui/patches/new.patch': 'patch\n'})
-        needs = self.needs(base=self.first, head=head)
-        self.assertEqual(needs['boot'], 'true')
-        self.assertEqual(needs['lab_scripts'], 'true')
-        self.assertEqual(needs['rust_packages'], '')
-        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
-        self.assertIn('crowbaros-editor', needs['interface_packages'].split())
-        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+    def test_gpui_patches_and_fontconfig_run_every_interface_crate(self):
+        _, _, gpui = classify.load_workspace_graph(REPO_ROOT)
+        for path in ('third_party/gpui/patches/new.patch', 'base/host/fontconfig.sh'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'changed\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['boot'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertEqual(needs['rust_packages'], '')
+                self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
 
     def test_base_scripts_run_lab_scripts_and_boot_only(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
@@ -871,7 +873,7 @@ class Changes(unittest.TestCase):
             pc.write_text(f'Name: Fontconfig\nDescription: Fonts\nVersion: {version}\nLibs: -L{directory} -lfontconfig\n')
             env_file.write_text('')
             self.output.write_text('')
-            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            subprocess.run(['bash', '-e', '-c', script], cwd=REPO_ROOT, env=env, check=True)
             tool = dict(line.split('=', 1) for line in env_file.read_text().splitlines())['PKG_CONFIG']
             key = dict(line.split('=', 1) for line in self.output.read_text().splitlines())['key']
             flags = subprocess.check_output([tool, '--libs', 'fontconfig'], text=True,
@@ -894,6 +896,36 @@ class Changes(unittest.TestCase):
         self.assertLess(job.index(step), job.index('Restore Cargo cache'))
         self.assertIn('id: fontconfig', job)
         self.assertIn('-${{ steps.fontconfig.outputs.key }}', job)
+
+    def test_the_void_build_tracks_the_contents_of_the_font_libraries(self):
+        script = (REPO_ROOT / 'base/host/build.sh').read_text()
+        self.assertIn('PKG_CONFIG=$(sh /src/base/host/fontconfig.sh /tmp /usr/lib/libfontconfig.so /usr/lib/libfreetype.so)', script)
+        self.assertIn('export PKG_CONFIG', script)
+        font, freetype = self.repo / 'libfontconfig.so', self.repo / 'libfreetype.so'
+        command = ['sh', REPO_ROOT / 'base/host/fontconfig.sh', self.repo, font, freetype]
+        env = dict(self.env, PKG_CONFIG_LIBDIR=str(self.repo), PKG_CONFIG_SYSTEM_LIBRARY_PATH='/usr/lib64')
+        (self.repo / 'fontconfig.pc').write_text(
+            'Name: Fontconfig\nDescription: Fonts\nVersion: 1\nLibs: -L/usr/lib64 -lfontconfig -lfreetype\n')
+
+        def tool():
+            return subprocess.check_output(command, env=env, text=True).strip()
+
+        font.write_bytes(b'fonts')
+        freetype.write_bytes(b'letters')
+        initial = tool()
+        flags = subprocess.check_output([initial, '--libs', 'fontconfig'], text=True,
+                                        env=dict(env, PKG_CONFIG_ALLOW_SYSTEM_LIBS='1'))
+        self.assertEqual(flags.split(), ['-lfontconfig', '-lfreetype'])
+        (self.repo / 'unrelated.so').touch()
+        font.touch()
+        self.assertEqual(tool(), initial)
+        font.write_bytes(b'other fonts')
+        changed = tool()
+        self.assertNotEqual(changed, initial)
+        freetype.write_bytes(b'other letters')
+        self.assertNotEqual(tool(), changed)
+        font.unlink()
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
 
     def test_guardrails_reuse_only_the_same_checker_and_scan_current_sources(self):
         job = WORKFLOW.read_text().split('  guardrails:\n', 1)[1].split('  rust:\n', 1)[0]
@@ -1486,7 +1518,7 @@ class CachedBuildTimes(unittest.TestCase):
                 self.commit({'base/config.json': json.dumps({**self.config, key: change})})
                 self.assertNotEqual(self.key(), original)
         self.commit({'base/config.json': json.dumps(self.config)})
-        for path in ['base/host/build.sh', 'Cargo.lock', 'compositor/Cargo.lock',
+        for path in ['base/host/build.sh', 'base/host/fontconfig.sh', 'Cargo.lock', 'compositor/Cargo.lock',
                      'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
             with self.subTest(path=path):
                 before = self.key()
