@@ -41,30 +41,30 @@ fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
 
 impl State {
     pub(crate) fn tell_lever_of_asks(&mut self) {
+        let Some(id) = self.lever_wayland_client() else {
+            return;
+        };
         let threads = self.ask_waiting_threads();
-        for client in self
-            .clients
-            .values_mut()
-            .filter(|c| !c.doomed && c.identity == Identity::Lever)
-        {
-            let mut changed = Vec::new();
-            for (&id, obj) in &mut client.objects {
-                if obj.version >= 2
-                    && let ObjectKind::AgentManager(told) = &mut obj.kind
-                    && *told != threads
-                {
-                    told.clone_from(&threads);
-                    changed.push(id);
-                }
+        let Some(client) = self.client_mut(id) else {
+            return;
+        };
+        let mut changed = Vec::new();
+        for (&id, obj) in &mut client.objects {
+            if obj.version >= 2
+                && let ObjectKind::AgentManager(told) = &mut obj.kind
+                && *told != threads
+            {
+                told.clone_from(&threads);
+                changed.push(id);
             }
-            for id in changed {
-                client.send(
-                    id,
-                    crowbar_agent_manager_v1::Event::ThreadAsks {
-                        threads: threads.join("\n"),
-                    },
-                );
-            }
+        }
+        for id in changed {
+            client.send(
+                id,
+                crowbar_agent_manager_v1::Event::ThreadAsks {
+                    threads: threads.join("\n"),
+                },
+            );
         }
     }
 
