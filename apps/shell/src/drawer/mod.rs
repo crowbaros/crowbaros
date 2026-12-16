@@ -47,9 +47,11 @@ pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
 pub(super) const MARK_OVERLAY_WIDTH: f32 = 248.;
 
 fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types::ThreadSummary> {
-    state
-        .listed(true)
-        .filter(|row| state.connected() && !state.is_busy() && state.thread() != Some(row.thread.as_str()))
+    state.listed(true).filter(|_| state.connected())
+}
+
+fn can_follow_thread(state: &agent::AgentState, id: &str) -> bool {
+    !state.is_busy() && state.thread() != Some(id)
 }
 
 /// What the summon gesture, Super+Space, does.
@@ -1196,7 +1198,8 @@ impl AgentSurface {
     }
 
     fn open_thread_link(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if link_targets(self.model.read(cx).agent.state()).any(|row| row.thread == id) {
+        let state = self.model.read(cx).agent.state();
+        if can_follow_thread(state, &id) && link_targets(state).any(|row| row.thread == id) {
             self.action(ThreadAction::Open(id), window, cx);
         }
     }

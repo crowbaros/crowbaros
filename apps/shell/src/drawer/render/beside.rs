@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::LinkTarget;
-
-fn has_thread_link(text: &str) -> bool {
-    text.split("](")
-        .skip(1)
-        .filter_map(|rest| rest.split_once(')'))
-        .any(|(destination, _)| LinkTarget::parse(destination) != LinkTarget::Other)
-}
 
 fn message(text: String, p: Palette) -> Div {
     div().w_full().flex().justify_end().child(
@@ -19,37 +11,6 @@ fn message(text: String, p: Palette) -> Div {
             .bg(rgb(markdown_view::bubble_fill(p)))
             .child(text),
     )
-}
-
-fn answer(text: &str, p: Palette) -> Div {
-    let mut body = div().w_full().min_w_0().flex().flex_col().gap(px(8.));
-    for block in markdown::blocks(text) {
-        let row = div().w_full();
-        body = body.child(match block {
-            markdown::Block::Paragraph(line) => row.child(line.text),
-            markdown::Block::Heading { line, .. } => row.font_weight(FontWeight::SEMIBOLD).child(line.text),
-            markdown::Block::Quote(line) => row.pl(px(12.)).text_color(rgb(p.muted)).child(line.text),
-            markdown::Block::List(items) => row.flex().flex_col().children(items.into_iter().map(|item| {
-                div()
-                    .pl(px(12. * item.depth as f32))
-                    .child(format!("{} {}", item.marker, item.line.text))
-            })),
-            markdown::Block::Rule => row.h(px(1.)).bg(rgb(style::hairline(p))),
-            markdown::Block::Table(rows) => row
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::SMALL))
-                .child(rows.join("\n")),
-            markdown::Block::Code { text, .. } => row
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::SMALL))
-                .px(px(12.))
-                .py(px(8.))
-                .bg(rgb(style::block_fill(p)))
-                .rounded(px(style::RADIUS_M))
-                .child(text),
-        });
-    }
-    body
 }
 
 pub(super) struct ParentPane<'a> {
@@ -142,14 +103,13 @@ impl AgentSurface {
             }
             for (index, part) in turn.answer_parts().into_iter().enumerate() {
                 record = record.child(match part {
-                    agent::AnswerPart::Text(text) if has_thread_link(text) => markdown_view::answer_blocks(
+                    agent::AnswerPart::Text(text) => markdown_view::answer_blocks(
                         &format!("parent-md-{}-{index}", turn.turn),
                         text,
                         p,
                         &self.code_view(cx),
                         &sel,
                     ),
-                    agent::AnswerPart::Text(text) => answer(text, p),
                     agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
                 });
             }

@@ -389,7 +389,12 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             };
             let title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
-            let ink = if row.is_some() { evidence::link_ink(p) } else { p.muted };
+            let active = row.filter(|row| sel.can_follow(row));
+            let ink = if active.is_some() {
+                evidence::link_ink(p)
+            } else {
+                p.muted
+            };
             let chip = |len, weight, color| TextRun {
                 len,
                 font: plain(weight),
@@ -407,7 +412,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             display.push_str(status);
             runs.push(chip(status.len(), weight, p.muted));
             let range = start_in_display..display.len();
-            if let Some(row) = row {
+            if let Some(row) = active {
                 links.push((
                     range.clone(),
                     Link::Thread {

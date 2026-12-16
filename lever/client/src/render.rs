@@ -77,6 +77,13 @@ impl Answer {
         self.end_line()
     }
 
+    pub(crate) fn steer(&mut self, text: &str) -> Result<()> {
+        let tail = self.links.interrupt();
+        self.write(&tail)?;
+        self.end_line()?;
+        self.write(&format!("> {}\n", plain(text)))
+    }
+
     fn end_line(&mut self) -> Result<()> {
         if self.open { self.write("\n") } else { Ok(()) }
     }
@@ -599,8 +606,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
             .and_then(|offset| usize::try_from(offset).ok())
             .map_or(from, |offset| steer_offset(whole, from, offset));
         answer.text(&plain(&whole[from..at]))?;
-        answer.end()?;
-        answer.write(&format!("> {}\n", plain(&steered.text)))?;
+        answer.steer(&steered.text)?;
         from = at;
     }
     answer.text(&plain(&whole[from..]))

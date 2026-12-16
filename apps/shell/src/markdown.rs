@@ -61,6 +61,7 @@ pub(crate) struct Look {
     pub(crate) code: bool,
     /// Where a link goes.
     pub(crate) link: Option<String>,
+    pub(crate) thread_label: Option<String>,
 }
 
 impl Look {
@@ -185,7 +186,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                         && !label.contains('[')
                         && !label.contains(']')
                         && !target.is_empty()
-                        && (thread || !target.contains(' ')))
+                        && !target.trim().contains(' '))
                     .then_some((label, target, thread, mid + 2 + end + 1))
                 });
                 match link {
@@ -194,6 +195,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                         let mut inner = look.clone();
                         inner.link = Some(target.to_string());
                         if thread {
+                            inner.thread_label = Some(label.to_owned());
                             let start = out.text.len();
                             out.text.push_str(&line(label).text);
                             out.spans.push(Span {

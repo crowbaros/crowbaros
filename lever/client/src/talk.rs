@@ -661,8 +661,7 @@ fn watch(
             Event::Steered {
                 turn: ev_turn, steer, ..
             } if Some(ev_turn) == turn && ended.is_none() => {
-                answer.end()?;
-                answer.write(&format!("> {}\n", plain(&steer.text)))?;
+                answer.steer(&steer.text)?;
                 continue;
             }
             Event::Done { turn: ev_turn, .. } if Some(ev_turn) == turn && ended.is_none() => {
@@ -1308,6 +1307,23 @@ mod tests {
             queued: Vec::new(),
             cut: Vec::new(),
         }
+    }
+
+    #[test]
+    fn steering_inside_a_fence_leaves_the_rest_of_the_example_literal() {
+        let mut turn = stub_turn(3, TurnState::Done);
+        let start = "```md\n";
+        let link = "[Title](crowbar-thread://t-abc)";
+        turn.answer = format!("{start}{link}\n```\n{link}");
+        turn.steered
+            .push(serde_json::from_value(serde_json::json!({"text": "More", "at": start.len()})).unwrap());
+        let mut answer = Answer::new();
+        write_answer(&mut answer, &turn).unwrap();
+        answer.end().unwrap();
+        assert_eq!(
+            String::from_utf8(answer.transcript).unwrap(),
+            format!("{start}> More\n{link}\n```\nTitle (t-abc)\n")
+        );
     }
 
     #[test]

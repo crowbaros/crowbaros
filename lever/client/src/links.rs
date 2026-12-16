@@ -43,6 +43,9 @@ impl Code {
                 self.fence = None;
                 self.closing = false;
             }
+            if !self.body {
+                self.inline = 0;
+            }
             self.body = false;
             self.indent = 0;
         } else if matches!(c, ' ' | '\t') {
@@ -69,24 +72,29 @@ impl AnswerLinks {
             self.image = c == '!' && !self.escaped;
             self.escaped = c == '\\' && !self.escaped;
             if !self.pending.is_empty()
-                && (c == '\n' || starts || self.pending.len() >= 4096 || (self.pending.ends_with(']') && c != '('))
+                && (c == '\n'
+                    || c == '['
+                    || (literal && c == ']')
+                    || self.pending.len() >= 4096
+                    || (self.pending.ends_with(']') && c != '('))
             {
                 out.push_str(&self.pending);
                 self.pending.clear();
                 self.destination = None;
             }
             if starts || !self.pending.is_empty() {
-                if c == '(' && self.pending.ends_with(']') {
+                if c == '(' && !literal && self.destination.is_none() && self.pending.ends_with(']') {
                     self.destination = Some(self.pending.len() + 1);
                 }
                 if c == ')'
+                    && !literal
                     && let Some(at) = self.destination.take()
                 {
                     let title = &self.pending[1..at - 2];
                     if let LinkTarget::Thread(id) = LinkTarget::parse(&self.pending[at..])
                         && !title.trim().is_empty()
                     {
-                        out.push_str(title);
+                        out.push_str(title.trim());
                         out.push_str(" (");
                         out.push_str(id);
                         out.push(')');
@@ -103,6 +111,13 @@ impl AnswerLinks {
             }
         }
         out
+    }
+
+    pub(crate) fn interrupt(&mut self) -> String {
+        self.destination = None;
+        self.escaped = false;
+        self.image = false;
+        std::mem::take(&mut self.pending)
     }
 
     pub(crate) fn finish(&mut self) -> String {
@@ -148,6 +163,31 @@ mod tests {
         }
         out.push_str(&links.finish());
         assert_eq!(out, format!("{}Result (t-abc)", raw.strip_suffix(link).unwrap()));
+    }
+
+    #[test]
+    fn nested_code_and_a_broken_code_span_do_not_capture_later_links() {
+        let link = "[Example](crowbar-thread://t-abc)";
+        let nested = format!("[see `{link}`]");
+        let raw = format!("{nested}\n\nUse ` carefully.\n\n{link}");
+        let expected = format!("{nested}\n\nUse ` carefully.\n\nExample (t-abc)");
+        assert_eq!(display(&raw), expected);
+        for (split, _) in raw.char_indices() {
+            let mut links = AnswerLinks::default();
+            let mut output = links.push(&raw[..split]);
+            output.push_str(&links.push(&raw[split..]));
+            output.push_str(&links.finish());
+            assert_eq!(output, expected, "{split}");
+        }
+    }
+
+    #[test]
+    fn a_second_destination_cannot_replace_the_first_and_a_code_label_is_supported() {
+        let malformed = "[a](b](crowbar-thread://t-1)";
+        assert_eq!(display(malformed), malformed);
+        assert_eq!(display("[`Title`](crowbar-thread://t-1)"), "`Title` (t-1)");
+        let example = "See [example: `[Title](crowbar-thread://t-1)`";
+        assert_eq!(display(example), example);
     }
 
     #[test]

@@ -639,6 +639,10 @@ impl<'a> SelectionRenderCtx<'a> {
             .copied()
     }
 
+    pub(crate) fn can_follow(&self, row: &ThreadSummary) -> bool {
+        super::can_follow_thread(self.state, &row.thread)
+    }
+
     pub(crate) fn next_segment(&self, scope: &str) -> usize {
         let mut counts = self.counts.borrow_mut();
         let next = counts.entry(scope.to_string()).or_insert(0);
@@ -723,7 +727,10 @@ impl SelectableText {
         let mut controls = Vec::new();
         for (index, (range, target)) in self.links.iter().enumerate() {
             let Link::Thread { id, name } = target else { continue };
-            let Some(area) = selection_rects(self.text.layout(), range.clone()).into_iter().next() else {
+            let Some(area) = selection_rects(self.text.layout(), range.clone())
+                .into_iter()
+                .reduce(|area, rect| area.union(&rect))
+            else {
                 continue;
             };
             let key = format!("thread-link-{}-{}-{index}-{id}", self.scope, self.segment_ix);
@@ -1149,7 +1156,16 @@ pub(crate) fn reconstruct_inline_markdown(
             let label_start = overlap_start.min(label_end);
             let label_slice_end = overlap_end.min(label_end);
             let label = &display_text[label_start..label_slice_end];
-            if label.is_empty() {
+            if let Some(original) = &look.thread_label
+                && label_start == span.range.start
+                && label_slice_end == label_end
+            {
+                pieces.push(InlinePiece {
+                    text: format!("[{original}]({url})"),
+                    marks,
+                    is_atom: true,
+                });
+            } else if label.is_empty() {
                 pieces.push(InlinePiece {
                     text: display_text[overlap_start..overlap_end].to_string(),
                     marks: [false; 3],
@@ -1162,7 +1178,9 @@ pub(crate) fn reconstruct_inline_markdown(
                     is_atom: true,
                 });
             } else {
-                let inner = if look.code {
+                let inner = if look.thread_label.is_some() {
+                    label.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]")
+                } else if look.code {
                     wrap_inline_code(label)
                 } else {
                     label.to_string()
@@ -1318,7 +1336,18 @@ pub(crate) fn extract_from_segments(
                 _ => plain.push_str(seg.join_plain),
             }
         }
-        plain.push_str(&seg.display_text[range.clone()]);
+        let mut from = range.start;
+        for span in seg.spans {
+            if span.look.thread_label.is_some()
+                && let Some(end) = span.label_end
+                && range.start <= span.range.start
+                && range.end >= span.range.end
+            {
+                plain.push_str(&seg.display_text[from..end]);
+                from = span.range.end;
+            }
+        }
+        plain.push_str(&seg.display_text[from..range.end]);
     }
 
     let single_code_block = match &selected[0].0.block_kind {

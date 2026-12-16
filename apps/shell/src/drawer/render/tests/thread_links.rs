@@ -172,6 +172,7 @@ fn thread_links_ignore_code_archived_unknown_and_malformed_targets(cx: &mut Test
             "[Archived](crowbar-thread://t-123) [Missing](crowbar-thread://t-404)\n",
             "[Lookalike](CROWBAR-THREAD://t-abc) [Path](crowbar-thread://t-abc/extra)\n",
             "[Other](crowbar-thread://t-abc@example.org)\n",
+            "[Prose](crowbar-thread://t-abc and more)\n",
             "![Image](crowbar-thread://t-abc) \\[Literal](crowbar-thread://t-abc) [ ](crowbar-thread://t-abc)\n",
             "`[Inline](crowbar-thread://t-abc)`\n",
             "```md\n[Example](crowbar-thread://t-abc)\n```\n",
@@ -183,6 +184,7 @@ fn thread_links_ignore_code_archived_unknown_and_malformed_targets(cx: &mut Test
     for label in ["Archived", "Missing", "Lookalike", "Path", "Other"] {
         assert!(text.contains(&format!("{label} ● Unavailable")), "{text}");
     }
+    assert!(text.contains("[Prose](crowbar-thread://t-abc and more)"));
     assert!(!text.contains("Hidden title"));
     assert!(!text.contains("Check the tables"));
     assert!(text.contains("![Image](crowbar-thread://t-abc)"));
@@ -321,6 +323,29 @@ fn parent_and_review_links_use_the_same_visible_rows_and_preserve_both_drafts(cx
 }
 
 #[gpui::test]
+fn a_self_link_keeps_its_title_and_status_without_another_jump(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, "[earlier label](crowbar-thread://t-abc)");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("t-abc".into())));
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"t-abc","turns":[
+                    {"turn":1,"message":"Go","state":"done","answer":"[earlier label](crowbar-thread://t-abc)"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    check_links(win, &[]);
+    let text = shown(&view, win);
+    assert!(text.contains("Check the tables ● "), "{text}");
+    assert!(!text.contains("Unavailable"));
+}
+
+#[gpui::test]
 fn thread_links_are_inert_while_disconnected(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, "[Old title](crowbar-thread://t-abc)");
     win.update(|w, cx| {
@@ -333,4 +358,53 @@ fn thread_links_are_inert_while_disconnected(cx: &mut TestAppContext) {
     win.run_until_parked();
     check_links(win, &[]);
     assert!(shown(&view, win).contains("Old title ● Unavailable"));
+}
+
+#[gpui::test]
+fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut TestAppContext) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+    let source = "[Old **title**](crowbar-thread://t-abc)";
+    let (view, win) = drawer(cx, source);
+    let title = "Report](https://example.org) [Other";
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"t-abc","title":title,"state":"done"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
+            assert!(segment.display_text.starts_with(title));
+            let anchor = SelectionPoint {
+                segment: segment.segment_ix,
+                offset: 0,
+            };
+            v.quotes.selection = Some(ThreadSelection {
+                scope: segment.scope,
+                anchor,
+                head: SelectionPoint {
+                    offset: segment.display_text.len(),
+                    ..anchor
+                },
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            assert!(v.copy_text_selection(false, cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(title));
+            assert!(v.copy_text_selection(true, cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(source));
+            assert!(v.open_quote_popover_from_selection(w, cx));
+            assert_eq!(v.quote_popover_snapshot().unwrap().markdown, source);
+            assert_eq!(v.model.read(cx).agent.state().turns()[0].answer, source);
+        });
+    });
 }
