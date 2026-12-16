@@ -508,3 +508,39 @@ fn comparison_controls_fit_at_each_layout_transition_with_large_bold_text(cx: &m
     }
     assert!(offscreen.is_empty(), "{offscreen:?}");
 }
+
+#[gpui::test]
+fn paired_scene_headings_follow_the_inside_of_the_rounded_frames(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (_studio, cx) = window(cx, store, None);
+    keys(cx, "ctrl-n ctrl-shift-c");
+    let tree = assert_window_tree(cx);
+    cx.update(|w, _| {
+        let scale = w.scale_factor();
+        let quads = w.painted_quads();
+        for side in ['A', 'B'] {
+            let group = tree
+                .find(Role::Group, &format!("{side} · Files"))
+                .unwrap()
+                .bounds
+                .unwrap();
+            let header = quads
+                .iter()
+                .find(|q| {
+                    let bounds = q.bounds;
+                    q.content_mask.bounds.contains(&bounds.origin)
+                        && (bounds.top().0 - group.y0 as f32 - scale).abs() < 1.
+                        && (bounds.left().0 - group.x0 as f32 - scale).abs() < 1.
+                        && (bounds.size.width.0 - group.width() as f32 + 2. * scale).abs() < 1.
+                })
+                .expect("inset scene heading");
+            let corners = header.corner_radii;
+            assert_eq!(corners.top_left, px(crowbar_ui::RADIUS_CARD - 1.).scale(scale));
+            assert_eq!(corners.top_right, corners.top_left);
+            assert_eq!(corners.bottom_left, px(0.).scale(scale));
+            assert_eq!(corners.bottom_right, corners.bottom_left);
+        }
+    });
+}
