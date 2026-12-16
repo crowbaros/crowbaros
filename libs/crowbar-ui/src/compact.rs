@@ -35,10 +35,10 @@ pub fn accent_caption(accent: Resolved<Accent>) -> String {
 
 /// An accent that remains legible against each desktop control surface.
 pub fn signal(p: UiPalette) -> u32 {
-    if [p.canvas, p.surface, p.surface_elevated]
-        .into_iter()
-        .all(|bg| contrast_ratio(p.accent, bg) >= 4.5)
-    {
+    if [p.canvas, p.surface, p.surface_elevated].into_iter().all(|bg| {
+        contrast_ratio(p.accent, bg) >= 4.5
+            && contrast_ratio(p.accent, crowbar_theme::color::selection_background(bg, p.focus)) >= 4.5
+    }) {
         p.accent
     } else {
         p.focus

@@ -57,10 +57,26 @@ impl Sheet {
         true
     }
 
-    pub(super) fn content(&self, w: &Window, p: UiPalette) -> impl IntoElement {
-        let c = &self.variants[self.index].1;
-        let checks = review::checks(c);
+    pub(super) fn content(&self, w: &Window, p: UiPalette, studio: bool) -> impl IntoElement {
+        let source = &self.variants[self.index].1;
+        let checks = review::checks(source);
+        let high = p.contrast == crowbar_theme::accessibility::ContrastMode::High;
+        let protected = high.then(|| {
+            let tone = if p.is_dark {
+                crowbar_theme::Appearance::Dark
+            } else {
+                crowbar_theme::Appearance::Light
+            };
+            ThemeColors::high_contrast(tone, studio)
+        });
+        let c = protected.as_ref().unwrap_or(source);
         let gaps = checks.iter().filter(|pair| !pair.passes()).collect::<Vec<_>>();
+        let sample = if high { "High contrast samples" } else { "Static scenes" };
+        let summary = format!(
+            "{sample} · {} of {} original color pairs below target.",
+            gaps.len(),
+            checks.len()
+        );
         let columns = columns_for(w.viewport_size().width);
         let grid = || div().grid().grid_cols(columns).gap_4().w_full();
         let heading = |title| {
@@ -71,8 +87,8 @@ impl Sheet {
         };
         div()
             .id("review-scroll")
-            .bg(rgb(c.canvas))
-            .text_color(rgb(c.text))
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -84,16 +100,14 @@ impl Sheet {
                     .p_4()
                     .gap_4()
                     .child(heading("Sample desktop"))
-                    .child(format!(
-                        "Static scenes · {} of {} pairs below target. Use Left and Right to change the palette, Page Down to see more.",
-                        gaps.len(), checks.len()
-                    ))
+                    .child(div().id("review-contrast").role(Role::Status).aria_label(summary.clone()).child(summary))
+                    .child("Left and Right change the palette. Page Down shows more. Escape returns to the editor.")
                     .child(grid().children(review::SCENES.iter().map(|s| scene(s, c, p))))
                     .child(heading("Notification fallbacks"))
                     .child("The same notification over light and dark content, paused halfway through a transition or shown immediately.")
                     .child(grid().children(review::overlays(c).map(|o| overlay(o, p))))
                     .child(heading("Automated contrast checks"))
-                    .child(format!("{} of {} pairs below target. Check layout, focus and legibility by eye.", gaps.len(), checks.len()))
+                    .child(format!("{} of {} original color pairs below target. Check layout, focus and legibility by eye.", gaps.len(), checks.len()))
                     .child(
                         div()
                             .flex()

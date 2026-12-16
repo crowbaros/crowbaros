@@ -516,6 +516,10 @@ mod tests {
         let installed = themes.iter().map(|t| (t.id.as_str(), UiPalette::from_theme(t)));
         for (id, palette) in installed.chain([("studio", UiPalette::studio_neutral())]) {
             assert_eq!(palette.contrast, ContrastMode::Standard, "{id}");
+            for ground in [palette.canvas, palette.surface, palette.surface_elevated] {
+                let selected = crowbar_theme::color::selection_background(ground, palette.focus);
+                assert!(contrast_ratio(crate::compact::signal(palette), selected) >= 4.5, "{id}");
+            }
             for (opacity, requested) in [(Opacity::Glass, 90), (Opacity::Tinted, 96), (Opacity::Opaque, 100)] {
                 let style = palette.surface_style(StyleSettings {
                     opacity,

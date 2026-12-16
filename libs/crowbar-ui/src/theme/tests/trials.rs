@@ -392,3 +392,19 @@ fn trial_publishers_cannot_supply_the_persons_accessibility_switch() {
     event(&mut stream, 2, Some(preview));
     assert_eq!(next(&rx), fx.store.load_active());
 }
+
+#[test]
+fn an_unreadable_trial_cannot_replace_the_verified_app_palette() {
+    let fx = TempStore::new("trial-unreadable");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let mut stream = connect(&listener);
+    let mut preview = make_active(builtin::nullkeel_light(), false);
+    event(&mut stream, 1, Some(preview.clone()));
+    assert_eq!(next(&rx), preview);
+    preview.colors.text = preview.colors.canvas;
+    event(&mut stream, 2, Some(preview));
+    let safe = next(&rx);
+    assert_eq!(safe, fx.store.load_active());
+}

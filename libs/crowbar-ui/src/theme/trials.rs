@@ -146,6 +146,10 @@ fn valid(active: &ActiveTheme) -> bool {
             .background_revision
             .as_ref()
             .is_none_or(|revision| crowbar_theme::wallpaper::valid_revision(revision))
+        && crowbar_theme::preferences::AppearancePreferences::default()
+            .display_colors(active.appearance, &active.colors, Default::default())
+            .colors
+            == active.colors
 }
 
 fn wait(stop: &UnixStream, socket: Option<&UnixStream>, delay: Option<Duration>) -> io::Result<bool> {
