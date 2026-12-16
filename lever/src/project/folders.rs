@@ -20,7 +20,7 @@ fn checked_text(path: &Path) -> Result<&str, ProjectError> {
         .ok_or_else(|| ProjectError::Invalid("Choose a folder with a displayable path.".into()))
 }
 
-pub(crate) fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
+fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
     if real.parent().is_none() || real == home || home.canonicalize().is_ok_and(|path| real == path) {
         return Err(ProjectError::Filesystem(
             "Choose a project folder other than home or the filesystem root.".into(),
