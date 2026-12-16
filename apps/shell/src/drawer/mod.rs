@@ -7,6 +7,7 @@
 mod code;
 mod columns;
 mod effects;
+mod focus;
 mod mark;
 mod reading;
 mod render;
@@ -949,16 +950,8 @@ impl AgentSurface {
         self.quotes.reset();
     }
 
-    pub(crate) fn selection_render_ctx<'a>(
-        &'a self,
-        state: &'a agent::AgentState,
-        scroll: &'a ScrollHandle,
-        p: crate::theme::Palette,
-        cx: &Context<Self>,
-    ) -> selection::SelectionRenderCtx<'a> {
-        let mut highlight: Hsla = rgb(p.focus).into();
-        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
-        selection::SelectionRenderCtx::new(cx.entity().downgrade(), self, state, scroll, highlight)
+    fn quote_selection(&self) -> &selection::QuoteSelection {
+        &self.quotes
     }
 
     pub(crate) fn selection_frame_handles(

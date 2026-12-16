@@ -609,7 +609,8 @@ pub(crate) struct SelectableSegmentSpec {
 impl<'a> SelectionRenderCtx<'a> {
     pub(crate) fn new(
         surface: WeakEntity<AgentSurface>,
-        view: &'a AgentSurface,
+        quotes: &'a QuoteSelection,
+        controls: &'a Rc<RefCell<ControlFrame>>,
         state: &'a AgentState,
         scroll: &'a ScrollHandle,
         highlight_bg: Hsla,
@@ -619,9 +620,9 @@ impl<'a> SelectionRenderCtx<'a> {
             state,
             link_targets: OnceCell::new(),
             scroll,
-            controls: &view.frame,
-            frame: &view.quotes.next_frame,
-            active: view.quotes.selection.as_ref(),
+            controls,
+            frame: &quotes.next_frame,
+            active: quotes.selection.as_ref(),
             highlight_bg,
             counts: RefCell::new(HashMap::new()),
         }
@@ -740,7 +741,7 @@ impl SelectableText {
                 .id(SharedString::from(key))
                 .role(Role::Link)
                 .aria_label(name.clone())
-                .map(|button| super::render::reveal_on_focus(button, &[&self.scroll], window, cx))
+                .map(|button| super::focus::reveal_on_focus(button, &[&self.scroll], window, cx))
                 .w(area.size.width)
                 .h(area.size.height)
                 .border_1()

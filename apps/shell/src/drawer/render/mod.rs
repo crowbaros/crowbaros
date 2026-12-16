@@ -61,7 +61,6 @@ use markdown_view::{
     BubbleBlock, bubble_quotes, code_spans, link_place, parse_bubble_blocks, quote_pictures, quote_source_line,
     table_cells,
 };
-pub(super) use picker::reveal_on_focus;
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{
@@ -1295,5 +1294,25 @@ impl Render for AgentSurface {
             .left_0()
             .size_0()
         })
+    }
+}
+impl AgentSurface {
+    fn selection_render_ctx<'a>(
+        &'a self,
+        state: &'a agent::AgentState,
+        scroll: &'a ScrollHandle,
+        p: crate::theme::Palette,
+        cx: &Context<Self>,
+    ) -> super::selection::SelectionRenderCtx<'a> {
+        let mut highlight: Hsla = rgb(p.focus).into();
+        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
+        super::selection::SelectionRenderCtx::new(
+            cx.entity().downgrade(),
+            self.quote_selection(),
+            &self.frame,
+            state,
+            scroll,
+            highlight,
+        )
     }
 }
