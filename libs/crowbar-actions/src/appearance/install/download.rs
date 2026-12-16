@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, io::Read, os::unix::fs::MetadataExt, path::Path
 
 const RECEIPT: &str = "source.json";
 const DATA: &str = "theme.tar.gz";
+const CANCELLED: &str = "Download cancelled.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,29 +85,11 @@ pub fn download(
             bytes: data.len(),
         });
     }
-    let stop = || ActionError::conflict("Download cancelled.");
     if cancelled() {
-        return Err(stop());
+        return Err(ActionError::conflict(CANCELLED));
     }
     let port = port.ok_or_else(|| ActionError::unavailable("Downloads are unavailable."))?;
-    let mut reader = port.fetch(args)?;
-    let mut data = Vec::with_capacity(MAX_ARCHIVE_BYTES as usize);
-    let mut buffer = [0; 32768];
-    loop {
-        if cancelled() {
-            return Err(stop());
-        }
-        let n = reader
-            .read(&mut buffer)
-            .map_err(|_| ActionError::unavailable("The theme download was interrupted."))?;
-        if n == 0 {
-            break;
-        }
-        if data.len() + n > MAX_ARCHIVE_BYTES as usize {
-            return Err(ActionError::invalid_input("The theme archive exceeds 136 MiB."));
-        }
-        data.extend_from_slice(&buffer[..n]);
-    }
+    let data = receive(port.fetch(args)?, cancelled)?;
     let bytes = data.len();
     verify_digest(Some(&args.sha256), &format!("{:x}", Sha256::digest(&data)))?;
     let files = BTreeMap::from([(DATA.into(), data), (RECEIPT.into(), receipt)]);
@@ -114,4 +97,38 @@ pub fn download(
         cached(paths, &download)?;
     }
     Ok(DownloadReport { download, bytes })
+}
+
+fn receive(mut reader: impl Read, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, ActionError> {
+    let mut data = Vec::new();
+    let mut buffer = [0; 32768];
+    loop {
+        if cancelled() {
+            return Err(ActionError::conflict(CANCELLED));
+        }
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|_| ActionError::unavailable("The theme download was interrupted."))?;
+        if n == 0 {
+            break;
+        }
+        let size = data.len() + n;
+        if size > MAX_ARCHIVE_BYTES as usize {
+            return Err(ActionError::invalid_input("The theme archive exceeds 136 MiB."));
+        }
+        if size > data.capacity() {
+            let capacity = size.next_power_of_two().min(MAX_ARCHIVE_BYTES as usize);
+            data.try_reserve_exact(capacity - data.len())
+                .map_err(|_| ActionError::unavailable("Not enough memory to download the theme."))?;
+        }
+        data.extend_from_slice(&buffer[..n]);
+    }
+    Ok(data)
+}
+
+#[test]
+fn a_small_theme_download_only_reserves_space_for_a_small_read() {
+    let data = receive(b"archive".as_slice(), &|| false).unwrap();
+    assert_eq!(data, b"archive");
+    assert!(data.capacity() <= 32768, "reserved {} bytes", data.capacity());
 }
