@@ -15,6 +15,47 @@ const READ_FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK);
 
+fn git_pattern(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains(['{', '}']) {
+        return line.into();
+    }
+    let mut pattern = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                pattern.push(c);
+                pattern.extend(chars.next());
+            }
+            '[' => {
+                pattern.push(c);
+                pattern.extend(chars.next_if(|c| matches!(c, '!' | '^')));
+                pattern.extend(chars.next_if_eq(&']'));
+                while let Some(member) = chars.next() {
+                    pattern.push(member);
+                    if member == ']' {
+                        break;
+                    }
+                    if member == '[' && chars.peek() == Some(&':') {
+                        for part in chars.by_ref() {
+                            pattern.push(part);
+                            if part == ']' {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            '{' | '}' => {
+                pattern.push('\\');
+                pattern.push(c);
+            }
+            _ => pattern.push(c),
+        }
+    }
+    pattern.into()
+}
+
 pub(super) fn add_ignores(progress: &mut Progress<'_>, root: &Path, rules: &str) -> Result<()> {
     let mut builder = GitignoreBuilder::new(root);
     let bad = || failure("Could not check this folder's ignore rules. Review them before copying.");
@@ -26,7 +67,7 @@ pub(super) fn add_ignores(progress: &mut Progress<'_>, root: &Path, rules: &str)
         if line.len() > super::MAX_PATH {
             return Err(bad());
         }
-        builder.add_line(None, line).map_err(|_| bad())?;
+        builder.add_line(None, &git_pattern(line)).map_err(|_| bad())?;
     }
     progress.ignores.push(builder.build().map_err(|_| bad())?);
     Ok(())
@@ -173,6 +214,18 @@ fn git_metadata(dir: &File) -> Result<bool> {
     Ok(true)
 }
 
+fn tracked(progress: &Progress<'_>, path: &Path, kind: FileType) -> bool {
+    if kind != FileType::Directory {
+        return progress.tracked.contains(path);
+    }
+    use std::ops::Bound::{Excluded, Unbounded};
+    progress
+        .tracked
+        .range::<Path, _>((Excluded(path), Unbounded))
+        .next()
+        .is_some_and(|p| p.starts_with(path))
+}
+
 fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, progress: &mut Progress<'_>) -> Result<()> {
     let before = source.metadata()?;
     let previous = progress.ignores.len();
@@ -191,13 +244,7 @@ fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, prog
         let stat = statat(source, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
         let skip = parent_ignored || ignored(progress, &path, kind == FileType::Directory);
-        if skip
-            && !progress
-                .tracked
-                .range(path.clone()..)
-                .next()
-                .is_some_and(|p| *p == path || (kind == FileType::Directory && p.starts_with(&path)))
-        {
+        if skip && !tracked(progress, &path, kind) {
             progress.skip(&path, CopyExclusion::Ignored);
             continue;
         }
@@ -217,7 +264,7 @@ fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, prog
             }
             FileType::RegularFile if stat.st_nlink == 1 => {
                 let (file, meta) = open_entry(source, name, READ_FILE, &stat)?;
-                let target = new_file(dest, name, meta.mode() & 0o111 != 0)?;
+                let target = new_file(dest, name, meta.mode() & 0o100 != 0)?;
                 copy_file(progress, file, &meta, target)?;
             }
             FileType::Symlink | FileType::RegularFile => progress.skip(&path, CopyExclusion::Link),

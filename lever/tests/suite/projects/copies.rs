@@ -979,3 +979,95 @@ fn branch_prefixes_are_not_conflicts_for_a_separate_repository() {
         }
     }
 }
+
+#[test]
+fn current_work_keeps_the_owners_unstaged_change_to_the_executable_bit() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::set_permissions(source.join("text"), fs::Permissions::from_mode(0o755)).unwrap();
+    git(&source, &["commit", "-am", "executable"]);
+    fs::set_permissions(source.join("text"), fs::Permissions::from_mode(0o655)).unwrap();
+    let change = git(&source, &["diff", "--summary"]);
+    assert!(change.contains("100755 => 100644 text"), "{change}");
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    assert_eq!(git(working(&copy), &["diff", "--summary"]), change);
+    assert_eq!(git(working(&copy), &["diff", "--cached", "--summary"]), "");
+}
+
+#[test]
+fn ignore_patterns_match_literal_braces_and_keep_the_files_named_inside_them() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::write(
+        source.join(".gitignore"),
+        "report{draft,final}.txt\nescaped\\{x,y\\}\nclass[{}]\n",
+    )
+    .unwrap();
+    fs::write(source.join(".git/info/exclude"), "copy{a,b}\nnumber[[:digit:]{}]\n").unwrap();
+    let ignored = [
+        "report{draft,final}.txt",
+        "copy{a,b}",
+        "escaped{x,y}",
+        "class{",
+        "class}",
+        "number}",
+        "number5",
+    ];
+    let kept = [
+        "reportdraft.txt",
+        "reportfinal.txt",
+        "copya",
+        "copyb",
+        "escapedx",
+        "class\\",
+        "number\\",
+    ];
+    for name in ignored.into_iter().chain(kept) {
+        fs::write(source.join(name), name).unwrap();
+        assert_eq!(
+            git_output(&source, &["check-ignore", "-q", name]).status.success(),
+            ignored.contains(&name),
+            "{name}"
+        );
+    }
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    for name in ignored.into_iter().chain(kept) {
+        assert_eq!(working(&copy).join(name).exists(), kept.contains(&name), "{name}");
+    }
+    assert_eq!(excluded(&copy, "ignored"), ignored.len() as u64);
+}
+
+#[test]
+fn an_ignored_directory_replacing_a_tracked_file_stays_out() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::remove_file(source.join("text")).unwrap();
+    fs::create_dir(source.join("text")).unwrap();
+    fs::write(source.join("text/local"), "local").unwrap();
+    fs::write(source.join(".gitignore"), "text/\n").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    assert!(!working(&copy).join("text").exists());
+    assert_eq!(git(working(&copy), &["show", ":text"]), "original");
+    assert_eq!(excluded(&copy, "ignored"), 1);
+}
