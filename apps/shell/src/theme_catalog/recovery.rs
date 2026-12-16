@@ -105,6 +105,10 @@ impl Recovery {
         safe
     }
 
+    pub(super) fn track_picture(&self, sequence: u64, socket: &Arc<std::os::unix::net::UnixStream>) -> bool {
+        self.state().trials.track(sequence, socket)
+    }
+
     pub(super) fn published(&self, saved: &Appearance) -> bool {
         if let Some(sequence) = saved.trial_sequence
             && saved.requires_receipt

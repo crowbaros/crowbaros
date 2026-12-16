@@ -5,7 +5,6 @@ mod browse;
 pub(super) use browse::{browse_themes, favorite_theme, theme_thumbnail};
 
 use crate::sys::Account;
-use base64::Engine;
 use crowbar_actions::{
     ErrorKind,
     appearance::{AppearanceError, AppearancePaths, SaveResult, ThemeTrial},
@@ -15,7 +14,7 @@ use crowbar_fs::{
 };
 use crowbar_protocol::launcher::{
     AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply, ThemeApplied, Themes,
-    WallpaperData, is_dock_pin_id,
+    WallpaperPixels, is_dock_pin_id,
 };
 use crowbar_protocol::lever::{DrawerColumns, DrawerPlace};
 use crowbar_theme::{
@@ -181,9 +180,21 @@ fn person_file_with(
     Err("The saved file changed while being read".into())
 }
 
-pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Option<Overlay>) -> Result<Value, String> {
+pub(super) fn desktop_picture<T>(
+    home: &Path,
+    uid: u32,
+    revision: &str,
+    trial: Option<Overlay>,
+    send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
+) -> Result<T, String> {
     let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo()) else {
-        return wallpaper_data(home, uid, revision);
+        return wallpaper_data_in(
+            home,
+            uid,
+            revision,
+            Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR),
+            send,
+        );
     };
     if uid != crate::sys::uid() {
         return Err("The saved appearance must belong to the person.".into());
@@ -197,14 +208,16 @@ pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Opti
         .filter(|info| info.revision == revision)
         .ok_or("The preview changed. Read the wallpaper again.")?;
     let bytes = choice.pixels().ok_or("No wallpaper in this preview.")?;
-    encode_wallpaper(&store, choice.active(false), info, bytes)
+    picture(&store, choice.active(false), info, bytes, send)
 }
 
-pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
-    wallpaper_data_in(home, uid, revision, Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR))
-}
-
-fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Result<Value, String> {
+fn wallpaper_data_in<T>(
+    home: &Path,
+    uid: u32,
+    revision: &str,
+    system: &Path,
+    send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
+) -> Result<T, String> {
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
@@ -218,15 +231,16 @@ fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Re
         .wallpaper_bytes(&store)
         .map_err(|_| "The saved wallpaper is missing or damaged.")?
         .ok_or("No custom wallpaper is saved")?;
-    encode_wallpaper(&store, saved.active(&store), info, &bytes)
+    picture(&store, saved.active(&store), info, &bytes, send)
 }
 
-fn encode_wallpaper(
+fn picture<T>(
     store: &ThemeStore,
     active: ActiveTheme,
     info: &wallpaper::Info,
     bytes: &[u8],
-) -> Result<Value, String> {
+    send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
+) -> Result<T, String> {
     let original = if info.origin == wallpaper::Origin::Bundled {
         let (_, rgba) = wallpaper::decode(bytes)?;
         store.original_family(&active, info, rgba).and_then(|family| {
@@ -239,12 +253,13 @@ fn encode_wallpaper(
     } else {
         None
     };
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(Reply::Accepted(WallpaperData {
-        original,
-        ..WallpaperData::of(info.clone(), data)
-    })
-    .to_value())
+    Ok(send(
+        WallpaperPixels {
+            bytes: bytes.len(),
+            original,
+        },
+        bytes,
+    ))
 }
 
 pub(crate) fn appearance_paths(person: &Account) -> AppearancePaths {
@@ -408,6 +423,10 @@ pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<WallpaperPixels, String> {
+        desktop_picture(home, uid, revision, None, |header, _| header)
+    }
+
     use super::*;
     use crate::{INPUT_FILE_NAME, tests::Home};
     use crowbar_theme::store::WallpaperEdit;
@@ -519,8 +538,9 @@ mod tests {
         let active = apply_theme(&paths, "ember-daylight", None).unwrap();
         let uid = crate::sys::uid();
         let revision = active.background_revision.unwrap();
-        let original =
-            |revision: &str| wallpaper_data_in(home.path(), uid, revision, &system).unwrap()["original"].clone();
+        let original = |revision: &str| {
+            wallpaper_data_in(home.path(), uid, revision, &system, |header, _| json!(header.original)).unwrap()
+        };
         assert_eq!(
             original(&revision),
             json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
@@ -710,13 +730,14 @@ mod tests {
         let bytes = wallpaper::encode(2048, 2048, [0; 16], &vec![0; wallpaper::MAX_PIXELS as usize * 4]).unwrap();
         home.commit_wallpaper(WallpaperEdit::Replace(&bytes));
         let mut reply = wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).unwrap();
-        reply["original"] = json!(OriginalArtwork {
+        reply.original = Some(OriginalArtwork {
             family: "f".repeat(64),
             theme_id: "t".repeat(64),
             file: "a".repeat(255),
         });
-        assert_eq!(reply["data"].as_str().unwrap().len(), wallpaper::MAX_BASE64_BYTES);
-        assert!(reply.to_string().len() + 1 < wallpaper::MAX_DATA_REPLY_BYTES);
+        assert_eq!(reply.bytes, wallpaper::MAX_FILE_BYTES);
+        let line = serde_json::to_vec(&Reply::Accepted(reply)).unwrap();
+        assert!(line.len() < crowbar_protocol::launcher::MAX_WALLPAPER_HEADER_BYTES);
     }
 
     #[test]

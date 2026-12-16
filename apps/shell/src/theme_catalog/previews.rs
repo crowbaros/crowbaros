@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::LockReporter;
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 #[derive(Default)]
@@ -8,6 +9,18 @@ struct Sequences {
     retired: u64,
     confirmed: u64,
     waiting: Option<u64>,
+    download: Option<(u64, Weak<UnixStream>)>,
+}
+
+impl Sequences {
+    fn retire(&mut self, sequence: u64) {
+        self.retired = self.retired.max(sequence);
+        if let Some((_, socket)) = self.download.take_if(|(id, _)| *id <= self.retired)
+            && let Some(socket) = socket.upgrade()
+        {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -16,7 +29,16 @@ pub(super) struct Previews(Mutex<Sequences>);
 impl Previews {
     fn retire(&self, sequence: u64) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.retired = state.retired.max(sequence);
+        state.retire(sequence);
+    }
+
+    pub(super) fn track(&self, sequence: u64, socket: &Arc<UnixStream>) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if sequence <= state.retired {
+            return false;
+        }
+        state.download = Some((sequence, Arc::downgrade(socket)));
+        true
     }
 
     fn confirm(&self, sequence: u64) -> bool {
@@ -24,7 +46,7 @@ impl Previews {
         if sequence <= state.retired {
             return false;
         }
-        state.retired = sequence.saturating_sub(1);
+        state.retire(sequence.saturating_sub(1));
         state.confirmed = sequence;
         state.waiting.take() == Some(sequence)
     }
@@ -40,7 +62,7 @@ impl Previews {
             return false;
         }
         if state.confirmed != sequence {
-            state.retired = sequence.saturating_sub(1);
+            state.retire(sequence.saturating_sub(1));
             state.waiting = Some(sequence);
             return false;
         }

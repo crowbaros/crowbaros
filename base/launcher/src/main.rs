@@ -294,9 +294,7 @@ fn dispatch(
             writes.trials.current(),
         )?)
         .to_value()),
-        Request::WallpaperData { revision } => {
-            person_state::desktop_picture(&person.dir, person.uid, &revision, writes.trials.current())
-        }
+        Request::WallpaperPixels { .. } => Err("Wallpaper pixels need a connection".into()),
         Request::InputPreferences {} => Ok(saved_preferences(person_state::preferences(
             &person.dir,
             person.uid,
@@ -623,6 +621,24 @@ impl ShellServer {
                 return;
             }
         };
+        if let Request::WallpaperPixels { revision } = parsed {
+            drop(reader);
+            let result = person_state::desktop_picture(
+                &self.person.dir,
+                self.person.uid,
+                &revision,
+                self.writes.trials.current(),
+                |header, bytes| {
+                    if line::write_json_line(&mut connection, &Reply::Accepted(header)).is_ok() {
+                        let _ = connection.write_all(bytes);
+                    }
+                },
+            );
+            if let Err(error) = result {
+                let _ = line::write_json_line(&mut connection, &refusal(error));
+            }
+            return;
+        }
         if let Request::CloneRepository { args } = parsed {
             if !reader.buffer().is_empty() {
                 return;
@@ -875,7 +891,6 @@ mod tests {
     mod clone;
 
     use super::*;
-    use base64::Engine;
     use crowbar_theme::{
         ThemeStore,
         preferences::{AppearancePreferences, Theme},
@@ -1360,20 +1375,17 @@ mod tests {
             };
             assert_eq!(reply.get("wallpaper"), Some(&expected), "{}", case.name);
             if let Some(bytes) = case.pixels {
-                let request = json!({"op": "wallpaper_data", "revision": expected["revision"]});
-                let (data, _) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
-                assert_eq!(data["ok"], true, "{}", case.name);
-                assert_eq!(data["wallpaper"], expected, "{}", case.name);
-                assert_eq!(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data["data"].as_str().unwrap())
-                        .unwrap(),
-                    bytes,
-                    "{}",
-                    case.name
-                );
+                let record = saved_picture(&person, expected["revision"].as_str().unwrap()).unwrap();
+                assert_eq!(record, bytes, "{}", case.name);
             }
         }
+    }
+
+    fn saved_picture(person: &Account, revision: &str) -> Result<Vec<u8>, String> {
+        person_state::desktop_picture(&person.dir, person.uid, revision, None, |header, bytes| {
+            assert_eq!(header.bytes, bytes.len());
+            bytes.to_vec()
+        })
     }
 
     #[test]
@@ -1392,20 +1404,9 @@ mod tests {
             })
         );
         assert!(ran.is_empty());
-        let line = format!(
-            "{}\n",
-            json!({"op": "wallpaper_data", "revision": reply["wallpaper"]["revision"]})
-        );
-        let (data, ran) = ask(line.as_bytes(), SHELL_UID, &person);
-        assert_eq!(data["ok"], true);
-        assert_eq!(data["wallpaper"], reply["wallpaper"]);
-        assert_eq!(
-            base64::engine::general_purpose::STANDARD
-                .decode(data["data"].as_str().unwrap())
-                .unwrap(),
-            bytes
-        );
-        assert!(ran.is_empty());
+        let record = saved_picture(&person, reply["wallpaper"]["revision"].as_str().unwrap()).unwrap();
+        assert_eq!(json!(wallpaper::decode(&record).unwrap().0), reply["wallpaper"]);
+        assert_eq!(record, bytes);
     }
 
     #[test]
@@ -1609,7 +1610,7 @@ mod tests {
         let person = person(home.path());
         for request in [
             json!({"op": "appearance"}),
-            json!({"op": "wallpaper_data", "revision": "abababababababababababababababab"}),
+            json!({"op": "wallpaper_pixels", "revision": "abababababababababababababababab"}),
         ] {
             let line = format!("{request}\n");
             let (reply, ran) = ask(line.as_bytes(), SHELL_UID + 1, &person);
@@ -1621,10 +1622,10 @@ mod tests {
         }
         for request in [
             json!({"op": "appearance", "path": "/etc/shadow"}),
-            json!({"op": "wallpaper_data", "revision": "abababababababababababababababab", "path": "/etc/shadow"}),
-            json!({"op": "wallpaper_data"}),
-            json!({"op": "wallpaper_data", "revision": 2}),
-            json!({"op": "wallpaper_data", "revision": "ABABABABABABABABABABABABABABABAB"}),
+            json!({"op": "wallpaper_pixels", "revision": "abababababababababababababababab", "path": "/etc/shadow"}),
+            json!({"op": "wallpaper_pixels"}),
+            json!({"op": "wallpaper_pixels", "revision": 2}),
+            json!({"op": "wallpaper_pixels", "revision": "ABABABABABABABABABABABABABABABAB"}),
         ] {
             let line = format!("{request}\n");
             let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &person);
@@ -1633,7 +1634,7 @@ mod tests {
         }
         let oversized = format!(
             "{}\n",
-            json!({"op": "wallpaper_data", "revision": "a".repeat(line::MAX_REQUEST)})
+            json!({"op": "wallpaper_pixels", "revision": "a".repeat(line::MAX_REQUEST)})
         );
         assert_eq!(ask(oversized.as_bytes(), SHELL_UID, &person).0["ok"], false);
     }
@@ -2752,26 +2753,18 @@ mod tests {
     }
 
     #[test]
-    fn the_wallpaper_and_screenshot_requests_reply_with_this_json() {
+    fn saved_wallpapers_require_the_exact_revision_and_screenshots_return_json() {
         let home = Home::new();
         let alex = person(home.path());
         let backlight = TempDir::new().unwrap();
         let mut runner = FakeRunner::new();
         let revision = "ab".repeat(16);
-        let data = json!({"op": "wallpaper_data", "revision": revision});
         assert_eq!(
-            ask_with(data.clone(), &alex, backlight.path(), &mut runner),
-            json!({"ok": false, "error": "No custom wallpaper is saved"})
+            saved_picture(&alex, &revision).unwrap_err(),
+            "No custom wallpaper is saved"
         );
         let bytes = home.save_wallpaper([0xab; 16]);
-        assert_eq!(
-            ask_with(data, &alex, backlight.path(), &mut runner),
-            json!({
-                "ok": true,
-                "wallpaper": {"revision": revision, "width": 2, "height": 1},
-                "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            })
-        );
+        assert_eq!(saved_picture(&alex, &revision).unwrap(), bytes);
         for (revision, error) in [
             ("cd".repeat(16), "Wallpaper changed; read its revision again"),
             (
@@ -2779,15 +2772,7 @@ mod tests {
                 "Wallpaper revision must be 32 lowercase hexadecimal characters",
             ),
         ] {
-            assert_eq!(
-                ask_with(
-                    json!({"op": "wallpaper_data", "revision": revision}),
-                    &alex,
-                    backlight.path(),
-                    &mut runner
-                ),
-                json!({"ok": false, "error": error})
-            );
+            assert_eq!(saved_picture(&alex, &revision).unwrap_err(), error);
         }
 
         assert_eq!(

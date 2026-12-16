@@ -263,7 +263,11 @@ sockets and the unlock helper's take an initial JSON line
 (`crowbar_ipc::line`). The shell's [appearance subscription](../base/launcher/README.md#what-it-serves-the-shell)
 and native apps' [palette subscriptions](../base/launcher/README.md#desktop-previews)
 receive bounded streams of JSON lines. The shell reports lock changes on
-its open subscription. Every other request gets one reply.
+its open subscription. Every other request gets one reply. The shell's
+`wallpaper_pixels` reply starts with a bounded JSON line. On success the
+launcher writes the declared number of bytes from the verified wallpaper
+record and closes the connection. The shell can drop that transfer when
+the appearance subscription reports another change.
 
 ## The trust model
 

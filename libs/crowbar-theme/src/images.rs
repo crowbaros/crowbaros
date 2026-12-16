@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Person-side bounded image loading. Never used by the shell.
+mod catalog;
 use crate::wallpaper;
+pub use catalog::CatalogImages;
 use image::{ImageDecoder, ImageReader, RgbaImage};
 use std::{io::Cursor, path::Path};
 
@@ -64,7 +66,11 @@ pub fn wallpaper_thumbnail(bytes: &[u8]) -> Result<RgbaImage, String> {
 
 /// Reduce a decoded wallpaper to the same bounds as a catalog preview.
 pub fn thumbnail_from_pixels(image: RgbaImage) -> RgbaImage {
-    let image = image::DynamicImage::ImageRgba8(image);
+    thumbnail_of(&image::DynamicImage::ImageRgba8(image))
+}
+
+/// Reduce a shared catalog image without copying its full pixel buffer.
+pub fn thumbnail_of(image: &image::DynamicImage) -> RgbaImage {
     image
         .thumbnail(image.width().min(384), image.height().min(216))
         .into_rgba8()

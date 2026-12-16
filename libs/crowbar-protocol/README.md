@@ -38,7 +38,7 @@ links none of what is here (`xtask` checks it,
   longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
   `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
   `MAX_APPEARANCE_REPLY_BYTES`, `MAX_APPEARANCE_EVENT_BYTES`, `MAX_TRIAL_PALETTE_BYTES`,
-  `MAX_ENTRIES_REPLY_BYTES`), the icon square
+  `MAX_ENTRIES_REPLY_BYTES`, `MAX_WALLPAPER_HEADER_BYTES`), the icon square
   (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
   `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
   (`MAX_DOCK_PINS`). `AGENT_SIGN_IN_DESKTOP` is Base's desktop entry for a
@@ -50,7 +50,7 @@ links none of what is here (`xtask` checks it,
   them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
   `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
   `AppearanceChanged`, `AppearanceSnapshot`, `ThemeApplied`, `SavedPreferences`,
-  `WallpaperData`, `TrialInfo`, `TrialCanceled`, `TrialStatus`, `TrialApplied`,
+  `WallpaperPixels`, `TrialInfo`, `TrialCanceled`, `TrialStatus`, `TrialApplied`,
   `TrialPalette`, `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
@@ -70,9 +70,11 @@ links none of what is here (`xtask` checks it,
   the saved revision. The shell sends `TrialLock` lines on the open watch
   as Fulcrum reports the lock state. The shell reads `appearance` on a separate connection
   to get an `AppearanceSnapshot` with preferences, the `Themes` catalog
-  and a picture header. These types and `WallpaperData` take the theme
-  library's types as parameters. An optional `OriginalArtwork` in
-  `WallpaperData` names the theme ID, family and file of a verified system
+  and a picture header. The snapshot and catalog take the theme
+  library's types as parameters. For `wallpaper_pixels`, a successful
+  `Reply<WallpaperPixels>` line gives the length of the binary wallpaper
+  record that follows. A refusal has no payload. An optional `OriginalArtwork`
+  in the reply names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
   catalog source. Readers can ignore both and use the same bounded pixels.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)
