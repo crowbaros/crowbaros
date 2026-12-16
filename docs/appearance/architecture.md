@@ -634,28 +634,34 @@ removing anything. Canceling keeps the library and desktop intact.
 
 The [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
 checks on demand. It gives the same-user Lever connection two seconds
-for the handshake and requests. `status` checks Model availability.
-It accepts a ready or signed-in harness. A signed-out instance qualifies
-only if the free hosted Model flag is on and just one enabled harness
-can use it.
-`list` locates the working, unarchived thread named by
-`CROWBAR_THREAD_ID`. It reads thread metadata locally and returns none
-of the titles, paths or identities. With no calling thread, Studio
-directs the person to ask the Agent. It never chooses a recent thread.
+for the handshake and requests. `status` reports whether a Model is set
+up, whether a harness has started and which instances are enabled. The
+action accepts a ready or signed-in instance. A signed-out instance
+qualifies only if the free hosted Model flag is on and just one enabled
+harness can use it.
 
-`commands` must identify that thread and harness instance and report
-a known list containing the skill or slash command `imagegen` or
-`generate-image`. Lever may start its usual discovery when commands
-are unknown. Model names and support for taking images as input say
-nothing about generation. The [shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
-requires a working native generator in this turn and limits its input
-to the chosen brief and expressly shared images. The harness owns
-generation and stopping it. The action sends no prompt or picture.
+The launcher supplies no thread, so Studio directs the person to ask
+the Agent. In a thread the action uses `CROWBAR_THREAD_ID` locally.
+It sends neither a thread ID nor a history request to Lever. It needs
+one enabled instance, or exactly one of the kind the Agent identifies
+as its own with `harness`. It never chooses a default or a recent Model.
+The [instance commands](../../lever/README.md#commands) reply must
+identify that instance, omit the thread and report a known list
+containing the skill or slash command `imagegen` or `generate-image`.
+Lever may start its usual discovery when commands are unknown.
 
-The offer is a digest of the thread, turn count, instance, Model and
-command. It detects a changed request. It grants no access. A return
-checks the offer before and after the same bounded picture import as
-a local study. The draft store copies the bytes under a generic name,
+Only the harness knows which tools work in the current turn. The
+[shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
+requires the Agent to confirm a working native generator and limit its
+input to the chosen brief and expressly shared images. The harness
+owns generation, stopping it and ignoring late results. The action
+sends no prompt or picture.
+
+The offer is a digest of the calling thread hint, instance ID, harness
+kind and advertised generator. It detects changes to those values.
+It grants no access and cannot identify a turn or a Model change.
+A return checks the offer before and after the same bounded picture
+import as a local study. The draft store copies the bytes under a generic name,
 checks the digest and prepares revision 1 under a random ID. After
 acquiring the writer lock and staging the manifest, it checks the
 offer again immediately before publication. This last check has a

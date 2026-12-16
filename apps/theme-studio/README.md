@@ -43,11 +43,11 @@ Studio from the launcher, it tells you if the Agent is unavailable or
 there is [no Model](docs/assets/agent-artwork-no-model.webp). With a
 Model ready, it directs you to [ask the Agent in a thread](docs/assets/agent-artwork-desktop.webp).
 
-Try “Draw a sunset over a bay for my desktop.” Studio can check a
-thread only when the Agent opens it from that working thread. It
-shows whether the thread
-[lists an image generator](docs/assets/agent-artwork-offered.webp) or
-[offers none](docs/assets/agent-artwork-unsupported.webp). The Agent
+Try “Draw a sunset over a bay for my desktop.” If the Agent opens
+Studio in its own workspace and just one harness is enabled, Studio
+can show whether [an image generator is listed](docs/assets/agent-artwork-offered.webp)
+or [none is listed](docs/assets/agent-artwork-unsupported.webp). With
+several harnesses, ask in the thread. The Agent
 [checks access](../../libs/crowbar-actions/README.md#agent-artwork)
 before drawing. Share only the words and pictures you want it to use.
 Opening a local picture in Studio keeps it on this computer.

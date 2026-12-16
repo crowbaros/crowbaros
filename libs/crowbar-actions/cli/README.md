@@ -42,8 +42,10 @@ use [`theme apply --draft ID --expected-revision N --expected-appearance M`](../
 to add and select it in one reversible desktop change.
 
 [`crowbar theme artwork --json`](../README.md#agent-artwork) checks the
-asking thread for an advertised image generator. The Agent returns a
-picture for review in Theme Studio. Use `theme artwork --keep ID` to
+enabled harness for a listed image generator. With several enabled,
+the Agent can pass `--harness KIND` for its own kind on both the check
+and return. It confirms access in this turn and returns a picture for
+review in Theme Studio. Use `theme artwork --keep ID` to
 save the trial as a private draft or `theme artwork --cancel ID` to
 discard it. Both work offline and leave the saved desktop alone.
 

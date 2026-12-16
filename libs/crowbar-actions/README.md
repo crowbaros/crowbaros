@@ -35,7 +35,7 @@ conventions:
      - [`theme suggest`](#warmer-suggestions) (`mutates: true`, `needs_root: false`)
        prepares three private drafts or dismisses a set.
      - [`theme artwork`](#agent-artwork) (`mutates: true`, `needs_root: false`)
-       checks for generation in the asking thread and handles a returned picture.
+       checks for a listed image generator and handles a returned picture.
      - `theme apply`, `wallpaper set` and `wallpaper next`
        (`mutates: true`, `needs_root: false`) apply a catalog design,
        [add and apply a chosen draft](#apply-a-draft) or choose a background.
@@ -1169,19 +1169,26 @@ A draft recreated under the same ID can start over at revision 1.
 #### Agent artwork
 
 For a request like “Draw a sunset over a bay for my desktop”, start in
-the asking Agent thread. The first call takes no arguments or just `{}`.
+the asking Agent thread. With a single enabled harness, the first call
+takes no arguments or just `{}`.
 
 ```sh
 crowbar theme artwork --json
 ```
+
+With several enabled harnesses, pass the kind of the current one.
+For example, an Agent running in Codex can use `--harness codex` or
+`{"harness":"codex"}`. The allowed kinds are in `crowbar describe`.
+If the kind is unclear or more than one instance matches, offer local
+**Generate**. Never guess a harness or try another.
 
 | `status` | Next step |
 | --- | --- |
 | `no-model` | No Model is available for the request. Offer local **Generate**. |
 | `unavailable` | The Agent or harness is unavailable. Offer **Generate**. |
 | `ask-agent` | Ask in a working Agent thread. A desktop app has no thread to pick on the person's behalf. |
-| `unknown` | The harness could not confirm its commands. Check again later. |
-| `unsupported` | This thread advertises no recognized image generator. Use **Generate**. |
+| `unknown` | The harness is ambiguous or the list is unconfirmed. Use **Generate** or check again later. |
+| `unsupported` | No recognized generator is listed for this harness. Use **Generate**. |
 | `offered` | Check that the advertised generator is actually available to the Agent in this turn. |
 
 The [Agent guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
@@ -1192,14 +1199,18 @@ If the person cancels, stop generation and ignore late results.
 
 For an `offered` reply, pass back its `offer` and the absolute local path
 to **one result** in the same turn. The JSON form takes
-`{"returned":{"offer":"…","image":"/path/to/result.png"}}`.
+`{"returned":{"offer":"…","image":"/path/to/result.png"}}`. Repeat
+`--harness` if you supplied it, or put `harness` inside `returned` in JSON.
 
 ```sh
 crowbar theme artwork --offer "$offer" --image "$picture" --json
 crowbar theme drafts --json
 ```
 
-A changed offer gives a conflict. The [picture limits](../crowbar-theme/src/images.rs)
+The offer compares the calling thread, harness instance and listed
+generator without reading thread history. A change or a timeout gives
+a conflict. Only the Agent can confirm access in the current turn.
+The [picture limits](../crowbar-theme/src/images.rs)
 are those for a local draft, including 64 MiB of source data, 16,384
 pixels per side and 40 megapixels. A successful return reports `review`,
 a unique `id`, a name and revision 1. The private trial appears in

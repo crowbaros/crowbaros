@@ -241,7 +241,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
-| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID and uses only `status`, `list` and `commands`. Each check has two seconds, except the final check before publishing a draft, which has 250 ms. |
+| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID and uses only `status` and `commands` for one instance, with no thread ID. Each check has two seconds, except the final check before publishing a draft, which has 250 ms. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
 | `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, and Lever | D-Bus |
 
@@ -534,10 +534,11 @@ verified, saved draft and tone. It never acquires the appearance writer.
 The [suggestion action](appearance/architecture.md#warmer-suggestions)
 prepares three editable drafts from a palette without reading pictures
 or changing the desktop. [Agent artwork](appearance/architecture.md#agent-artwork)
-checks the asking thread through Lever's existing status, list and
-commands requests. The harness handles generation. The action imports a
-returned file as a private trial through the local picture decoder. The
-person reviews and keeps the draft before applying it.
+checks one enabled harness's advertised commands without reading thread
+history. The Agent checks access in the current turn and the harness
+handles generation. The action imports a returned file as a private
+trial through the local picture decoder. The person reviews and keeps
+the draft before applying it.
 A catalog save leaves activation separate.
 Applying a chosen draft checks its saved design and the reviewed desktop
 revision under the same writer lock, then installs the personal theme and
