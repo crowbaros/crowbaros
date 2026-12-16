@@ -381,6 +381,11 @@ fn a_wallpaper_only_update_needs_apply_even_with_the_same_name_and_palette(cx: &
     assert!(appearance::apply_listed_theme(&paths, &shown).is_err());
     assert_eq!(store.display_appearance().unwrap(), saved);
     assert_eq!(saved.wallpaper_bytes(&store).unwrap(), before);
+    let pending = store.get_theme("harbor").unwrap();
+    assert_ne!(
+        store.load_active().background_path,
+        store.resolve_background_path(&pending, Some("sea.png"))
+    );
     click(cx, "Apply");
     let now = store.display_appearance().unwrap();
     assert_ne!(now.wallpaper_bytes(&store).unwrap(), before);
