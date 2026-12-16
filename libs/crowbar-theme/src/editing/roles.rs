@@ -138,7 +138,7 @@ roles! {
     details {
         Hover hover Interaction "Hover" "Primary button under the pointer";
         Pressed pressed Interaction "Pressed" "Primary button held down";
-        Selection selection Interaction "Selection" "Tint on selected rows and text";
+        Selection selection Interaction "Selection" "Selected rows and the edge under selected text";
         Keyword keyword Syntax "Keyword" "Keywords, functions, titles and types";
         Comment comment Syntax "Comment" "Comments and documentation";
         String string Syntax "String" "String literals in code";

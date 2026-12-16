@@ -96,10 +96,19 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
             pair(role, fg, &selection, selected, 4.5);
         }
         pair("accent", palette.accent, &surface, bg, 4.5);
-        pair("focus", palette.focus, &surface, bg, 3.0);
+        pair(
+            "focus",
+            palette.focus,
+            &surface,
+            bg,
+            if ground == "surface" { 4.5 } else { 3. },
+        );
         pair("focus", palette.focus, &selection, selected, 3.0);
         pair("line", palette.line, &surface, bg, 3.0);
         let d = palette.details;
+        if let Some(tint) = d.selection {
+            pair("details.selection", tint.rgb(), &selection, selected, 3.);
+        }
         for (role, value) in [("details.hover", d.hover), ("details.pressed", d.pressed)] {
             if let Some(fill) = value {
                 pair(role, fill.rgb(), &surface, bg, 3.);

@@ -70,8 +70,9 @@ pub fn measurements(colors: &ThemeColors) -> Vec<Measurement> {
         pair(Hover, ground, 3., false);
         pair(Pressed, ground, 3., false);
         pair(Line, ground, 3., false);
-        pair(Focus, ground, 3., false);
+        pair(Focus, ground, if ground == Surface { 4.5 } else { 3. }, false);
         pair(Focus, ground, 3., true);
+        pair(Role::Selection, ground, 3., true);
         if ground != Elevated {
             for ink in Group::Syntax.roles() {
                 pair(ink, ground, 4.5, false);

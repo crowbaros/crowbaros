@@ -830,6 +830,31 @@ mod tests {
 
     #[cfg(feature = "gpui-component")]
     #[gpui::test]
+    fn native_and_component_inputs_share_a_visible_selection_on_matching_backgrounds(cx: &mut gpui::TestAppContext) {
+        use crowbar_theme::color::{Rgb, selection_background};
+        use gpui::rgba;
+        use gpui_component::Theme;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mut theme in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+                let c = &theme.colors;
+                for ground in [c.canvas, c.surface, c.surface_elevated] {
+                    theme.colors.details.selection = Some(Rgb::from_color(ground));
+                    let palette = UiPalette::from_theme(&theme);
+                    sync_component_theme(palette, cx);
+                    let ink = palette.inks.selection;
+                    assert_eq!(theme.colors.selection_tint(), ground);
+                    assert_eq!(ink, palette.focus);
+                    assert!(crowbar_theme::contrast_ratio(ink, selection_background(ground, ink)) >= 3.);
+                    assert_eq!(Theme::global(cx).colors.selection, rgba(palette.selection_bg()).into());
+                }
+            }
+        });
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[gpui::test]
     fn sync_component_theme_sets_all_palette_and_font_roles(cx: &mut gpui::TestAppContext) {
         use gpui::{rgb, rgba};
         use gpui_component::Theme;

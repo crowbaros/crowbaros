@@ -145,6 +145,11 @@ fn repair(mut colors: ThemeColors) -> Option<ThemeColors> {
     colors.line = ink(colors.line, &surfaces, 3.)?;
     colors.accent = ink(colors.accent, &surfaces, 4.5)?;
     colors.on_accent = ensure_contrast(colors.on_accent, colors.accent, 4.5);
+    colors.details.selection = colors.details.selection.filter(|tint| {
+        surfaces
+            .iter()
+            .all(|&ground| contrast_ratio(tint.rgb(), selection_background(ground, tint.rgb())) >= 3.)
+    });
     colors.focus = focus_ink(colors.focus, &surfaces, colors.details.selection)?;
     let rows = surfaces.map(|ground| [ground, selection_background(ground, colors.selection_tint())]);
     let rows = rows.as_flattened();

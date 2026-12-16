@@ -395,3 +395,70 @@ fn correcting_other_inks_keeps_readable_labels_on_a_locked_accent() {
     assert_eq!(correction.link(Dark, Role::OnAccent), Link::Linked);
     assert!(correction.correction(Dark, resolve).is_none());
 }
+
+#[test]
+fn a_selection_matching_its_ground_keeps_the_authored_tint_and_a_visible_text_edge() {
+    use crowbar_theme::{
+        accessibility::ContrastMode,
+        builtin,
+        color::Rgb,
+        contrast_ratio,
+        editing::{ColorPlan, Link, Role, measurements},
+        preferences::AppearancePreferences,
+        review,
+    };
+    for theme in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+        let tone = theme.appearance;
+        let base = theme.colors;
+        let resolve = |plan: &ColorPlan| plan.resolve(tone, base.clone());
+        for ground in [base.canvas, base.surface, base.surface_elevated] {
+            let mut plan = ColorPlan::default();
+            plan.set(tone, Role::Selection, Rgb::from_color(ground)).unwrap();
+            let draft = resolve(&plan);
+            let shown = AppearancePreferences::default().display_colors(tone, &draft, Default::default());
+            assert_eq!(shown.contrast, ContrastMode::Adjusted);
+            let c = &shown.colors;
+            assert_eq!(c.selection_tint(), c.focus);
+            for bg in [c.canvas, c.surface, c.surface_elevated] {
+                let fill = review::selection(c, bg);
+                assert_ne!(bg, fill);
+                assert!(contrast_ratio(c.selection_tint(), fill) >= 3.);
+                assert!(contrast_ratio(c.text, fill) >= 4.5);
+            }
+            let checks = measurements(&draft);
+            assert_eq!(checks.len(), 80);
+            assert!(
+                checks
+                    .iter()
+                    .any(|pair| pair.ink == Role::Selection && pair.selected && !pair.contrast.passes())
+            );
+            let fixed = plan.correction(tone, resolve).unwrap();
+            assert!(measurements(&resolve(&fixed)).iter().all(|pair| pair.contrast.passes()));
+            plan.lock(Role::Selection, &draft);
+            assert_eq!(plan.link(tone, Role::Selection), Link::Locked);
+            assert!(plan.correction(tone, resolve).is_none());
+            assert_eq!(resolve(&plan).selection_tint(), ground);
+        }
+    }
+}
+
+#[test]
+fn an_active_line_number_needs_text_contrast_even_when_the_focus_outline_passes() {
+    use crowbar_theme::{
+        builtin,
+        color::Rgb,
+        contrast_ratio,
+        editing::{Role, measurements},
+    };
+    let mut c = builtin::nullkeel_dark().colors;
+    c.focus = 0x797979;
+    c.details.keyword = Some(Rgb::from_color(c.text));
+    let ratio = contrast_ratio(c.focus, c.surface);
+    assert!((3.0..4.5).contains(&ratio), "{ratio}");
+    let check = measurements(&c)
+        .into_iter()
+        .find(|m| m.ink == Role::Focus && m.ground == Role::Surface && !m.selected)
+        .unwrap();
+    assert!(!check.contrast.passes());
+    assert!((check.contrast.minimum - 4.5).abs() < f64::EPSILON);
+}

@@ -559,6 +559,11 @@ fn optional_interaction_and_syntax_fields_are_bounded_and_report_contrast_in_bot
                 .iter()
                 .any(|w| w.path == format!("{path}.details.keyword") && (w.minimum - 4.5).abs() < f64::EPSILON)
         );
+        assert!(report.warnings.iter().any(|w| {
+            w.path == format!("{path}.details.selection")
+                && w.against == format!("{path}.surface (selection)")
+                && (w.minimum - 3.).abs() < f64::EPSILON
+        }));
         for (field, value) in [
             ("image", json!("#00ff00")),
             ("string", json!(42)),

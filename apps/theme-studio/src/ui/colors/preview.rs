@@ -72,7 +72,11 @@ impl Example {
             .border_2()
             .border_dashed()
             .border_color(self.show(Ink::Focus))
-            .child(self.p.icon(Icon::Check, self.vision.show(color.text), 14.).flex_none())
+            .child(
+                self.p
+                    .icon(Icon::Check, self.vision.show(color.selection_tint()), 14.)
+                    .flex_none(),
+            )
             .child(self.word(Ink::Text, "Selected").when(
                 matches!(self.role, Ink::Selection | Ink::Focus | Ink::Surface),
                 Styled::underline,
