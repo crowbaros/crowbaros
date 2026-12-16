@@ -245,3 +245,29 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_person_can_still_choose_a_verified_enclosing_project_after_a_nested_folder_is_replaced() {
+    let store = store_in_temp("project-narrow");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    fs::create_dir_all(&pages).unwrap();
+    let outer = store.open_project(&folder(&book), None).unwrap();
+    let inner = store.open_project(&folder(&pages), None).unwrap();
+    let cwd = pages.to_str().unwrap();
+    store
+        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .unwrap();
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "work").project_choices.len(), 2);
+    fs::rename(&pages, home.join("Old")).unwrap();
+    fs::create_dir(&pages).unwrap();
+    let current = Folder::ancestors(cwd);
+    assert!(store.choose_project("work", cwd, &current, Some(&inner)).is_err());
+    assert!(summary_of(&store, "work").project.is_none());
+    store.choose_project("work", cwd, &current, Some(&outer)).unwrap();
+    assert_eq!(summary_of(&store, "work").project.as_deref(), Some(outer.as_str()));
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}

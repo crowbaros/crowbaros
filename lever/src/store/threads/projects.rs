@@ -194,7 +194,7 @@ impl Store {
         };
         if let Some(id) = project {
             let current = candidates(&tx, folders)?;
-            if !current.iter().any(|item| item == id) || current.join(",") != offered {
+            if !offered.split(',').any(|item| item == id) || !current.iter().any(|item| item == id) {
                 return Err(ProjectError::Filesystem(
                     "The folder or its projects changed. Check the choices again.".into(),
                 ));

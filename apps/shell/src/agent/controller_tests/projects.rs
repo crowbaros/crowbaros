@@ -272,3 +272,29 @@ fn an_unrelated_failure_cannot_finish_a_folder_request() {
     assert!(!ctrl.project().browse_loading);
     assert_eq!(ctrl.project().error.as_deref(), Some("Cannot read the folder."));
 }
+
+#[test]
+fn a_make_project_refusal_cannot_be_mistaken_for_a_browse_error() {
+    let mut ctrl = controller_with_two_threads();
+    act(&mut ctrl, ThreadAction::AskMakeProject);
+    ctrl.handle_intent(AgentIntent::ProjectNameChanged("Notes".into()));
+    assert!(has_command(
+        &act(&mut ctrl, ThreadAction::ConfirmMakeProject),
+        |cmd| matches!(cmd, AgentCommand::MakeProject { .. })
+    ));
+    assert!(ctrl.state().loading());
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::ToggleProjectBrowse), |_| {
+        true
+    }));
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    act(&mut ctrl, ThreadAction::AddProject);
+    assert!(!ctrl.project_form_open());
+    ctrl.handle_event(AgentEvent::Error {
+        code: "project-error".into(),
+        message: "The folder is unavailable.".into(),
+        request: None,
+    });
+    assert!(!ctrl.state().loading());
+    act(&mut ctrl, ThreadAction::AddProject);
+    assert!(ctrl.project_form_open());
+}

@@ -2749,13 +2749,19 @@ home stays outside projects.
   working directories, including terminal sessions in subfolders, in
   the background. The actual working directory stays with the thread.
   `{"op":"choose-project","thread":"t-book","project":"p-book"}` chooses
-  an offered project after checking the folders again. Pass an explicit
-  `null` for **No project**. The choice survives a restart.
+  an offered project after checking its folder again. A new overlapping
+  project can turn a single inferred match into a choice. If a folder
+  disappears, the person can still choose a verified remaining match.
+  Pass an explicit `null` for **No project**. Explicit choices survive a
+  restart and the addition of overlapping folders.
 
 A successful change replies with `project-saved` and the chosen `project`
 ID or `null`. On upgrade, a pending project handoff identifies a folder
 to open. Other working directories can match known folders without
-becoming projects themselves. Unrecognized work stays in the list.
+becoming projects themselves. A completed handoff alone leaves no
+durable evidence of a project. Unrecognized work stays in the list.
+A thread process cannot use the person's project controls. The Agent
+can still use `make_project` through its authenticated tool session.
 
 #### `make-project`
 
