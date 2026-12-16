@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 use std::collections::{HashSet, VecDeque};
 
-use super::types::{AgentEffect, FocusTarget, ReadingPlace};
+use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
+use crowbar_protocol::lever::RequestLink;
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
     places: VecDeque<(String, ReadingPlace)>,
+    pub(super) opening_request: Option<RequestLink>,
+    pub(super) before_request: Option<ThreadAction>,
+    pub(super) before_list: Option<ThreadAction>,
     confirm_delete: bool,
     /// The thread the delete question is about, when it was asked from a
     /// row of the list and not of the thread in front.
@@ -32,6 +36,9 @@ impl ThreadsInHand {
         Self {
             review: Default::default(),
             places: VecDeque::new(),
+            opening_request: None,
+            before_request: None,
+            before_list: None,
             confirm_delete: false,
             delete_target: None,
             copying: HashSet::new(),
@@ -162,6 +169,9 @@ impl ThreadsInHand {
     }
 
     pub(super) fn leave_thread(&mut self) {
+        self.before_request = None;
+        self.before_list = None;
+        self.opening_request = None;
         self.review.clear();
         self.kept_unread = None;
         self.confirm_delete = false;

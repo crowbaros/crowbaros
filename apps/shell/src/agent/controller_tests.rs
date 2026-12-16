@@ -5,6 +5,7 @@
 //! stream — zero GPUI windows, sockets, or global state required.
 
 mod projects;
+mod requests;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{

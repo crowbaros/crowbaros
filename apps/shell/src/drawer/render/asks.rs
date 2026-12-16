@@ -36,6 +36,22 @@ enum DockedChoiceTarget {
 }
 
 impl DockedChoiceTarget {
+    fn current(&self, owner: &str, surface: &AgentSurface, cx: &App) -> bool {
+        if !surface.answering_thread(owner, cx) {
+            return false;
+        }
+        let Some(ask) = surface.model.read(cx).agent.pending_ask() else {
+            return false;
+        };
+        match (self, ask.kind) {
+            (Self::Request { request, .. }, agent::PendingAskKind::Request { sending: None, .. })
+            | (Self::Share { request, .. }, agent::PendingAskKind::Share { sending: None, .. }) => {
+                *request == ask.id && !ask.collapsed
+            }
+            _ => false,
+        }
+    }
+
     fn to_intent(&self) -> AgentIntent {
         match self {
             DockedChoiceTarget::Request { request, answer } => AgentIntent::AnswerRequest {
@@ -652,6 +668,15 @@ impl AgentSurface {
         let answerable = waiting && self.reachable;
         let primary = index == 0;
         let reject = matches!(answer_key, "no" | "never");
+        let owner = self
+            .model
+            .read(cx)
+            .agent
+            .state()
+            .thread()
+            .unwrap_or_default()
+            .to_owned();
+        let owner_click = owner.clone();
         let target_click = target.clone();
         let target_enter = target;
 
@@ -712,7 +737,7 @@ impl AgentSurface {
         row_btn
             .child(tracked(&self.frame, tracked_id, false))
             .on_click(cx.listener(move |this, _, w, cx| {
-                if !this.reachable || !waiting {
+                if !this.reachable || !waiting || !target_click.current(&owner_click, this, cx) {
                     return;
                 }
                 this.cancel_question_auto_advance();
@@ -721,7 +746,7 @@ impl AgentSurface {
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
-                if !this.reachable || !waiting {
+                if !this.reachable || !waiting || !target_enter.current(&owner, this, cx) {
                     return;
                 }
                 this.cancel_question_auto_advance();

@@ -162,6 +162,8 @@ pub(crate) enum ThreadAction {
     },
     SetDestination(Option<String>),
     Open(String),
+    OpenRequest(crowbar_protocol::lever::RequestLink),
+    BackFromRequest,
     OpenAssignment {
         thread: String,
         turn: u64,

@@ -664,6 +664,18 @@ impl AgentSurface {
         let key = event.keystroke.key.as_str();
         let modifiers = &event.keystroke.modifiers;
         let focused = self.navigation().focused(w);
+        if key == "left"
+            && modifiers.alt
+            && !modifiers.control
+            && !modifiers.shift
+            && !modifiers.platform
+            && self.model.read(cx).agent.render_snapshot().back_from_request
+        {
+            if !event.is_held {
+                self.action(ThreadAction::BackFromRequest, w, cx);
+            }
+            return true;
+        }
         if modifiers.control && !modifiers.alt && !modifiers.platform && matches!(key, "l" | "n") {
             if event.is_held {
                 return true;

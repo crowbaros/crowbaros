@@ -135,7 +135,7 @@ impl AgentController {
         if let Some(thread) = thread {
             self.acknowledge_message(&thread, false);
             if active && self.project_form_open() && !self.project.picking_destination() {
-                self.show_thread(thread, &mut effects);
+                self.show_thread(thread, false, &mut effects);
                 self.reconcile_ui(&mut effects);
             } else if active {
                 self.apply_action(ThreadAction::Open(thread), &mut effects);
@@ -188,6 +188,27 @@ impl AgentController {
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
+        let event = match event {
+            AgentEvent::RequestSource { link, source } => {
+                if self.in_hand.opening_request.as_ref() != Some(&link) {
+                    return effects;
+                }
+                self.in_hand.opening_request = None;
+                let Some(source) = source.filter(|s| super::asks::waiting_in_record(&link, s)) else {
+                    return effects;
+                };
+                if !self.drawer_up
+                    || !self.state.connected()
+                    || self.state.is_busy()
+                    || !self.state.request_waits(&link)
+                {
+                    return effects;
+                }
+                self.open_thread(source.thread.clone(), Some(link), &mut effects);
+                AgentEvent::Resumed(*source)
+            }
+            other => other,
+        };
         match event {
             AgentEvent::CloneFinished(job, result) => {
                 self.project.finish_clone(job, result, &self.state, &mut effects);
@@ -334,7 +355,39 @@ impl AgentController {
                 | AgentEvent::EarlierTurns { .. }
         );
         let opening = connected && self.drawer_up && self.state.thread().is_none();
+        if let Some(link) = &self.in_hand.opening_request {
+            let cancelled = match &event {
+                AgentEvent::Disconnected | AgentEvent::Connected { .. } => true,
+                AgentEvent::Lifecycle { thread, .. } => *thread == link.thread,
+                AgentEvent::Request { thread, turn, request } => {
+                    !link.share
+                        && *thread == link.thread
+                        && *turn == link.turn
+                        && request.id == link.request
+                        && request.state != RequestState::Waiting
+                }
+                AgentEvent::ShareRequest { thread, turn, request } => {
+                    link.share
+                        && *thread == link.thread
+                        && *turn == link.turn
+                        && request.id == link.request
+                        && request.state != RequestState::Waiting
+                }
+                _ => false,
+            };
+            if cancelled {
+                self.in_hand.opening_request = None;
+            }
+        }
         let changed = self.state.apply(event, self.drawer_up);
+        if self
+            .in_hand
+            .opening_request
+            .as_ref()
+            .is_some_and(|link| !self.state.request_waits(link))
+        {
+            self.in_hand.opening_request = None;
+        }
         if opening
             && !self.state.list_view()
             && let Some(thread) = self.state.thread()
@@ -500,6 +553,7 @@ impl AgentController {
                 | AgentIntent::ShareTakeHighlight(_)
         ) {
             self.fetches.cancel_start();
+            self.in_hand.opening_request = None;
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();

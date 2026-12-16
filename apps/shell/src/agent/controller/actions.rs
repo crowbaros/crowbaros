@@ -49,6 +49,7 @@ impl AgentController {
         }
         match action {
             ThreadAction::List => {
+                let previous = self.current_destination();
                 self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
@@ -63,6 +64,7 @@ impl AgentController {
                 }
                 self.state.enter_list_view();
                 self.in_hand.leave_thread();
+                self.in_hand.before_list = Some(previous);
                 self.shares.close_share_menu();
                 self.project.close();
                 effects.push(AgentEffect::ResetScroll);
@@ -173,13 +175,31 @@ impl AgentController {
                 effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
-            ThreadAction::Open(t) => {
+            ThreadAction::Open(thread) => {
                 if !self.state.connected() {
                     return false;
                 }
-                self.project.close();
-                self.show_thread(t, effects);
-                effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+                self.open_thread(thread, None, effects);
+            }
+            ThreadAction::OpenRequest(link) => {
+                if !self.drawer_up
+                    || !self.state.connected()
+                    || self.project.saving
+                    || self.confirm_delete()
+                    || self.confirm_promotion()
+                    || !self.state.request_waits(&link)
+                {
+                    return false;
+                }
+                self.in_hand.opening_request = Some(link.clone());
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenRequest(link)));
+                return false;
+            }
+            ThreadAction::BackFromRequest => {
+                let Some(previous) = self.in_hand.before_request.clone() else {
+                    return false;
+                };
+                return self.apply_action(previous, effects);
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -524,7 +544,7 @@ impl AgentController {
                     || self.state.can_stop()
                     || self.composer.has_current_content(&self.state)
                     || !self.composer.current_draft.is_empty()
-                    || !active_ask_queue(&self.state).is_empty()
+                    || !self.asks.queue(&self.state).is_empty()
                 {
                     return false;
                 }
@@ -544,7 +564,7 @@ impl AgentController {
                 if self.state.sending()
                     || self.state.thread() != Some(thread.as_str())
                     || self.state.list_view()
-                    || !active_ask_queue(&self.state).is_empty()
+                    || !self.asks.queue(&self.state).is_empty()
                     || !self
                         .composer
                         .rechecks
@@ -685,7 +705,7 @@ impl AgentController {
         true
     }
 
-    pub(super) fn show_thread(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn show_thread(&mut self, thread: String, resumed: bool, effects: &mut Vec<AgentEffect>) {
         self.composer.put_away_blank(&self.state);
         self.asks.put_away(&mut self.composer.drafts);
         self.in_hand.leave_thread();
@@ -693,11 +713,15 @@ impl AgentController {
         self.composer.active_unsent = None;
         self.composer.sticky_quote_target = None;
         self.composer.attachment_notice = None;
-        let thread = Some(thread);
-        if self.state.select_thread(thread.clone()) {
+        if self.state.select_thread(Some(thread.clone())) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
+                let command = if resumed {
+                    AgentCommand::RememberThread(thread)
+                } else {
+                    AgentCommand::Select { thread: Some(thread) }
+                };
+                effects.push(AgentEffect::SendLeverCommand(command));
             }
         }
         let draft = self
@@ -730,6 +754,47 @@ impl AgentController {
         );
         self.in_hand.restore_history(&self.state, effects);
         effects.push(AgentEffect::Focus(FocusTarget::Surface));
+    }
+
+    fn current_destination(&self) -> ThreadAction {
+        if let Some(action) = &self.in_hand.before_list {
+            return action.clone();
+        }
+        if let Some(thread) = self.state.thread() {
+            return ThreadAction::Open(thread.to_owned());
+        }
+        if let Some(id) = &self.composer.active_unsent
+            && self.composer.unsent_threads.iter().any(|draft| draft.id == *id)
+        {
+            return ThreadAction::OpenDraft(id.clone());
+        }
+        self.state.draft_project().map_or(ThreadAction::New, |project| {
+            ThreadAction::NewInProject(project.id.clone())
+        })
+    }
+
+    pub(super) fn open_thread(
+        &mut self,
+        thread: String,
+        request: Option<crowbar_protocol::lever::RequestLink>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let previous = request.as_ref().map(|_| {
+            self.in_hand
+                .before_request
+                .clone()
+                .unwrap_or_else(|| self.current_destination())
+        });
+        self.project.close();
+        self.show_thread(thread, request.is_some(), effects);
+        self.in_hand.before_request = previous;
+        let focus = if request.is_some() {
+            FocusTarget::Composer
+        } else {
+            self.in_hand.focus(&self.state)
+        };
+        self.asks.chosen = request;
+        effects.push(AgentEffect::Focus(focus));
     }
 
     fn open_assignment(&self, thread: &str) -> bool {

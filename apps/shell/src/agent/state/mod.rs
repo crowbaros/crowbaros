@@ -1114,6 +1114,12 @@ impl AgentState {
         self.sending || self.loading
     }
 
+    pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
+        self.threads.iter().any(|row| {
+            row.thread == link.thread && row.waiting && row.pending.iter().any(|request| request.link == *link)
+        })
+    }
+
     pub(crate) fn threads(&self) -> &[ThreadSummary] {
         &self.threads
     }

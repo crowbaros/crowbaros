@@ -688,6 +688,8 @@ impl AgentSurface {
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::OpenRequest(_)
+                | ThreadAction::BackFromRequest
                 | ThreadAction::OpenAssignment { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,
@@ -710,7 +712,9 @@ impl AgentSurface {
             _ => false,
         };
         if leaving {
-            self.remember_place(Some(window), cx);
+            if !self.model.read(cx).agent.state().list_view() {
+                self.remember_place(Some(window), cx);
+            }
             self.close_picker(false, window, cx);
         }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));

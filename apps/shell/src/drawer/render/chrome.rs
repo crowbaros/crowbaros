@@ -254,18 +254,18 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let fill = style::hover_fill(p);
-        let review = matches!(back, ThreadAction::Open(_));
-        let (label, action) = match back {
-            ThreadAction::List => ("Threads", "threads"),
-            ThreadAction::Open(_) => ("Back", "review-back"),
-            _ => ("Back", "back"),
+        let (label, action, description) = match back {
+            ThreadAction::List => ("Threads", "threads", "Threads"),
+            ThreadAction::Open(_) => ("Back", "review-back", "Back to parent thread"),
+            ThreadAction::BackFromRequest => ("Back", "request-back", "Back to previous work"),
+            _ => ("Back", "back", "Back"),
         };
         let click = back.clone();
         div()
             .id("agent-thread-list")
             .tab_index(0)
             .role(Role::Button)
-            .aria_label(if review { "Back to parent thread" } else { label })
+            .aria_label(description)
             .border_1()
             .border_color(transparent_black())
             .focus(move |s| s.border_color(rgb(p.focus)))
@@ -402,7 +402,9 @@ impl AgentSurface {
                 })
             });
         if titled {
-            if !split && !beside {
+            if controller.back_from_request && view == View::Thread {
+                bar = bar.child(self.thread_back_button(ThreadAction::BackFromRequest, true, p, cx));
+            } else if !split && !beside {
                 let back_to_parent = back_to.is_some();
                 let back = if let Some(parent) = back_to {
                     ThreadAction::Open(parent)
