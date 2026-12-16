@@ -132,11 +132,12 @@ fn entry() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["revision", "pinned", "unix_seconds", "source", "from_agent", "fields", "before", "after"],
+        "required": ["revision", "pinned", "unix_seconds", "local_time", "source", "from_agent", "fields", "before", "after"],
         "properties": {
             "revision": revision(),
             "pinned": { "type": "boolean" },
             "unix_seconds": { "type": "integer", "minimum": 0 },
+            "local_time": { "type": ["string","null"], "description": "Local time with UTC offset, or null if unavailable." },
             "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo", "reset"] },
             "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
             "fields": fields(),
@@ -154,14 +155,19 @@ pub(super) fn history(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
-        summary: "List saved appearances, newest first.".into(),
-        description: "Read the 30 most recent local changes and any older pins, up to 30 at a time. Each entry shows the time, source and choices before and after the change. Pictures have metadata only. Use before to see only changes older than a given revision. In JSON, next_before gives the cursor for the next page.".into(),
+        summary: "List saved appearances or find a date or Agent edit.".into(),
+        description: "Search the latest 30 changes and older pins, newest first. Pictures have metadata only. For a request like 'Go back to Friday', pass on=Friday. If lookup.status is choose, ask which revision by local time and changes. If missing, explain what history retains. Never guess. Use next_before as before with the same filters and resolved date for older matches. After a choice, pass its revision to appearance restore, or theme undo to reverse one edit, with lookup.current_revision as expected_revision.".into(),
         mutates: false,
         needs_root: false,
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
-            "properties": { "before": revision() }
+            "properties": {
+                "before": revision(),
+                "on": {"type":"string","minLength":5,"maxLength":10,"description":"Local YYYY-MM-DD, today, yesterday or full weekday name (most recent, including today)."},
+                "at": {"type":"string","minLength":5,"maxLength":5,"description":"Local HH:MM on that day. Requires on."},
+                "agent": {"type":"boolean","description":"Use true for changes marked as made in an Agent thread."}
+            }
         }),
         output_schema: json!({
             "type": "object",
@@ -169,7 +175,19 @@ pub(super) fn history(id: ActionId) -> ActionDescriptor {
             "required": ["entries", "next_before"],
             "properties": {
                 "entries": { "type": "array", "maxItems": crate::appearance::HISTORY_PAGE_SIZE, "items": entry() },
-                "next_before": { "type": ["integer", "null"], "minimum": 1 }
+                "next_before": { "type": ["integer", "null"], "minimum": 1 },
+                "lookup": {
+                    "type":"object","additionalProperties":false,
+                    "required":["on","at","agent","current_revision","total","status"],
+                    "properties":{
+                        "on":{"type":["string","null"],"description":"Resolved local YYYY-MM-DD."},
+                        "at":{"type":["string","null"]},
+                        "agent":{"type":"boolean"},
+                        "current_revision":{"type":"integer","minimum":0},
+                        "total":{"type":"integer","minimum":0,"description":"All retained matches, across pages."},
+                        "status":{"enum":["missing","single","choose","end"],"description":"End means no more matches before the cursor."}
+                    }
+                }
             }
         }),
     }

@@ -19,7 +19,7 @@ use crate::{
 pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
-pub use history::{ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
+pub use history::{ChangeSource, HistoryEntry, HistoryMatches, HistoryPlan, HistoryValues};
 pub use personalization::{
     AccentChange, CursorChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft,
 };

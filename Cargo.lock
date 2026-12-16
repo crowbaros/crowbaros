@@ -1429,6 +1429,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "crowbar-actions"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crowbar-fs",
  "crowbar-ipc",
  "crowbar-protocol",
@@ -1615,6 +1616,7 @@ dependencies = [
 name = "crowbar-theme"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crowbar-fs",
  "image",
  "libc",
@@ -1809,7 +1811,6 @@ name = "crowbaros-studio-settings"
 version = "0.1.3"
 dependencies = [
  "async-channel",
- "chrono",
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-ipc",

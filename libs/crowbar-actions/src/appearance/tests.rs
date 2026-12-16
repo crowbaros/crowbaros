@@ -3003,6 +3003,7 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
         paths,
         &AppearanceHistoryArgs {
             before: first.next_before,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -3830,7 +3831,14 @@ fn typography_history_keeps_a_full_set_of_adjustments_within_the_action_limit() 
     let mut cursor = None;
     let mut revisions = Vec::new();
     loop {
-        let page = history(&fx.paths, &AppearanceHistoryArgs { before: cursor }).unwrap();
+        let page = history(
+            &fx.paths,
+            &AppearanceHistoryArgs {
+                before: cursor,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let bytes = serde_json::to_vec_pretty(&page).unwrap().len() + 1;
         assert!(bytes <= 256 * 1024, "history output uses {bytes} bytes");
         for entry in page.entries {

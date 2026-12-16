@@ -138,7 +138,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::AppearanceHistory => format!(
-            "Usage: crowbar appearance history [--before REV] [--json]\n\
+            "Usage: crowbar appearance history [--on DAY [--at HH:MM]] [--agent] [--before REV] [--json]\n\
              \x20      crowbar appearance history --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),

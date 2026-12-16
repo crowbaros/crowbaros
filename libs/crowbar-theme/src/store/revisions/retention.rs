@@ -54,6 +54,16 @@ pub(super) fn retained(
     range: RangeInclusive<u64>,
 ) -> io::Result<Vec<(String, SavedAppearance)>> {
     let mut entries = Vec::new();
+    visit(dir, head, range, |record, saved| entries.push((record, saved)))?;
+    Ok(entries)
+}
+
+pub(super) fn visit(
+    dir: &Path,
+    head: &Head,
+    range: RangeInclusive<u64>,
+    mut accept: impl FnMut(String, SavedAppearance),
+) -> io::Result<()> {
     let oldest = oldest_recent(head.revision);
     if *range.end() >= oldest && *range.start() <= head.revision {
         let mut record = head.record.clone();
@@ -71,7 +81,7 @@ pub(super) fn retained(
             let saved = Head::load_record(dir, revision, &record)?;
             let previous = saved.previous.clone();
             if range.contains(&revision) {
-                entries.push((record, saved));
+                accept(record, saved);
             }
             let Some(previous) = previous else {
                 break;
@@ -85,9 +95,9 @@ pub(super) fn retained(
                 "Cannot verify pinned revision {number}. Restore its record from a backup or remove the pin."
             ))
         })?;
-        entries.push((id.clone(), saved));
+        accept(id.clone(), saved);
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn reachable(dir: &Path, head: &Head) -> io::Result<BTreeSet<String>> {

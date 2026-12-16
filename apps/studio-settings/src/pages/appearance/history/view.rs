@@ -9,7 +9,6 @@ use crate::{
     pages::common::{PageAction, page_action_button},
     theme::Palette,
 };
-use chrono::{DateTime, Local};
 use crowbar_actions::appearance::{
     ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin,
 };
@@ -18,13 +17,10 @@ use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 fn time(entry: &HistoryEntry) -> String {
-    i64::try_from(entry.unix_seconds)
-        .ok()
-        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-        .map_or_else(
-            || "Time unavailable".into(),
-            |date| date.with_timezone(&Local).format("%b %-d, %Y · %H:%M").to_string(),
-        )
+    entry.local_time.map_or_else(
+        || "Time unavailable".into(),
+        |date| date.format("%b %-d, %Y · %H:%M:%S").to_string(),
+    )
 }
 
 fn source(entry: &HistoryEntry) -> String {

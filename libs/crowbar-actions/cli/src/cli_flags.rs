@@ -620,6 +620,9 @@ fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
         let mut value = || inline.or_else(|| words.next()).ok_or_else(usage);
         let (key, argument) = match (id, flag) {
             (ActionId::AppearanceHistory, "--before") => ("before", revision(value()?)?),
+            (ActionId::AppearanceHistory, "--on") => ("on", Value::from(value()?)),
+            (ActionId::AppearanceHistory, "--at") => ("at", Value::from(value()?)),
+            (ActionId::AppearanceHistory, "--agent") if inline.is_none() => ("agent", Value::Bool(true)),
             (ActionId::AppearancePin, "--remove") if inline.is_none() => ("remove", Value::Bool(true)),
             (
                 ActionId::AppearancePin

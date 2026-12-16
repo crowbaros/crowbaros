@@ -110,7 +110,13 @@ impl Comparison {
             let Some(&cursor) = position.before.last() else {
                 break latest;
             };
-            let page = appearance::history(paths, &AppearanceHistoryArgs { before: Some(cursor) })?;
+            let page = appearance::history(
+                paths,
+                &AppearanceHistoryArgs {
+                    before: Some(cursor),
+                    ..Default::default()
+                },
+            )?;
             if !page.entries.is_empty() {
                 break page;
             }

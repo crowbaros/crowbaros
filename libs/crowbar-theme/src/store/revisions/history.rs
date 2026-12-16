@@ -12,6 +12,7 @@ use crate::icons::Icons;
 use crate::personalization::{Accent, Resolved, Source};
 use crate::style::{StyleEdits, StyleSettings};
 use crate::typography::Typography;
+use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -86,6 +87,7 @@ pub struct HistoryEntry {
     pub revision: u64,
     pub pinned: bool,
     pub unix_seconds: u64,
+    pub local_time: Option<DateTime<FixedOffset>>,
     pub source: ChangeSource,
     pub from_agent: bool,
     pub fields: Vec<AppearanceField>,
@@ -106,6 +108,15 @@ impl HistoryEntry {
     pub fn retained_without_pin(&self, current: u64) -> bool {
         (retention::oldest_recent(current)..=current).contains(&self.revision)
     }
+}
+
+/// A page of matching changes and their count across the same retained history.
+#[derive(Default)]
+pub struct HistoryMatches {
+    pub current_revision: u64,
+    pub total: usize,
+    pub entries: Vec<HistoryEntry>,
+    pub next_before: Option<u64>,
 }
 
 /// A proposed history change tied to its starting revision and retained record.
@@ -362,6 +373,10 @@ impl SavedAppearance {
             revision: self.revision,
             pinned,
             unix_seconds: self.unix_seconds,
+            local_time: i64::try_from(self.unix_seconds)
+                .ok()
+                .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+                .map(|instant| instant.with_timezone(&Local).fixed_offset()),
             source: self.source,
             from_agent: self.from_agent,
             fields: self.before.fields(),
@@ -423,6 +438,38 @@ impl ThemeStore {
                 .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
                 .collect();
             Ok((page, next_before))
+        })
+        .map(Option::unwrap_or_default)
+    }
+
+    /// Search a single committed reference. Count all matches, even beyond the requested page.
+    pub fn search_appearance_history(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+        matches: impl Fn(&HistoryEntry) -> bool,
+    ) -> io::Result<HistoryMatches> {
+        self.read_history(|dir, head| {
+            let mut page = HistoryMatches {
+                current_revision: head.revision,
+                ..HistoryMatches::default()
+            };
+            retention::visit(dir, head, 1..=head.revision, |_, saved| {
+                let entry = saved.summary(head.pins.contains_key(&saved.revision));
+                if !matches(&entry) {
+                    return;
+                }
+                page.total += 1;
+                if before.is_some_and(|cursor| entry.revision >= cursor) {
+                    return;
+                }
+                if page.entries.len() < limit {
+                    page.entries.push(entry);
+                } else {
+                    page.next_before = page.entries.last().map(|last| last.revision);
+                }
+            })?;
+            Ok(page)
         })
         .map(Option::unwrap_or_default)
     }
