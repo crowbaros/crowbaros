@@ -80,22 +80,6 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    pub(crate) fn icon_name(&self) -> &'static str {
-        if self.is_dir {
-            return special_folder_icon(&self.name).unwrap_or("folder");
-        }
-        match self.category {
-            FileCategory::Folder => "folder",
-            FileCategory::Image => "file-image",
-            FileCategory::Text | FileCategory::Pdf => "file-text",
-            FileCategory::Code => "file-code",
-            FileCategory::Audio => "file-audio",
-            FileCategory::Video => "file-video",
-            FileCategory::Archive => "file-archive",
-            FileCategory::Binary => "file",
-        }
-    }
-
     pub(crate) fn is_previewable_image(&self) -> bool {
         if self.is_dir || self.category != FileCategory::Image {
             return false;
@@ -122,19 +106,7 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SidebarEntry {
     pub(crate) label: String,
-    pub(crate) icon: &'static str,
     pub(crate) path: PathBuf,
-}
-
-pub(crate) fn special_folder_icon(name: &str) -> Option<&'static str> {
-    match name {
-        "Documents" => Some("documents"),
-        "Downloads" => Some("downloads"),
-        "Music" => Some("music"),
-        "Pictures" => Some("pictures"),
-        "Videos" => Some("videos"),
-        _ => None,
-    }
 }
 
 pub(super) fn extension_lower(path: &Path) -> Option<String> {

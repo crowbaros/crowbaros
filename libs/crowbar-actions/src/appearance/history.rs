@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, BackgroundPreview, FontChange, NoAnimations,
-    WallpaperOrigin, revision, store,
+    AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, BackgroundPreview, FontChange, IconChange,
+    NoAnimations, WallpaperOrigin, revision, store,
 };
 use crate::ActionError;
 use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan};
@@ -125,6 +125,10 @@ pub struct HistoryResult {
     pub font_changes: Vec<FontChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub font_conflicts: Vec<FontChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icon_changes: Vec<IconChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icon_conflicts: Vec<IconChange>,
     pub warnings: Vec<String>,
 }
 
@@ -302,6 +306,8 @@ fn apply(
     let conflicts = plan.conflicts().to_vec();
     let accent_changes = plan.accent_changes(lock.current());
     let accent_conflicts = plan.accent_conflicts().to_vec();
+    let icon_changes = plan.icon_changes(lock.current());
+    let icon_conflicts = plan.icon_conflicts().to_vec();
     let font_changes = plan.font_changes(lock.current());
     let font_conflicts = plan.font_conflicts().to_vec();
     let status = if needs_decision {
@@ -348,6 +354,8 @@ fn apply(
         accent_conflicts,
         font_changes,
         font_conflicts,
+        icon_changes,
+        icon_conflicts,
         warnings,
     })
 }

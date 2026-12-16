@@ -2,14 +2,13 @@
 //! Top header bar: path/search prompt, navigation history buttons, breadcrumbs, drag region,
 //! and view/sort/inspector controls.
 
+use super::icons::icon_button;
 use crate::{
-    FilesApp, FocusPath, GoBack, GoForward,
-    assets::icon,
-    fs_model,
+    FilesApp, FocusPath, GoBack, GoForward, fs_model,
     state::{Location, Overlay, PromptMode},
 };
 use crowbar_ui::{
-    RADIUS_PREVIEW, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, Titlebar, UiPalette, titlebar, window_controls,
+    Icon, RADIUS_PREVIEW, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, Titlebar, UiPalette, titlebar, window_controls,
 };
 use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgb};
 
@@ -21,20 +20,15 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
     let in_header_prompt = matches!(ctrl.prompt, Some(PromptMode::Path | PromptMode::Search));
     let view_open = matches!(ctrl.overlay, Some(Overlay::ViewMenu));
     let sort_open = matches!(ctrl.overlay, Some(Overlay::SortMenu));
+    let (_, order) = ctrl.sort_order.indicator();
     let hover_bg = crowbar_theme::mix(p.surface, p.text, 0.09);
 
-    let header_btn = |id: &'static str, ic: &'static str, active: bool| {
-        div()
-            .id(id)
-            .size(px(30.))
-            .flex()
-            .items_center()
-            .justify_center()
+    let header_btn = |id, name, ic: Icon, active: bool| {
+        icon_button(id, name, 30., p.icon(ic, if active { p.text } else { p.muted }, 15.))
+            .aria_expanded(active)
             .rounded(px(RADIUS_PREVIEW))
-            .cursor_pointer()
             .when(active, |d| d.bg(rgb(p.canvas)).border_1().border_color(rgb(p.line)))
             .hover(move |s| s.bg(rgb(hover_bg)))
-            .child(icon(ic, if active { p.text } else { p.muted }, 15.))
     };
 
     let trailing = div()
@@ -42,23 +36,24 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
         .items_center()
         .gap(px(4.))
         .child(
-            header_btn("btn-view-mode", ctrl.saved.view_mode.icon(), view_open).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.toggle_simple_overlay(Overlay::ViewMenu, cx);
-                },
-            )),
+            header_btn("btn-view-mode", "View mode", ctrl.saved.view_mode.icon(), view_open)
+                .aria_value(ctrl.saved.view_mode.label())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_simple_overlay(Overlay::ViewMenu, cx))),
         )
         .child(
-            header_btn("btn-sort", "sort", sort_open).on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_simple_overlay(Overlay::SortMenu, cx);
-            })),
+            header_btn("btn-sort", "Sort", Icon::Sort, sort_open)
+                .aria_value(format!("{}, {order}", ctrl.sort_field.label()))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_simple_overlay(Overlay::SortMenu, cx))),
         )
         .child(
-            header_btn("btn-inspector", "panel-right", ctrl.saved.show_inspector).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.toggle_inspector(cx);
-                },
-            )),
+            header_btn(
+                "btn-inspector",
+                "Inspector",
+                Icon::PanelRight,
+                ctrl.saved.show_inspector,
+            )
+            .aria_keyshortcuts("Control+I")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
         );
 
     let entity = cx.weak_entity();
@@ -76,8 +71,8 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
     if in_header_prompt {
         let is_path_prompt = matches!(ctrl.prompt, Some(PromptMode::Path));
         let prefix_icon = match ctrl.prompt {
-            Some(PromptMode::Search) => "search",
-            _ => "folder",
+            Some(PromptMode::Search) => Icon::Search,
+            _ => Icon::Folder,
         };
         let prompt_box = div()
             .flex_1()
@@ -91,7 +86,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             .border_1()
             .border_color(rgb(p.focus))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(icon(prefix_icon, p.muted, 13.5))
+            .child(p.icon(prefix_icon, p.muted, 13.5))
             .child(
                 div()
                     .flex_1()
@@ -119,42 +114,37 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
         }));
 
     if can_back || can_fwd {
+        let nav = |id, name, shortcut: &'static str, symbol, enabled: bool| {
+            icon_button(
+                id,
+                name,
+                26.,
+                p.icon(symbol, if enabled { p.muted } else { p.line }, 13.),
+            )
+            .aria_keyshortcuts(shortcut)
+            .aria_disabled(!enabled)
+            .rounded(px(RADIUS_PREVIEW))
+            .when(enabled, |d| d.hover(move |s| s.bg(rgb(hover_bg))))
+            .when(!enabled, |d| {
+                d.cursor_default().on_click(|_, _, cx| cx.stop_propagation())
+            })
+        };
         crumbs = crumbs
             .child(
-                div()
-                    .id("nav-back")
-                    .size(px(26.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(RADIUS_PREVIEW))
-                    .when(can_back, |d| {
-                        d.cursor_pointer()
-                            .hover(move |s| s.bg(rgb(hover_bg)))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                cx.stop_propagation();
-                                this.on_go_back(&GoBack, w, cx);
-                            }))
-                    })
-                    .child(icon("arrow-left", if can_back { p.muted } else { p.line }, 13.)),
+                nav("nav-back", "Back", "Alt+ArrowLeft", Icon::ArrowLeft, can_back).when(can_back, |d| {
+                    d.on_click(cx.listener(|this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.on_go_back(&GoBack, w, cx);
+                    }))
+                }),
             )
             .child(
-                div()
-                    .id("nav-fwd")
-                    .size(px(26.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(RADIUS_PREVIEW))
-                    .when(can_fwd, |d| {
-                        d.cursor_pointer()
-                            .hover(move |s| s.bg(rgb(hover_bg)))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                cx.stop_propagation();
-                                this.on_go_forward(&GoForward, w, cx);
-                            }))
-                    })
-                    .child(icon("arrow-right", if can_fwd { p.muted } else { p.line }, 13.)),
+                nav("nav-fwd", "Forward", "Alt+ArrowRight", Icon::ArrowRight, can_fwd).when(can_fwd, |d| {
+                    d.on_click(cx.listener(|this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.on_go_forward(&GoForward, w, cx);
+                    }))
+                }),
             );
     }
 

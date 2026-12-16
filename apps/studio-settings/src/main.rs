@@ -51,6 +51,7 @@ actions!(
         InspectTheme,
         EditStyle,
         EditTypography,
+        EditIcons,
         ResetTheme,
         PinWallpaper,
         FollowThemeWallpaper,
@@ -385,12 +386,25 @@ impl Settings {
                         }))
                         .on_action(cx.listener(|this, _: &EditStyle, window, cx| {
                             if this.editing_appearance() {
-                                this.pages.appearance.focus_style(window, cx);
+                                this.pages
+                                    .appearance
+                                    .focus_section(pages::appearance::Section::Style, window, cx);
+                                this.navigation.reveal = true;
                             }
                         }))
                         .on_action(cx.listener(|this, _: &EditTypography, window, cx| {
                             if this.editing_appearance() {
-                                this.pages.appearance.focus_typography(window, cx);
+                                this.pages
+                                    .appearance
+                                    .focus_section(pages::appearance::Section::Typography, window, cx);
+                                this.navigation.reveal = true;
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &EditIcons, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages
+                                    .appearance
+                                    .focus_section(pages::appearance::Section::Icons, window, cx);
                                 this.navigation.reveal = true;
                             }
                         }))
@@ -629,37 +643,8 @@ impl Render for Settings {
             .gap_1()
             .id("settings-sidebar")
             .role(Role::TabList)
-            .aria_label("Settings pages");
-        for page_id in PageId::ALL {
-            nav = nav.child(
-                page_action_button(
-                    PageAction {
-                        id: ("sidebar", page_id.index()).into(),
-                        focus: &self.sidebar_focus[page_id.index()],
-                        label: page_id.label().into(),
-                        p,
-                        primary: self.page == page_id,
-                        enabled: true,
-                    },
-                    window,
-                    cx,
-                    move |this, w, cx| this.select_page(page_id, w, cx),
-                )
-                .role(Role::Tab)
-                .h(px(34.))
-                .px_3()
-                .rounded(px(7.))
-                .aria_selected(self.page == page_id)
-                .justify_start()
-                .when(self.page != page_id, |tab| {
-                    tab.border_color(if self.sidebar_focus[page_id.index()].is_focused(window) {
-                        rgb(p.focus).into()
-                    } else {
-                        gpui::transparent_black()
-                    })
-                }),
-            );
-        }
+            .aria_label("Settings pages")
+            .children(PageId::ALL.map(|page| self.page_tab(page, p, window, cx).h(px(34.)).rounded(px(7.))));
         let wide_full = window.is_fullscreen();
         nav = nav
             .child(div().flex_1())
@@ -910,6 +895,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-i", EditStyle, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-t", EditTypography, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-o", EditIcons, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),

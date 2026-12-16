@@ -8,6 +8,7 @@
 //! launcher service with the icons entries name, already drawn into pixels, and take the place of a
 //! system entry of the same ID.
 use crowbar_actions::apps as actions_apps;
+use crowbar_ui::Icon;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -47,16 +48,14 @@ impl From<actions_apps::DesktopEntry> for AppEntry {
 impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
-    pub(crate) fn builtin_icon(&self) -> Option<&'static str> {
-        // Match exact Base desktop IDs so third-party entries cannot claim built-in icons by name.
-        Some(match self.id.as_str() {
-            "com.crowbaros.StudioSettings.desktop" | "com.crowbaros.LeverSettings.desktop" => "settings",
-            "com.crowbaros.Files.desktop" => "files",
-            "chromium.desktop" => "browser",
-            "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => "terminal",
-            _ => return None,
-        })
+    pub(crate) fn builtin_icon(&self) -> Option<Icon> {
+        match self.id.as_str() {
+            "chromium.desktop" => Some(Icon::Browser),
+            "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => Some(Icon::Terminal),
+            id => Icon::native(id),
+        }
     }
+
     pub(crate) fn matches_class(&self, class: &str) -> bool {
         !class.is_empty()
             && ((!self.wm_class.is_empty() && self.wm_class.eq_ignore_ascii_case(class))
@@ -290,7 +289,7 @@ mod tests {
             "en_US",
         )
         .unwrap();
-        assert_eq!(entry.builtin_icon(), Some("browser"));
+        assert_eq!(entry.builtin_icon(), Some(Icon::Browser));
         assert!(entry.matches_class("chromium"));
         assert!(entry.matches_class("Chromium"));
         assert!(entry.matches_class("chromium-browser"));
@@ -305,7 +304,7 @@ mod tests {
             "en_US",
         )
         .unwrap();
-        assert_eq!(entry.builtin_icon(), Some("files"));
+        assert_eq!(entry.builtin_icon(), Some(Icon::Folder));
         assert!(entry.matches_class("com.crowbaros.Files"));
         assert!(!entry.matches_class("foot"));
     }
@@ -385,19 +384,22 @@ mod tests {
             )
             .unwrap()
         };
-        for (id, icon) in [
-            ("com.crowbaros.StudioSettings.desktop", "settings"),
-            ("com.crowbaros.Files.desktop", "files"),
-            ("chromium.desktop", "browser"),
-            ("foot.desktop", "terminal"),
-            ("footclient.desktop", "terminal"),
-        ] {
-            assert_eq!(entry(id).builtin_icon(), Some(icon), "{id}");
+        let written: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(
+            "../../../compositor/tests/fixtures/app-ids/window-icons.json"
+        ))
+        .unwrap();
+        for (app_id, name) in written {
+            let app = entry(&format!("{app_id}.desktop"));
+            assert_eq!(app.builtin_icon().map(Icon::name), Some(name.as_str()), "{app_id}");
         }
         for id in [
             "org.example.browser.desktop",
             "org.example.chromium-tool.desktop",
             "org.example.StudioSettings.desktop",
+            "com.crowbaros.Files-beta.desktop",
+            "org.example.Files.desktop",
+            "com.crowbaros.Monitor.desktop.desktop",
+            "com.crowbaros.Calculator.desktop",
             "org.example.football.desktop",
             "kitty.desktop",
         ] {
@@ -417,7 +419,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entry.icon_name, "foot");
-        assert_eq!(entry.builtin_icon(), Some("terminal"));
+        assert_eq!(entry.builtin_icon(), Some(Icon::Terminal));
         assert_eq!(system("gimp.desktop", "GIMP").icon_name, "");
     }
 

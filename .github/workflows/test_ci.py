@@ -322,8 +322,24 @@ class Changes(unittest.TestCase):
         self.assertEqual(skipped & required, set())
         self.assertEqual({path for path in skipped if not classify.is_doc(path) or path.startswith(directories)}, set())
 
+    def test_an_icon_credit_alone_checks_the_catalog(self):
+        head = self.commit({'libs/crowbar-ui/assets/icons/README.md': 'missing credit\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+
+    def test_a_desktop_icon_checks_the_shared_artwork(self):
+        head = self.commit({'base/desktop/icons/com.crowbaros.Files.svg': 'icon'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+
+    def test_a_frame_mask_checks_both_the_renderer_and_the_icon_source(self):
+        head = self.commit({'compositor/assets/icons/folder.alpha': 'mask'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+
     def test_a_directory_a_crates_tests_read_runs_that_crate(self):
-        dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, gpui_pkgs = classify.load_workspace_graph(REPO_ROOT)
         pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
         for prefix, readers in classify.TEST_READ_PREFIXES.items():
             directory = prefix.decode().rstrip('/')
@@ -338,10 +354,11 @@ class Changes(unittest.TestCase):
                     before = self.git('rev-parse', 'HEAD')
                     head = self.commit({f'{directory}/{reader}/theme.json': '{}\n'})
                     needs = self.needs(base=before, head=head)
-                    self.assertIn(reader, needs['rust_packages'].split())
+                    group = 'interface_packages' if reader in gpui_pkgs else 'rust_packages'
+                    self.assertIn(reader, needs[group].split())
 
     def test_a_document_a_crates_tests_read_runs_that_crate(self):
-        dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, gpui_pkgs = classify.load_workspace_graph(REPO_ROOT)
         pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
         for path, readers in classify.DOCS_TESTS_READ.items():
             name = Path(path.decode()).name
@@ -356,7 +373,8 @@ class Changes(unittest.TestCase):
                     head = self.commit({path.decode(): 'changed\n'})
                     needs = self.needs(base=before, head=head)
                     self.assertEqual(needs['code'], 'true')
-                    self.assertIn(reader, needs['rust_packages'].split())
+                    group = 'interface_packages' if reader in gpui_pkgs else 'rust_packages'
+                    self.assertIn(reader, needs[group].split())
         before = self.git('rev-parse', 'HEAD')
         head = self.commit({'lever/client/README.md': 'changed\n'})
         self.assertEqual(self.needs(base=before, head=head)['code'], 'false')

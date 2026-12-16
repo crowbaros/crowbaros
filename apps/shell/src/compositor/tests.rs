@@ -705,7 +705,11 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         glass.colors.line = 0x3b4a58;
         glass.colors.canvas = 0x11161c;
         compositor
-            .set_frame_style(&glass.colors, glass.visuals.resolve(false))
+            .set_frame_style(
+                &glass.colors,
+                glass.visuals.resolve(false),
+                Some(crowbar_theme::icons::Treatment::Outline),
+            )
             .unwrap();
         compositor.lock(true).unwrap();
         compositor.lock(false).unwrap();
@@ -809,7 +813,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"frame_capabilities"}"#,
             concat!(
                 r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","##,
-                r#""border":1,"radius":10,"shadow":8,"opacity":100}"#,
+                r#""border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline"}"#,
             ),
             r#"{"op":"lock"}"#,
             r#"{"op":"unlock"}"#,
@@ -1214,16 +1218,19 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
 
     let (caps, closed) = run_reply("frame_capabilities.reply.json", |c| {
         let caps = c.frame_capabilities()?;
-        Ok(format!("{} {} {}", caps.version, caps.blur, caps.shadows))
+        Ok(format!(
+            "{} {} {} {}",
+            caps.version, caps.blur, caps.shadows, caps.icons
+        ))
     });
     assert!(!closed);
-    assert_eq!(caps.unwrap(), "1 false true");
+    assert_eq!(caps.unwrap(), "1 false true true");
     covered.insert("frame_capabilities.reply.json".to_string());
 
     let ack_cases: [(&str, ReplyCall); 28] = [
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
-            c.set_frame_style(&theme.colors, theme.visuals.resolve(false))
+            c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None)
                 .map(|()| String::new())
         }),
         ("window_icon.reply.json", |c| {

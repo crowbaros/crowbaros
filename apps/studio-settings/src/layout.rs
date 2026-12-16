@@ -35,6 +35,10 @@ impl Layout {
         }
     }
 
+    pub(crate) fn tight(window: &Window) -> bool {
+        window.viewport_size().width < px(252.)
+    }
+
     pub(crate) fn short(window: &Window) -> bool {
         Self::height(window) < Self::PAGE_BAR + Self::ACTIONS + 90.
     }
@@ -66,19 +70,11 @@ pub(crate) fn small(p: crate::theme::Palette, button: Stateful<Div>) -> Stateful
         .text_size(p.interface.px(12.))
 }
 
-pub(crate) fn disclosure(expanded: bool) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let at = |x: f32, y: f32| bounds.origin + gpui::point(px(x), px(if expanded { 12. - y } else { y }));
-            let mut chevron = gpui::PathBuilder::stroke(px(1.5));
-            chevron.move_to(at(2., 4.));
-            chevron.line_to(at(6., 8.));
-            chevron.line_to(at(10., 4.));
-            if let Ok(path) = chevron.build() {
-                window.paint_path(path, window.text_style().color);
-            }
-        },
-    )
-    .size(px(12.))
+pub(crate) fn disclosure(p: crate::theme::Palette, expanded: bool) -> impl IntoElement {
+    let chevron = if expanded {
+        crowbar_ui::Icon::ChevronUp
+    } else {
+        crowbar_ui::Icon::ChevronDown
+    };
+    p.icon(chevron, p.text, 12.).flex_none()
 }

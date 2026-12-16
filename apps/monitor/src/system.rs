@@ -26,8 +26,11 @@ fn read(path: impl AsRef<Path>) -> io::Result<String> {
 }
 
 fn command(program: &'static str, args: &[&'static str]) -> Result<String, String> {
+    command_until(program, args, Instant::now() + Duration::from_secs(2))
+}
+
+fn command_until(program: &'static str, args: &[&'static str], deadline: Instant) -> Result<String, String> {
     debug_assert!(program.starts_with('/'), "expected fixed absolute system binary path");
-    let deadline = Instant::now() + Duration::from_secs(2);
     let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
@@ -544,7 +547,19 @@ mod tests {
                 .contains("Some status could not be read")
         );
         assert!(command("/bin/false", &[]).is_err());
-        assert!(command("/bin/sleep", &["10"]).unwrap_err().contains("Timed out"));
+        assert_eq!(
+            command_until("/bin/sleep", &["10"], Instant::now()).unwrap_err(),
+            "Timed out reading system status"
+        );
+        assert_eq!(
+            command_until(
+                "/bin/sh",
+                &["-c", "exec /bin/sleep 10 >&-"],
+                Instant::now() + Duration::from_millis(100),
+            )
+            .unwrap_err(),
+            "Timed out reading system status"
+        );
         assert!(
             command("/usr/bin/head", &["-c", "70000", "/dev/zero"])
                 .unwrap_err()

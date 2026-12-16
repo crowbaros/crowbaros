@@ -237,6 +237,12 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         &d.paths(),
         &AppearanceSetArgs {
             reduced_motion: Some(false),
+            icons: crowbar_theme::icons::IconEdits {
+                treatment: Some(crowbar_theme::icons::Treatment::Duotone),
+                folder: Some(crowbar_theme::icons::FolderColor::Blue),
+                lock: Some(true),
+                ..Default::default()
+            },
             typography: crowbar_theme::typography::FontEdits {
                 pairing: Some(crowbar_theme::typography::Pairing::Modern),
                 lock_monospace: Some(true),
@@ -256,6 +262,10 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     let typography = &d.snapshot()["active"]["typography"];
     assert_eq!(typography["locked"]["monospace"]["family"], "jetbrains-mono");
     assert!(typography["adjustment"]["interface"].is_null());
+    let icons = &d.snapshot()["active"]["icons"];
+    assert_eq!(icons["locked"]["treatment"], "duotone");
+    assert_eq!(icons["locked"]["folder"], "blue");
+    assert!(icons["adjustment"]["treatment"].is_null());
     let canceled = d.command(TrialCommand::Cancel {
         trial_id: id.to_owned(),
     });

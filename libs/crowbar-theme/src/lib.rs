@@ -8,6 +8,7 @@ pub mod builtin;
 pub mod color;
 pub mod extract;
 pub mod generators;
+pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
 pub mod personalization;
@@ -165,6 +166,8 @@ pub struct ActiveTheme {
     pub visuals: style::StyleSettings,
     #[serde(default, skip_serializing_if = "typography::Typography::is_default")]
     pub typography: typography::Typography,
+    #[serde(default, skip_serializing_if = "icons::Icons::is_default")]
+    pub icons: icons::Icons,
     #[serde(default)]
     pub generation: u64,
 }
@@ -191,7 +194,19 @@ impl ActiveTheme {
             colors,
             visuals: style::StyleSettings::default(),
             typography: typography::Typography::default(),
+            icons: icons::Icons::default(),
             generation: 0,
+        }
+    }
+
+    /// Keep the preview's local choices while following global settings during a desktop trial.
+    pub fn follow_saved(&mut self, saved: &Self) {
+        self.visuals = saved.visuals;
+        self.typography.locked = saved.typography.locked;
+        self.icons.locked = saved.icons.locked;
+        if saved.studio {
+            self.studio = true;
+            self.colors = ThemeColors::studio_neutral();
         }
     }
 

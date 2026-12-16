@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Right-hand inspector panel: cached image/text preview stage, metadata rows, and primary CTA.
 
-use crate::{FilesApp, assets::icon, fs_model};
-use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crate::{FilesApp, fs_model};
+use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
 
 pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
@@ -70,11 +70,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
             .flex()
             .items_center()
             .justify_center()
-            .child(icon(
-                entry.icon_name(),
-                if entry.is_dir { p.signal_fg() } else { p.muted },
-                54.,
-            ))
+            .child(entry.icon(p, p.muted, 54.))
     };
 
     let meta_row = |key: &'static str, value: String| {
@@ -229,7 +225,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                     .text_size(p.interface.px(TEXT_LABEL))
                     .font_weight(p.interface.emphasis())
                     .child(cta_label)
-                    .child(icon("open-external", p.on_accent, 14.))
+                    .child(p.icon(Icon::OpenExternal, p.on_accent, 14.))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.open_entry(entry_cta.clone(), w, cx);
                     })),

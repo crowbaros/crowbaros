@@ -68,6 +68,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             revision: 0,
             visuals: Default::default(),
             typography: Default::default(),
+            icons: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-dark".into(),
             accent: crowbar_theme::personalization::Accents::default().resolve(&Theme::Dark.builtin().colors, false),
@@ -119,6 +120,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             revision: 1,
             visuals: Default::default(),
             typography: Default::default(),
+            icons: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-light".into(),
             personal_theme: false,
@@ -2304,6 +2306,11 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "accent": { "source": "author", "choice_source": "author", "choice": crowbar_theme::hex(case.active.colors.accent), "value": crowbar_theme::hex(case.active.colors.accent) },
                 "theme_accent": null,
                 "visuals": case.active.visuals,
+                "icons": {
+                    "treatment": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
+                    "folder": {"source":"default","choice_source":"default","choice":"accent","value":"accent"},
+                    "adjustment": {"treatment":null,"folder":null}
+                },
                 "typography": {
                     "interface": { "family": "manrope", "size": "medium", "weight": "regular", "source": "default", "adjustment": null },
                     "monospace": { "family": "ibm-plex-mono", "size": "medium", "weight": "regular", "source": "default", "adjustment": null },
@@ -3819,4 +3826,99 @@ fn typography_history_keeps_a_full_set_of_adjustments_within_the_action_limit() 
         }
     }
     assert_eq!(revisions, [3, 2, 1]);
+}
+
+#[test]
+fn icon_choices_retain_the_underlying_adjustments_and_recover_without_asset_paths() {
+    let fx = Fixture::new("icons");
+    let call = |act, args| run_json("appearance", act, args, &fx.paths).map(|(_, answer)| answer);
+    let initial = call("get", json!({})).unwrap();
+    assert_eq!(initial["icons"]["treatment"]["value"], "outline");
+    assert_eq!(initial["icons"]["folder"]["source"], "default");
+    let first = call(
+        "set",
+        json!({"icons":{"treatment":"duotone","folder":"teal","lock":true}}),
+    )
+    .unwrap();
+    assert_eq!(first["icons"]["folder"]["source"], "locked");
+    let next = call(
+        "set",
+        json!({"theme":"light","studio":true,"icons":{"treatment":"solid","folder":"rose"}}),
+    )
+    .unwrap();
+    assert_eq!(next["icons"]["treatment"]["value"], "duotone");
+    assert_eq!(next["icons"]["adjustment"]["treatment"], "solid");
+    assert_eq!(next["icons"]["folder"]["value"], "neutral");
+    assert_eq!(next["icons"]["folder"]["source"], "studio");
+    assert_eq!(next["icons"]["folder"]["choice"], "teal");
+    assert_eq!(next["icons"]["folder"]["choice_source"], "locked");
+    let relock = call("set", json!({"icons":{"treatment":"outline","lock":true}})).unwrap();
+    assert_eq!(relock["icons"]["folder"], next["icons"]["folder"]);
+    let local = call(
+        "set",
+        json!({"studio":false,"icons":{"reset":"treatment","lock":false}}),
+    )
+    .unwrap();
+    assert_eq!(local["icons"]["folder"]["value"], "rose");
+    assert_eq!(local["icons"]["treatment"]["source"], "default");
+    let page = call("history", json!({})).unwrap();
+    let entry = &page["entries"][0];
+    for side in ["before", "after"] {
+        assert_eq!(entry[side]["icons"]["adjustment"]["folder"], "rose");
+    }
+    let edit = entry["icon_changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edit| edit["scope"] == "theme")
+        .unwrap();
+    assert_eq!(edit["before"], json!({"treatment":"outline","folder":null}));
+    assert_eq!(edit["after"], json!({"treatment":null,"folder":null}));
+    for bad in [
+        json!(null),
+        json!({}),
+        json!({"treatment":"other"}),
+        json!({"folder":"#abcdef"}),
+        json!({"reset":null}),
+        json!({"lock":1}),
+        json!({"path":"custom.svg"}),
+    ] {
+        assert_eq!(
+            call("set", json!({"icons":bad})).unwrap_err().kind,
+            ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(call("get", json!({})).unwrap()["revision"], local["revision"]);
+    let back = call("set", json!({"theme":"dark"})).unwrap();
+    assert_eq!(back["icons"]["treatment"]["value"], "duotone");
+    assert_eq!(back["icons"]["folder"]["source"], "adjustment");
+    assert_eq!(call("reset", json!({})).unwrap()["icons"], initial["icons"]);
+}
+
+#[test]
+fn icon_trials_follow_live_locks_and_recheck_the_previewed_design_before_keep() {
+    let fx = Fixture::new("trial-icons");
+    let set = |args| run_json("appearance", "set", args, &fx.paths).unwrap();
+    set(json!({"theme":"light","icons":{"treatment":"solid","folder":"blue"}}));
+    set(json!({"theme":"dark","icons":{"treatment":"duotone","lock":true}}));
+    let trial = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
+    let icons = trial.active(true).icons;
+    assert_eq!(icons.adjustment.treatment, Some(crowbar_theme::icons::Treatment::Solid));
+    assert_eq!(
+        icons.locked.unwrap().treatment,
+        crowbar_theme::icons::Treatment::Duotone
+    );
+    set(json!({"icons":{"lock":false}}));
+    let kept = trial.apply(&fx.paths, false, || true).unwrap().active_theme;
+    assert_eq!(kept.icons.adjustment, icons.adjustment);
+    assert_eq!(kept.icons.locked, None);
+    let stale = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
+    set(json!({"icons":{"folder":"gold"}}));
+    assert_eq!(
+        stale.apply(&fx.paths, false, || true).unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::FolderColor],
+            latest: Box::new(revision(&fx)),
+        }
+    );
 }

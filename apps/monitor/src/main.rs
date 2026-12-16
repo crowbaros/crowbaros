@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crowbar_ui::{
-    ButtonVariant, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, confirm_bar,
+    ButtonVariant, FocusPool, Icon, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, confirm_bar,
     watch_component_theme, window_controls,
 };
 use crowbaros_monitor::services::{self as service_actions, ServiceAct, ServiceState};
@@ -550,19 +550,25 @@ impl Monitor {
         ];
         let mut header = div().flex().gap_1();
         for (i, (name, sort)) in headers.into_iter().enumerate() {
-            let label = if self.sort == sort {
-                format!("{name} {}", if self.descending { "↓" } else { "↑" })
+            let (arrow, direction) = if self.descending {
+                (Icon::ArrowDown, "Descending")
             } else {
-                name.into()
+                (Icon::ArrowUp, "Ascending")
             };
             header = header.child(
                 div()
                     .when(i == 0, gpui::Styled::flex_1)
                     .when(i > 0, |d| d.w(px(100.)))
                     .child(
-                        self.control(("sort", i), label, Control::Sort(sort), true, w, cx)
+                        self.control(("sort", i), name, Control::Sort(sort), true, w, cx)
                             .w_full()
-                            .px_1(),
+                            .px_1()
+                            .when(self.sort == sort, |button| {
+                                button
+                                    .aria_description(direction)
+                                    .gap_1()
+                                    .child(p.icon(arrow, p.text, 14.).flex_none())
+                            }),
                     ),
             );
         }

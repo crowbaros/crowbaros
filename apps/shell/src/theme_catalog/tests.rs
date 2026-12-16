@@ -921,6 +921,13 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
         ..Default::default()
     }
     .apply(&mut light.catalog.active.typography);
+    crowbar_theme::icons::IconEdits {
+        treatment: Some(crowbar_theme::icons::Treatment::Solid),
+        folder: Some(crowbar_theme::icons::FolderColor::Gold),
+        lock: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut light.catalog.active.icons);
     event(&mut stream, 1, 5);
     service.reply(&light);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
@@ -929,6 +936,10 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     assert_eq!(
         model.read_with(cx, |m, _| m.palette().mono.size),
         crowbar_theme::typography::Size::Large
+    );
+    assert_eq!(
+        model.read_with(cx, |m, _| m.palette().icons.treatment),
+        crowbar_theme::icons::Treatment::Solid
     );
     event(&mut stream, 2, 5);
     let mut slow = service.request(Request::Appearance {});
@@ -947,6 +958,10 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     assert_eq!(
         model.read_with(cx, |m, _| m.palette().mono),
         crowbar_ui::UiPalette::default().mono
+    );
+    assert_eq!(
+        model.read_with(cx, |m, _| m.palette().icons),
+        crowbar_ui::UiPalette::from_active(&crowbar_theme::ActiveTheme::fallback()).icons
     );
     let older = choice(5, Theme::WarmPaper);
     write_json_line(&mut slow, &Reply::Accepted(older)).unwrap();
@@ -1004,7 +1019,8 @@ fn appearance_journey_shell() {
     while let Ok(update) = watcher.updates.recv_blocking() {
         let state = update.saved;
         let active = state.catalog.active;
-        let current = (active.colors.clone(), active.visuals);
+        let icons = active.icons.resolve(active.studio).treatment.value;
+        let current = (active.colors.clone(), active.visuals, icons);
         if last.as_ref() != Some(&current) {
             let colors = &active.colors;
             let frame = active.visuals.resolve(false);
@@ -1014,7 +1030,7 @@ fn appearance_journey_shell() {
                     "op": "set_frame_style", "version": 1, "focused": crowbar_theme::hex(colors.focus),
                     "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas),
                     "border": frame.frame_border, "radius": frame.corners, "shadow": frame.shadow,
-                    "opacity": 100,
+                    "opacity": 100, "icons": icons,
                 })
             );
             last = Some(current);
@@ -1233,4 +1249,86 @@ fn a_retired_trial_in_the_old_watch_queue_cannot_advance_the_new_watch_counter()
     assert!(fresh.current());
     queued.trial_sequence = Some(1);
     assert!(gate.accepts_snapshot(&queued));
+}
+
+#[gpui::test]
+fn icon_choices_reach_the_shell_and_clear_with_the_saved_choice(cx: &mut gpui::TestAppContext) {
+    use crate::{apply_appearance, tests::test_model};
+    use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
+
+    let service = Service::new();
+    let (watcher, mut stream, _frames) = service.start();
+    let model = test_model(service.client.clone(), cx);
+    let mut saved = choice(1, Theme::Dark);
+    IconEdits {
+        treatment: Some(Treatment::Duotone),
+        folder: Some(FolderColor::Rose),
+        lock: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut saved.catalog.active.icons);
+    event(&mut stream, 1, 1);
+    service.reply(&saved);
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    let palette = model.read_with(cx, |m, _| m.palette().ui);
+    assert_eq!(palette.icons.treatment, Treatment::Duotone);
+    assert_eq!(palette.icons.folder, palette.folder_ink(FolderColor::Rose));
+    event(&mut stream, 2, 2);
+    service.reply(&choice(2, Theme::Dark));
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    let reset = model.read_with(cx, |m, _| m.palette().ui);
+    assert_eq!(reset.icons.treatment, Treatment::Outline);
+    assert_eq!(reset.icons.folder, reset.folder_ink(FolderColor::Accent));
+}
+
+#[test]
+fn frames_follow_only_the_resolved_symbol_treatment() {
+    use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
+
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let mut saved = choice(1, Theme::Dark);
+    for (step, edit, changed) in [
+        (1, IconEdits::default(), true),
+        (
+            2,
+            IconEdits {
+                folder: Some(FolderColor::Blue),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            3,
+            IconEdits {
+                treatment: Some(Treatment::Solid),
+                lock: Some(true),
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            4,
+            IconEdits {
+                treatment: Some(Treatment::Duotone),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            5,
+            IconEdits {
+                lock: Some(false),
+                ..Default::default()
+            },
+            true,
+        ),
+    ] {
+        edit.apply(&mut saved.catalog.active.icons);
+        saved.revision = step;
+        event(&mut stream, step, step);
+        service.reply(&saved);
+        assert_eq!(take(&watcher).saved, saved);
+        assert_eq!(frames.try_recv().is_ok(), changed, "step {step}");
+    }
 }

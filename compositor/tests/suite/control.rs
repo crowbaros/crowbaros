@@ -1047,6 +1047,10 @@ fn frame_materials_reject_the_whole_update_outside_the_negotiated_bounds() {
         ("100", "true"),
         ("100", r#"100, "blur": true"#),
         ("100", r#"100, "opacity": 100"#),
+        ("100", r#"100, "icons": "unknown""#),
+        ("100", r#"100, "icons": 1"#),
+        ("100", r#"100, "icons": null"#),
+        ("100", r#"100, "icons": "solid", "icons": "outline""#),
     ] {
         let bad = different.replacen(from, to, 1);
         assert_ne!(bad, different);
@@ -1131,4 +1135,46 @@ fn a_borderless_window_keeps_focus_and_the_same_titlebar_targets() {
     assert_eq!(close.pixel(228, 33), Some(0xffff_ffff));
     compositor.click(144, 33);
     assert!(compositor.with(|s| s.window_rects().is_empty()));
+}
+
+#[test]
+fn titlebar_symbols_change_in_place_preserving_launcher_art_and_idle_frames() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _app = window(&compositor, "com.crowbaros.Files");
+    let id = ids(&control.ask(r#"{"op":"snapshot"}"#))[0].clone();
+    let icon = |rgba: &str| format!(r#"{{"op":"window_icon","id":"{id}","rgba":"{rgba}"}}"#);
+    let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    let change = |style: &str| request.replace("outline", style);
+    let read = || {
+        compositor.wait_until_still();
+        let image = compositor.screen(0);
+        (25..41)
+            .flat_map(|y| (58..74).map(move |x| (x, y)))
+            .map(|(x, y)| image.pixel(x, y).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(request), ok);
+    let outline = read();
+    assert_eq!(control.ask(&change("solid")), ok);
+    let solid = read();
+    assert_ne!(solid, outline);
+    assert_eq!(control.ask(&change("duotone")), ok);
+    let duotone = read();
+    assert_ne!(duotone, outline);
+    assert_ne!(duotone, solid);
+    let still = compositor.wait_until_still();
+    assert_eq!(control.ask(&change("duotone")), ok);
+    assert_eq!(compositor.wait_until_still(), still);
+    assert_eq!(control.ask(&icon(&"f34113ff".repeat(256))), ok);
+    let custom = read();
+    assert_eq!(control.ask(&change("solid")), ok);
+    assert_eq!(read(), custom);
+    assert_eq!(control.ask(&icon("")), ok);
+    assert_eq!(read(), solid);
+    let older = request.replace(",\n  \"icons\": \"outline\"", "");
+    assert_ne!(older, request);
+    assert_eq!(control.ask(&older), ok);
+    assert_eq!(read(), outline);
 }

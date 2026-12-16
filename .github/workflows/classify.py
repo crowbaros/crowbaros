@@ -71,7 +71,7 @@ SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 CONTRACTS = b"compositor/tests/fixtures/"
 CONTRACT_READERS = {
-    b"compositor/tests/fixtures/app-ids/": ("crowbaros-lever-settings", "crowbaros-shell"),
+    b"compositor/tests/fixtures/app-ids/": ("crowbar-ui", "crowbaros-lever-settings", "crowbaros-shell"),
     b"compositor/tests/fixtures/ctrl-alt-del/": ("crowbar-helpers",),
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
@@ -98,13 +98,16 @@ EMBEDDED_READERS = {
 # Directories outside a crate's own directory that the crate's tests read at run time.
 TEST_READ_PREFIXES = {
     b"apps/shell/assets/": ("crowbar-theme",),
+    b"base/desktop/icons/": ("crowbar-ui",),
     b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
+    b"compositor/assets/icons/": ("crowbar-ui",),
 }
 
 # Documents a crate's tests read: a change to one is a change to what those tests check.
 DOCS_TESTS_READ = {
     b"docs/appearance/theme-spec.md": ("crowbar-theme",),
     b"lever/README.md": ("crowbar-lever",),
+    b"libs/crowbar-ui/assets/icons/README.md": ("crowbar-ui",),
 }
 
 # Rust sources a Python unit test under base/ or lab/void/ reads, itself or through the script it tests, to hold a value stated in several places together.

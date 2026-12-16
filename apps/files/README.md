@@ -94,6 +94,24 @@ with the containing folder resolved. The calling app writes the file.
   files.
 
 
+## Icons
+
+Choose the [icon treatment and folder color](../studio-settings/README.md#icons)
+in Studio Settings. The sidebar, columns, list, grid, inspector, quick
+preview and file picker follow the saved choice while open.
+
+In Files and the picker, the header buttons tell assistive technology
+which view and sort order are active and whether the inspector is open.
+Back and Forward report when they are unavailable.
+
+Documents, Downloads, Music, Pictures and Videos have distinct folder
+symbols. A video file keeps a play symbol without a folder tab. You can
+tell them apart even with neutral colors.
+
+| Outline | Solid | Duotone |
+| --- | --- | --- |
+| ![Outline folders with accent strokes](docs/assets/icons-outline.webp) | ![Solid blue folders with cutouts](docs/assets/icons-solid.webp) | ![Gold folders with two levels of ink](docs/assets/icons-duotone.webp) |
+
 ## Build and run on Void
 
 Files uses the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
@@ -151,5 +169,5 @@ Files' source is MIT ([LICENSE](LICENSE)). Its text field is `crowbar-ui`'s
 which adapts GPUI 0.2.2's input example and keeps its Apache-2.0 terms
 ([licenses/GPUI-APACHE-2.0](licenses/GPUI-APACHE-2.0)). Files uses the
 Manrope and IBM Plex Mono fonts `crowbar-ui` embeds, which keep their OFL notices in
-[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). Its icons are original
-([assets/README.md](assets/README.md)).
+[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). Files draws the
+[shared interface icons](../../libs/crowbar-ui/assets/icons/README.md).

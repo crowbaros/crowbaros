@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Dock, DockFit};
-use crate::{theme::Palette, ui::icon};
+use crate::theme::Palette;
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 
@@ -98,20 +99,20 @@ impl Dock {
     pub(super) fn arrow(&self, forward: bool, fit: DockFit, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
         let (name, text, next) = if forward {
             (
-                "chevron-right",
+                Icon::ChevronRight,
                 "Next dock items",
                 ((fit.first / fit.visible + 1) * fit.visible).min(fit.last()),
             )
         } else {
             (
-                "chevron-left",
+                Icon::ChevronLeft,
                 "Previous dock items",
                 fit.first.saturating_sub(1) / fit.visible * fit.visible,
             )
         };
         let enabled = next != fit.first;
         div()
-            .id(name)
+            .id(name.name())
             .role(Role::Button)
             .aria_label(text)
             .aria_disabled(!enabled)
@@ -122,7 +123,7 @@ impl Dock {
             .items_center()
             .justify_center()
             .rounded(px(7.))
-            .child(icon(name, p.text, 14.))
+            .child(p.icon(name, p.text, 14.))
             .when(!enabled, |d| d.opacity(0.35))
             .when(enabled, |d| {
                 d.cursor_pointer()

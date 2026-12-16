@@ -302,11 +302,7 @@ impl Model {
     pub(crate) fn palette(&self) -> theme::Palette {
         self.themes.as_ref().map_or_else(
             || theme::Palette::for_preferences(&self.preferences),
-            |t| {
-                let mut palette = theme::Palette::from_colors(&t.active.colors);
-                palette.ui = palette.ui.with_fonts(self.fonts.resolve(t.active.typography));
-                palette
-            },
+            |t| theme::Palette::from_active(&t.active, &self.fonts),
         )
     }
 

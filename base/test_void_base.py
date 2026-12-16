@@ -864,6 +864,21 @@ class Desktop(BuildFixture):
         self.assertIn('apps/calc/packaging/com.crowbaros.Calc.desktop',
                       (rootfs.HERE / 'host/image.sh').read_text())
 
+    def test_native_entries_name_their_own_scalable_desktop_icons(self):
+        entries = sorted(rootfs.ROOT.glob('apps/*/packaging/com.crowbaros.*.desktop'))
+        icons = rootfs.HERE / 'desktop/icons'
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        expected = set()
+        for entry in entries:
+            if entry.stem == 'com.crowbaros.LeverSettings':
+                continue
+            with self.subTest(app=entry.stem):
+                expected.add(entry.with_suffix('.svg').name)
+                self.assertIn(str(entry.relative_to(rootfs.ROOT)), script)
+                self.assertIn(f'Icon={entry.stem}', entry.read_text().splitlines())
+        self.assertIn('install -m 644 "$DESKTOP"/icons/*.svg "$R/usr/share/icons/hicolor/scalable/apps/"', script)
+        self.assertEqual({file.name for file in icons.glob('*.svg')}, expected)
+
     def test_files_is_built_with_the_desktop(self):
         self.assertIn('crowbaros-files', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-files'], 'apps/files')

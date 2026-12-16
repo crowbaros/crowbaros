@@ -9,7 +9,7 @@ mod input;
 mod scroll;
 mod view;
 
-use crowbar_ui::FocusPool;
+use crowbar_ui::{FocusPool, Icon};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
 
@@ -188,6 +188,18 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     }
 }
 
+impl OsdKind {
+    fn icon(self, muted: bool) -> Icon {
+        match self {
+            Self::Microphone if muted => Icon::MicrophoneOff,
+            Self::Microphone => Icon::Microphone,
+            Self::Brightness => Icon::Brightness,
+            Self::Volume if muted => Icon::Muted,
+            Self::Volume => Icon::Volume,
+        }
+    }
+}
+
 pub(crate) struct OsdOverlay {
     model: Entity<Model>,
 }
@@ -198,12 +210,6 @@ impl Render for OsdOverlay {
         let p = m.palette();
         let Some(osd) = m.osd_state.clone() else {
             return div().size_full();
-        };
-        let glyph = match osd.kind {
-            OsdKind::Microphone => "microphone",
-            OsdKind::Brightness => "brightness",
-            OsdKind::Volume if osd.muted => "muted",
-            OsdKind::Volume => "volume",
         };
         div()
             .size_full()
@@ -224,7 +230,7 @@ impl Render for OsdOverlay {
                     .gap(px(8.))
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
-                    .child(crate::ui::icon(glyph, p.text, 16.))
+                    .child(p.icon(osd.kind.icon(osd.muted), p.text, 16.))
                     .child(div().font_weight(p.interface.emphasis()).child(osd.kind.label()))
                     .when_some(osd.level(), |d, percent| {
                         d.child(

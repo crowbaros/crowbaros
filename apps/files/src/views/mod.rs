@@ -3,6 +3,7 @@
 //! No module under `views/` performs filesystem I/O or spawns external processes.
 
 pub(crate) mod header;
+mod icons;
 pub(crate) mod inspector;
 pub(crate) mod overlays;
 pub(crate) mod panes;
@@ -10,6 +11,18 @@ pub(crate) mod sidebar;
 
 use crate::FilesApp;
 use gpui::{Context, Render, Window, div, prelude::*, px};
+
+fn elide_end(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let mut trimmed: String = prefix.chars().take(max_chars.saturating_sub(1)).collect();
+        trimmed.push('…');
+        trimmed
+    } else {
+        prefix
+    }
+}
 
 impl Render for FilesApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

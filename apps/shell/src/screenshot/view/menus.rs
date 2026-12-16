@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint, icon};
+use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint};
 use crate::screenshot::{
     editor::{COLORS, Editor},
     menu::{Choice, EditMenu},
 };
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
 pub(super) fn show_names(size: Pt) -> bool {
@@ -49,7 +50,7 @@ fn swatch(color: u32, editor: &Editor, p: Palette) -> Stateful<Div> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(current, |el| el.child(icon("check", ink, 13.))),
+                .when(current, |el| el.child(p.icon(Icon::Check, ink, 13.))),
         )
 }
 
@@ -63,7 +64,7 @@ impl Choice {
                     .role(Role::MenuItemRadio)
                     .aria_toggled(current.into())
                     .aria_keyshortcuts(key)
-                    .child(icon(
+                    .child(p.icon(
                         tool.icon(editor),
                         if current { p.on_accent } else { p.text },
                         if labels { 18. } else { 15. },
@@ -75,7 +76,8 @@ impl Choice {
                 let name = if up { "Increase size" } else { "Decrease size" };
                 button(name, name, p, false)
                     .bg(rgb(p.surface))
-                    .child(if up { "+" } else { "−" })
+                    .aria_keyshortcuts(if up { "+" } else { "-" })
+                    .child(p.icon(if up { Icon::Plus } else { Icon::Minus }, p.text, 15.))
             }
             Self::Fit => button("fit", "Fit to screen", p, false)
                 .aria_keyshortcuts("0")

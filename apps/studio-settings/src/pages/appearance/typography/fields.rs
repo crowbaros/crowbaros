@@ -65,8 +65,8 @@ impl Fields {
         };
         tools
             .link(id, &self.lock, "Lock", editable, move |this, w, cx| {
-                let controls = &mut this.pages.appearance.inspector.typography;
-                controls.choices.hide();
+                this.pages.appearance.inspector.choices.hide();
+                let controls = &this.pages.appearance.inspector.typography;
                 w.focus(&controls.fields(kind).lock, cx);
                 let mut edit = FontEdits::default();
                 match kind {
@@ -184,8 +184,8 @@ impl Fields {
                     div().flex().child(
                         tools
                             .link(id, &self.reset, "Use default", editable, move |this, w, cx| {
-                                let controls = &mut this.pages.appearance.inspector.typography;
-                                controls.choices.hide();
+                                this.pages.appearance.inspector.choices.hide();
+                                let controls = &this.pages.appearance.inspector.typography;
                                 controls.fields(kind).family.focus(w, cx);
                                 change(
                                     this,

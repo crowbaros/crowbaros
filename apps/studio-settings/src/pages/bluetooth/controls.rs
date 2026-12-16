@@ -286,7 +286,7 @@ impl Controls<'_> {
                             .child(state),
                     ),
             )
-            .child(layout::disclosure(open));
+            .child(layout::disclosure(p, open));
         let focus = row.trigger.clone();
         let trigger = choices::activate(trigger, enabled, cx, move |this, w, cx| {
             w.focus(&focus, cx);

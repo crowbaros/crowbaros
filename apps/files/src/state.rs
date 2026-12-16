@@ -22,14 +22,6 @@ pub(crate) enum ViewMode {
 }
 
 impl ViewMode {
-    pub(crate) fn icon(self) -> &'static str {
-        match self {
-            Self::Columns => "view-columns",
-            Self::List => "view-list",
-            Self::Grid => "view-grid",
-        }
-    }
-
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Columns => "Columns",

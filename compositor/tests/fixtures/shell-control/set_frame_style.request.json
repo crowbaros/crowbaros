@@ -7,5 +7,6 @@
   "border": 1,
   "radius": 10,
   "shadow": 8,
-  "opacity": 100
+  "opacity": 100,
+  "icons": "outline"
 }

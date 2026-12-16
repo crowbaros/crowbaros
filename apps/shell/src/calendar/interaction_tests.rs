@@ -179,6 +179,7 @@ fn the_timer_survives_dismissal_and_can_restart_after_finishing(cx: &mut TestApp
     win.simulate_resize(size(px(640.), px(480.)));
     click(&mut win, Role::Button, "Resume");
     win.simulate_keystrokes("escape");
+    model.update(cx, |m, _| m.clock.clear());
     cx.executor().advance_clock(Duration::from_secs(57));
     cx.update(|cx| crate::tick(&model, bar, cx));
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));

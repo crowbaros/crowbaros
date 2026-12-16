@@ -17,7 +17,7 @@ use super::{
 use crate::{
     capture::{FrozenOutput, Selection},
     theme::Palette,
-    ui::{hint, icon},
+    ui::hint,
 };
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {

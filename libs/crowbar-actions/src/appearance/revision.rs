@@ -141,6 +141,13 @@ impl AppearanceRevision {
                     before.adjustment.monospace != after.adjustment.monospace
                         || before.locked.monospace != after.locked.monospace
                 }
+                AppearanceField::IconTreatment => {
+                    self.choice.icons().adjustment.treatment != current.choice.icons().adjustment.treatment
+                }
+                AppearanceField::FolderColor => {
+                    self.choice.icons().adjustment.folder != current.choice.icons().adjustment.folder
+                }
+                AppearanceField::IconLock => self.choice.icons().locked != current.choice.icons().locked,
                 AppearanceField::Visual(field) => {
                     field.value(self.choice.personalization().visuals)
                         != field.value(current.choice.personalization().visuals)

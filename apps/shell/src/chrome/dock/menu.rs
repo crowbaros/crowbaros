@@ -11,8 +11,9 @@ use crate::{
         focus_window, launch_app, minimize_window, pin_app, quit_app, unpin_app,
     },
     theme::Palette,
-    ui::{Close, DOCK_HEIGHT, icon, layer},
+    ui::{Close, DOCK_HEIGHT, layer},
 };
+use crowbar_ui::Icon;
 use crowbar_ui::{FocusPool, compact::signal, is_activate_key};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer},
@@ -495,7 +496,7 @@ impl DockMenu {
             Glyph::Icon(kind, _) | Glyph::Window { icon: Some(kind), .. } => {
                 let model = self.model.read(cx);
                 let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
-                render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p.text, 17.)
+                render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p, 17.)
             }
             Glyph::Window { minimized: true, .. } => div()
                 .size(px(6.))
@@ -579,7 +580,7 @@ impl DockMenu {
                             .into_any_element(),
                     )
                 } else {
-                    ("Close", icon("close", p.text, 12.).into_any_element())
+                    ("Close", p.icon(Icon::Close, p.text, 12.).into_any_element())
                 };
                 let context_action = matches!(command, Command::Close(_)) && !current;
                 let name = secondary_target.map_or_else(|| label.to_owned(), |target| format!("{label} {target}"));

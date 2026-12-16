@@ -21,7 +21,7 @@ pub(crate) fn tab_focus(cx: &mut Context<Settings>) -> FocusHandle {
 pub(crate) struct PageAction<'a> {
     pub(crate) id: ElementId,
     pub(crate) focus: &'a FocusHandle,
-    pub(crate) label: SharedString,
+    pub(crate) label: crowbar_ui::ButtonLabel,
     pub(crate) p: Palette,
     pub(crate) primary: bool,
     pub(crate) enabled: bool,

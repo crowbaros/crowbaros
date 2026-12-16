@@ -131,6 +131,7 @@ impl Compositor {
         &self,
         colors: &crowbar_theme::ThemeColors,
         style: crowbar_theme::style::SurfaceStyle,
+        icons: Option<crowbar_theme::icons::Treatment>,
     ) -> Result<()> {
         let reply = self.request(&ControlRequest::SetFrameStyle {
             version: 1,
@@ -139,6 +140,7 @@ impl Compositor {
             radius: style.corners,
             shadow: style.shadow,
             opacity: style.opacity.value,
+            icons,
         })?;
         Self::frame_ack(reply)
     }
@@ -242,7 +244,8 @@ impl Adapter for Compositor {
             if !caps.shadows {
                 style.shadow = 0;
             }
-            if self.set_frame_style(&theme.colors, style).is_ok() {
+            let icons = caps.icons.then(|| theme.icons.resolve(theme.studio).treatment.value);
+            if self.set_frame_style(&theme.colors, style, icons).is_ok() {
                 return Ok(());
             }
         }

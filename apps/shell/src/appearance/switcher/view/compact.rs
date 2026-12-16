@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Control, Filter, Layout, ThemeSwitcher, label, row};
-use crate::ui::{hint, icon};
+use crate::ui::hint;
 use crowbar_ui::compact::search_field;
+use crowbar_ui::{ButtonLabel, Icon};
 use gpui::{prelude::*, *};
 
 impl ThemeSwitcher {
     pub(super) fn small_action(
         &mut self,
         control: Control,
-        title: &'static str,
+        title: impl Into<ButtonLabel>,
         enabled: bool,
         w: &Window,
         cx: &mut Context<Self>,
@@ -41,14 +42,25 @@ impl ThemeSwitcher {
                 .text_size(px(12.));
             heading
                 .child(
-                    self.small_action(Control::Themes, "‹ Themes", true, w, cx)
-                        .aria_label("Themes"),
+                    self.small_action(
+                        Control::Themes,
+                        ButtonLabel::leading(Icon::ChevronLeft, "Themes"),
+                        true,
+                        w,
+                        cx,
+                    )
+                    .aria_label("Themes"),
                 )
                 .child(title)
         } else {
             let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All).then(|| {
-                self.small_action(Control::Clear, "×", true, w, cx)
-                    .aria_label("Clear search")
+                self.small_action(
+                    Control::Clear,
+                    ButtonLabel::icon(Icon::Close, "Clear search"),
+                    true,
+                    w,
+                    cx,
+                )
             });
             let search = search_field(&self.input, clear, p.ui, w, cx)
                 .flex_1()
@@ -63,11 +75,15 @@ impl ThemeSwitcher {
                         self.small_action(Control::Wallpapers, "Wallpapers", true, w, cx)
                     } else {
                         hint(
-                            self.small_action(Control::Wallpapers, "", true, w, cx)
-                                .w(px(26.))
-                                .px_0()
-                                .aria_label("Wallpapers")
-                                .child(icon("image", p.text, 15.)),
+                            self.small_action(
+                                Control::Wallpapers,
+                                ButtonLabel::icon(Icon::Image, "Wallpapers"),
+                                true,
+                                w,
+                                cx,
+                            )
+                            .w(px(26.))
+                            .px_0(),
                             "Wallpapers".into(),
                             p,
                         )
@@ -76,10 +92,15 @@ impl ThemeSwitcher {
                 })
         };
         heading.child(
-            self.small_action(Control::More, "•••", true, w, cx)
-                .aria_label("Theme options")
-                .w(px(28.))
-                .px_0(),
+            self.small_action(
+                Control::More,
+                ButtonLabel::icon(Icon::More, "Theme options"),
+                true,
+                w,
+                cx,
+            )
+            .w(px(28.))
+            .px_0(),
         )
     }
 

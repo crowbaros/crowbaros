@@ -4,9 +4,12 @@
 mod accents;
 mod catalog;
 mod desktop;
+mod editor;
 mod gallery;
 mod history;
+mod icons;
 mod inspector;
+pub(crate) use inspector::Section;
 mod pictures;
 mod styles;
 mod typography;
@@ -24,8 +27,9 @@ use crowbar_actions::appearance::{
 
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
+    icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
-    store::Personalization,
+    store::{DesignKey, Personalization},
     typography::{FontEdits, Typography},
 };
 use crowbar_ui::{
@@ -42,7 +46,7 @@ enum ReadState {
     ChangedDuringLoad,
 }
 
-fn status(p: Palette, id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div> {
+fn status(p: Palette, id: impl Into<gpui::ElementId>, text: impl Into<String>, color: u32) -> Stateful<Div> {
     let text = text.into();
     div()
         .id(id)
@@ -214,7 +218,7 @@ impl Tools<'_, '_> {
         &self,
         id: &'static str,
         focus: &FocusHandle,
-        title: &'static str,
+        title: impl Into<crowbar_ui::ButtonLabel>,
         enabled: bool,
         activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     ) -> Stateful<Div> {
@@ -370,34 +374,50 @@ impl AppearanceState {
         self.personalization().map_or_default(|prefs| prefs.visuals)
     }
 
-    fn typography(&self) -> Typography {
-        let (Some(saved), Some(settings)) = (self.latest_revision(), self.personalization()) else {
-            return Typography::default();
-        };
-        match self.chosen_design() {
-            Some(design) => settings.typography(design),
-            None => settings.saved_typography(saved.choice()),
+    fn design_key(&self, theme: Option<&Design>) -> Option<DesignKey> {
+        Some(DesignKey::selected(self.latest_revision()?.choice(), theme))
+    }
+
+    fn chosen_key(&self) -> Option<DesignKey> {
+        self.design_key(self.chosen_design())
+    }
+
+    fn icons(&self) -> Icons {
+        self.personalization()
+            .zip(self.chosen_key())
+            .map_or_default(|(prefs, key)| prefs.icons(key))
+    }
+
+    fn edit_icons(&mut self, edit: IconEdits) {
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| {
+                let mut icons = prefs.icons(key.clone());
+                edit.apply(&mut icons);
+                prefs.set_icons(key, icons);
+            });
         }
     }
 
+    fn typography(&self) -> Typography {
+        self.personalization()
+            .zip(self.chosen_key())
+            .map_or_default(|(prefs, key)| prefs.typography(key))
+    }
+
     fn edit_fonts(&mut self, edit: FontEdits) {
-        let mut fonts = self.typography();
-        edit.apply(&mut fonts);
-        if let Some(design) = self.chosen_design().cloned() {
-            self.change_personalization(|prefs| prefs.set_typography(&design, fonts));
-        } else if let Some(saved) = self.latest_revision().cloned() {
-            self.change_personalization(|prefs| prefs.set_saved_typography(saved.choice(), fonts));
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| {
+                let mut fonts = prefs.typography(key.clone());
+                edit.apply(&mut fonts);
+                prefs.set_typography(key, fonts);
+            });
         }
     }
 
     fn accents(&self, theme: Option<&Design>) -> Accents {
-        let (Some(latest), Some(settings)) = (self.latest_revision(), self.personalization()) else {
-            return Accents::default();
-        };
-        match theme {
-            Some(design) => settings.accents(design),
-            None => settings.saved_accents(latest.choice()),
-        }
+        self.personalization()
+            .zip(self.design_key(theme))
+            .map_or_default(|(prefs, key)| prefs.accents(key))
     }
 
     fn accent(&self) -> Option<Resolved<Accent>> {
@@ -425,10 +445,8 @@ impl AppearanceState {
     }
 
     fn set_theme_accent(&mut self, value: Option<Accent>) {
-        if let Some(design) = self.chosen_design().cloned() {
-            self.change_personalization(|prefs| prefs.set_accent(&design, value));
-        } else if let Some(latest) = self.latest_revision().cloned() {
-            self.change_personalization(|prefs| prefs.set_saved_accent(latest.choice(), value));
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| prefs.set_accent(key, value));
         }
     }
 
@@ -959,7 +977,7 @@ impl AppearancePage {
             self.state.status = HISTORY_BLOCKED.into();
             cx.notify();
         } else {
-            self.inspector.hide_choices();
+            self.inspector.choices.hide();
             self.scroll.scroll_to_item(0);
             self.history = Some(history::Browser::open(self.state.paths.clone(), window, cx));
         }
@@ -1098,19 +1116,26 @@ impl AppearancePage {
 
     pub(crate) fn palettes(&self, book: &crowbar_ui::FontBook) -> (Palette, Palette) {
         let state = &self.state;
-        let preview = self.active_palette().with_fonts(book.resolve(state.typography()));
+        let studio = state.displayed().studio;
+        let preview = self
+            .active_palette()
+            .with_fonts(book.resolve(state.typography()))
+            .with_icons(state.icons().resolve(studio));
         if state.trial.is_some() || !state.has_unsaved_edits() {
             return (preview, preview);
         }
-        let frame = if state.displayed().studio {
+        let frame = if studio {
             preview
         } else {
             state.live_theme.resolve(None, false)
         };
-        let saved = state
-            .latest_revision()
-            .map_or_default(|revision| revision.choice().typography());
-        (frame.with_fonts(book.resolve(saved)), preview)
+        let saved = state.latest_revision().map(AppearanceRevision::choice);
+        let fonts = saved.map_or_default(crowbar_theme::store::SavedAppearance::typography);
+        let icons = saved.map_or_default(crowbar_theme::store::SavedAppearance::icons);
+        (
+            frame.with_fonts(book.resolve(fonts)).with_icons(icons.resolve(studio)),
+            preview,
+        )
     }
 
     pub(crate) fn status_line(status: String, p: Palette) -> Div {
@@ -1330,7 +1355,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
-        self.inspector.hide_choices();
+        self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);
         }
@@ -1348,11 +1373,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.inspector.styles.choices.close(window, cx) || self.inspector.typography.choices.close(window, cx)
+        self.inspector.choices.close(window, cx)
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
-        self.inspector.styles.choices.prepare(window);
+        self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
     }
 

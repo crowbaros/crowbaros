@@ -3,7 +3,7 @@
 use super::{
     Overlay, Palette, Pt, button, card,
     controls::{fresh, help_button},
-    hint, icon, panel, strip,
+    hint, panel, strip,
 };
 use crate::screenshot::{
     Output,
@@ -12,26 +12,27 @@ use crate::screenshot::{
     input::Action,
     menu::EditMenu,
 };
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
 impl Tool {
-    pub(super) fn icon(self, editor: &Editor) -> &'static str {
+    pub(super) fn icon(self, editor: &Editor) -> Icon {
         match self {
-            Self::Select => "pointer",
-            Self::Arrow => "arrow",
-            Self::Line => "line",
-            Self::Pen => "pencil",
-            Self::Highlighter => "highlight",
-            Self::Number => "number",
-            Self::Rectangle => "rectangle",
-            Self::Ellipse => "ellipse",
-            Self::Spotlight => "spotlight",
-            Self::Redact => "redact",
-            Self::Text => "text",
-            Self::Crop => "crop",
-            Self::Cut if editor.insert => "plus",
-            Self::Cut => "cut",
-            Self::Sample => "sample",
+            Self::Select => Icon::Pointer,
+            Self::Arrow => Icon::ArrowRight,
+            Self::Line => Icon::Line,
+            Self::Pen => Icon::Pencil,
+            Self::Highlighter => Icon::Highlight,
+            Self::Number => Icon::Number,
+            Self::Rectangle => Icon::Rectangle,
+            Self::Ellipse => Icon::Ellipse,
+            Self::Spotlight => Icon::Spotlight,
+            Self::Redact => Icon::Redact,
+            Self::Text => Icon::Text,
+            Self::Crop => Icon::Crop,
+            Self::Cut if editor.insert => Icon::Plus,
+            Self::Cut => Icon::Cut,
+            Self::Sample => Icon::Sample,
         }
     }
 }
@@ -124,7 +125,7 @@ fn style_button(
                 .bg(rgb(color)),
         )
         .when(small, |b| b.w(px(layout.row)).px_0())
-        .when(!small, |b| b.child(size).child(icon("chevron-down", p.muted, 11.)))
+        .when(!small, |b| b.child(size).child(p.icon(Icon::ChevronDown, p.muted, 11.)))
         .on_click(cx.listener(|s, event, w, cx| {
             if fresh(event) {
                 s.edit_menu(EditMenu::Style, w, cx);
@@ -152,7 +153,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .px(px(2.))
         .gap(px(if narrow { 2. } else { 5. }))
         .when(!narrow, |b| {
-            b.child(icon(editor.tool.icon(editor), p.text, 15.).flex_none())
+            b.child(p.icon(editor.tool.icon(editor), p.text, 15.).flex_none())
         })
         .child(
             div()
@@ -160,7 +161,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 .flex_none()
                 .child(name),
         )
-        .child(icon("chevron-down", p.muted, 11.).flex_none())
+        .child(p.icon(Icon::ChevronDown, p.muted, 11.).flex_none())
         .on_click(cx.listener(|s, event, w, cx| {
             if fresh(event) {
                 s.edit_menu(EditMenu::Tools, w, cx);
@@ -189,18 +190,24 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .child(style_button(editor, layout, p, narrow, cx))
         .children(
             [
-                ("undo", "Undo", "Ctrl+Z", editor.document.can_undo(), Action::Undo),
-                ("redo", "Redo", "Ctrl+Shift+Z", editor.document.can_redo(), Action::Redo),
+                (Icon::Undo, "Undo", "Ctrl+Z", editor.document.can_undo(), Action::Undo),
+                (
+                    Icon::Redo,
+                    "Redo",
+                    "Ctrl+Shift+Z",
+                    editor.document.can_redo(),
+                    Action::Redo,
+                ),
             ]
             .into_iter()
             .map(|(id, label, key, enabled, action)| {
                 let btn = layout
-                    .control(id, label, p, false)
+                    .control(id.name(), label, p, false)
                     .w(px(layout.row))
                     .px_0()
                     .aria_disabled(!enabled)
                     .aria_keyshortcuts(key)
-                    .child(icon(id, p.text, 16.))
+                    .child(p.icon(id, p.text, 16.))
                     .when(!enabled, |b| b.opacity(0.4))
                     .when(enabled, |b| {
                         b.on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
@@ -227,7 +234,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                     .aria_description("Copy, save or discard")
                     .w(px(if narrow { 47. } else { 64. }))
                     .child("Finish")
-                    .when(!narrow, |b| b.child(icon("chevron-down", p.on_accent, 11.)))
+                    .when(!narrow, |b| b.child(p.icon(Icon::ChevronDown, p.on_accent, 11.)))
                     .on_click(cx.listener(|s, event, w, cx| {
                         if fresh(event) {
                             s.edit_menu(EditMenu::Finish, w, cx);

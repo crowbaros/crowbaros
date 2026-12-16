@@ -52,10 +52,10 @@ fn ink(p: UiPalette, opacity: u8) -> gpui::Rgba {
 /// Mark a favorite design in the desktop switcher or Settings.
 pub fn favorite_star(p: UiPalette) -> Div {
     div()
-        .flex_shrink_0()
-        .text_size(px(16.))
-        .text_color(rgb(signal(p)))
-        .child("★")
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(p.icon(crate::Icon::Favorite, signal(p), 16.))
 }
 
 /// A compact shortcut key for inline help.

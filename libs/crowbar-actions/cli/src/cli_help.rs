@@ -36,6 +36,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--lock-interface <true|false>] \\\n\
              \x20                            [--lock-monospace <true|false>] \\\n\
              \x20                            [--reset-fonts <interface|monospace|both>] \\\n\
+             \x20                            [--icon-treatment <outline|solid|duotone>] \\\n\
+             \x20                            [--folder-color <accent|blue|teal|gold|rose|violet|neutral>] \\\n\
+             \x20                            [--lock-icons <true|false>] \\\n\
+             \x20                            [--reset-icons <treatment|folder|both>] \\\n\
              \x20                            [--style <crowbar|minimal|glass|sharp|soft|classic>] \\\n\
              \x20                            [--density <compact|comfortable|spacious>] \\\n\
              \x20                            [--bar-height <inherit|small|medium|large>] \\\n\

@@ -943,3 +943,121 @@ fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_a
     );
     assert_eq!(result(&home, &["appearance", "get"])["revision"], 4);
 }
+
+#[test]
+fn icon_flags_match_json_and_report_the_effective_lock_in_history() {
+    let home = TempHome::new("icon-choices");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    for flag in ["--icon-treatment", "--folder-color", "--lock-icons", "--reset-icons"] {
+        assert!(help.contains(flag), "{flag} missing from {help}");
+    }
+    let first = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--icon-treatment",
+            "solid",
+            "--folder-color=violet",
+            "--lock-icons=true",
+        ],
+    );
+    let summary = run(&home, &["appearance", "get"], None);
+    for label in ["Solid · Locked across themes", "Violet · Locked across themes"] {
+        assert!(summary.contains(label), "{summary}");
+    }
+    let switched = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--input",
+            r#"{"theme":"light","icons":{"treatment":"duotone"}}"#,
+        ],
+    );
+    assert_eq!(switched["icons"]["treatment"]["choice"], "solid");
+    assert_eq!(switched["icons"]["adjustment"]["treatment"], "duotone");
+    let history = run(&home, &["appearance", "history"], None);
+    assert!(
+        history.contains("Icons for installed nullkeel-light") && history.contains("Duotone"),
+        "{history}"
+    );
+    let undone = result(&home, &["theme", "undo"]);
+    assert_eq!(undone["icons"], first["icons"]);
+    assert_eq!(undone["icon_changes"][0]["theme_id"], "nullkeel-light");
+    let cleared = result(
+        &home,
+        &["appearance", "set", "--reset-icons=both", "--lock-icons=false"],
+    );
+    assert_eq!(cleared["icons"]["treatment"]["source"], "default");
+    assert_eq!(cleared["icons"]["folder"]["source"], "default");
+    for bad in [
+        "--lock-icons=maybe",
+        "--folder-color=bright",
+        "--icon-treatment=external",
+    ] {
+        refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
+    }
+    refused(
+        &home,
+        &["appearance", "set", "--folder-color=rose", "--folder-color=gold"],
+        ErrorKind::InvalidInput,
+    );
+}
+
+#[test]
+fn icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_designs_change() {
+    use crowbar_actions::appearance::{
+        AppearanceEdits, AppearanceSetArgs, NoAnimations, Theme, load_for_edit, save_checked,
+    };
+    let home = TempHome::new("many-designs");
+    let paths = home.appearance_paths();
+    let mut design = Theme::Dark.builtin();
+    for turn in 0..2 {
+        let (previous, _) = load_for_edit(&paths).unwrap();
+        let mut draft = previous.choice().personalization().draft();
+        let args: AppearanceSetArgs = serde_json::from_value(json!({
+            "typography":{"pairing": if turn == 0 {"modern"} else {"traditional"},
+                "interface_weight":"semibold","monospace_weight":"semibold",
+                "lock_interface":true,"lock_monospace":true},
+            "icons":{"treatment":if turn == 0 {"duotone"} else {"outline"}, "folder":"neutral","lock":true}
+        }))
+        .unwrap();
+        let mut fonts = Default::default();
+        args.typography.apply(&mut fonts);
+        let mut icons = Default::default();
+        args.icons.apply(&mut icons);
+        for index in 0..128 {
+            if turn == 1 {
+                design.id = format!("design-{index:057}");
+                draft.values.set_accent(&design, None);
+                draft.values.set_typography(&design, Default::default());
+                draft.values.set_icons(&design, Default::default());
+            }
+            design.id = format!("design-{:057}", index + turn * 128);
+            draft.values.set_accent(&design, Some("#46c992".parse().unwrap()));
+            draft.values.set_typography(&design, fonts);
+            draft.values.set_icons(&design, icons);
+        }
+        let edits = AppearanceEdits {
+            personalization: Some(draft),
+            ..Default::default()
+        };
+        save_checked(&paths, previous.preferences(), &previous, edits, &NoAnimations).unwrap();
+    }
+    for command in [["appearance", "history", "--json"], ["theme", "undo", "--json"]] {
+        let reply = run(&home, &command, None);
+        assert!(reply.len() <= 256 * 1024, "{command:?} uses {} bytes", reply.len());
+        let result: Value = serde_json::from_str(&reply).unwrap();
+        let change = if command[1] == "history" {
+            assert_eq!(result["next_before"], 2);
+            &result["entries"][0]
+        } else {
+            assert_eq!(result["status"], "applied");
+            &result
+        };
+        for (field, count) in [("accent_changes", 256), ("font_changes", 257), ("icon_changes", 257)] {
+            assert_eq!(change[field].as_array().unwrap().len(), count, "{field}");
+        }
+    }
+}

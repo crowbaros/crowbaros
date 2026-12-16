@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 mod fonts;
+mod icons;
+pub use icons::IconChange;
+pub(super) use icons::IconChanges;
+use icons::StoredIcons;
 
 use super::{AppearanceField, AppearanceLock, SavedAppearance, invalid};
 use crate::typography::FontPair;
@@ -17,9 +21,31 @@ use std::{collections::BTreeMap, fmt, io};
 
 const LIMIT: usize = 128;
 
-fn key(id: &str, personal: bool) -> String {
-    let origin = if personal { "personal" } else { "installed" };
-    format!("{origin}:{id}")
+/// The origin and ID shared by a design's accent, font and icon adjustments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesignKey(String);
+
+impl DesignKey {
+    fn new(id: &str, personal: bool) -> Self {
+        let origin = if personal { "personal" } else { "installed" };
+        Self(format!("{origin}:{id}"))
+    }
+
+    pub fn selected(saved: &SavedAppearance, inspected: Option<&Theme>) -> Self {
+        inspected.map_or_else(|| Self::from(saved), Self::from)
+    }
+}
+
+impl From<&Theme> for DesignKey {
+    fn from(theme: &Theme) -> Self {
+        Self::new(&theme.id, !theme.builtin)
+    }
+}
+
+impl From<&SavedAppearance> for DesignKey {
+    fn from(saved: &SavedAppearance) -> Self {
+        Self::new(saved.theme_id(), saved.personal_theme())
+    }
 }
 
 fn valid(key: &str) -> bool {
@@ -34,6 +60,8 @@ pub struct Personalization {
     pub visuals: StyleSettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fonts: BTreeMap<String, FontPair>,
+    #[serde(default, skip_serializing_if = "StoredIcons::is_empty")]
+    icons: StoredIcons,
     pub locked_accent: Option<Accent>,
     accents: BTreeMap<String, Accent>,
 }
@@ -45,6 +73,7 @@ pub struct PersonalizationDraft {
     retained: AccentChanges,
     retained_style: StyleEdits,
     retained_fonts: FontChanges,
+    retained_icons: IconChanges,
     pub values: Personalization,
 }
 
@@ -61,7 +90,7 @@ impl PersonalizationDraft {
     /// Keep explicit action inputs in the next save even when their values match the reviewed choice.
     pub fn include_requested_accents(&mut self, theme: Option<&Theme>, lock: bool) {
         if let Some(theme) = theme {
-            let id = key(&theme.id, !theme.builtin);
+            let id = DesignKey::from(theme).0;
             let value = self.values.accents.get(&id).copied();
             self.retained.themes.insert(id, value);
         }
@@ -77,6 +106,7 @@ impl PersonalizationDraft {
             || !self.retained.is_empty()
             || !self.retained_style.is_empty()
             || !self.retained_fonts.is_empty()
+            || !self.retained_icons.is_empty()
     }
 
     fn visual_edits(&self) -> StyleEdits {
@@ -97,6 +127,7 @@ impl PersonalizationDraft {
             fonts.retain_shared(&FontChanges::between(&self.reviewed, latest.personalization()));
         }
         fields.extend(fonts.fields());
+        fields.extend(self.overlapping_icons(latest.personalization(), reset).fields());
         if (reset && !edits.is_empty())
             || edits.exclude_overlaps(&AccentChanges::between(&self.reviewed, latest.personalization()))
         {
@@ -126,10 +157,7 @@ impl PersonalizationDraft {
     pub fn conflicts(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Vec<String> {
         let edits = self.edits();
         let updates = AccentChanges::between(&self.reviewed, latest.personalization());
-        let selected = inspected.map_or_else(
-            || key(latest.theme_id(), latest.personal_theme()),
-            |theme| key(&theme.id, !theme.builtin),
-        );
+        let selected = DesignKey::selected(latest, inspected).0;
         let describe = |name: &str, saved: Option<Accent>, draft: Option<Accent>, empty: &str| {
             let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
             format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
@@ -147,6 +175,7 @@ impl PersonalizationDraft {
             })
             .collect::<Vec<_>>();
         labels.extend(self.font_conflicts(latest.personalization(), &selected));
+        labels.extend(self.icon_conflicts(latest.personalization(), &selected));
         if let Some((edited, saved)) = edits.lock.zip(updates.lock) {
             labels.push(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
         }
@@ -182,6 +211,7 @@ impl PersonalizationDraft {
 
     pub fn follow(&mut self, latest: &Personalization) {
         self.follow_fonts(latest);
+        self.follow_icons(latest);
         let mut visuals = StyleEdits::between(self.reviewed.visuals, latest.visuals);
         visuals.exclude_overlaps(self.visual_edits());
         visuals.apply(&mut self.reviewed.visuals);
@@ -202,16 +232,21 @@ impl Personalization {
             retained: AccentChanges::default(),
             retained_style: StyleEdits::default(),
             retained_fonts: FontChanges::default(),
+            retained_icons: IconChanges::default(),
             values: self.clone(),
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.visuals.is_default() && self.fonts.is_empty() && self.locked_accent.is_none() && self.accents.is_empty()
+        self.visuals.is_default()
+            && self.icons.is_empty()
+            && self.fonts.is_empty()
+            && self.locked_accent.is_none()
+            && self.accents.is_empty()
     }
 
     pub(super) fn check_capacity(&self) -> io::Result<()> {
-        if self.accents.len() > LIMIT || !self.fonts_in_bounds() {
+        if self.accents.len() > LIMIT || !self.icons.in_bounds() || !self.fonts_in_bounds() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Clear an adjustment before customizing another theme.",
@@ -222,33 +257,22 @@ impl Personalization {
 
     pub(super) fn validate(&self) -> io::Result<()> {
         self.validate_fonts()?;
+        self.icons.validate()?;
         if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
             return Err(invalid("Invalid saved theme adjustments."));
         }
         Ok(())
     }
 
-    fn for_id(&self, id: &str, personal: bool) -> Accents {
+    pub fn accents(&self, design: impl Into<DesignKey>) -> Accents {
         Accents {
             locked: self.locked_accent,
-            adjustment: self.accents.get(&key(id, personal)).copied(),
+            adjustment: self.accents.get(&design.into().0).copied(),
         }
     }
 
-    pub fn accents(&self, theme: &Theme) -> Accents {
-        self.for_id(&theme.id, !theme.builtin)
-    }
-
-    pub fn saved_accents(&self, saved: &SavedAppearance) -> Accents {
-        self.for_id(saved.theme_id(), saved.personal_theme())
-    }
-
-    pub fn set_accent(&mut self, theme: &Theme, accent: Option<Accent>) {
-        self.adjust(key(&theme.id, !theme.builtin), accent);
-    }
-
-    pub fn set_saved_accent(&mut self, saved: &SavedAppearance, accent: Option<Accent>) {
-        self.adjust(key(saved.theme_id(), saved.personal_theme()), accent);
+    pub fn set_accent(&mut self, design: impl Into<DesignKey>, accent: Option<Accent>) {
+        self.adjust(design.into().0, accent);
     }
 
     fn adjust(&mut self, key: String, value: Option<Accent>) {
@@ -384,6 +408,7 @@ impl AppearanceLock {
         }
         let mut next = self.current.personalization.clone();
         draft.font_edits().apply(&mut next);
+        draft.icon_edits().apply(&mut next);
         draft.edits().apply(&mut next);
         draft.visual_edits().apply(&mut next.visuals);
         next.check_capacity()?;
