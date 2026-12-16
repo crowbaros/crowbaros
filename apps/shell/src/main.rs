@@ -465,9 +465,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     true
 }
 
-/// Advances the clock, quick timer and dock state.
-/// True if anything changed what the shell shows.
-fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) -> bool {
+fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) {
     let now = ClockDisplay::now();
     let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, cx| {
         let mut refresh = false;
@@ -484,7 +482,9 @@ fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) -> 
         let calendar_handle = m.popover::<calendar::CalendarPopover>();
         (refresh, timer_changed, calendar_handle)
     });
-    if timer_changed && !refresh {
+    if refresh {
+        cx.refresh_windows();
+    } else if timer_changed {
         if let Some(w) = calendar_handle {
             let _ = w.update(cx, |_, _, cx| cx.notify());
         } else {
@@ -493,7 +493,6 @@ fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) -> 
     }
     drawer::spawn_sync_external_drawer_place(model, cx);
     notification_cards::follow_agent(model, cx);
-    refresh
 }
 
 fn main() -> std::process::ExitCode {
@@ -707,11 +706,7 @@ fn run() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                cx.update(|cx| {
-                    if tick(&tick_model, bar, cx) {
-                        cx.refresh_windows();
-                    }
-                });
+                cx.update(|cx| tick(&tick_model, bar, cx));
             }
         })
         .detach();
