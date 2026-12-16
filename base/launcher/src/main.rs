@@ -2642,6 +2642,7 @@ mod tests {
                 "theme_name": "Fixture",
                 "appearance": "dark",
                 "studio": false,
+                "contrast": "standard",
                 "background": "first.png",
                 "background_revision": saved.wallpaper_info().unwrap().revision,
                 "background_path": null,
@@ -2685,7 +2686,20 @@ mod tests {
         let plain = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
         assert_eq!(plain["active"]["background"], Value::Null);
         assert_eq!(plain["active"]["background_path"], Value::Null);
-        assert_eq!(plain["active"].as_object().unwrap().len(), 9);
+        assert_eq!(plain["active"].as_object().unwrap().len(), 10);
+
+        let mut prefs = store.display_appearance().unwrap().preferences();
+        prefs.high_contrast = true;
+        store
+            .lock_appearance()
+            .unwrap()
+            .commit(&prefs, None, crowbar_theme::store::WallpaperEdit::Keep)
+            .unwrap();
+        let high = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
+        assert_eq!(high["preferences"]["high_contrast"], true);
+        assert_eq!(high["active"]["contrast"], "high");
+        assert_eq!(high["active"]["colors"]["canvas"], "#000000");
+        assert_eq!(high["themes"], catalog["themes"]);
         assert!(runner.launched.is_empty() && runner.outputs_ran.is_empty());
     }
 
