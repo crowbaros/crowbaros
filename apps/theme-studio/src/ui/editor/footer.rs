@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Action, Control, ControlSpec, Draft, ExportCommand, Start, Studio};
-use crowbar_ui::{UiPalette, confirm_bar};
+use crowbar_ui::{ButtonLabel, Icon, UiPalette, confirm_bar};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -223,10 +223,16 @@ impl Studio {
                             }),
                         )
                     } else if clean {
-                        let label = if small { "New theme…" } else { "Save as new theme…" };
+                        let label = if compact_warning {
+                            ButtonLabel::icon(Icon::Palette, "Save as new theme…")
+                        } else if small {
+                            "New theme…".into()
+                        } else {
+                            "Save as new theme…".into()
+                        };
                         let command = ExportCommand::Open;
                         let label_export = if small {
-                            crowbar_ui::ButtonLabel::icon(crowbar_ui::Icon::Package, "Export…")
+                            ButtonLabel::icon(Icon::Package, "Export…")
                         } else {
                             "Export…".into()
                         };
@@ -253,7 +259,8 @@ impl Studio {
                                 cx,
                             )
                             .when(small && !compact_warning, |b| b.px_1().flex_1())
-                            .when(small, |b| b.px_1().aria_label("Save as new theme…"))
+                            .when(compact_warning, |b| b.px_0().w(px(30.)))
+                            .when(small, |b| b.aria_label("Save as new theme…"))
                             .tooltip(|w, cx| Tooltip::new("Create a personal theme · Ctrl+Shift+S").build(w, cx)),
                         )
                     } else {

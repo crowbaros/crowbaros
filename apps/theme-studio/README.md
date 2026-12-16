@@ -300,8 +300,9 @@ The mark **first** identifies the tone the theme will open with.
 ![The export form shows the three palettes, a public designer credit, the license and the optional switch for generated wallpapers.](docs/assets/export-options.webp)
 
 1. Check the draft name and enter a [public credit](docs/assets/export-credit.webp).
-   Both will be visible to anyone who gets the folder. Leave out paths
-   and addresses.
+   Both will be visible to anyone who gets the folder. Leave out paths,
+   addresses and the characters `:`, `@` and `~`. If Studio selects the
+   draft name, correct it, save the draft and choose **Export…** again.
 2. Choose **CC BY 4.0** to let others share and adapt your work with
    credit, or [**CC0 1.0**](docs/assets/export-cc0.webp) to waive your
    rights where possible. Check that you have permission to share the

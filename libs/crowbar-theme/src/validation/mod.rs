@@ -12,7 +12,7 @@ mod tests;
 mod v2;
 
 pub use flatten::FlattenedBundle;
-pub use portable::{Exclusion, PortableBundle, WallpaperChoice, public_label};
+pub use portable::{Exclusion, LabelIssue, PortableBundle, WallpaperChoice, public_label_issue};
 pub use resolution::{
     Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle, resolve_chain,
 };

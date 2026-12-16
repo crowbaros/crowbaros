@@ -7,7 +7,7 @@ use crowbar_actions::appearance::{
 };
 use crowbar_theme::artwork::{Recipe, Settings};
 use crowbar_ui::assert_window_tree;
-use gpui::{Modifiers, Role, TestAppContext, Toggled, VisualTestContext, px, size};
+use gpui::{Focusable, Modifiers, Role, TestAppContext, Toggled, VisualTestContext, px, size};
 use std::fs;
 
 fn keys(cx: &mut VisualTestContext, keys: &str) {
@@ -27,6 +27,54 @@ fn status(cx: &mut VisualTestContext, needle: &str) {
         names.iter().any(|label| label.contains(needle)),
         "expected {needle} in {names:?}"
     );
+}
+
+#[gpui::test]
+fn a_private_name_stays_in_the_editor_for_correction_before_export(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{Size, Weight};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let mut draft = Draft::blank();
+    draft.name = "Harbor: Night".into();
+    let saved = save_draft(&paths, &draft).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    click(cx, "Export…");
+    let message = "Remove “:” to export.";
+    status(cx, message);
+    assert!(assert_window_tree(cx).find(Role::TextInput, "Public credit").is_none());
+    cx.update(|w, cx| {
+        assert!(studio.read(cx).name.read(cx).focus_handle(cx).is_focused(w));
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            cx.notify();
+        });
+    });
+    keys(cx, "f11");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    keys(cx, "end ctrl-shift-e");
+    let tree = assert_window_tree(cx);
+    let warning = tree.find(Role::Status, message).unwrap().bounds.unwrap();
+    let button = tree.find(Role::Button, "Export…").unwrap().bounds.unwrap();
+    let content = cx.debug_bounds("Draft message").unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        warning.x1 <= button.x0 && f64::from(f32::from(content.size.height)) * scale <= warning.height(),
+        "{content:?} in {warning:?} beside {button:?}"
+    );
+    assert!(!cx.did_prompt_for_new_path());
+    assert_eq!(open_draft(&paths, "harbor-night").unwrap().saved(), saved.saved());
+    keys(cx, "b a y ctrl-s");
+    keys(cx, "ctrl-shift-e t i d e enter");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    keys(cx, "escape");
+    assert_eq!(open_draft(&paths, "harbor-night").unwrap().name, "bay");
+    assert!(!store.active_path().exists());
 }
 
 #[gpui::test]

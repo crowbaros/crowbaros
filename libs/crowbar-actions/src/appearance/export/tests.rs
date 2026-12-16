@@ -5,6 +5,62 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn export_explains_a_private_draft_name_and_trims_a_new_public_credit() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(folder.path().join("settings"), folder.path().join("installed"));
+    let target = folder.path().join("Night");
+    let run = |action, args| dispatch::run_json("theme", action, args, &paths).map(|(_, value)| value);
+    run("create", json!({"name":"Harbor: Night"})).unwrap();
+    let mut args = json!({"source":{"draft":"harbor-night","expected_revision":1,"author":" Tide ","license":"CC-BY-4.0"},"destination":target});
+    let error = run("export", args.clone()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(error.message, "Remove “:” to export.");
+    assert!(!target.exists());
+    run(
+        "edit",
+        json!({"id":"harbor-night","expected_revision":1,"name":"Harbor Night"}),
+    )
+    .unwrap();
+    args["source"]["expected_revision"] = json!(2);
+    let mut too_long = args.clone();
+    too_long["source"]["author"] = json!(format!("{} ", "é".repeat(128)));
+    assert_eq!(run("export", too_long).unwrap_err().kind, ErrorKind::InvalidInput);
+    let review = run("export", args.clone()).unwrap();
+    assert_eq!(review["attribution"]["author"], "Tide");
+    args["confirm"] = review["review"].clone();
+    assert_eq!(run("export", args).unwrap()["written"], true);
+    let copy = crowbar_theme::validation::resolve_chain(&target, &[]).unwrap();
+    assert_eq!(copy.name, "Harbor Night");
+    assert_eq!(copy.attribution.author.as_deref(), Some("Tide"));
+}
+
+#[test]
+fn draft_name_guidance_agrees_with_portable_validation() {
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme/tests/fixtures/theme-v2/valid/harbor");
+    for (name, guidance) in [
+        ("Harbor: Night", Some("Remove “:” to export.")),
+        ("Tide @ Dusk", Some("Remove “@” to export.")),
+        ("Tide ~ Dusk", Some("Remove “~” to export.")),
+        ("Tide 127.0.0.1", Some("Remove the address.")),
+        ("Tide.\u{2067}Dusk", Some("Use a plain name.")),
+        ("Marée du soir", None),
+    ] {
+        assert_eq!(super::name_error(name).as_deref(), guidance);
+        let mut family = crowbar_theme::validation::resolve_chain(&source, &[]).unwrap();
+        family.attribution.author = Some("Studio".into());
+        family.attribution.license = Some("CC0".into());
+        family.name = name.into();
+        let result = family.portable(&[]);
+        if guidance.is_some() {
+            assert_eq!(result.unwrap_err().path(), "name");
+        } else {
+            assert_eq!(result.unwrap().manifest["name"], name);
+        }
+    }
+}
+
+#[test]
 fn a_duplicate_keeps_the_shipped_palette_credit_after_the_catalog_is_gone() {
     use crate::appearance::drafts::{self, Draft};
 
@@ -194,15 +250,19 @@ fn export_requires_a_matching_review_before_writing_a_new_design() {
     fs::create_dir(&root).unwrap();
     let mut theme = serde_json::to_value(crowbar_theme::builtin::warm_paper()).unwrap();
     theme["backgrounds"] = json!([]);
-    theme["author"] = json!("Coast");
+    theme["author"] = json!(" Coast ");
     let bytes = serde_json::to_vec(&theme).unwrap();
     fs::write(root.join("theme.json"), &bytes).unwrap();
     let mut args = json!({
-        "source":{"bundle":root, "author":"Coast", "license":"CC-BY-4.0"},
+        "source":{"bundle":root, "author":" Coast ", "license":"CC-BY-4.0"},
         "destination":target
     });
     let export = |args| dispatch::run_json("theme", "export", args, &paths).map(|(_, report)| report);
+    let mut wrong = args.clone();
+    wrong["source"]["author"] = json!("Coast");
+    assert_eq!(export(wrong).unwrap_err().kind, ErrorKind::InvalidInput);
     let review = export(args.clone()).unwrap();
+    assert_eq!(review["attribution"]["author"], " Coast ");
     assert_eq!(review["written"], false);
     assert_eq!(review["review"].as_str().unwrap().len(), 64);
     assert!(!target.exists());
@@ -223,7 +283,7 @@ fn export_requires_a_matching_review_before_writing_a_new_design() {
         result.variants["warm-paper"].colors,
         crowbar_theme::builtin::warm_paper().colors
     );
-    assert_eq!(result.attribution.author.as_deref(), Some("Coast"));
+    assert_eq!(result.attribution.author.as_deref(), Some(" Coast "));
     assert!(result.report.export_restrictions.is_empty());
 }
 

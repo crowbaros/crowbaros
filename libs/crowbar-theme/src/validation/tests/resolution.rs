@@ -592,6 +592,10 @@ fn a_portable_design_needs_public_credits_and_matching_terms_across_the_chain() 
         "artist@example.org",
         "127.0.0.1",
         "Studio 127.0.0.1.",
+        "Studio\u{2066}L",
+        "Studio\u{2067}R",
+        "Studio\u{2068}F",
+        "Studio\u{2069}P",
     ] {
         child["author"] = json!(value);
         write(&leaf, &child);

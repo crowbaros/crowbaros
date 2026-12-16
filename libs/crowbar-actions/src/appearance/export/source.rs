@@ -5,8 +5,8 @@ use crate::{ActionError, appearance::drafts};
 use crowbar_theme::{
     Appearance, artwork, slugify,
     validation::{
-        Artwork, Attribution, BUNDLE_SCHEMA_VERSION, Exclusion, PortableBundle, ResolvedBundle, ResolvedVariant,
-        ValidationError, ValidationReport, resolve_chain,
+        Artwork, Attribution, BUNDLE_SCHEMA_VERSION, Exclusion, LabelIssue, PortableBundle, ResolvedBundle,
+        ResolvedVariant, ValidationError, ValidationReport, public_label_issue, resolve_chain,
     },
 };
 use sha2::{Digest, Sha256};
@@ -42,8 +42,11 @@ impl ExportSource {
                 if saved.info.revision != *expected_revision || opened.is_some_and(|expected| expected != &saved) {
                     return Err(ActionError::conflict("This draft changed. Reopen it before exporting."));
                 }
+                if let Some(error) = name_error(&saved.info.name) {
+                    return Err(ActionError::invalid_input(error));
+                }
                 digest.update(saved.review(saved.info.variant)?.fingerprint);
-                draft_copy(paths, &saved, credit(author, license)?, *include_generated)
+                draft_copy(paths, &saved, credit(author, license, None)?, *include_generated)
             }
             Self::Bundle {
                 bundle,
@@ -70,15 +73,9 @@ impl ExportSource {
                         "Keep the credits and license in the v2 manifest.",
                     ));
                 }
-                if let Some(existing) = &family.attribution.author
-                    && !existing.trim().is_empty()
-                    && existing != author
-                {
-                    return Err(ActionError::invalid_input("Keep the original v1 author credit."));
-                }
                 family.attribution = Attribution {
                     credits: family.attribution.credits,
-                    ..credit(author, license)?
+                    ..credit(author, license, family.attribution.author.as_deref())?
                 };
                 family.report.version = Some("1.0.0".into());
                 let variant = family
@@ -107,18 +104,31 @@ fn invalid(error: ValidationError) -> ActionError {
     ActionError::invalid_input(error.to_string())
 }
 
+/// Explain how to rename a saved draft before sharing it.
+pub fn name_error(name: &str) -> Option<String> {
+    Some(match public_label_issue(name)? {
+        LabelIssue::Symbol(symbol) => format!("Remove “{symbol}” to export."),
+        LabelIssue::Address => "Remove the address.".into(),
+        LabelIssue::Text => "Use a plain name.".into(),
+    })
+}
+
 /// Explain an invalid public credit before the person chooses a destination.
 pub fn credit_error(author: &str) -> Option<&'static str> {
     if author.trim().is_empty() {
         Some("Enter a public credit.")
-    } else if !crowbar_theme::validation::public_label(author) {
+    } else if public_label_issue(author).is_some() {
         Some("Use a name without paths or addresses.")
     } else {
         None
     }
 }
 
-fn credit(author: &str, license: &str) -> Result<Attribution, ActionError> {
+fn credit(author: &str, license: &str, original: Option<&str>) -> Result<Attribution, ActionError> {
+    let original = original.filter(|name| !name.trim().is_empty());
+    if original.is_some_and(|name| name != author) {
+        return Err(ActionError::invalid_input("Keep the original v1 author credit."));
+    }
     if let Some(error) = credit_error(author) {
         return Err(ActionError::invalid_input(error));
     }
@@ -126,7 +136,7 @@ fn credit(author: &str, license: &str) -> Result<Attribution, ActionError> {
         return Err(ActionError::invalid_input("Choose CC-BY-4.0 or CC0-1.0 for your work."));
     }
     Ok(Attribution {
-        author: Some(author.into()),
+        author: Some(original.unwrap_or_else(|| author.trim()).into()),
         credits: None,
         license: Some(license.into()),
     })

@@ -111,17 +111,31 @@ impl PortableBundle {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelIssue {
+    Text,
+    Symbol(char),
+    Address,
+}
+
 /// Check a public design name or author credit before opening an export destination.
-pub fn public_label(text: &str) -> bool {
-    crate::validate_label(text).is_ok()
-        && !text.contains(['/', '\\', ':', '~', '@'])
-        && !text.contains("..")
-        && !text.contains([
-            '\u{2028}', '\u{2029}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
-        ])
-        && !text
-            .split(|c: char| !c.is_ascii_digit() && c != '.')
-            .any(|part| part.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok())
+pub fn public_label_issue(text: &str) -> Option<LabelIssue> {
+    if crate::validate_label(text).is_err()
+        || text.contains("..")
+        || text.contains(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Some(LabelIssue::Text);
+    }
+    if let Some(symbol) = text.chars().find(|c| matches!(c, '/' | '\\' | ':' | '~' | '@')) {
+        return Some(LabelIssue::Symbol(symbol));
+    }
+    text.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .any(|part| part.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok())
+        .then_some(LabelIssue::Address)
+}
+
+fn public_label(text: &str) -> bool {
+    public_label_issue(text).is_none()
 }
 
 fn public_credit(line: &str) -> bool {

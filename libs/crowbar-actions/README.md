@@ -750,6 +750,10 @@ crowbar theme export --draft headland --expected-revision 3 \
   --to "Headland" --json
 ```
 
+Use a public name and credit without paths, addresses, `:`, `@` or `~`.
+Export trims spaces around a new credit. Keep an existing v1 author
+exactly as written.
+
 Check the public name, attribution, included files, license notices
 and reasons for each exclusion. Each variant lists the original
 selection, the remaining wallpaper order and the new default.
@@ -764,7 +768,8 @@ crowbar theme export --draft headland --expected-revision 3 \
 crowbar theme validate "Headland"
 ```
 
-A successful confirmation reports `written: true`. The destination
+A successful confirmation reports `written: true`. The new folder and
+its files are private to your account until you share them. The destination
 must be a new name in an existing local directory, outside the source
 folders, CrowbarOS settings and the installed catalog. If the review
 no longer matches, review again. A name collision leaves the existing

@@ -556,6 +556,13 @@ impl Studio {
             self.offer_copy(w, cx);
             return;
         }
+        if let Some(error) = crowbar_actions::appearance::export::name_error(&draft.name) {
+            self.focus_editor(w, cx);
+            self.name.update(cx, |field, cx| field.select_all(w, cx));
+            self.error = true;
+            self.message = error;
+            return;
+        }
         self.library.open = false;
         self.error = false;
         self.message.clear();

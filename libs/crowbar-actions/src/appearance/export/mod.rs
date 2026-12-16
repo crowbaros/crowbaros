@@ -13,7 +13,7 @@ use destination::Destination;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-pub use source::credit_error;
+pub use source::{credit_error, name_error};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
