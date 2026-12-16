@@ -797,13 +797,13 @@ impl AgentState {
         let switched = self.active_instance() != Some(instance);
         self.pending_instance = Some(instance.to_string());
         if switched {
+            self.pending_mode = None;
             self.on_instance_switch();
         }
         self.apply_draft_offer(instance, model, switched, self.destination_chosen());
     }
 
     fn on_instance_switch(&mut self) {
-        self.pending_mode = None;
         self.missing_model = None;
         if self.instances.known() {
             self.free_hosted_models = self
@@ -817,7 +817,10 @@ impl AgentState {
             return;
         };
         let switched = prev_active.is_some_and(|prev| prev != next);
-        if switched && !self.destination_chosen() {
+        if switched {
+            if !self.destination_chosen() {
+                self.pending_mode = None;
+            }
             self.on_instance_switch();
         }
         self.refresh_instance_catalog(&next, switched);
@@ -1214,19 +1217,14 @@ impl AgentState {
 
     pub(crate) fn choose_destination(&mut self, project: Option<ProjectSummary>) {
         let cwd = project.as_ref().map(|p| p.primary.clone());
-        if self.cwd.path == cwd && self.draft_project().map(|p| &p.start) != project.as_ref().map(|p| &p.start) {
+        if self.cwd.path == cwd && self.draft_project() != project.as_ref() {
             self.forget_folder_catalog();
         }
         self.set_cwd(cwd);
         self.cwd.chosen = true;
         self.new_thread.project = project;
-        if self.instances.known() {
-            self.free_hosted_models = self
-                .active_free_models_instance()
-                .is_some_and(|i| i.config.free_hosted_models);
-        }
+        self.on_instance_switch();
         self.error = None;
-        self.missing_model = None;
     }
 
     pub(crate) fn catalog_scope(&self) -> CatalogScope {

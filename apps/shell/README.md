@@ -1012,8 +1012,9 @@ historical behavior evidence, not a current Fedora workflow.
   for you to send it. A queued message already belongs to a thread.
 - After the shell or Lever restarts, the drawer restores the list or
   draft you left open. Each draft keeps its destination, text, quotes,
-  attachments, harness and explicit Model, mode and effort choices.
-  A Model you leave to the harness can follow the folder's defaults.
+  attachments and the harness, Model, effort and mode you picked for it.
+  Choices you leave to the project follow its current preferences. Resetting
+  a project preference lets the draft use Lever Settings for that choice.
   If a choice is unavailable, choose another or return when it is available.
 - If the connection breaks on the first send, the drawer checks with
   Lever. Until the check finishes, that draft keeps its destination.

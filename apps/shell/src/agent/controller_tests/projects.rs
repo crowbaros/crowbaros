@@ -1246,11 +1246,10 @@ fn with_start() -> ProjectSummary {
     project
 }
 
-fn project_with_settings() -> AgentController {
+fn settings_event() -> AgentEvent {
     use crate::agent::tests::harness_instance;
     use crowbar_protocol::lever::{InstancesSnapshot, NewThreadStart};
-    let mut ctrl = project_controller();
-    ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+    AgentEvent::Instances(InstancesSnapshot {
         instances: vec![
             harness_instance("other", "opencode", "Other"),
             harness_instance("opencode", "opencode", "OpenCode"),
@@ -1262,7 +1261,12 @@ fn project_with_settings() -> AgentController {
             effort: Some("low".into()),
         },
         ..Default::default()
-    }));
+    })
+}
+
+fn project_with_settings() -> AgentController {
+    let mut ctrl = project_controller();
+    ctrl.handle_event(settings_event());
     ctrl.handle_event(AgentEvent::Projects(
         vec![with_start(), saved("two", "/other/Books")],
         None,

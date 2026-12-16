@@ -53,7 +53,7 @@ impl AgentController {
         let Some(current) = self.state.draft_project() else {
             return;
         };
-        let Some(project) = self.project.get(&current.id).filter(|p| p.primary == current.primary) else {
+        let Some(project) = self.project.destination(current) else {
             if self.fetches.checking_start() {
                 self.fetches.cancel_start();
                 self.state.forget_folder_catalog();
@@ -144,12 +144,21 @@ impl AgentController {
         effects
     }
 
+    fn refresh_after_refusal(&mut self, effects: &mut Vec<AgentEffect>) {
+        let rejected = self.state.error().map(str::to_owned);
+        self.refresh_project_start(effects);
+        if let Some(message) = rejected {
+            self.state.show_error(message);
+        }
+    }
+
     fn cancel_before_send(&mut self, message: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.submitted = None;
         self.composer.checking_receipt = false;
         self.shares.restore_unsent_picks();
         self.shares.revoke_unsent_shares(&self.state, effects);
         self.state.share_grant_failed(None, message.to_owned());
+        self.refresh_after_refusal(effects);
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
     }
 
@@ -275,13 +284,7 @@ impl AgentController {
                     self.project.browse_home = home;
                 }
                 self.project.saved = projects.into();
-                for draft in &mut self.composer.unsent_threads {
-                    if let Some(old) = draft.project.as_mut()
-                        && let Some(project) = self.project.get(&old.id).filter(|p| p.primary == old.primary)
-                    {
-                        old.clone_from(project);
-                    }
-                }
+                self.composer.refresh_projects(&self.project, &self.state);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
@@ -472,11 +475,7 @@ impl AgentController {
             effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
         }
         if is_error || is_disconnected {
-            let rejected = self.state.error().map(str::to_owned);
-            self.refresh_project_start(&mut effects);
-            if let Some(message) = rejected {
-                self.state.show_error(message);
-            }
+            self.refresh_after_refusal(&mut effects);
         }
         if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
@@ -1033,6 +1032,9 @@ impl AgentController {
                     self.state.show_error(message);
                 } else {
                     self.state.share_grant_failed(request.as_deref(), message);
+                    if request.is_none() {
+                        self.refresh_after_refusal(&mut effects);
+                    }
                 }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
@@ -1062,11 +1064,15 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
                 effects.push(AgentEffect::NotifyDrawer);
             }
-            AgentIntent::AddGlobalQuote(input) => {
-                if let QuoteTarget::NewInProject(project) = &input.target
-                    && self.project.get(&project.id) != Some(project.as_ref())
-                {
-                    return effects;
+            AgentIntent::AddGlobalQuote(mut input) => {
+                if let QuoteTarget::NewInProject(project) = &mut input.target {
+                    let Some(current) = self.project.destination(project) else {
+                        return effects;
+                    };
+                    project.start.clone_from(&current.start);
+                    if project.as_ref() != current {
+                        return effects;
+                    }
                 }
                 if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
                     return effects;

@@ -3,6 +3,7 @@ mod archive;
 
 use std::collections::{HashMap, HashSet};
 
+use super::project::same_destination;
 use super::types::{
     AgentEffect, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
@@ -537,6 +538,22 @@ impl Composer {
         draft.mode = picks.mode;
     }
 
+    pub(super) fn refresh_projects(&mut self, projects: &super::ProjectFormState, state: &AgentState) {
+        for draft in self.unsent_threads.iter_mut().chain(&mut self.empty_drafts) {
+            if let Some(old) = &mut draft.project
+                && let Some(current) = projects.destination(old)
+            {
+                old.clone_from(current);
+            }
+            if (draft.inherited_instance || draft.instance.is_none())
+                && let Some(id) = state.inherited_instance(draft.project.as_ref().map(|p| &p.start))
+            {
+                draft.inherited_instance = true;
+                draft.instance = Some(id.to_owned());
+            }
+        }
+    }
+
     pub(super) fn put_away_blank(&mut self, state: &AgentState) {
         if let Some(id) = &self.active_unsent
             && state.thread().is_none()
@@ -544,7 +561,7 @@ impl Composer {
         {
             let blank = self.draft_metadata(state, id);
             self.empty_drafts
-                .retain(|d| d.id != blank.id && d.project != blank.project);
+                .retain(|d| d.id != blank.id && !same_destination(d.project.as_ref(), blank.project.as_ref()));
             self.empty_drafts.push(blank);
         }
     }
@@ -556,7 +573,7 @@ impl Composer {
         let index = self
             .empty_drafts
             .iter()
-            .position(|d| d.project.as_ref().map(|p| (&p.id, &p.primary)) == project.map(|p| (&p.id, &p.primary)))?;
+            .position(|d| same_destination(d.project.as_ref(), project))?;
         Some(self.empty_drafts.swap_remove(index))
     }
 

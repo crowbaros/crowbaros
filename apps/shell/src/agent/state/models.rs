@@ -35,14 +35,6 @@ impl AgentState {
         }
     }
 
-    pub(crate) fn pending_model(&self) -> Option<&str> {
-        self.pending_model.as_deref()
-    }
-
-    pub(crate) fn pending_effort(&self) -> Option<&str> {
-        self.pending_effort.as_deref()
-    }
-
     pub(crate) fn pending_mode(&self) -> Option<&str> {
         self.pending_mode.as_deref().filter(|mode| self.permits_mode(mode))
     }
@@ -81,6 +73,12 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn inherited_instance<'a>(&'a self, project: Option<&'a ProjectStart>) -> Option<&'a str> {
+        project
+            .and_then(|p| p.instance.as_deref())
+            .or(self.default_instance.as_deref())
+    }
+
     pub(crate) fn draft_labels(
         &self,
         project: Option<&ProjectStart>,
@@ -89,11 +87,9 @@ impl AgentState {
         model: &mut Option<String>,
     ) {
         if (inherited_instance || instance.is_none())
-            && let Some(id) = project
-                .and_then(|p| p.instance.as_ref())
-                .or(self.default_instance.as_ref())
+            && let Some(id) = self.inherited_instance(project)
         {
-            *instance = Some(id.clone());
+            *instance = Some(id.to_owned());
         }
         if model.is_none() {
             *model = match (project, instance.as_deref()) {
@@ -495,8 +491,7 @@ impl AgentState {
         } else {
             self.pending_instance
                 .as_deref()
-                .or_else(|| self.draft_project()?.start.instance.as_deref())
-                .or(self.default_instance.as_deref())
+                .or_else(|| self.inherited_instance(self.draft_project().map(|p| &p.start)))
                 .or(self.new_thread.offline_instance.as_deref())
         }
     }

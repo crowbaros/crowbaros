@@ -387,10 +387,7 @@ impl AgentController {
             return;
         }
         if let Some(project) = self.state.draft_project()
-            && self
-                .project()
-                .get(&project.id)
-                .is_none_or(|p| p.primary != project.primary)
+            && self.project().destination(project).is_none()
         {
             self.refuse(
                 "The selected project folder changed. Choose the destination again.".into(),

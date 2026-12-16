@@ -59,9 +59,26 @@ pub(crate) struct ProjectFormState {
     pub(crate) error: Option<String>,
 }
 
+pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&ProjectSummary>) -> bool {
+    match (saved, current) {
+        (None, None) => true,
+        (Some(saved), Some(current)) => {
+            saved.id == current.id
+                && saved.primary == current.primary
+                && saved.folder_identities.get(&saved.primary) == current.folder_identities.get(&current.primary)
+        }
+        _ => false,
+    }
+}
+
 impl ProjectFormState {
     pub(crate) fn get(&self, id: &str) -> Option<&ProjectSummary> {
         self.saved.iter().find(|p| p.id == id)
+    }
+
+    pub(super) fn destination(&self, saved: &ProjectSummary) -> Option<&ProjectSummary> {
+        self.get(&saved.id)
+            .filter(|project| same_destination(Some(saved), Some(project)))
     }
 
     pub(crate) fn is_open(&self) -> bool {

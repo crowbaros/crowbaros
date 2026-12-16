@@ -124,8 +124,7 @@ impl AgentController {
                 };
                 let recheck_at_home =
                     self.state.last_model().is_some() && (self.state.cwd().is_some() || !self.project.saved.is_empty());
-                let same = self.state.draft_project().map(|p| (&p.id, &p.primary))
-                    == project.as_ref().map(|p| (&p.id, &p.primary));
+                let same = project::same_destination(self.state.draft_project(), project.as_ref());
                 if self.state.thread().is_none()
                     && !self.state.list_view()
                     && !self.composer.has_current_content(&self.state)

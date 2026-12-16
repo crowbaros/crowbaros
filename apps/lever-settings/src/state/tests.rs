@@ -2858,7 +2858,7 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
     use projects::{Field, Projects};
     let backend = FakeBackend::with_defaults();
     let snapshot = backend.instances().unwrap();
-    for changed in ["folder", "harness", "model"] {
+    for changed in ["folder", "identity", "harness", "model"] {
         let mut page = Projects::default();
         let mut project = book("draft");
         project.start.model = Some("openai/gpt-5".into());
@@ -2876,6 +2876,12 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         assert!(page.choices.is_some());
         match changed {
             "folder" => project.primary = "/another/Book".into(),
+            "identity" => {
+                project.folder_identities.insert(
+                    project.primary.clone(),
+                    crowbar_protocol::lever::DirectoryIdentity("1:2".into()),
+                );
+            }
             "harness" => project.start.instance = Some("other".into()),
             _ => project.start.model = Some("anthropic/claude-sonnet".into()),
         }
