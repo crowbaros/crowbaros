@@ -2,7 +2,6 @@
 //! probing, last-pick persistence, and Lever's instance-management wire
 //! operations.
 
-mod copies;
 mod ops;
 mod projects;
 
@@ -36,7 +35,7 @@ pub(super) struct InstanceCoordinator {
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
     projects: Vec<projects::PendingProject>,
-    copies: Vec<copies::PendingCopy>,
+    copies: Vec<projects::PendingCopy>,
     match_projects: bool,
     /// Most recent probe generation completed.
     completed_gen: u64,

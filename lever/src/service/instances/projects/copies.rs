@@ -1,7 +1,7 @@
-use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use super::Service;
 use crate::log::Log;
 use crate::project::{ProjectError, copies};
+use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, ProjectCopy, Reply};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -18,7 +18,7 @@ enum Step {
     Finished(Result<(), ProjectError>),
 }
 
-pub(super) struct PendingCopy {
+pub(in crate::service::instances) struct PendingCopy {
     peer: Option<u64>,
     request: CreateProjectCopy,
     cancel: Arc<AtomicBool>,
@@ -35,7 +35,7 @@ impl Drop for PendingCopy {
 }
 
 impl PendingCopy {
-    pub(super) fn forget(&mut self, peer: u64) {
+    pub(in crate::service::instances) fn forget(&mut self, peer: u64) {
         if self.peer == Some(peer) {
             self.peer = None;
             self.cancel();
@@ -57,7 +57,7 @@ impl PendingCopy {
 }
 
 impl Service {
-    pub(in super::super) fn pending_copy_key(&self, project: &str) -> Option<&str> {
+    pub(in crate::service) fn pending_copy_key(&self, project: &str) -> Option<&str> {
         self.instances
             .copies
             .iter()
@@ -65,14 +65,14 @@ impl Service {
             .map(|job| job.request.key.as_str())
     }
 
-    pub(in super::super) fn cancel_copy(&self, project: &str, key: &str) -> bool {
+    pub(in crate::service) fn cancel_copy(&self, project: &str, key: &str) -> bool {
         self.instances
             .copies
             .iter()
             .any(|job| job.request.project == project && job.request.key == key && job.cancel())
     }
 
-    pub(in super::super) fn start_copy(
+    pub(in crate::service) fn start_copy(
         &mut self,
         peer: u64,
         request: CreateProjectCopy,
@@ -131,11 +131,11 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn copy_fds(&self) -> impl Iterator<Item = RawFd> {
+    pub(in crate::service) fn copy_fds(&self) -> impl Iterator<Item = RawFd> {
         self.instances.copies.iter().map(|job| job.wake.as_raw_fd())
     }
 
-    pub(in super::super) fn next_copy_deadline(&self) -> Option<Duration> {
+    pub(in crate::service) fn next_copy_deadline(&self) -> Option<Duration> {
         self.instances
             .copies
             .iter()
@@ -144,7 +144,7 @@ impl Service {
             .min()
     }
 
-    pub(in super::super) fn advance_copies(&mut self, log: &mut Log) -> Vec<PeerReply> {
+    pub(in crate::service) fn advance_copies(&mut self, log: &mut Log) -> Vec<PeerReply> {
         let mut replies = Vec::new();
         let mut pending = std::mem::take(&mut self.instances.copies);
         pending.retain_mut(|job| {
