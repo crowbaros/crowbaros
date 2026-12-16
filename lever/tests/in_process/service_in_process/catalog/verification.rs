@@ -289,11 +289,11 @@ fn saved_project(dir: &TempDir, book: &str) -> serde_json::Value {
     std::fs::create_dir(book).unwrap();
     let (mut svc, handle, mut log, _) = build_service(dir, full_capabilities(), None);
     read_catalog(&mut svc, &handle, &mut log, &common::home_dir(), "shared", "low");
-    read_catalog(&mut svc, &handle, &mut log, book, "shared", "high");
     let open = json!({"op":"open-project","path":book});
     assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
     let project = project_reply(&mut svc, &mut log, 1)["project"].clone();
     assert!(project.is_string());
+    read_catalog(&mut svc, &handle, &mut log, book, "shared", "high");
     project
 }
 

@@ -1343,6 +1343,7 @@ impl Service {
         match key {
             HarnessKey::Thread(tid) => {
                 self.record().harness_stopped(tid);
+                self.catalog.forget_session_folder(tid);
                 self.drop_thread_capture_sessions(tid);
                 self.discovery.clear_history_load_for(tid);
             }

@@ -142,9 +142,9 @@ impl Service {
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
-                ProjectCheck::Destination { client, request, .. } => {
-                    self.checked_destination(client, *request, result.destination, log)
-                }
+                ProjectCheck::Destination {
+                    client, request, cwd, ..
+                } => self.checked_destination(client, *request, &cwd, result.destination, log),
                 ProjectCheck::Catalog { .. } => {
                     if let Some(peer) = peer_id {
                         self.checked_catalog_folder(peer, result.destination.and_then(Result::ok));

@@ -245,7 +245,7 @@ impl Search {
         }
         match &mut self.phase {
             Phase::Start => {
-                let snapshot = service.catalog_snapshot(cwd, &self.query)?;
+                let snapshot = service.catalog_snapshot(cwd, self.folder.as_deref(), &self.query)?;
                 let checks = snapshot
                     .sources
                     .iter()
@@ -255,7 +255,7 @@ impl Search {
                 self.phase = Phase::Probing { checks, lazy: true };
             }
             Phase::Matched(snapshot, found) => {
-                if !snapshot.same(&service.catalog_snapshot(cwd, &self.query)?) {
+                if !snapshot.same(&service.catalog_snapshot(cwd, self.folder.as_deref(), &self.query)?) {
                     return Poll::Ready(Err("The harness choices changed. Run list_harnesses again."));
                 }
                 match found {
@@ -277,7 +277,7 @@ impl Search {
                 return Poll::Ready(Err(reason));
             }
             if checks.is_empty() {
-                let mut snapshot = service.catalog_snapshot(cwd, &self.query)?;
+                let mut snapshot = service.catalog_snapshot(cwd, self.folder.as_deref(), &self.query)?;
                 if self.query.refresh {
                     for source in &mut snapshot.sources {
                         source.saved = source.offers.is_some()
@@ -295,7 +295,7 @@ impl Search {
 }
 
 impl Service {
-    fn catalog_snapshot(&self, cwd: &str, query: &Query) -> Result<Snapshot, &'static str> {
+    fn catalog_snapshot(&self, cwd: &str, folders: Option<&[Folder]>, query: &Query) -> Result<Snapshot, &'static str> {
         let mut sources = Vec::new();
         let mut omitted = 0;
         let mut next_instance = None;
@@ -330,7 +330,7 @@ impl Service {
                 .catalog
                 .instance(&inst.id)
                 .filter(|_| available)
-                .and_then(|cat| cat.offers.get(&dir))
+                .and_then(|cat| cat.matching_offers(&dir, folders))
                 .cloned();
             sources.push(Source {
                 instance,

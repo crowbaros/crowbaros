@@ -138,7 +138,7 @@ impl CatalogChoice {
             }
             self.waiting = None;
         }
-        let Some(probe) = self.needed(service)? else {
+        let Some(probe) = self.needed(service, folders)? else {
             return Poll::Ready(Ok(()));
         };
         let refresh = probe.model.is_none() && self.refresh;
@@ -148,11 +148,18 @@ impl CatalogChoice {
             self.read_models = true;
         }
         service.probe_catalog(peer, &self.instance, probe.clone(), folders, refresh, log)?;
+        if let Some(reason) = service.catalog.folder_errors.get(&peer) {
+            return Poll::Ready(Err(error_outcome(ErrorCode::ProjectError, reason)));
+        }
         self.waiting = Some(probe);
         Poll::Pending
     }
 
-    fn needed(&self, service: &Service) -> Result<Option<Probe>, RequestOutcome> {
+    fn needed(
+        &self,
+        service: &Service,
+        folders: Option<&[crate::project::Folder]>,
+    ) -> Result<Option<Probe>, RequestOutcome> {
         let instance = self.instance.as_str();
         let cwd = self.cwd.as_str();
         let inst = service
@@ -203,7 +210,10 @@ impl CatalogChoice {
             ));
         }
         let Some(catalog) = service
-            .model_catalog(instance, &dir)
+            .catalog
+            .instance(instance)
+            .and_then(|cat| cat.matching_offers(&dir, folders))
+            .and_then(|offers| offers.models())
             .filter(|_| !self.refresh || self.read_models)
         else {
             return miss(

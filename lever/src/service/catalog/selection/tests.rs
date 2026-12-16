@@ -77,12 +77,12 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
         Duration::ZERO,
         Duration::ZERO,
     );
-    service.update_model_catalog("acp", "/project", catalog(Some("low")), true);
-    service.update_model_catalog("acp", "/other", catalog(Some("high")), true);
+    service.update_model_catalog("acp", "/project", catalog(Some("low")), true, None);
+    service.update_model_catalog("acp", "/other", catalog(Some("high")), true, None);
     let mut sparse = catalog(None);
     sparse.modes.clear();
     sparse.efforts.clear();
-    service.update_model_catalog("acp", "/sparse", sparse, true);
+    service.update_model_catalog("acp", "/sparse", sparse, true, None);
     for mode in [None, Some("ask-first")] {
         let mut valid = CatalogChoice::new("acp", "/sparse", Some("neon"), None, mode);
         assert!(matches!(
@@ -139,7 +139,7 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
             Poll::Ready(Ok(()))
         ));
     }
-    service.update_model_catalog("acp", "/project", catalog(None), true);
+    service.update_model_catalog("acp", "/project", catalog(None), true, None);
     let mut empty = CatalogChoice::new("acp", "/project", Some("neon"), Some("low"), None);
     empty.read_efforts = true;
     refusal(
@@ -147,6 +147,24 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
         ErrorCode::InvalidEffort,
         "low",
     );
+    let folder = |id: &str| {
+        [crate::project::Folder {
+            path: "/project".into(),
+            identity: id.into(),
+        }]
+    };
+    let probe = Probe::models("/project".into());
+    let reader = super::super::probes::Reader::Lookup {
+        peer: 3,
+        refresh: false,
+    };
+    service.request_probe("acp", probe.clone(), Some(&folder("first")), reader);
+    let mut replaced = CatalogChoice::new("acp", "/project", Some("neon"), None, None);
+    let Poll::Ready(Err(outcome)) = replaced.validate(&mut service, 1, Some(&folder("second")), &mut log) else {
+        panic!("the selection must fail before waiting for another folder's probe");
+    };
+    assert_eq!(outcome.reply.unwrap().refusal_code(), Some(&ErrorCode::ProjectError));
+    assert_eq!(service.catalog.instance_mut("acp").take_readers(&probe).len(), 1);
     assert!(service.store.list_threads().unwrap().is_empty());
     drop(service);
     drop(log);

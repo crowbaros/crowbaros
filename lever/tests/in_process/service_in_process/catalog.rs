@@ -3,8 +3,10 @@ mod verification;
 
 use super::*;
 use crowbar_lever::probe::{InstanceProber, ProbeResult};
+use crowbar_lever::service::PeerReply;
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
 use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
+use std::time::Instant;
 
 fn levels(level: &str) -> Vec<EffortOption> {
     vec![EffortOption {
@@ -97,7 +99,35 @@ fn advertised_efforts_include_known_empty_and_need_no_second_probe() {
     assert!(handle.take_calls().is_empty());
 }
 
+fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while svc.wait_poll_fds().len() > idle {
+        let wake = svc.on_wake(log);
+        assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<PeerReply> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut replies = svc.on_harness_readable(log).replies;
+    while replies.len() < count {
+        replies.extend(svc.on_wake(log).replies);
+        assert!(
+            Instant::now() < deadline,
+            "received {} of {count} replies",
+            replies.len()
+        );
+        std::thread::yield_now();
+    }
+    replies.sort_by_key(|r| r.peer_id);
+    assert_eq!(replies.len(), count);
+    replies
+}
+
 fn read_catalog(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str, model: &str, effort: &str) {
+    let idle = svc.wait_poll_fds().len();
     let mut catalog = one_model_catalog(model);
     catalog.modes = vec!["ask-first".into(), "plan".into()];
     assert!(
@@ -105,31 +135,32 @@ fn read_catalog(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cw
             .reply
             .is_none()
     );
+    finish_checks(svc, log, idle);
     if handle
         .take_calls()
         .iter()
         .any(|call| matches!(call, RecordedCall::Spawn { .. }))
     {
         handle.push_event(HarnessEvent::Initialized);
+        assert!(svc.on_harness_readable(log).replies.is_empty());
+        finish_checks(svc, log, idle);
     }
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: cwd.into(),
         result: Ok(catalog),
     });
-    assert_eq!(svc.on_harness_readable(log).replies[0].message["default"], model);
+    assert_eq!(project_replies(svc, log, 1)[0].message["default"], model);
     assert!(
         svc.handle_request(2, true, false, &json!({"op":"efforts","cwd":cwd,"model":model}), log)
             .reply
             .is_none()
     );
+    finish_checks(svc, log, idle);
     handle.push_event(HarnessEvent::EffortsProbed {
         target: EffortTarget::new(cwd, model),
         result: Ok(levels(effort)),
     });
-    assert_eq!(
-        svc.on_harness_readable(log).replies[0].message["efforts"][0]["id"],
-        effort
-    );
+    assert_eq!(project_replies(svc, log, 1)[0].message["efforts"][0]["id"], effort);
 }
 
 #[test]

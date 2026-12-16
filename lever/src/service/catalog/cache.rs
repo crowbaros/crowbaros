@@ -1,8 +1,12 @@
 use super::super::SendClient;
-use super::{CatalogState, DirectoryOffers, InstanceCatalog, Log, Service, store_failed};
+use super::{
+    CatalogSource, CatalogState, DirectoryOffers, Folder, FolderFingerprint, InstanceCatalog, Log, Offers, Service,
+    default_cwd, store_failed,
+};
 use crate::store::Store;
 use crowbar_protocol::lever::{ClientRequest, HarnessInstanceConfig};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 fn fingerprint(config: &HarnessInstanceConfig, version: Option<&str>) -> Result<[u8; 32], String> {
@@ -21,6 +25,26 @@ fn fingerprint(config: &HarnessInstanceConfig, version: Option<&str>) -> Result<
 }
 
 impl InstanceCatalog {
+    pub(super) fn matching_offers(&self, dir: &str, folders: Option<&[Folder]>) -> Option<&Arc<DirectoryOffers>> {
+        let entry = self.offers.get(dir)?;
+        let folder = folders.filter(|_| dir != default_cwd()).map(FolderFingerprint::checked);
+        (entry.folder == folder).then_some(entry)
+    }
+
+    fn select_folder(&mut self, dir: &str, folder: Option<FolderFingerprint>) {
+        if self.offers.get(dir).is_some_and(|entry| entry.folder != folder) {
+            self.offers.remove(dir);
+            self.probed_defaults.remove(dir);
+        }
+        if self
+            .unverified
+            .get(dir)
+            .is_some_and(|(_, entry)| entry.folder != folder)
+        {
+            self.unverified.remove(dir);
+        }
+    }
+
     fn save(&self, store: &Store, instance: &str, dir: &str) -> Result<(), String> {
         if self
             .models_refresh_pending
@@ -44,6 +68,10 @@ pub(in super::super) struct Verification {
 }
 
 impl CatalogState {
+    pub(in super::super) fn forget_session_folder(&mut self, thread: &str) {
+        self.session_folders.remove(thread);
+    }
+
     pub(in super::super) fn restore(store: &Store, settings: Option<&crate::settings::LeverSettings>) -> Self {
         let mut catalog = Self::default();
         let mut removed = std::collections::HashSet::new();
@@ -96,10 +124,11 @@ impl CatalogState {
         for (dir, live) in &mut slot.offers {
             if let Some((saved, mut older)) = slot.unverified.remove(dir)
                 && saved == key
+                && older.folder == live.folder
             {
                 merged_home |= dir == &home;
-                match Arc::make_mut(live) {
-                    DirectoryOffers::Models(models) => {
+                match &mut Arc::make_mut(live).data {
+                    Offers::Models(models) => {
                         if !slot.probed_defaults.contains(dir) {
                             older.carry_default(models);
                         }
@@ -110,7 +139,7 @@ impl CatalogState {
                             models.modes.clone_from(&previous.modes);
                         }
                     }
-                    DirectoryOffers::Efforts(levels) => {
+                    Offers::Efforts(levels) => {
                         Arc::make_mut(&mut older).efforts_mut().extend(levels.drain());
                         *live = older;
                     }
@@ -134,6 +163,64 @@ impl CatalogState {
 }
 
 impl Service {
+    pub(in super::super) fn cached_selection_dir(&self, thread: &str, instance: Option<&str>) -> Option<String> {
+        let meta = self.recorded().meta(thread).ok()??;
+        if meta.working_turn.is_some() || self.thread_busy(thread) {
+            return None;
+        }
+        let instance = instance
+            .map(str::to_owned)
+            .or_else(|| self.resolve_thread_instance(&meta))?;
+        let dir = self.models_dir(&instance, Some(&meta.cwd));
+        self.catalog
+            .instance(&instance)?
+            .offers
+            .contains_key(&dir)
+            .then_some(dir)
+    }
+
+    pub(super) fn catalog_source<'a>(
+        &mut self,
+        instance: &str,
+        source: CatalogSource<'a>,
+    ) -> Option<(Cow<'a, str>, Option<FolderFingerprint>)> {
+        match source {
+            CatalogSource::Probe(dir, folder) => {
+                self.catalog.instance_mut(instance).select_folder(dir, folder);
+                Some((Cow::Borrowed(dir), folder))
+            }
+            CatalogSource::Session(thread) => {
+                let dir = self.thread_models_dir(thread, instance);
+                let folder = self
+                    .catalog
+                    .session_folders
+                    .get(thread)
+                    .copied()
+                    .filter(|_| dir != default_cwd());
+                if let Some(slot) = self.catalog.instance(instance)
+                    && (slot.offers.get(&dir).is_some_and(|entry| entry.folder != folder)
+                        || slot
+                            .unverified
+                            .get(&dir)
+                            .is_some_and(|(_, entry)| entry.folder != folder))
+                {
+                    return None;
+                }
+                Some((Cow::Owned(dir), folder))
+            }
+        }
+    }
+
+    pub(in super::super) fn select_catalog_folder(&mut self, instance: &str, dir: &str, folder: FolderFingerprint) {
+        if let Some(slot) = self.catalog.by_instance.get_mut(instance) {
+            slot.select_folder(dir, Some(folder));
+        }
+    }
+
+    pub(in super::super) fn note_session_folder(&mut self, thread: &str, folder: FolderFingerprint) {
+        self.catalog.session_folders.insert(thread.to_owned(), folder);
+    }
+
     pub(in super::super) fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {
         self.catalog.clear_instance_catalog(instance);
         if let Err(err) = self.store.catalogs().forget(instance, None) {

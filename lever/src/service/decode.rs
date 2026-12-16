@@ -52,6 +52,7 @@ pub(super) struct ReviewCaller {
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
 pub(super) struct SendRequest {
+    pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
     pub(super) recheck: Option<String>,
@@ -101,6 +102,7 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            catalog_folder: None,
             recheck: None,
             project: None,
             thread: Some(thread.to_string()),
@@ -963,6 +965,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let shares = send_shares(value)?;
     Ok(SendRequest {
+        catalog_folder: None,
         recheck: None,
         project: project.map(crate::store::ThreadProject::Chosen),
         thread,

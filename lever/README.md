@@ -2498,11 +2498,18 @@ Models the person's home may not. Without `cwd`, or for Claude Code, the Models
 are those of the person's home. A thread's Model and its checks follow the
 Models of the thread's own `cwd`. The drawer also supplies the working
 folder of an unsent project draft. Lever checks saved project folders
-before using their catalogs, including on a cache hit. If a probe waits
-for a harness to start, Lever checks the folder again before asking for
-Models or efforts. It also checks before saving or returning the answer.
-A folder change stops the probe and leaves the last verified choices
-intact. Concurrent refreshes for the same project folder share a read.
+before using their catalogs, including on a cache hit. Lever saves a
+fingerprint of the checked working folder and its ancestors with the
+offers. If a symlink points to another valid project or a subfolder has
+been replaced, Lever asks the harness again. It also asks again for
+choices it read without a folder check before the first project was
+registered.
+
+If a probe waits for a harness to start, Lever checks the folder again
+before asking for Models or efforts. It also checks before saving or
+returning the answer. A folder change stops the probe and leaves the
+last verified choices intact. Concurrent refreshes for the same project
+folder share a read.
 If another read keeps the harness busy, retry the refresh after it ends.
 
 Lever keeps each folder's catalog in SQLite across harness exits and

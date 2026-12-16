@@ -1,6 +1,7 @@
 use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
 use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, ProjectCopy, ProjectCopyStatus};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -11,6 +12,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct Folder {
     pub(crate) path: String,
     pub(crate) identity: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FolderFingerprint([u8; 32]);
+
+impl FolderFingerprint {
+    pub(crate) fn checked(folders: &[Folder]) -> Self {
+        let mut hash = Sha256::new();
+        for folder in folders {
+            hash.update(&folder.path);
+            hash.update([0]);
+            hash.update(&folder.identity);
+            hash.update([0]);
+        }
+        Self(hash.finalize().into())
+    }
 }
 
 fn checked_text(path: &Path) -> Result<&str, ProjectError> {

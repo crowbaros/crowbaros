@@ -920,10 +920,13 @@ today from the deliveries that establish these guarantees.
   deliberate choice. The remote stays out of the project definition.
 - **A catalog records offers.** Lever saves Models, modes and known efforts
   per harness instance and working directory. Check the launch settings
-  and detected version before using saved offers. Keep credentials out of
-  the catalog. A live session or a probe can update it. Search a snapshot
-  off the service loop, then recheck the caller, folder and offers before
-  returning results. Validate explicit choices in the destination folder.
+  and detected version before using saved offers. When Lever checks a
+  working folder, reuse offers only if the canonical paths and identities
+  of the folder and its ancestors match the ones checked for those offers.
+  Keep credentials out of the catalog. A live session or a probe can
+  update its own folder's offers. Search a snapshot off the service loop,
+  then recheck the caller, folder and offers before returning results.
+  Validate explicit choices in the destination folder.
   The catalog grants no access and cannot establish review eligibility.
 - **The local record serves navigation.** Persist independent drafts and
   their staged material privately, distinct from sent turns, queues and

@@ -45,7 +45,7 @@ pub(super) struct PendingSend {
 }
 
 pub(super) struct PendingHistorySetModel {
-    pub(super) peer_id: u64,
+    pub(super) client: super::SendClient,
     pub(super) thread_id: String,
     pub(super) instance: Option<String>,
     pub(super) model: String,
@@ -209,12 +209,18 @@ impl DiscoveryCoordinator {
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_resumes.retain(|(id, _)| *id != peer_id);
-        self.pending_set_models.retain(|item| item.peer_id != peer_id);
+        self.pending_set_models.retain(|item| item.client.peer_id != peer_id);
     }
 
-    pub(super) fn hold_set_model(&mut self, peer_id: u64, thread_id: &str, instance: Option<&str>, model: &str) {
+    pub(super) fn hold_set_model(
+        &mut self,
+        client: super::SendClient,
+        thread_id: &str,
+        instance: Option<&str>,
+        model: &str,
+    ) {
         self.pending_set_models.push(PendingHistorySetModel {
-            peer_id,
+            client,
             thread_id: thread_id.to_string(),
             instance: instance.map(str::to_string),
             model: model.to_string(),
@@ -331,7 +337,7 @@ impl DiscoveryCoordinator {
         for item in self.pending_set_models.drain(..) {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
-                    peer_id: item.peer_id,
+                    peer_id: item.client.peer_id,
                     message: error_reply(ErrorCode::HarnessError, message),
                     subscribe: None,
                 });
@@ -1004,12 +1010,12 @@ impl Service {
 
     pub(super) fn hold_history_set_model(
         &mut self,
-        peer_id: u64,
+        client: super::SendClient,
         thread_id: &str,
         instance: Option<&str>,
         model: &str,
     ) {
-        self.discovery.hold_set_model(peer_id, thread_id, instance, model);
+        self.discovery.hold_set_model(client, thread_id, instance, model);
     }
 
     pub(super) fn ensure_history_load(
@@ -1174,7 +1180,7 @@ impl Service {
         }
         for item in self.discovery.take_set_models_waiting_on(thread_id) {
             replies.push(PeerReply {
-                peer_id: item.peer_id,
+                peer_id: item.client.peer_id,
                 message: error_reply(code.clone(), message),
                 subscribe: None,
             });

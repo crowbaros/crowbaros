@@ -1,6 +1,7 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+use super::catalog::CatalogSource;
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
 use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
@@ -19,7 +20,7 @@ use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
-use crate::project::{Folder, ProjectError};
+use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
     HandoffKind, NewThread, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
     ThreadRecord, WaitRecord,
@@ -32,6 +33,15 @@ use crowbar_protocol::lever::{
     SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
+
+fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
+    match request {
+        ClientRequest::SetMode { thread, mode } => Some((thread, None, Some(mode))),
+        ClientRequest::SetModel { thread, instance, .. } => Some((thread, instance.as_deref(), None)),
+        ClientRequest::SetEffort { thread, .. } => Some((thread, None, None)),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy)]
 enum SendOrigin<'a> {
@@ -285,7 +295,7 @@ impl Service {
     /// across non-shared continuation keys before delegating to catalog state.
     pub(super) fn handle_set_model_request(
         &mut self,
-        peer_id: u64,
+        client: SendClient,
         thread_id: &str,
         requested_instance: Option<&str>,
         model: &str,
@@ -345,7 +355,7 @@ impl Service {
                     {
                         return error_outcome(code, &msg);
                     }
-                    self.hold_history_set_model(peer_id, thread_id, requested_instance, model);
+                    self.hold_history_set_model(client, thread_id, requested_instance, model);
                     return RequestOutcome {
                         reply: None,
                         subscribe: None,
@@ -361,7 +371,7 @@ impl Service {
                 );
             }
         }
-        self.handle_set_model(peer_id, thread_id, requested_instance, model, log)
+        self.handle_set_model(client.peer_id, thread_id, requested_instance, model, log)
     }
 
     /// Renders a `<thread-history>` block for `thread_id` before `turn` using
@@ -685,8 +695,14 @@ impl Service {
             && !self.slot_is_stale(&HarnessKey::Thread(thread_id.to_string()))
             && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
         {
-            let dir = self.thread_models_dir(thread_id, &instance_id);
-            self.apply_model_catalog(&instance_id, &dir, cat, false, log, &mut effects);
+            self.apply_model_catalog(
+                &instance_id,
+                CatalogSource::Session(thread_id),
+                cat,
+                false,
+                log,
+                &mut effects,
+            );
         }
         let fallback_title = history
             .turns
@@ -746,21 +762,13 @@ impl Service {
         }
 
         for item in self.discovery.take_set_models_waiting_on(thread_id) {
-            let outcome = self.handle_set_model(
-                item.peer_id,
-                &item.thread_id,
-                item.instance.as_deref(),
-                &item.model,
-                log,
-            );
-            effects.broadcasts.extend(outcome.broadcasts);
-            if let Some(reply) = outcome.reply {
-                effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: reply,
-                    subscribe: outcome.subscribe,
-                });
-            }
+            let request = ClientRequest::SetModel {
+                thread: item.thread_id,
+                instance: item.instance,
+                model: item.model,
+            };
+            let outcome = self.route_in_directory(item.client, request, log);
+            effects.push_outcome(Some(item.client.peer_id), outcome);
         }
 
         for item in self.discovery.take_sends_waiting_on(thread_id) {
@@ -835,11 +843,20 @@ impl Service {
         let Some(request) = self.wait_for_saved_catalog(client, request) else {
             return RequestOutcome::default();
         };
-        let cwd = match &request {
-            ClientRequest::Send { thread: None, cwd, .. }
-            | ClientRequest::Models { cwd, .. }
-            | ClientRequest::Efforts { cwd, .. } => cwd.as_deref(),
-            _ => None,
+        let cwd = if let Some((thread, instance, mode)) = selection(&request) {
+            if let Err((code, message)) =
+                self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
+            {
+                return error_outcome(code, &message);
+            }
+            self.cached_selection_dir(thread, instance)
+        } else {
+            match &request {
+                ClientRequest::Send { thread: None, cwd, .. }
+                | ClientRequest::Models { cwd, .. }
+                | ClientRequest::Efforts { cwd, .. } => cwd.clone(),
+                _ => None,
+            }
         };
         if let Some(cwd) = cwd.filter(|cwd| *cwd != default_cwd()) {
             let reserved = match self.recorded().reserved_project_folders() {
@@ -847,7 +864,6 @@ impl Service {
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
             if !reserved.is_empty() {
-                let cwd = cwd.to_string();
                 return self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {
@@ -866,11 +882,40 @@ impl Service {
         &mut self,
         client: SendClient,
         request: ClientRequest,
+        cwd: &str,
         destination: Option<Result<Vec<Folder>, ProjectError>>,
         log: &mut Log,
     ) -> RequestOutcome {
         match destination {
-            Some(Ok(folders)) => self.send_or_query(client, request, Some(&folders), log),
+            Some(Ok(folders)) => {
+                if let Some((thread, instance, mode)) = selection(&request) {
+                    if let Err((code, message)) =
+                        self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
+                    {
+                        return error_outcome(code, &message);
+                    }
+                    let meta = match self.recorded().meta(thread) {
+                        Ok(Some(meta)) => meta,
+                        Ok(None) => {
+                            return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}."));
+                        }
+                        Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                    };
+                    if meta.cwd != cwd || !self.recorded().catalog_folder_matches(thread, &folders) {
+                        return error_outcome(
+                            ErrorCode::ProjectError,
+                            "The working folder changed. Check its location and try again.",
+                        );
+                    }
+                    if let Some(instance) = instance
+                        .map(str::to_owned)
+                        .or_else(|| self.resolve_thread_instance(&meta))
+                    {
+                        self.select_catalog_folder(&instance, cwd, FolderFingerprint::checked(&folders));
+                    }
+                }
+                self.send_or_query(client, request, Some(&folders), log)
+            }
             Some(Err(error)) => error_outcome(error.code(), error.message()),
             None => error_outcome(
                 ErrorCode::ProjectError,
@@ -888,6 +933,13 @@ impl Service {
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
         match request {
+            ClientRequest::SetMode { thread, mode } => self.handle_set_mode(client.peer_id, &thread, &mode, log),
+            ClientRequest::SetModel {
+                thread,
+                model,
+                instance,
+            } => self.handle_set_model_request(client, &thread, instance.as_deref(), &model, log),
+            ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
             ClientRequest::Models {
                 instance,
                 cwd,
@@ -938,6 +990,7 @@ impl Service {
                     None => None,
                 };
                 let request = SendRequest {
+                    catalog_folder: folders.map(FolderFingerprint::checked),
                     recheck: None,
                     thread,
                     project,
@@ -1421,6 +1474,9 @@ impl Service {
                 },
             };
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
+            if let (Some(cwd), Some(folder)) = (parsed.requested_cwd, request.catalog_folder) {
+                self.select_catalog_folder(&instance_id, cwd, folder);
+            }
             if let Some(m) = parsed.requested_mode {
                 self.check_mode(Some(&instance_id), parsed.requested_cwd, m)?;
             }
@@ -2248,6 +2304,9 @@ impl Service {
         };
         match written {
             Ok(turn) => {
+                if let Some(folder) = request.catalog_folder {
+                    self.note_session_folder(&target.thread_id, folder);
+                }
                 if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }

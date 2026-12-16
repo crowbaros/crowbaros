@@ -20,7 +20,7 @@ use super::{HarnessKey, SendClient, Service};
 use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crate::project::Folder;
+use crate::project::{Folder, FolderFingerprint};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
@@ -74,6 +74,7 @@ pub(super) struct ModelChange {
 
 #[derive(Default)]
 pub(super) struct ModelReaders {
+    pub(super) folder: Option<FolderFingerprint>,
     pub(super) queries: Vec<(u64, bool)>,
     pub(super) changes: Vec<ModelChange>,
 }
@@ -85,24 +86,35 @@ pub(super) struct CatalogDirectory<'a> {
     pub(super) folders: Option<&'a [Folder]>,
 }
 
+pub(super) enum CatalogSource<'a> {
+    Probe(&'a str, Option<FolderFingerprint>),
+    Session(&'a str),
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-enum DirectoryOffers {
+struct DirectoryOffers {
+    folder: Option<FolderFingerprint>,
+    data: Offers,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+enum Offers {
     Models(ModelCatalog),
     Efforts(Efforts),
 }
 
 impl DirectoryOffers {
     fn models(&self) -> Option<&ModelCatalog> {
-        match self {
-            Self::Models(catalog) => Some(catalog),
-            Self::Efforts(_) => None,
+        match &self.data {
+            Offers::Models(catalog) => Some(catalog),
+            Offers::Efforts(_) => None,
         }
     }
 
     fn efforts(&self) -> &Efforts {
-        match self {
-            Self::Models(catalog) => &catalog.efforts,
-            Self::Efforts(efforts) => efforts,
+        match &self.data {
+            Offers::Models(catalog) => &catalog.efforts,
+            Offers::Efforts(efforts) => efforts,
         }
     }
 
@@ -128,9 +140,9 @@ impl DirectoryOffers {
     }
 
     fn efforts_mut(&mut self) -> &mut Efforts {
-        match self {
-            Self::Models(catalog) => &mut catalog.efforts,
-            Self::Efforts(efforts) => efforts,
+        match &mut self.data {
+            Offers::Models(catalog) => &mut catalog.efforts,
+            Offers::Efforts(efforts) => efforts,
         }
     }
 }
@@ -161,6 +173,7 @@ struct InstanceCatalog {
 #[derive(Default)]
 pub(super) struct CatalogState {
     by_instance: HashMap<String, InstanceCatalog>,
+    session_folders: HashMap<String, FolderFingerprint>,
     next_folder_check: u64,
     folder_errors: HashMap<u64, &'static str>,
     checking: Vec<(SendClient, ClientRequest)>,
@@ -313,8 +326,12 @@ impl CatalogState {
     pub(super) fn take_models_waiters(&mut self, instance: &str, dir: &str) -> ModelReaders {
         let cat = self.instance_mut(instance);
         let mut replace = false;
-        let mut waiters = ModelReaders::default();
-        for reader in cat.take_readers(&Probe::models(dir.into())) {
+        let probe = Probe::models(dir.into());
+        let mut waiters = ModelReaders {
+            folder: cat.probe(&probe).and_then(probes::PendingProbe::folder),
+            ..Default::default()
+        };
+        for reader in cat.take_readers(&probe) {
             match reader {
                 Reader::Models {
                     peer,
@@ -456,15 +473,23 @@ impl CatalogState {
     }
 
     /// Takes the peers that wait for a Model's effort levels on an instance.
-    pub(super) fn take_efforts_waiters(&mut self, instance: &str, target: &EffortTarget) -> Vec<u64> {
-        self.instance_mut(instance)
-            .take_readers(&Probe::efforts(target))
+    pub(super) fn take_efforts_waiters(
+        &mut self,
+        instance: &str,
+        target: &EffortTarget,
+    ) -> (Option<FolderFingerprint>, Vec<u64>) {
+        let cat = self.instance_mut(instance);
+        let probe = Probe::efforts(target);
+        let folder = cat.probe(&probe).and_then(probes::PendingProbe::folder);
+        let waiting = cat
+            .take_readers(&probe)
             .into_iter()
             .filter_map(|r| match r {
                 Reader::Efforts(peer) => Some(peer),
                 _ => None,
             })
-            .collect()
+            .collect();
+        (folder, waiting)
     }
 
     pub(super) fn commands_for(&self, thread: &str) -> Option<&[HarnessCommand]> {
@@ -647,11 +672,15 @@ impl Service {
     pub(super) fn note_efforts(
         &mut self,
         instance: &str,
-        dir: &str,
+        source: CatalogSource<'_>,
         model: &str,
         levels: Vec<EffortOption>,
         log: &mut Log,
     ) {
+        let Some((dir, folder)) = self.catalog_source(instance, source) else {
+            return;
+        };
+        let dir = dir.as_ref();
         if self.any_free_models_stale_for(instance) || self.effort_levels(instance, dir, model) == Some(&levels) {
             return;
         }
@@ -660,7 +689,12 @@ impl Service {
             .instance_mut(instance)
             .offers
             .entry(dir.into())
-            .or_insert_with(|| Arc::new(DirectoryOffers::Efforts(HashMap::new())));
+            .or_insert_with(|| {
+                Arc::new(DirectoryOffers {
+                    folder,
+                    data: Offers::Efforts(HashMap::new()),
+                })
+            });
         Arc::make_mut(offers).efforts_mut().insert(model.into(), levels);
         self.save_catalog(instance, dir, log);
     }
@@ -760,6 +794,7 @@ impl Service {
         dir: &str,
         mut cat: ModelCatalog,
         update_default: bool,
+        folder: Option<FolderFingerprint>,
     ) -> bool {
         if self.any_free_models_stale_for(instance_id) {
             return false;
@@ -792,8 +827,13 @@ impl Service {
         if existing == Some(&cat) {
             return false;
         }
-        slot.offers
-            .insert(dir.to_string(), Arc::new(DirectoryOffers::Models(cat)));
+        slot.offers.insert(
+            dir.to_string(),
+            Arc::new(DirectoryOffers {
+                folder,
+                data: Offers::Models(cat),
+            }),
+        );
         true
     }
 
@@ -802,16 +842,20 @@ impl Service {
     pub(super) fn apply_model_catalog(
         &mut self,
         instance_id: &str,
-        dir: &str,
+        source: CatalogSource<'_>,
         cat: ModelCatalog,
         update_default: bool,
         log: &mut Log,
         effects: &mut Effects,
     ) {
+        let Some((dir, folder)) = self.catalog_source(instance_id, source) else {
+            return;
+        };
+        let dir = dir.as_ref();
         if dir == default_cwd() {
             self.record_catalog_choice(instance_id, &cat, log);
         }
-        if !self.update_model_catalog(instance_id, dir, cat, update_default) {
+        if !self.update_model_catalog(instance_id, dir, cat, update_default, folder) {
             return;
         }
         self.save_catalog(instance_id, dir, log);
@@ -845,10 +889,26 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
+        let cached = self
+            .catalog
+            .instance(&instance_id)
+            .and_then(|cat| cat.matching_offers(&dir, folders))
+            .and_then(|offers| offers.models());
+        let empty_cached = cached.is_some_and(|c| c.supported && c.models.is_empty());
+        if !refresh
+            && !empty_cached
+            && let Some(catalog) = cached
+        {
+            let models = self.customized_models_for(&instance_id, catalog, include_hidden);
+            let free = self.free_hosted_models_for(&instance_id);
+            let steering = self.catalog.steering(&instance_id);
+            return RequestOutcome {
+                reply: Some(models_reply(Some(&instance_id), catalog, models, free, steering)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        }
         let probe_key = HarnessKey::Probe(instance_id.clone());
-        let empty_cached = self
-            .model_catalog(&instance_id, &dir)
-            .is_some_and(|c| c.supported && c.models.is_empty());
         let others_hold_models = self.catalog.instance(&instance_id).is_some_and(|c| {
             c.offers
                 .iter()
@@ -879,19 +939,6 @@ impl Service {
         if !checked && (refresh || empty_cached) {
             let scope = (!refresh || cwd.is_some()).then_some(dir.as_str());
             self.forget_offers(&instance_id, scope, log);
-        }
-        if !refresh
-            && !empty_cached
-            && let Some(catalog) = self.model_catalog(&instance_id, &dir).cloned()
-        {
-            let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
-            let free = self.free_hosted_models_for(&instance_id);
-            let steering = self.catalog.steering(&instance_id);
-            return RequestOutcome {
-                reply: Some(models_reply(Some(&instance_id), &catalog, models, free, steering)),
-                subscribe: None,
-                broadcasts: Vec::new(),
-            };
         }
         if let Err(err) = self.ensure_harness(probe_key.clone(), &instance_id, log) {
             return error_outcome(ErrorCode::HarnessError, &err);
@@ -1008,14 +1055,18 @@ impl Service {
         }
         let CatalogDirectory { cwd, folders } = destination;
         let dir = self.models_dir(&instance_id, cwd);
-        if let Some(catalog) = self.model_catalog(&instance_id, &dir)
+        let cached = self
+            .catalog
+            .instance(&instance_id)
+            .and_then(|cat| cat.matching_offers(&dir, folders));
+        if let Some(catalog) = cached.and_then(|offers| offers.models())
             && catalog.supported
             && !catalog.models.is_empty()
             && let Err(outcome) = self.check_model_offer(&instance_id, catalog, model)
         {
             return outcome;
         }
-        if let Some(levels) = self.effort_levels(&instance_id, &dir, model) {
+        if let Some(levels) = cached.and_then(|offers| offers.efforts().get(model)) {
             return RequestOutcome {
                 reply: Some(efforts_reply(Some(&instance_id), model, levels)),
                 subscribe: None,
@@ -1169,10 +1220,9 @@ impl Service {
             && !self.slot_is_stale(&HarnessKey::Thread(thread_id.into()))
             && !self.recorded().holds_old_session(thread_id)
         {
-            let dir = self.thread_models_dir(thread_id, &instance_id);
             self.note_efforts(
                 &instance_id,
-                &dir,
+                CatalogSource::Session(thread_id),
                 &model,
                 selector.as_ref().map_or_default(|s| s.options.clone()),
                 log,

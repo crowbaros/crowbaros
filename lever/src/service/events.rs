@@ -2,7 +2,7 @@
 //! updates, SQLite writes, and outbound [`Effects`], and sends a thread's
 //! harness what waited for it to start or for the one before it to end.
 
-use super::catalog::ProbeAnswer;
+use super::catalog::{CatalogSource, ProbeAnswer};
 use super::compaction::shows_usage;
 use super::slots::Held;
 use super::turns::TurnDispatch;
@@ -436,7 +436,14 @@ impl Service {
         match result {
             Ok(catalog) => {
                 let waiters = self.catalog.take_models_waiters(&instance_id, dir);
-                self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
+                self.apply_model_catalog(
+                    &instance_id,
+                    CatalogSource::Probe(dir, waiters.folder),
+                    catalog,
+                    true,
+                    log,
+                    &mut effects,
+                );
                 let Some(catalog) = self.model_catalog(&instance_id, dir) else {
                     return effects;
                 };
@@ -518,8 +525,14 @@ impl Service {
             && !self.recorded().holds_old_session(thread_id)
             && let Some(ref inst_id) = instance_id
         {
-            let dir = self.thread_models_dir(thread_id, inst_id);
-            self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
+            self.apply_model_catalog(
+                inst_id,
+                CatalogSource::Session(thread_id),
+                cat,
+                false,
+                log,
+                &mut effects,
+            );
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
@@ -851,8 +864,7 @@ impl Service {
             if let Some(id) = instance.as_deref()
                 && !self.slot_is_stale(&HarnessKey::Thread(thread_id.into()))
             {
-                let dir = self.thread_models_dir(thread_id, id);
-                self.apply_model_catalog(id, &dir, empty, true, log, &mut effects);
+                self.apply_model_catalog(id, CatalogSource::Session(thread_id), empty, true, log, &mut effects);
             }
             self.no_model_message(instance.as_deref())
         } else {
@@ -906,8 +918,14 @@ impl Service {
             && !self.recorded().holds_old_session(thread_id)
             && let Some(ref inst_id) = instance_id
         {
-            let dir = self.thread_models_dir(thread_id, inst_id);
-            self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
+            self.apply_model_catalog(
+                inst_id,
+                CatalogSource::Session(thread_id),
+                cat,
+                false,
+                log,
+                &mut effects,
+            );
         }
         if let Some(t) = turn {
             let still_waiting = self
@@ -1067,8 +1085,14 @@ impl Service {
             && let Some(catalog) = catalog
             && let Some(ref inst_id) = instance_id
         {
-            let dir = self.thread_models_dir(thread_id, inst_id);
-            self.apply_model_catalog(inst_id, &dir, catalog, false, log, &mut effects);
+            self.apply_model_catalog(
+                inst_id,
+                CatalogSource::Session(thread_id),
+                catalog,
+                false,
+                log,
+                &mut effects,
+            );
         }
         if !slot_stale
             && !self.recorded().holds_old_session(thread_id)
@@ -1079,8 +1103,7 @@ impl Service {
             && (effort_changed || harness.session_effort(session_id).is_some())
         {
             let levels = harness.session_effort(session_id).map_or_default(|s| s.options.clone());
-            let dir = self.thread_models_dir(thread_id, inst_id);
-            self.note_efforts(inst_id, &dir, &model, levels, log);
+            self.note_efforts(inst_id, CatalogSource::Session(thread_id), &model, levels, log);
         }
         let has_pending_move = self
             .recorded()
@@ -1204,7 +1227,7 @@ impl Service {
             return effects;
         };
         let EffortTarget { cwd: dir, model } = &target;
-        let waiting = self.catalog.take_efforts_waiters(&instance_id, &target);
+        let (folder, waiting) = self.catalog.take_efforts_waiters(&instance_id, &target);
         if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             for peer_id in waiting {
@@ -1219,7 +1242,13 @@ impl Service {
         let message = match result {
             Ok(levels) => {
                 let reply = efforts_reply(Some(&instance_id), model, &levels);
-                self.note_efforts(&instance_id, dir, model, levels.clone(), log);
+                self.note_efforts(
+                    &instance_id,
+                    CatalogSource::Probe(dir, folder),
+                    model,
+                    levels.clone(),
+                    log,
+                );
                 effects
                     .broadcasts
                     .extend(self.reconcile_tentative_efforts(&instance_id, &target, &levels, log));

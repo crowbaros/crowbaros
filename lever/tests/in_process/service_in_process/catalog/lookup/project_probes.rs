@@ -1,19 +1,9 @@
 use super::*;
-use crowbar_lever::service::{HarnessKey, PeerReply};
+use crowbar_lever::service::HarnessKey;
 
 fn restore_project(dir: &TempDir, book: &TempDir) {
     std::fs::remove_dir(&book.0).unwrap();
     std::fs::rename(dir.0.join("Original"), &book.0).unwrap();
-}
-
-fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while svc.wait_poll_fds().len() > idle {
-        let wake = svc.on_wake(log);
-        assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    }
 }
 
 fn project_probes(handle: &FakeHarnessHandle) -> Vec<RecordedCall> {
@@ -22,23 +12,6 @@ fn project_probes(handle: &FakeHarnessHandle) -> Vec<RecordedCall> {
         .into_iter()
         .filter(|c| matches!(c, RecordedCall::ProbeModels { .. } | RecordedCall::ProbeEfforts { .. }))
         .collect()
-}
-
-fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<PeerReply> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut replies = svc.on_harness_readable(log).replies;
-    while replies.len() < count {
-        replies.extend(svc.on_wake(log).replies);
-        assert!(
-            Instant::now() < deadline,
-            "received {} of {count} replies",
-            replies.len()
-        );
-        std::thread::yield_now();
-    }
-    replies.sort_by_key(|r| r.peer_id);
-    assert_eq!(replies.len(), count);
-    replies
 }
 
 fn initialize_probe(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, idle: usize) {
@@ -61,6 +34,274 @@ fn project_result_event(book: &TempDir, efforts: bool, value: &str) -> HarnessEv
             result: Ok(one_model_catalog(value)),
         }
     }
+}
+
+fn register(svc: &mut Service, log: &mut Log, book: &TempDir) {
+    let open = json!({"op":"open-project","path":book.0});
+    assert!(svc.handle_request(1, true, false, &open, log).reply.is_none());
+    assert!(project_reply(svc, log, 1)["project"].is_string());
+}
+
+fn point_to(alias: &TempDir, target: &TempDir) {
+    if alias.0.is_symlink() {
+        std::fs::remove_file(&alias.0).unwrap();
+    }
+    std::os::unix::fs::symlink(&target.0, &alias.0).unwrap();
+}
+
+#[test]
+fn selecting_a_saved_offer_cannot_follow_an_alias_out_of_the_threads_project() {
+    let dir = TempDir::new();
+    let first = TempDir::new();
+    let second = TempDir::new();
+    let alias = TempDir(dir.0.join("Current"));
+    point_to(&alias, &first);
+    let thread = {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &first);
+        register(&mut svc, &mut log, &second);
+        let caller = Caller::start(&mut svc, &handle, &mut log, &alias);
+        let cwd = alias.0.to_str().unwrap();
+        read_catalog(&mut svc, &handle, &mut log, cwd, "first", "high");
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: caller.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        svc.on_harness_readable(&mut log);
+        caller.thread
+    };
+    point_to(&alias, &second);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    for request in [
+        json!({"op":"set-model","thread":thread,"model":"first"}),
+        json!({"op":"set-mode","thread":thread,"mode":"plan"}),
+        json!({"op":"set-effort","thread":thread,"effort":"high"}),
+    ] {
+        let reply = svc
+            .handle_request(4, true, false, &request, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 4));
+        assert_eq!(reply["code"], "project-error", "{request} returned {reply}");
+    }
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_model_change_rechecks_saved_offers_after_waiting_for_history() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let cwd = book.0.to_str().unwrap();
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &book);
+        read_catalog(&mut svc, &handle, &mut log, cwd, "first", "high");
+    }
+    let source = HarnessInstanceConfig {
+        id: "source".into(),
+        name: "Source".into(),
+        ..instance()
+    };
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance(), source]);
+    settle_instances(&mut svc, &mut log);
+    let thread = "existing";
+    Store::open(&dir.0.join("lever.db"), unix_now())
+        .unwrap()
+        .create_discovered_thread(
+            thread,
+            "Existing",
+            cwd,
+            Some("source"),
+            Some("Source"),
+            "old",
+            "plan",
+            1,
+            1,
+        )
+        .unwrap();
+    let request = json!({"op":"set-model","thread":thread,"instance":"fake","model":"first"});
+    assert!(svc.handle_request(4, true, false, &request, &mut log).reply.is_none());
+    drive_harness_start(&mut svc, &mut log, thread);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::LoadSessionHistory { .. }))
+    );
+    replace_project(&dir, &book);
+    handle.push_event(HarnessEvent::HistoryLoaded {
+        thread_id: thread.into(),
+        history: SessionHistory::default(),
+        catalog: None,
+    });
+    let reply = project_replies(&mut svc, &mut log, 1);
+    assert_eq!(reply[0].message["code"], "project-error", "{}", reply[0].message);
+    assert!(project_probes(&handle).is_empty());
+}
+
+#[test]
+fn a_late_live_catalog_cannot_replace_offers_after_an_alias_moves() {
+    let dir = TempDir::new();
+    let first = TempDir::new();
+    let second = TempDir::new();
+    let alias = TempDir(dir.0.join("Current"));
+    point_to(&alias, &first);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    register(&mut svc, &mut log, &first);
+    register(&mut svc, &mut log, &second);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &alias);
+    offer_neon(&mut svc, &handle, &mut log, &caller);
+    point_to(&alias, &second);
+    let cwd = alias.0.to_str().unwrap();
+    read_catalog(&mut svc, &handle, &mut log, cwd, "second", "low");
+    offer_neon(&mut svc, &handle, &mut log, &caller);
+    let models = json!({"op":"models","cwd":alias.0});
+    assert!(svc.handle_request(4, true, false, &models, &mut log).reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 4)["default"], "second");
+}
+
+#[test]
+fn the_first_project_cannot_adopt_completed_offers_from_an_unchecked_alias() {
+    let dir = TempDir::new();
+    let first = TempDir::new();
+    let second = TempDir::new();
+    let alias = TempDir(dir.0.join("Current"));
+    point_to(&alias, &first);
+    let cwd = alias.0.to_str().unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    read_catalog(&mut svc, &handle, &mut log, cwd, "original", "high");
+    point_to(&alias, &second);
+    register(&mut svc, &mut log, &second);
+    read_catalog(&mut svc, &handle, &mut log, cwd, "second", "low");
+}
+
+#[test]
+fn completed_project_offers_do_not_follow_an_alias_to_another_project() {
+    for restart in [false, true] {
+        let dir = TempDir::new();
+        let first = TempDir::new();
+        let second = TempDir::new();
+        let alias = TempDir(dir.0.join("Current"));
+        point_to(&alias, &first);
+        let cwd = alias.0.to_str().unwrap();
+        let (mut svc, mut handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &first);
+        register(&mut svc, &mut log, &second);
+        read_catalog(&mut svc, &handle, &mut log, cwd, "org/neon-8", "high");
+        handle.take_calls();
+        if restart {
+            drop(svc);
+            (svc, handle, log, _) = build_service(&dir, full_capabilities(), None);
+        }
+        let models = json!({"op":"models","cwd":alias.0});
+        let efforts = json!({"op":"efforts","cwd":alias.0,"model":"org/neon-8"});
+        for (peer, request) in [(4, &models), (5, &efforts)] {
+            assert!(svc.handle_request(peer, true, false, request, &mut log).reply.is_none());
+        }
+        let saved = project_replies(&mut svc, &mut log, 2);
+        assert_eq!(saved[0].message["default"], "org/neon-8");
+        assert_eq!(saved[1].message["efforts"][0]["id"], "high");
+        assert!(project_probes(&handle).is_empty());
+        point_to(&alias, &second);
+        if restart {
+            drop(svc);
+            (svc, handle, log, _) = build_service(&dir, full_capabilities(), None);
+        }
+        let idle = svc.wait_poll_fds().len();
+        for (peer, request) in [(6, &efforts), (7, &models)] {
+            assert!(svc.handle_request(peer, true, false, request, &mut log).reply.is_none());
+        }
+        finish_checks(&mut svc, &mut log, idle);
+        if restart {
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+            finish_checks(&mut svc, &mut log, idle);
+        }
+        let probes = project_probes(&handle);
+        assert!(probes.contains(&RecordedCall::ProbeModels { cwd: cwd.into() }));
+        assert!(probes.contains(&RecordedCall::ProbeEfforts {
+            cwd: cwd.into(),
+            model: "org/neon-8".into()
+        }));
+        let mut fresh = neon();
+        fresh.models[0].name = "Second".into();
+        handle.push_events([
+            HarnessEvent::ModelsProbed {
+                cwd: cwd.into(),
+                result: Ok(fresh),
+            },
+            project_result_event(&alias, true, "low"),
+        ]);
+        let replies = project_replies(&mut svc, &mut log, 2);
+        assert_eq!(replies[0].message["efforts"][0]["id"], "low");
+        assert_eq!(replies[1].message["models"][0]["name"], "Second");
+    }
+}
+
+#[test]
+fn a_first_send_ignores_restored_offers_for_a_replaced_subfolder() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &book);
+        let cwd = chapter.0.to_str().unwrap();
+        read_catalog(&mut svc, &handle, &mut log, cwd, "org/neon-8", "high");
+    }
+    replace_project(&dir, &chapter);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let send = json!({"op":"send","text":"write","cwd":chapter.0,"model":"org/neon-8","effort":"low"});
+    assert!(svc.handle_request(4, true, false, &send, &mut log).reply.is_none());
+    let reply = project_reply(&mut svc, &mut log, 4);
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    assert_eq!(handle.spawns(), 1);
+}
+
+#[test]
+fn a_harness_search_reads_fresh_offers_for_a_replaced_subfolder_in_the_same_project() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    register(&mut svc, &mut log, &book);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
+    let cwd = chapter.0.to_str().unwrap();
+    read_catalog(&mut svc, &handle, &mut log, cwd, "org/neon-8", "high");
+    handle.take_calls();
+    replace_project(&dir, &chapter);
+    let idle = svc.wait_poll_fds().len();
+    caller.begin(&mut svc, &mut log, 4, json!({}));
+    finish_checks(&mut svc, &mut log, idle);
+    assert!(matches!(
+        project_probes(&handle).as_slice(),
+        [RecordedCall::ProbeModels { .. }]
+    ));
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: cwd.into(),
+        result: Err("offline".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let missing = payload(&received(&mut svc, &mut log, 4));
+    assert_eq!(missing["instances"][0]["models"], json!([]));
+    assert!(missing["instances"][0]["default_model"].is_null());
+    caller.begin(&mut svc, &mut log, 5, json!({"search":"org/neon-8"}));
+    finish_checks(&mut svc, &mut log, idle);
+    assert!(matches!(
+        project_probes(&handle).as_slice(),
+        [RecordedCall::ProbeModels { .. }]
+    ));
+    handle.push_event(project_result_event(&chapter, false, "org/neon-8"));
+    svc.on_harness_readable(&mut log);
+    wait_for_effort(&mut svc, &handle, &mut log, &chapter);
+    handle.push_event(project_result_event(&chapter, true, "low"));
+    svc.on_harness_readable(&mut log);
+    let reply = payload(&received(&mut svc, &mut log, 5));
+    assert_eq!(reply["instances"][0]["models"][0]["efforts"][0]["id"], "low");
 }
 
 #[test]
@@ -371,6 +612,7 @@ fn a_project_probe_cannot_reuse_an_unchecked_read_started_before_registration() 
     assert_eq!([replies[0].peer_id, replies[1].peer_id], [5, 6]);
     for reply in replies {
         assert_eq!(reply.message["code"], "project-error", "{}", reply.message);
+        assert!(reply.message["message"].as_str().unwrap().contains("newly registered"));
     }
     assert!(svc.handle_request(7, true, false, &query, &mut log).reply.is_none());
     finish_checks(&mut svc, &mut log, idle);

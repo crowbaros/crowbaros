@@ -113,6 +113,10 @@ pub(super) struct PendingProbe {
 }
 
 impl PendingProbe {
+    pub(super) fn folder(&self) -> Option<super::FolderFingerprint> {
+        self.expected.as_deref().map(super::FolderFingerprint::checked)
+    }
+
     pub(super) fn forget(&mut self, remove: &impl Fn(&Reader) -> bool) -> bool {
         self.readers.retain(|r| !remove(r));
         if !self.readers.is_empty() {
@@ -354,7 +358,11 @@ impl Service {
         } else if reserved.is_empty() {
             Some(answer)
         } else {
-            self.refuse_folder_probe(instance, &probe, FOLDER_CHANGED);
+            self.refuse_folder_probe(
+                instance,
+                &probe,
+                "Lever needs to check the working folder for a newly registered project. Try again.",
+            );
             None
         }
     }
@@ -466,10 +474,12 @@ impl Service {
             self.request_probe(instance, probe, folders, reader);
             return Ok(());
         }
-        let reread = cat.offers.get(&probe.dir).is_some_and(|offers| match &probe.model {
-            Some(model) => offers.efforts().contains_key(model),
-            None => offers.models().is_some(),
-        });
+        let reread = cat
+            .matching_offers(&probe.dir, folders)
+            .is_some_and(|offers| match &probe.model {
+                Some(model) => offers.efforts().contains_key(model),
+                None => offers.models().is_some(),
+            });
         if (refresh || reread) && self.probe_harness(instance).is_some() {
             if !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "to read the current harness choices", log);
