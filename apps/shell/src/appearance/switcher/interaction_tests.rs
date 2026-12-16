@@ -2460,33 +2460,3 @@ fn high_contrast_stays_above_theme_defaults_and_accent_locks_in_the_switcher(cx:
     }
     assert!(ui.trials().is_empty());
 }
-
-#[gpui::test]
-fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width(cx: &mut TestAppContext) {
-    use gpui::{Role, px, size};
-    let mut ui = Switcher::open(false, cx);
-    ui.keys("right");
-    ui.observe(1);
-    ui.window.update(|_, cx| {
-        ui.model.update(cx, |m, _| {
-            m.themes.as_mut().unwrap().active.contrast = crowbar_theme::accessibility::ContrastMode::Adjusted;
-        });
-        cx.refresh_windows();
-    });
-    for (width, height) in [(1000., 640.), (360., 200.), (213., 133.)] {
-        ui.window.simulate_resize(size(px(width), px(height)));
-        ui.window.run_until_parked();
-        let report = crowbar_ui::assert_window_tree(&mut ui.window);
-        assert!(
-            report
-                .controls
-                .iter()
-                .any(|c| c.role == Role::Status && c.name.contains("Contrast adjusted")),
-            "{width}"
-        );
-        assert!(!report.find(Role::Button, "Cancel").unwrap().disabled);
-    }
-    ui.keys("escape");
-    ui.assert_disconnected();
-    assert_eq!(ui.trials().len(), 1);
-}

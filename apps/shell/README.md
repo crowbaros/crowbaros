@@ -1306,7 +1306,10 @@ adjustment or lock and any effect of contrast or Studio Mode. Searching
 leaves this line with the desktop until you try a result.
 **See theme defaults** lets you look past Studio Mode on the cards.
 [**Contrast adjusted**](docs/assets/contrast-adjusted.webp) identifies
-a design that needs more legible ink.
+a design that needs more legible ink. On a narrow desktop, look for
+**Safer colors** beside **Keep**. If a search hides the preview, the
+footer names the design still on the desktop. On **Follow theme
+wallpaper**, it warns that the action unpins your picture.
 Cancel returns to the latest saved desktop, including access preferences
 changed during the trial.
 

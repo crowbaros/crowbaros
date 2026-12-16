@@ -2,6 +2,7 @@
 
 use super::{Control, Filter, Layout, ThemeSwitcher, label, row};
 use crate::ui::hint;
+use crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::compact::search_field;
 use crowbar_ui::{ButtonLabel, Icon};
 use gpui::{prelude::*, *};
@@ -104,7 +105,7 @@ impl ThemeSwitcher {
         )
     }
 
-    fn small_status(&self, layout: &Layout, ready: bool, cx: &App) -> String {
+    fn small_status(&self, layout: &Layout, ready: bool, contrast: ContrastMode, cx: &App) -> String {
         if let Some((_, warning)) = &self.warning {
             return warning.clone();
         }
@@ -117,9 +118,6 @@ impl ThemeSwitcher {
         if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
         }
-        if let Some(note) = self.model.read(cx).palette().contrast.notice() {
-            return note.into();
-        }
         if self.browser.wallpapers && self.can_follow() {
             return "Unpins your picture".into();
         }
@@ -127,6 +125,13 @@ impl ThemeSwitcher {
             && !ready
         {
             return format!("Preview · {}", self.browser.themes[live.choice.index].name);
+        }
+        let narrow = ready && layout.width < 235.;
+        if narrow && contrast == ContrastMode::Adjusted {
+            return "Safer colors".into();
+        }
+        if let Some(note) = contrast.notice() {
+            return note.into();
         }
         if self.browser.defaults {
             return "Theme defaults".into();
@@ -145,7 +150,7 @@ impl ThemeSwitcher {
             _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => "Saved",
             _ => return count,
         };
-        if ready && layout.width < 235. {
+        if narrow {
             label.to_owned()
         } else {
             format!("{label} · {count}")
@@ -161,22 +166,28 @@ impl ThemeSwitcher {
     ) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
         let ready = self.keep_target(w, cx).is_some();
-        let message = self.small_status(layout, ready, cx);
+        let message = self.small_status(layout, ready, p.contrast, cx);
+        let detail = p.contrast.notice().filter(|&note| note != message);
         let status = label(message.clone())
             .id("theme-status")
             .role(Role::Status)
             .aria_label(message.clone())
+            .when_some(detail, |status, note| status.aria_description(note))
             .flex_1()
             .h(px(16.))
             .line_height(px(16.))
             .text_size(px(11.5))
             .text_color(rgb(p.muted));
+        let help = match detail {
+            Some(note) => format!("{message} · {note}"),
+            None => message,
+        };
         let trial = self.live.is_some() || self.pending.is_some();
         let dismiss = if trial { "Cancel" } else { "Close" };
         let actions = row()
             .flex_none()
             .gap(px(5.))
-            .child(hint(status, message, p))
+            .child(hint(status, help, p))
             .when(ready, |row| {
                 row.child(self.small_action(Control::Keep, "Keep", true, w, cx).w(px(46.)))
             })

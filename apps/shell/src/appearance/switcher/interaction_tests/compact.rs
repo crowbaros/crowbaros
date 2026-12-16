@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: MIT
 
 use super::Switcher;
+use crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::{TreeControl, assert_window_tree, audit_tree, capture_window_tree};
 use gpui::{Role, TestAppContext, px, size};
 
 fn resize(ui: &mut Switcher, width: f32, height: f32) {
     ui.window.simulate_resize(size(px(width), px(height)));
+    ui.window.run_until_parked();
+}
+
+fn contrast(ui: &mut Switcher, mode: ContrastMode) {
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.themes.as_mut().unwrap().active.contrast = mode;
+        });
+        cx.refresh_windows();
+    });
     ui.window.run_until_parked();
 }
 
@@ -194,12 +205,77 @@ fn compact_keep_is_only_available_on_the_displayed_choice(cx: &mut TestAppContex
     ui.observe(1);
     ui.keys("n o r d");
     visible(&mut ui, Role::RadioButton, "Nord", 85., 24.);
-    assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
+    resize(&mut ui, 213., 133.);
+    for mode in [ContrastMode::Standard, ContrastMode::High, ContrastMode::Adjusted] {
+        contrast(&mut ui, mode);
+        visible(&mut ui, Role::Status, "Preview · Nullkeel Light", 92., 12.);
+        assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
+    }
+    assert_eq!(ui.trials().len(), 1);
     ui.keys("enter");
     assert_eq!(ui.trials()[1]["action"], "browse");
     ui.observe(2);
     visible(&mut ui, Role::Button, "Keep", 38., 22.);
     ui.keys("escape");
+}
+
+#[test]
+fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
+    use crowbar_theme::typography::{Font, Size, Weight};
+    use gpui::{TestDispatcher, TextRun};
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut ui = Switcher::open(false, &mut cx);
+    ui.keys("right");
+    ui.observe(1);
+    let face = ui.model.update(&mut cx, |m, _| {
+        m.themes.as_mut().unwrap().active.typography.locked.interface = Some(Font {
+            weight: Weight::Bold,
+            size: Size::Large,
+            ..Default::default()
+        });
+        m.palette().interface
+    });
+    for mode in [ContrastMode::High, ContrastMode::Adjusted] {
+        contrast(&mut ui, mode);
+        for (width, height) in [(1000., 640.), (360., 200.), (213., 133.)] {
+            resize(&mut ui, width, height);
+            let tree = capture_window_tree(&mut ui.window).unwrap();
+            let report = audit_tree(Some(&tree)).unwrap();
+            assert!(!report.find(Role::Button, "Cancel").unwrap().disabled);
+            assert!(!report.find(Role::Button, "Keep").unwrap().disabled);
+            let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
+            let notice = mode.notice().unwrap();
+            if width > 360. {
+                assert!(status.name.contains(notice), "{status:?}");
+                continue;
+            }
+            let needed = ui.window.update(|w, _| {
+                let run = TextRun {
+                    font: face.font(),
+                    len: status.name.len(),
+                    ..Default::default()
+                };
+                let line = w
+                    .text_system()
+                    .shape_line(status.name.clone().into(), px(11.5), &[run], None);
+                f64::from(f32::from(line.width()) * w.scale_factor())
+            });
+            let available = status.bounds.unwrap().width();
+            assert!(available >= needed, "{} needs {needed}, has {available}", status.name);
+            if mode == ContrastMode::Adjusted && width == 213. {
+                assert_eq!(status.name, "Safer colors");
+                let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
+                assert_eq!(node.description(), Some(notice));
+            } else {
+                assert_eq!(status.name, notice);
+            }
+        }
+    }
+    ui.keys("escape");
+    ui.assert_disconnected();
+    assert_eq!(ui.trials().len(), 1);
 }
 
 #[gpui::test]
@@ -209,7 +285,10 @@ fn a_pinned_picture_requires_a_separate_choice_to_release_it(cx: &mut TestAppCon
     ui.click_button("Wallpapers");
     focus(&mut ui, "Follow theme wallpaper");
     visible(&mut ui, Role::Button, "Follow theme wallpaper", 122., 24.);
-    visible(&mut ui, Role::Status, "Unpins your picture", 92., 12.);
+    for mode in [ContrastMode::Standard, ContrastMode::High, ContrastMode::Adjusted] {
+        contrast(&mut ui, mode);
+        visible(&mut ui, Role::Status, "Unpins your picture", 92., 12.);
+    }
     resize(&mut ui, 320., 200.);
     ui.keys("up");
     focus(&mut ui, "Nullkeel Dark");
