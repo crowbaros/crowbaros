@@ -1,6 +1,13 @@
 use super::*;
 use crate::agent::controller::CloneStep;
 use crate::events::{self, Event};
+use crate::launcher_client::LauncherClient;
+use crowbar_actions::ActionError;
+use crowbar_ipc::line::{read_bounded_line, write_json_line};
+use crowbar_protocol::launcher::{Done, MAX_SHELL_REQUEST_BYTES, Reply};
+use std::io::Read;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -16,6 +23,28 @@ fn bare_repository(source: &std::path::Path) {
             .status
             .success()
     );
+}
+
+fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) -> UnixStream {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let timeout = Timespec::try_from(Duration::from_secs(4)).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(listener, PollFlags::IN)], Some(&timeout)).unwrap(),
+        1
+    );
+    let (socket, _) = listener.accept().unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let line = read_bounded_line(&socket, MAX_SHELL_REQUEST_BYTES).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        json!({"op":"clone_repository","args":{"remote":remote,"destination":destination}})
+    );
+    socket
+}
+
+fn refuse(socket: &mut UnixStream, error: ActionError) {
+    write_json_line(socket, &Reply::<Done>::Refused(json!(error))).unwrap();
 }
 
 fn finish_worker(view: &Entity<AgentSurface>, win: &mut VisualTestContext, rx: &events::Receiver) {
@@ -110,14 +139,47 @@ fn clone_validates_remote_privately_before_showing_the_exact_destination(cx: &mu
 }
 
 #[gpui::test]
-fn clone_retries_real_git_from_the_drawer_and_opens_the_successful_folder(cx: &mut TestAppContext) {
+fn the_drawer_never_clones_as_the_shell_when_the_launcher_is_unavailable(cx: &mut TestAppContext) {
+    bind(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Book.git");
+    bare_repository(&source);
+    let model = before_first_model(cx);
+    let (tx, rx) = events::channel();
+    model.update(cx, |m, _| m.tx = tx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(540.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(&view, win, json!({"reply":"projects","home":dir.path(),"projects":[]}));
+    win.simulate_keystrokes("ctrl-p down down enter");
+    win.simulate_input(source.to_str().unwrap());
+    win.simulate_keystrokes("enter ctrl-enter");
+    finish_worker(&view, win, &rx);
+    assert!(!dir.path().join("Book").exists());
+    assert!(model.read_with(win, |m, _| {
+        let project = m.agent.project();
+        !project.saving
+            && project.error.as_deref().is_some_and(|s| s.contains("launcher"))
+            && project.folder == "~/Book"
+            && project.saved.is_empty()
+    }));
+}
+
+#[gpui::test]
+fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut TestAppContext) {
     bind(cx);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("Book.git");
     let target = dir.path().join("Book");
     let model = new_thread_before_inventory(cx);
     let (tx, rx) = events::channel();
-    model.update(cx, |m, _| m.tx = tx);
+    let socket = dir.path().join("shell.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    model.update(cx, |m, _| {
+        m.launcher_client = LauncherClient::with_socket(socket);
+        m.tx = tx;
+    });
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., true, cx));
     win.simulate_resize(size(px(1080.), px(720.)));
@@ -136,17 +198,21 @@ fn clone_retries_real_git_from_the_drawer_and_opens_the_successful_folder(cx: &m
     assert!(!target.exists() && rx.is_empty());
     click_drawer_control(&view, win, "project-clone-confirm");
     assert!(has(win, Role::Button, "Cancel clone"));
+    refuse(
+        &mut launcher_request(&listener, &source, &target),
+        ActionError::io("Git could not clone this repository."),
+    );
     finish_worker(&view, win, &rx);
     assert!(!target.exists());
     assert!(model.read_with(win, |m, _| m.agent.project().error.is_some()
         && m.agent.project().folder == "~/Book"));
-    bare_repository(&source);
     win.simulate_keystrokes("enter ctrl-enter");
+    let mut retry = launcher_request(&listener, &source, &target);
+    write_json_line(&mut retry, &json!({"ok":true,"destination":"/another/folder"})).unwrap();
     finish_worker(&view, win, &rx);
-    assert!(target.join(".git/HEAD").is_file());
     assert!(model.read_with(win, |m, _| matches!(
-        m.agent.project().panel,
-        ProjectPanel::Clone(CloneStep::Cloned(_))
+        &m.agent.project().panel,
+        ProjectPanel::Clone(CloneStep::Cloned(path)) if Path::new(path) == target
     ) && m.agent.project().saving));
     deliver(&view, win, json!({"reply":"project-saved","project":"clone"}));
     deliver(
@@ -171,21 +237,22 @@ fn clone_retries_real_git_from_the_drawer_and_opens_the_successful_folder(cx: &m
 
 #[gpui::test]
 fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_alone(cx: &mut TestAppContext) {
-    use rustix::fs::{CWD, Mode, mkfifoat};
     use std::fs;
 
     bind(cx);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("Wait.git");
-    bare_repository(&source);
-    fs::remove_file(source.join("config")).unwrap();
-    mkfifoat(CWD, source.join("config"), Mode::RUSR | Mode::WUSR).unwrap();
     let occupied = dir.path().join("Occupied");
     fs::create_dir(&occupied).unwrap();
     fs::write(occupied.join("keep"), "Original").unwrap();
     let model = before_first_model(cx);
     let (tx, rx) = events::channel();
-    model.update(cx, |m, _| m.tx = tx);
+    let socket = dir.path().join("shell.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    model.update(cx, |m, _| {
+        m.launcher_client = LauncherClient::with_socket(socket);
+        m.tx = tx;
+    });
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));
@@ -195,13 +262,15 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     click_drawer_control(&view, win, "project-clone-remote");
     win.simulate_input(source.to_str().unwrap());
     win.simulate_keystrokes("enter ctrl-enter");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while fs::read_dir(dir.path()).unwrap().count() == 2 {
-        assert!(Instant::now() < deadline, "Git did not start");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut running = launcher_request(&listener, &source, &dir.path().join("Wait"));
     assert!(!dir.path().join("Wait").exists());
     click_drawer_control(&view, win, "project-clone-cancel");
+    assert_eq!(running.read(&mut [0]).unwrap(), 0);
+    assert!(rx.is_empty());
+    refuse(
+        &mut running,
+        ActionError::unavailable("Clone cancelled. You can try again."),
+    );
     finish_worker(&view, win, &rx);
     assert!(has(win, Role::Alert, "Clone cancelled. You can try again."));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
@@ -210,6 +279,10 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     win.simulate_input(occupied.to_str().unwrap());
     win.simulate_keystrokes("enter");
     click_drawer_control(&view, win, "project-clone-confirm");
+    refuse(
+        &mut launcher_request(&listener, &source, &occupied),
+        ActionError::conflict("The destination already exists. Choose a new folder or open the existing one."),
+    );
     finish_worker(&view, win, &rx);
     win.update(|w, cx| assert!(view.read(cx).clone_fields().destination.focus_handle(cx).is_focused(w)));
     assert!(model.read_with(win, |m, _| {

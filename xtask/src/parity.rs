@@ -176,14 +176,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Clone a Git repository",
         actions: &["GitClone"],
-        required_calls: &[(
-            "apps/shell/src/drawer/effects.rs",
-            &["crowbar_actions::git::clone_repository"],
-        )],
-        forbidden_writes: &[(
-            Scan::EveryDesktopSurface,
-            &["Command::new(\"git\")", "/usr/bin/git", "git clone "],
-        )],
+        required_calls: &[
+            (
+                "apps/shell/src/drawer/effects.rs",
+                &["crate::launcher_client::git::clone_project"],
+            ),
+            ("base/launcher/src/main.rs", &["crowbar_actions::git::clone_repository"]),
+        ],
+        forbidden_writes: &[
+            (Scan::Only(&["apps/shell/src"]), &["clone_repository"]),
+            (
+                Scan::EveryDesktopSurface,
+                &["Command::new(\"git\")", "/usr/bin/git", "git clone "],
+            ),
+        ],
         forbidden_files: &[],
         only_options: &[],
     },
@@ -1536,6 +1542,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_drawer_clone_reaches_the_git_action_only_through_the_launcher() {
+        let mut fake = FakeRepo::new();
+        let rule = rule_for("GitClone");
+        let effect = "apps/shell/src/drawer/effects.rs";
+        let launcher = "base/launcher/src/main.rs";
+        let direct = "fn start() { crowbar_actions::git::clone_repository(args, env, cancelled); }";
+        fake.write(effect, direct);
+        fake.write(launcher, "fn main() {}");
+        let errors = fake.check(rule);
+        assert!(
+            errors
+                .iter()
+                .any(|line| line.contains(effect) && line.contains("clone_project"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|line| line.contains(launcher) && line.contains("clone_repository"))
+        );
+        fake.write(
+            effect,
+            "fn start() { crate::launcher_client::git::clone_project(client, job); }",
+        );
+        fake.write(launcher, direct);
+        assert!(fake.check(rule).is_empty());
+        fake.write("apps/shell/src/launcher_client/git.rs", direct);
+        let errors = fake.check(rule);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("forbidden") && errors[0].contains("clone_repository"));
     }
 
     #[test]

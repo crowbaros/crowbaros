@@ -354,7 +354,10 @@ without symbolic links. The action clones in a private folder beside the
 destination, then renames it without replacing anything. An existing file,
 folder or symbolic link wins even if it appears during the clone.
 Cancellation stops the Git process group. Failure and cancellation clean
-up the private folder. A completed checkout stays on disk.
+up the private folder. A completed checkout stays on disk. For a drawer
+clone, the [launcher service](../../base/launcher/README.md#cloning-a-repository)
+runs this action as the person. The staging folder and the published
+checkout both have mode `0700`.
 
 ## Spelling
 

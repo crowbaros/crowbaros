@@ -1011,12 +1011,15 @@ historical behavior evidence, not a current Fedora workflow.
   elsewhere. The parent folder must exist and the destination must be new.
   **Review clone** or Enter shows the remote and full destination.
   Use Page Up and Page Down to read long paths. **Edit** or Escape
-  returns to the form. **Clone and open** or `Ctrl+Enter` starts the
-  [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository).
+  returns to the form. **Clone and open** or `Ctrl+Enter` asks the
+  [launcher service](../../base/launcher/README.md#cloning-a-repository)
+  to run the [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository)
+  as the person. The checkout is private.
   **Cancel clone** or Escape stops Git. A cancellation or failure keeps
   the fields for another attempt. On success the drawer opens the saved
-  project at its primary folder. If the clone finished but Lever could
-  not open it, **Open project** retries that step alone.
+  project at its primary folder. If Git finished before cancellation,
+  the folder stays on disk and **Open project** is optional. If Lever
+  could not open the checkout, **Open project** retries that step alone.
 - Opening a project leaves the current thread and its draft in place.
   A question in a new thread still starts at home. When Lever finds more
   than one possible project for a thread, **Choose project** or

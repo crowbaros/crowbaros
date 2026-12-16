@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::{controller::CloneStep, types::CloneJob};
-use crowbar_actions::{ActionError, git::ClonedRepository};
+use crowbar_actions::ActionError;
 
 fn editing() -> AgentController {
     let mut ctrl = AgentController::new(true);
@@ -49,12 +49,7 @@ fn start(ctrl: &mut AgentController) -> CloneJob {
 }
 
 fn completed(job: &CloneJob) -> AgentEvent {
-    AgentEvent::CloneFinished(
-        job.clone(),
-        Ok(ClonedRepository {
-            destination: job.args.destination.clone(),
-        }),
-    )
+    AgentEvent::CloneFinished(job.clone(), Ok(()))
 }
 
 fn only_opens(effects: &[AgentEffect], destination: &str) {
@@ -179,7 +174,44 @@ fn a_clone_published_just_before_cancellation_waits_for_an_explicit_open() {
     act(&mut ctrl, ThreadAction::CancelClone);
     assert!(!has_command(&ctrl.handle_event(completed(&job)), |_| true));
     assert!(!ctrl.project().saving);
+    assert_eq!(
+        ctrl.project().panel,
+        ProjectPanel::Clone(CloneStep::Cloned(job.args.destination.clone()))
+    );
+    assert!(
+        ctrl.project()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("finished before cancellation")
+    );
     only_opens(&act(&mut ctrl, ThreadAction::OpenClone), &job.args.destination);
+}
+
+#[test]
+fn the_whole_review_must_fit_one_launcher_request() {
+    let mut ctrl = editing();
+    let remote = format!("https://example.org/{}/Books.git", "a".repeat(4000));
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged(remote));
+    ctrl.handle_intent(AgentIntent::ProjectFolderChanged(format!(
+        "~/{}Books",
+        "chapter/".repeat(20)
+    )));
+    let effects = act(&mut ctrl, ThreadAction::ReviewClone);
+    assert!(ctrl.project().error.as_deref().unwrap().contains("too long"));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, AgentEffect::CloneRepository(_)))
+    );
+    assert!(matches!(ctrl.project().panel, ProjectPanel::Clone(CloneStep::Edit(_))));
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Books.git".into()));
+    review(&mut ctrl);
+    let job = start(&mut ctrl);
+    assert_eq!(
+        job.args.destination,
+        format!("/home/person/{}Books", "chapter/".repeat(20))
+    );
 }
 
 #[test]

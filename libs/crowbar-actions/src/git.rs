@@ -1,7 +1,8 @@
 use crate::ActionError;
+pub use crowbar_protocol::launcher::GitCloneArgs;
 use rustix::fs::{Mode, OFlags, RenameFlags, open, renameat_with};
 use rustix::process::{Pid, Signal, kill_process_group};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -15,11 +16,13 @@ mod tests;
 
 const GIT: &str = "/usr/bin/git";
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GitCloneArgs {
-    pub remote: String,
-    pub destination: String,
+pub enum GitEnvironment<'a> {
+    Caller,
+    Desktop {
+        home: &'a Path,
+        runtime_dir: &'a str,
+        session_bus: &'a str,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -78,22 +81,20 @@ pub fn repository_name(remote: &str) -> Result<&str, ActionError> {
     Ok(name)
 }
 
-impl GitCloneArgs {
-    pub fn validate(&self) -> Result<(), ActionError> {
-        repository_name(&self.remote)?;
-        let invalid = || ActionError::invalid_input("Choose an absolute path for a new folder.");
-        let relative = self.destination.strip_prefix('/').ok_or_else(invalid)?;
-        if self.destination.len() >= libc::PATH_MAX as usize
-            || !displayable(&self.destination)
-            || self.destination.contains("://")
-            || relative
-                .split('/')
-                .any(|part| matches!(part, "" | "." | "..") || part.len() > libc::NAME_MAX as usize)
-        {
-            return Err(invalid());
-        }
-        Ok(())
+pub fn validate_clone(args: &GitCloneArgs) -> Result<(), ActionError> {
+    repository_name(&args.remote)?;
+    let invalid = || ActionError::invalid_input("Choose an absolute path for a new folder.");
+    let relative = args.destination.strip_prefix('/').ok_or_else(invalid)?;
+    if args.destination.len() >= libc::PATH_MAX as usize
+        || !displayable(&args.destination)
+        || args.destination.contains("://")
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..") || part.len() > libc::NAME_MAX as usize)
+    {
+        return Err(invalid());
     }
+    Ok(())
 }
 
 fn cancelled_error() -> ActionError {
@@ -125,7 +126,7 @@ fn wait_for_git(mut child: Child, cancelled: &dyn Fn() -> bool) -> Result<(), Ac
     }
 }
 
-fn git_command(remote: &str, staging: &Path) -> Command {
+fn git_command(remote: &str, staging: &Path, environment: GitEnvironment<'_>) -> Command {
     let mut command = Command::new(GIT);
     command
         .current_dir(staging)
@@ -153,9 +154,23 @@ fn git_command(remote: &str, staging: &Path) -> Command {
         command
             .env("GIT_ALLOW_PROTOCOL", "https")
             .env("GH_PROMPT_DISABLED", "1");
-        for name in ["HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
+        match environment {
+            GitEnvironment::Caller => {
+                for name in ["HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+                    if let Some(value) = std::env::var_os(name) {
+                        command.env(name, value);
+                    }
+                }
+            }
+            GitEnvironment::Desktop {
+                home,
+                runtime_dir,
+                session_bus,
+            } => {
+                command
+                    .env("HOME", home)
+                    .env("XDG_RUNTIME_DIR", runtime_dir)
+                    .env("DBUS_SESSION_BUS_ADDRESS", session_bus);
             }
         }
     } else {
@@ -164,7 +179,9 @@ fn git_command(remote: &str, staging: &Path) -> Command {
             command
                 .env("GIT_ALLOW_PROTOCOL", "ssh")
                 .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes");
-            if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
+            if matches!(environment, GitEnvironment::Caller)
+                && let Some(socket) = std::env::var_os("SSH_AUTH_SOCK")
+            {
                 command.env("SSH_AUTH_SOCK", socket);
             }
         } else {
@@ -174,8 +191,12 @@ fn git_command(remote: &str, staging: &Path) -> Command {
     command
 }
 
-pub fn clone_repository(args: &GitCloneArgs, cancelled: &dyn Fn() -> bool) -> Result<ClonedRepository, ActionError> {
-    args.validate()?;
+pub fn clone_repository(
+    args: &GitCloneArgs,
+    environment: GitEnvironment<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ClonedRepository, ActionError> {
+    validate_clone(args)?;
     if cancelled() {
         return Err(cancelled_error());
     }
@@ -213,7 +234,7 @@ pub fn clone_repository(args: &GitCloneArgs, cancelled: &dyn Fn() -> bool) -> Re
     if cancelled() {
         return Err(cancelled_error());
     }
-    let child = git_command(&args.remote, staging.path())
+    let child = git_command(&args.remote, staging.path(), environment)
         .spawn()
         .map_err(|_| ActionError::unavailable("Could not start Git. Check that Git is installed."))?;
     wait_for_git(child, cancelled)?;

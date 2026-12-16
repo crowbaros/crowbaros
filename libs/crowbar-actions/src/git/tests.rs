@@ -56,7 +56,7 @@ fn only_source(dir: &TempDir) {
 fn clone_checks_out_the_default_branch_without_running_its_actions() {
     let dir = tempfile::tempdir().unwrap();
     let args = fixture(&dir);
-    let result = clone_repository(&args, &|| false).unwrap();
+    let result = clone_repository(&args, GitEnvironment::Caller, &|| false).unwrap();
     assert_eq!(
         serde_json::to_value(result).unwrap(),
         serde_json::json!({"destination":args.destination})
@@ -72,7 +72,9 @@ fn clone_checks_out_the_default_branch_without_running_its_actions() {
     assert!(!target.join("ran-setup").exists());
     assert!(!Path::new(&args.remote).join("ran-setup").exists());
     assert_eq!(
-        clone_repository(&args, &|| false).unwrap_err().kind,
+        clone_repository(&args, GitEnvironment::Caller, &|| false)
+            .unwrap_err()
+            .kind,
         ErrorKind::Conflict
     );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
@@ -85,27 +87,33 @@ fn failed_clone_leaves_no_destination_or_staging_files_and_the_same_request_can_
     let config = Path::new(&args.remote).join(".git");
     let hidden = Path::new(&args.remote).join("hidden");
     fs::rename(&config, &hidden).unwrap();
-    let error = clone_repository(&args, &|| false).unwrap_err();
+    let error = clone_repository(&args, GitEnvironment::Caller, &|| false).unwrap_err();
     assert_eq!(error, clone_failed());
     only_source(&dir);
     fs::rename(hidden, config).unwrap();
-    assert!(clone_repository(&args, &|| false).is_ok());
+    assert!(clone_repository(&args, GitEnvironment::Caller, &|| false).is_ok());
 }
 
 #[test]
 fn cancel_before_start_or_while_git_is_running_cleans_only_the_staging_folder() {
     let dir = tempfile::tempdir().unwrap();
     let args = fixture(&dir);
-    assert_eq!(clone_repository(&args, &|| true), Err(cancelled_error()));
+    assert_eq!(
+        clone_repository(&args, GitEnvironment::Caller, &|| true),
+        Err(cancelled_error())
+    );
     only_source(&dir);
     let polls = Cell::new(0);
     let cancel = || {
         polls.set(polls.get() + 1);
         polls.get() == 3
     };
-    assert_eq!(clone_repository(&args, &cancel), Err(cancelled_error()));
+    assert_eq!(
+        clone_repository(&args, GitEnvironment::Caller, &cancel),
+        Err(cancelled_error())
+    );
     only_source(&dir);
-    assert!(clone_repository(&args, &|| false).is_ok());
+    assert!(clone_repository(&args, GitEnvironment::Caller, &|| false).is_ok());
 }
 
 #[test]
@@ -121,7 +129,9 @@ fn occupied_file_empty_directory_and_broken_link_remain_untouched() {
     for path in [&file, &empty, &link] {
         args.destination = path.to_str().unwrap().into();
         assert_eq!(
-            clone_repository(&args, &|| false).unwrap_err().kind,
+            clone_repository(&args, GitEnvironment::Caller, &|| false)
+                .unwrap_err()
+                .kind,
             ErrorKind::Conflict
         );
     }
@@ -143,7 +153,9 @@ fn a_destination_that_appears_during_clone_wins_even_if_it_is_empty() {
         false
     };
     assert_eq!(
-        clone_repository(&args, &racing_writer).unwrap_err().kind,
+        clone_repository(&args, GitEnvironment::Caller, &racing_writer)
+            .unwrap_err()
+            .kind,
         ErrorKind::Conflict
     );
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
@@ -167,7 +179,9 @@ fn a_moved_parent_cannot_redirect_the_clone_or_cleanup() {
         false
     };
     assert_eq!(
-        clone_repository(&args, &move_parent).unwrap_err().kind,
+        clone_repository(&args, GitEnvironment::Caller, &move_parent)
+            .unwrap_err()
+            .kind,
         ErrorKind::Unavailable
     );
     assert_eq!(fs::read_dir(moved).unwrap().count(), 0);
@@ -219,7 +233,7 @@ fn only_supported_remotes_can_supply_a_name_and_errors_never_repeat_input() {
             remote: "/books".into(),
             destination: destination.into(),
         };
-        assert_eq!(args.validate().unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(validate_clone(&args).unwrap_err().kind, ErrorKind::InvalidInput);
     }
 }
 
@@ -233,7 +247,7 @@ fn excessively_long_values_never_turn_into_a_different_remote_or_destination() {
             remote: "/source".into(),
             destination,
         };
-        assert_eq!(args.validate().unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(validate_clone(&args).unwrap_err().kind, ErrorKind::InvalidInput);
     }
 }
 
@@ -246,7 +260,7 @@ fn a_clone_can_only_use_the_reviewed_transport_without_interactive_sign_in() {
         ("file:///work/Book", "file"),
         ("/work/Book", "file"),
     ] {
-        let command = git_command(remote, Path::new("/work"));
+        let command = git_command(remote, Path::new("/work"), GitEnvironment::Caller);
         let setting = |name: &str| {
             command
                 .get_envs()
@@ -270,5 +284,33 @@ fn a_clone_can_only_use_the_reviewed_transport_without_interactive_sign_in() {
         } else {
             assert!(setting("SSH_AUTH_SOCK").is_none());
         }
+    }
+}
+
+#[test]
+fn a_desktop_clone_gives_the_https_helper_only_the_persons_sign_in_environment() {
+    let desktop = || GitEnvironment::Desktop {
+        home: Path::new("/home/alex"),
+        runtime_dir: "/run/user/1003",
+        session_bus: "unix:path=/run/user/1003/bus",
+    };
+    let command = git_command("https://example.org/Book.git", Path::new("/work"), desktop());
+    let env: std::collections::HashMap<_, _> = command
+        .get_envs()
+        .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
+        .collect();
+    assert_eq!(env["HOME"], "/home/alex");
+    assert_eq!(env["XDG_RUNTIME_DIR"], "/run/user/1003");
+    assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1003/bus");
+    assert_eq!(env["GIT_CONFIG_GLOBAL"], "/dev/null");
+    assert_eq!(env["GH_PROMPT_DISABLED"], "1");
+    assert!(!env.contains_key("XDG_CONFIG_HOME"));
+    for remote in ["git@example.org:Book.git", "/source/Book"] {
+        let command = git_command(remote, Path::new("/work"), desktop());
+        assert!(
+            command
+                .get_envs()
+                .all(|(key, _)| key != "SSH_AUTH_SOCK" && key != "DBUS_SESSION_BUS_ADDRESS")
+        );
     }
 }

@@ -1,8 +1,11 @@
 use super::{
-    AgentCommand, AgentEffect, AgentState, CloneJob, CloneStep, ClonedRepository, FocusTarget, GitCloneArgs,
-    ProjectFormState, ProjectPanel,
+    AgentCommand, AgentEffect, AgentState, CloneJob, CloneStep, FocusTarget, GitCloneArgs, ProjectFormState,
+    ProjectPanel,
 };
-use crowbar_actions::{ActionError, ErrorKind, git::repository_name};
+use crowbar_actions::{
+    ActionError, ErrorKind,
+    git::{repository_name, validate_clone},
+};
 
 fn suggestion(remote: &str) -> String {
     repository_name(remote).map_or_else(|_| String::new(), |name| format!("~/{name}"))
@@ -24,7 +27,10 @@ impl ProjectFormState {
     }
 
     fn check_destination(&self, args: &GitCloneArgs) -> Result<(), String> {
-        args.validate().map_err(|e| e.message)?;
+        validate_clone(args).map_err(|e| e.message)?;
+        if args.shell_request().is_none() {
+            return Err("The remote and destination are too long. Choose shorter paths.".into());
+        }
         if self
             .saved
             .iter()
@@ -106,7 +112,7 @@ impl ProjectFormState {
     pub(in crate::agent::controller) fn finish_clone(
         &mut self,
         job: CloneJob,
-        result: Result<ClonedRepository, ActionError>,
+        result: Result<(), ActionError>,
         state: &AgentState,
         effects: &mut Vec<AgentEffect>,
     ) {
@@ -114,9 +120,10 @@ impl ProjectFormState {
             return;
         }
         match result {
-            Ok(cloned) => {
-                self.panel = ProjectPanel::Clone(CloneStep::Cloned(cloned));
-                if job.cancelled() {
+            Ok(()) => {
+                let cancelled = job.cancelled();
+                self.panel = ProjectPanel::Clone(CloneStep::Cloned(job.args.destination));
+                if cancelled {
                     self.error =
                         Some("Git finished before cancellation. You can open the folder or leave it on disk.".into());
                 } else {
@@ -136,7 +143,7 @@ impl ProjectFormState {
     }
 
     pub(in crate::agent::controller) fn open_clone(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
-        let ProjectPanel::Clone(CloneStep::Cloned(cloned)) = &self.panel else {
+        let ProjectPanel::Clone(CloneStep::Cloned(destination)) = &self.panel else {
             return;
         };
         if self.saving {
@@ -149,7 +156,7 @@ impl ProjectFormState {
         self.saving = true;
         self.error = None;
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenProject {
-            path: cloned.destination.clone(),
+            path: destination.clone(),
             create: false,
         }));
     }

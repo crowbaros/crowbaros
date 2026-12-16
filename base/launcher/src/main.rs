@@ -34,6 +34,7 @@ mod sys;
 mod terminal;
 mod trials;
 
+use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_ipc::line;
@@ -176,6 +177,7 @@ struct WriteLocks {
     thumbnail: Mutex<()>,
     dock_pins: Mutex<()>,
     drawer_place: Mutex<()>,
+    checkout: Mutex<()>,
     audio: Mutex<()>,
     brightness: Mutex<()>,
     wifi: Mutex<()>,
@@ -281,6 +283,7 @@ fn dispatch(
             })?;
             Ok(done())
         }
+        Request::CloneRepository { .. } => Err("A clone needs a connection".into()),
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
@@ -551,6 +554,20 @@ fn serve_bounded(
     }
 }
 
+fn disconnected(stream: &UnixStream) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
+
+    let mut fds = [PollFd::new(stream, PollFlags::IN)];
+    loop {
+        match poll(&mut fds, Some(&Timespec::default())) {
+            Err(Errno::INTR) => continue,
+            Ok(0) => return false,
+            _ => return true,
+        }
+    }
+}
+
 struct ShellServer {
     shell_uid: u32,
     person: Account,
@@ -563,6 +580,23 @@ struct ShellServer {
 }
 
 impl ShellServer {
+    fn clone_project(&self, connection: &UnixStream, args: &GitCloneArgs) -> Reply<Done> {
+        let Ok(_guard) = self.writes.checkout.try_lock() else {
+            let busy =
+                crowbar_actions::ActionError::unavailable("Another clone is in progress. Try again when it finishes.");
+            return Reply::Refused(serde_json::json!(busy));
+        };
+        let environment = GitEnvironment::Desktop {
+            home: &self.person.dir,
+            runtime_dir: &format!("/run/user/{}", self.person.uid),
+            session_bus: &session_bus::address(self.person.uid),
+        };
+        match crowbar_actions::git::clone_repository(args, environment, &|| disconnected(connection)) {
+            Ok(_) => Reply::Accepted(Done {}),
+            Err(error) => Reply::Refused(serde_json::json!(error)),
+        }
+    }
+
     fn serve_shell_connection(&self, mut connection: UnixStream, picker: &Path, runner: &mut dyn CommandRunner) {
         let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
@@ -587,6 +621,15 @@ impl ShellServer {
                 return;
             }
         };
+        if let Request::CloneRepository { args } = parsed {
+            if !reader.buffer().is_empty() {
+                return;
+            }
+            drop(reader);
+            let reply = self.clone_project(&connection, &args);
+            let _ = line::write_json_line(&mut connection, &reply);
+            return;
+        }
         if let Request::ThemeTrial { command } = parsed {
             drop(reader);
             self.writes.trials.serve(connection, &self.person, command, true);
@@ -827,6 +870,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    mod clone;
+
     use super::*;
     use base64::Engine;
     use crowbar_theme::{
@@ -2136,6 +2181,7 @@ mod tests {
         for bad in [
             json!({"op": "appearance"}),
             json!({"op": "watch_appearance"}),
+            json!({"op":"clone_repository","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
             json!({"op": "drawer_place"}),
             json!({"op": "dock_pins"}),
             json!({"op": "save_dock_pins", "pins": []}),

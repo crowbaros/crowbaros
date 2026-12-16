@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_actions::git::GitCloneArgs;
+use crowbar_protocol::launcher::GitCloneArgs;
 
 impl AgentSurface {
     pub(super) fn clone_panel(
@@ -151,12 +151,10 @@ impl AgentSurface {
                     cx,
                 ));
             }
-            CloneStep::Cloned(cloned) => {
-                body = body.child(label("Cloned folder")).child(value(
-                    "cloned-folder",
-                    "Cloned folder",
-                    &cloned.destination,
-                ));
+            CloneStep::Cloned(destination) => {
+                body = body
+                    .child(label("Cloned folder"))
+                    .child(value("cloned-folder", "Cloned folder", destination));
                 actions = actions.child(self.primary_button(
                     "clone-open",
                     if proj.saving {

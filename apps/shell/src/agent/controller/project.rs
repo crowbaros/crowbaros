@@ -2,7 +2,7 @@
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, CloneJob, DirEntry, DirListing};
-use crowbar_actions::git::{ClonedRepository, GitCloneArgs};
+use crowbar_protocol::launcher::GitCloneArgs;
 use crowbar_protocol::lever::ProjectSummary;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ pub(crate) enum CloneStep {
     Edit(String),
     Review(GitCloneArgs),
     Running(CloneJob),
-    Cloned(ClonedRepository),
+    Cloned(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

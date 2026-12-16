@@ -287,10 +287,11 @@ fn not_sent(tx: &crate::events::Sender, message: &str) {
 pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
     match effect {
         ShellEffect::CloneRepository(job) => {
+            let launcher = model.read(cx).launcher_client.clone();
             let tx = model.read(cx).tx.clone();
             let pending = job.clone();
             let worker = std::thread::Builder::new().name("project-clone".into()).spawn(move || {
-                let result = crowbar_actions::git::clone_repository(&pending.args, &|| pending.cancelled());
+                let result = crate::launcher_client::git::clone_project(&launcher, &pending);
                 let _ = tx.send(agent::AgentEvent::CloneFinished(pending, result).into());
             });
             if worker.is_err() {

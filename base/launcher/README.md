@@ -99,6 +99,24 @@ default. Resetting both removes `columns` from the file. Both kinds of save
 hold the same lock while reading and replacing the file, so either leaves
 the other choice in place.
 
+## Cloning a repository
+
+Only the shell socket accepts `clone_repository`. Its `args` hold the
+reviewed `remote` and absolute `destination`. The launcher runs the
+[Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository)
+as the person in one ordinary request slot. While Git works, another clone
+is refused and the remaining slots serve other requests. The HTTPS
+credential helper gets the person's home, runtime directory and session bus.
+
+The shell keeps the connection open while Git works. Closing its write
+half requests cancellation and leaves the reply readable. Losing the
+connection also cancels an unfinished clone. The action stops Git and
+cleans up staging before reporting cancellation. Once it publishes the
+private checkout, the reply is success even if cancellation arrives.
+The launcher replies with `Done` or a structured action error. Neither
+includes the remote or Git output. The drawer asks Lever to open the
+reviewed folder separately.
+
 ## Desktop previews
 
 Both sockets take [`theme_trial`](../../libs/crowbar-protocol/src/launcher/trial.rs)
