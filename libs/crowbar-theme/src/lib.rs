@@ -121,6 +121,11 @@ impl ThemeColors {
         ensure_contrast(self.text, self.line, 4.5)
     }
 
+    /// The desktop palette for high contrast, including the neutral Studio Mode treatment.
+    pub fn high_contrast(appearance: Appearance, studio: bool) -> Self {
+        builtin::high_contrast_colors(appearance, studio)
+    }
+
     /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
     pub const fn studio_neutral() -> Self {
         builtin::studio_neutral_colors()
