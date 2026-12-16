@@ -137,9 +137,7 @@ pub fn save(paths: &AppearancePaths, args: &ThemeSaveArgs) -> Result<SavedTheme,
     let name = args.name.as_deref().unwrap_or(&draft.name);
     let slug = storage::name_id(name)?;
     if paths.theme_store().get_theme(&slug).is_some() {
-        return Err(ActionError::conflict(
-            "That theme name is already used. Choose another name.",
-        ));
+        return Err(ActionError::conflict("Name already used."));
     }
     let mut pictures = draft.pictures.iter().collect::<Vec<_>>();
     if let Some(index) = draft.selected() {

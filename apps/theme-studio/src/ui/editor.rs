@@ -329,9 +329,13 @@ impl Studio {
             .flex()
             .flex_col()
             .gap(px(9.))
-            .child(heading(p, "Draft name"))
             .child(scroll::target(
-                div().child(crowbar_ui::component_input(&self.name, w, cx).disabled(!self.interactive())),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if w.viewport_size().height < px(180.) { 1. } else { 9. }))
+                    .child(heading(p, "Draft name").line_height(px(21.)))
+                    .child(crowbar_ui::component_input(&self.name, w, cx).disabled(!self.interactive())),
                 naming,
             ))
             .child(modes)

@@ -136,7 +136,7 @@ impl PersonalDesign {
         let mut lock = revision::lock(paths)?;
         verify(&other_images)?;
         if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
-            return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
+            return Err(ActionError::conflict("Name already used.").into());
         }
         if scratch.get_theme(&theme.id).as_ref() != Some(&theme)
             || !other_images.iter().all(|(path, digest)| {

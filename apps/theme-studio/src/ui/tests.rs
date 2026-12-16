@@ -839,3 +839,50 @@ fn the_shortest_studio_offers_full_screen_without_losing_the_draft(cx: &mut Test
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, "Discard & close").unwrap().bounds.is_some());
 }
+
+#[gpui::test]
+fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("f11");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    cx.simulate_keystrokes("ctrl-n n o r d ctrl-s");
+    cx.run_until_parked();
+    let check = |cx: &mut gpui::VisualTestContext| {
+        let tree = assert_window_tree(cx);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let status = tree.find(Role::Status, "Name already used.").unwrap();
+        let bounds = status.bounds.unwrap();
+        assert!(
+            bounds.height() <= 24. * scale && bounds.height() >= 14. * scale,
+            "{bounds:?}"
+        );
+    };
+    check(cx);
+    cx.simulate_keystrokes("s a i l ctrl-s");
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Save as new theme…")
+            .is_some()
+    );
+    cx.simulate_keystrokes("ctrl-shift-s n o r d enter");
+    cx.run_until_parked();
+    check(cx);
+    cx.simulate_keystrokes("c o v e enter");
+    cx.run_until_parked();
+    assert!(store.get_theme("cove").is_some());
+    assert!(store.saved_appearance().unwrap().is_none());
+}

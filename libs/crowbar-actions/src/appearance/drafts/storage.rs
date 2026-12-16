@@ -112,7 +112,7 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
     let used =
         |info: DraftInfo| Some(info.id.as_str()) != draft.id() && (info.id == slug || slugify(&info.name) == slug);
     if paths.theme_store().get_theme(slug).is_some() || entries(root)?.any(used) {
-        return Err(ActionError::conflict("That name is already used. Choose another name."));
+        return Err(ActionError::conflict("Name already used."));
     }
     Ok(())
 }
@@ -196,7 +196,7 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
     check_name(paths, &root, draft, &slug)?;
     renameat_with(CWD, staging.path(), CWD, &target, flags).map_err(|e| {
         if e == rustix::io::Errno::EXIST {
-            ActionError::conflict("That draft name is already used. Choose another name.")
+            ActionError::conflict("Name already used.")
         } else {
             revision::store_error(e.into())
         }

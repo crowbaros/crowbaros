@@ -288,6 +288,7 @@ impl Studio {
 
     pub(super) fn run_job(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
+        let saving_draft = matches!(job, Job::Save(_));
         let initial = self.library.themes.is_empty();
         let refresh = initial || matches!(job, Job::Refresh | Job::Delete(_) | Job::Save(_) | Job::Create(_));
         let current = self.design.clone();
@@ -334,8 +335,9 @@ impl Studio {
                     Err(error) => {
                         s.message = error;
                         s.error = true;
-                        if s.naming_theme {
-                            s.theme_name.update(cx, |field, cx| {
+                        if s.naming_theme || saving_draft {
+                            let name = if s.naming_theme { &s.theme_name } else { &s.name };
+                            name.update(cx, |field, cx| {
                                 field.focus(w, cx);
                                 field.select_all(w, cx);
                             });
