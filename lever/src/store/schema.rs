@@ -198,6 +198,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  answer TEXT,\n\
                  seq INTEGER NOT NULL\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS waiting_requests ON requests(thread_id) WHERE state = 'waiting';\n\
              CREATE TABLE IF NOT EXISTS subagents (\n\
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
