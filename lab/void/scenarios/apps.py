@@ -8,7 +8,7 @@ import struct
 import time
 import zlib
 
-from desktop_session import APPEARANCE_CONFIG, CANVAS, encode_recording, like
+from desktop_session import APPEARANCE_CONFIG, canvas_fraction, encode_recording, frames_differ, like
 import guest
 from scenarios import shell as shell_scenarios
 
@@ -645,11 +645,6 @@ def studio_settings_appearance_flow(session, terminal):
     return appearance_drafts(session, settings)
 
 
-def canvas_fraction(rows, theme):
-    samples = [row[i:i + 3] for row in rows[::8] for i in range(0, len(row), 24)]
-    return sum(like(pixel, CANVAS[theme]) for pixel in samples) / len(samples)
-
-
 def appearance_frame(session, settings, stage, pane, bar):
     name = 'appearance-' + stage
     previous = None
@@ -660,19 +655,22 @@ def appearance_frame(session, settings, stage, pane, bar):
         width, height, rows = guest.png_pixels(session.work / f'{name}.png')
         if (width, height) != (1280, 960):
             raise AssertionError(f'{name}.png expected 1280 × 960, got {width} × {height}')
+        gallery = [row[320 * 3:960 * 3] for row in rows[96:720]]
+        inside = canvas_fraction(gallery, pane)
+        outside = canvas_fraction(rows[:24], bar)
+        if not 0.10 < inside < 0.90 or outside <= 0.50:
+            previous = None
+            return None
         body = rows[24:]
-        stable = previous == body
+        stable = previous is not None and not frames_differ(previous, body)
         previous = body
-        if stable:
-            return rows
+        return (inside, outside) if stable else None
 
-    rows = session.wait(f'{name}.png settles below the bar', settled, timeout=15)
-    gallery = [row[320 * 3:960 * 3] for row in rows[96:720]]
-    inside = canvas_fraction(gallery, pane)
-    outside = canvas_fraction(rows[:24], bar)
+    inside, outside = session.wait(f'{name}.png settles with {pane} in Settings and {bar} in the bar',
+                                   settled, timeout=15)
     focused = session.snapshot()['active']['address'] == settings['address']
     session.check(f'{name}.png shows {pane} in focused Settings and {bar} in the bar',
-                  focused and 0.10 < inside < 0.90 and outside > 0.50,
+                  focused,
                   f'gallery {inside:.1%}, bar {outside:.1%}, focused={focused}')
 
 

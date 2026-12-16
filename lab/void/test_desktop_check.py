@@ -256,6 +256,27 @@ class StudioSettingsNavigation(unittest.TestCase):
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
         ])
 
+    def test_save_waits_for_the_bar_to_repaint_even_if_the_gallery_has_settled(self):
+        dark = bytes(desktop_session.CANVAS['dark']) * 1280
+        light = bytes(desktop_session.CANVAS['light']) * 1280
+        gallery = [light] * 400 + [dark] * 536
+        early = [dark] * 24 + gallery
+        ready = [light] * 24 + gallery
+        blink = [*ready[:-1], light[:60] + dark[60:]]
+        self.session.work = Path('run')
+        self.session.snapshot.return_value = {'active': {'address': 'settings'}}
+
+        def wait(name, probe, timeout):
+            self.assertFalse(probe())
+            self.assertFalse(probe())
+            self.assertFalse(probe())
+            return probe()
+
+        self.session.wait.side_effect = wait
+        with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in [early, early, ready, blink]]):
+            apps.appearance_frame(self.session, {'address': 'settings'}, '03-saved-light', 'light', 'light')
+        self.assertTrue(self.session.check.call_args.args[1])
+
     def test_appearance_needs_a_settled_gallery_the_saved_bar_and_the_same_focus(self):
         dark = bytes(desktop_session.CANVAS['dark']) * 1280
         light = bytes(desktop_session.CANVAS['light']) * 1280
@@ -266,7 +287,10 @@ class StudioSettingsNavigation(unittest.TestCase):
         def wait(name, probe, timeout):
             self.assertFalse(probe())
             self.assertFalse(probe())
-            return probe()
+            result = probe()
+            if not result:
+                raise TimeoutError(name)
+            return result
 
         self.session.wait.side_effect = wait
         for bar, body, focus, passes in [
@@ -277,11 +301,15 @@ class StudioSettingsNavigation(unittest.TestCase):
             (dark, gallery, 'other', False),
         ]:
             rows = [bar] * 24 + body
-            loading = [*rows[:-1], bytes(1280 * 3)]
+            loading = [*rows[:-1], light]
             with self.subTest(bar=bar[:3], focus=focus, passes=passes), patch.object(
                     guest, 'png_pixels', side_effect=[(1280, 960, frame) for frame in [loading, rows, rows]]):
-                apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
-                self.assertEqual(self.session.check.call_args.args[1], passes)
+                if not passes and focus == 'settings':
+                    with self.assertRaisesRegex(TimeoutError, 'light in Settings and dark in the bar'):
+                        apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                else:
+                    apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                    self.assertEqual(self.session.check.call_args.args[1], passes)
 
 
 class StudioPicker(unittest.TestCase):

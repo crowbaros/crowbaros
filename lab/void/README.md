@@ -19,7 +19,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
-| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, installed payload and advancing mpv position |
+| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
 | Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
 | [Drawer, Editor, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
@@ -27,9 +27,8 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 Headless tests can check a control while leaving shell focus, window
 placement and the displayed frame untested. The full desktop run reaches
 many of these paths late, so an unrelated failure can leave no capture.
-For example, Studio Settings changed in 16 of the 100 commits ending at
-`2900998cd`. Its full check visits nine system pages before trying Light.
-The focused check goes straight to Appearance. A new interaction outside
+The full check visits nine system pages before trying Light. The focused
+check goes straight to Appearance. A new interaction outside
 the scripted path still needs a step in the relevant [scenario](scenarios/)
 and a capture of its result.
 
@@ -41,8 +40,9 @@ lab/void/desktop_check.py --only appearance
 
 Open the six PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
-The [scenario](scenarios/apps.py) waits for fresh app events, compares the gallery and bar colors after two
-matching frames below the bar, checks keyboard focus and reads the saved
+The [scenario](scenarios/apps.py) waits for fresh app events and two
+settled frames with the expected gallery and bar colors, checks
+keyboard focus and reads the saved
 appearance through `crowbar`. Inspect the words and layout yourself.
 
 | Input after unlock | Frames | What to look for |
