@@ -113,7 +113,6 @@ impl AgentController {
         &self.state
     }
 
-    #[cfg(test)]
     pub(crate) fn drawer_up(&self) -> bool {
         self.drawer_up
     }

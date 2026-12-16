@@ -352,9 +352,12 @@ impl Render for AgentSurface {
                         ),
                 ),
             );
+            if !split && state.list_view() && !controller.project.saved.is_empty() {
+                body = body.child(self.thread_rows(&controller, true, p, cx));
+            }
         } else if state.list_view() {
             if split {
-                let free = state.connected() && !state.loading() && !state.sending();
+                let free = !state.is_busy() && !controller.project.saving;
                 body = body.child(
                     div()
                         .pt(px(12.))

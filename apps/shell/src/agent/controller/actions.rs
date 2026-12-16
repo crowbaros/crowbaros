@@ -131,7 +131,9 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                if project.is_some() || self.drawer_up() && self.state.needs_first_run_card() {
+                if project.is_some()
+                    || self.drawer_up() && (!self.state.connected() || self.state.needs_first_run_card())
+                {
                     self.state.choose_destination(project);
                 }
                 self.set_composer_text("", effects);

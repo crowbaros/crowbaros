@@ -498,7 +498,7 @@ impl AgentController {
             AgentCommand::Recheck { thread, task, text }
         } else {
             AgentCommand::Send {
-                project: self.state.draft_project().cloned(),
+                project: self.state.draft_project().cloned().map(Box::new),
                 thread,
                 instance,
                 text,

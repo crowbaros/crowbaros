@@ -600,7 +600,7 @@ impl AgentSurface {
         if self.model.read(cx).agent.project_form_open() {
             match self.project_step {
                 ProjectStep::Sources if self.model.read(cx).agent.project().picking_destination() => {
-                    window.focus(&self.project_search.focus_handle(cx), cx)
+                    window.focus(&self.project_search.focus_handle(cx), cx);
                 }
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),

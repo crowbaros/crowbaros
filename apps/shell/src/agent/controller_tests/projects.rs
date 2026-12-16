@@ -602,3 +602,73 @@ fn restored_drafts_keep_their_folder_and_an_offline_project_needs_no_model() {
     assert_eq!(ctrl.state().cwd(), None);
     assert_eq!(ctrl.current_draft(), "Offline notes");
 }
+
+#[test]
+fn changing_destination_keeps_the_explicit_mode_until_a_compatible_one_is_chosen() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check my book".into()));
+    retarget(&mut ctrl, None);
+    assert_eq!(ctrl.state().cwd(), None);
+    let mut offer = sample_offer();
+    offer.modes.truncate(1);
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_some_and(|why| why.contains("full-access")));
+    assert_eq!(ctrl.current_draft(), "Check my book");
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &effects,
+        |c| matches!(c,AgentCommand::Send{project:None,thread:None,mode:Some(mode),..} if mode=="ask-first")
+    ));
+}
+
+#[test]
+fn a_project_draft_does_not_fall_back_to_another_harness_after_a_disconnect_or_removal() {
+    use crate::agent::slash::Run;
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::InstancesSnapshot;
+    let mut ctrl = project_controller();
+    let first = harness_instance("opencode", "opencode", "OpenCode");
+    let other = harness_instance("other", "opencode", "Other");
+    ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![first.clone(), other],
+        ..Default::default()
+    }));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "other".into(),
+        model: "acme/large".into(),
+    }));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Consider this".into()));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![first],
+        ..Default::default()
+    }));
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
+    assert!(ctrl.state().instance_unusable().is_some());
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(ctrl.current_draft(), "Consider this");
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "opencode".into(),
+        model: "acme/large".into(),
+    }));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &effects,
+        |c| matches!(c,AgentCommand::Send{project:Some(p),thread:None,instance:Some(id),..} if id=="opencode" && p.id=="one")
+    ));
+}

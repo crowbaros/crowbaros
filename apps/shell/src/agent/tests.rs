@@ -4138,12 +4138,12 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
-        project: Some(crowbar_protocol::lever::ProjectSummary {
+        project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
             id: "book".into(),
             name: "Book".into(),
             primary: "/work/Book".into(),
             folders: vec![],
-        }),
+        })),
         thread: None,
         instance: None,
         text: "hello".into(),

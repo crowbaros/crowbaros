@@ -395,7 +395,7 @@ pub(crate) enum AgentCommand {
         exact: bool,
     },
     Send {
-        project: Option<ProjectSummary>,
+        project: Option<Box<ProjectSummary>>,
         thread: Option<String>,
         instance: Option<String>,
         text: String,

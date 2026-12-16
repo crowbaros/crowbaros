@@ -233,7 +233,9 @@ impl AgentState {
                 self.enabled_instance_ids.clear();
                 self.instances.reset();
                 self.instance_offers.clear();
-                self.pending_instance = None;
+                if !self.destination_chosen() {
+                    self.pending_instance = None;
+                }
                 self.default_instance = None;
                 self.server_last_pick = LastPick::default();
                 self.offer_instance = None;
@@ -1194,7 +1196,8 @@ impl AgentState {
                 self.harnesses = enabled_names;
                 self.enabled_instance_ids.clone_from(&enabled_ids);
                 self.instances.update(snapshot.instances.clone());
-                if let Some(ref pending) = self.pending_instance
+                if !self.destination_chosen()
+                    && let Some(ref pending) = self.pending_instance
                     && !enabled_ids.iter().any(|id| id == pending)
                 {
                     self.pending_instance = None;

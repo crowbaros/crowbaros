@@ -143,6 +143,18 @@ fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a
         assert!(m.agent.state().thread().is_none());
         assert!(!m.agent.project_form_open());
     });
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Button, "New thread in Books"));
+    win.simulate_keystrokes("ctrl-n");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("Notes");
+    win.simulate_keystrokes("enter");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Notes");
+        assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
+        assert!(!m.agent.state().harness_started());
+        assert!(!m.agent.state().sending());
+    });
 }
 
 #[gpui::test]

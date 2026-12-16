@@ -1079,9 +1079,9 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
         has_command(&effects, |c| matches!(
             c,
             AgentCommand::FetchModes {
-                instance: Some(id),
+                instance: Some(id), scope,
                 ..
-            } if id == "inst-b"
+            } if id == "inst-b" && scope.cwd.as_deref() == Some("/tmp")
         )),
         "expected FetchModes scoped to inst-b, got {effects:?}"
     );
@@ -1090,11 +1090,33 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
             c,
             AgentCommand::FetchEfforts {
                 instance: Some(id),
-                model, ..
-            } if id == "inst-b" && model == "b/model-1"
+                model, scope
+            } if id == "inst-b" && model == "b/model-1" && scope.cwd.as_deref() == Some("/tmp")
         )),
         "expected FetchEfforts scoped to inst-b, got {effects:?}"
     );
+    let old = ctrl.state().catalog_scope();
+    let moved = ctrl.handle_event(AgentEvent::ProjectMade {
+        thread: "t-b".into(),
+        cwd: "/work/Books".into(),
+        created: true,
+    });
+    let new = ctrl.state().catalog_scope();
+    assert_eq!(new.cwd.as_deref(), Some("/work/Books"));
+    assert!(has_command(
+        &moved,
+        |c| matches!(c, AgentCommand::FetchModes {instance: Some(id), scope, ..} if id == "inst-b" && *scope == new)
+    ));
+    assert!(has_command(
+        &moved,
+        |c| matches!(c, AgentCommand::FetchEfforts {instance: Some(id), scope, model} if id == "inst-b" && *scope == new && model == "b/model-1")
+    ));
+    ctrl.handle_event(AgentEvent::Catalog {
+        scope: old,
+        instance: Some("inst-b".into()),
+        reply: Box::new(AgentEvent::Offer(sample_offer())),
+    });
+    assert!(!ctrl.state().offer_known());
     let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
     assert!(sign_in.contains(&AgentEffect::LaunchSignIn(Some("inst-b".into()))));
 }

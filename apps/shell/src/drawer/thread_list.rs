@@ -671,16 +671,18 @@ impl AgentSurface {
             let action = if key == "l" {
                 self.navigation_mut().focus_first = true;
                 ThreadAction::List
-            } else if modifiers.shift {
+            } else if modifiers.shift || focused.is_some_and(|i| self.navigation().rows[i].heading) {
                 let state = self.model.read(cx).agent.state();
                 let project = if let Some(index) = focused {
                     self.navigation().rows[index].project.clone()
                 } else {
-                    state
-                        .threads()
-                        .iter()
-                        .find(|t| Some(t.thread.as_str()) == state.thread())
-                        .and_then(|t| t.project.clone())
+                    state.draft_project().map(|p| p.id.clone()).or_else(|| {
+                        state
+                            .threads()
+                            .iter()
+                            .find(|t| Some(t.thread.as_str()) == state.thread())
+                            .and_then(|t| t.project.clone())
+                    })
                 };
                 project.map_or(
                     ThreadAction::FindDestination { new_thread: true },
@@ -788,13 +790,13 @@ impl AgentSurface {
             .child(tracked(&self.frame, add, in_thread_area))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if ready {
-                    this.action(start.clone(), w, cx)
+                    this.action(start.clone(), w, cx);
                 }
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
                 if ready {
-                    this.action(enter.clone(), w, cx)
+                    this.action(enter.clone(), w, cx);
                 }
             }));
         let mut group = div().w_full().flex_none().flex().flex_col().child(
@@ -841,13 +843,13 @@ impl AgentSurface {
                     .child(tracked(&self.frame, detail, in_thread_area))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if enabled {
-                            this.action(action.clone(), w, cx)
+                            this.action(action.clone(), w, cx);
                         }
                     }))
                     .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                         cx.stop_propagation();
                         if enabled {
-                            this.action(enter.clone(), w, cx)
+                            this.action(enter.clone(), w, cx);
                         }
                     })),
             );

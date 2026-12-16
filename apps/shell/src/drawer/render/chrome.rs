@@ -369,7 +369,7 @@ impl AgentSurface {
             palette: p,
         } = meta;
         let state = &controller.state;
-        let free = state.connected() && !state.loading() && !state.sending();
+        let free = !state.is_busy() && !controller.project.saving;
         let back_to = state
             .attached_parent()
             .filter(|_| view == View::Thread)
@@ -848,7 +848,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let free = state.connected() && !state.loading() && !state.sending() && !state.needs_first_run_card();
+        let free = !state.is_busy() && !controller.project.saving;
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {

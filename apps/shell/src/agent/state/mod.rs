@@ -592,7 +592,7 @@ impl AgentState {
                 InstanceState::SignedIn | InstanceState::Ready => None,
             };
         }
-        if self.thread.is_some() && self.instances.known() {
+        if (self.thread.is_some() || self.cwd.chosen && self.pending_instance.is_some()) && self.instances.known() {
             let name = self
                 .thread_harness_name
                 .as_deref()
