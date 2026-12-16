@@ -49,11 +49,18 @@ impl AgentController {
         }
         match action {
             ThreadAction::List => {
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
                 self.composer.sticky_quote_target = None;
                 self.composer.attachment_notice = None;
+                if self.state.thread().is_none()
+                    && !self.composer.unsent_threads.is_empty()
+                    && !self.state.destination_chosen()
+                {
+                    self.state.choose_destination(None);
+                }
                 self.state.enter_list_view();
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -125,13 +132,17 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return true;
                 }
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
                 self.shares.clear_new_thread_shares();
-                let next_unsent = self.composer.allocate_unsent();
-                self.composer.active_unsent = Some(next_unsent);
+                let blank = self.composer.blank_for(project.as_ref());
+                let id = blank
+                    .as_ref()
+                    .map_or_else(|| self.composer.allocate_unsent(), |d| d.id.clone());
+                self.composer.active_unsent = Some(id);
                 self.composer.sticky_quote_target = None;
                 self.composer.attachment_notice = None;
                 if self.state.select_thread(None) {
@@ -143,6 +154,14 @@ impl AgentController {
                 if project.is_some() || recheck_at_home || !self.state.connected() || self.state.needs_first_run_card()
                 {
                     self.state.choose_destination(project);
+                }
+                if let Some(blank) = blank {
+                    self.state.restore_new_thread_pick(
+                        blank.instance.as_deref(),
+                        blank.model.as_deref(),
+                        blank.mode,
+                        blank.effort,
+                    );
                 }
                 self.set_composer_text("", effects);
                 self.sync_pending_question(effects);
@@ -158,6 +177,7 @@ impl AgentController {
                 if !self.state.connected() {
                     return false;
                 }
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -196,6 +216,7 @@ impl AgentController {
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
                     return false;
                 };
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -211,6 +232,8 @@ impl AgentController {
                     }
                 }
                 if saved.destination_chosen
+                    || self.state.no_harness()
+                    || !self.state.connected()
                     || saved.project.is_some()
                     || (!self.project.saved.is_empty() && self.state.last_model().is_some())
                 {

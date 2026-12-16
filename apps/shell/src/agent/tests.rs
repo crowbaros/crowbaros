@@ -4274,6 +4274,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
+        draft_key: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
             id: "book".into(),
             name: "Book".into(),
@@ -4764,7 +4765,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
     });
     let (tx, mut rx) = events::channel();
     let mut fail_once = true;
-    let _sender = start_with_stream_clone(sock, tx.carrying(), INIT_DEADLINE, None, move |stream| {
+    let _sender = start_with_stream_clone(sock, tx.carrying(), INIT_DEADLINE, None, false, move |stream| {
         if std::mem::take(&mut fail_once) {
             Err(io::Error::from_raw_os_error(24))
         } else {

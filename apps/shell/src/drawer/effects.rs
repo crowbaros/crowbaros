@@ -47,6 +47,7 @@ pub(crate) fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ShellEffect {
     CloneRepository(agent::types::CloneJob),
+    SaveDrafts(std::sync::Arc<agent::controller::DraftArchive>),
     SendLeverCommand(agent::types::AgentCommand),
     GrantShare(agent::ShareGrant),
     RevokeShare {
@@ -120,6 +121,7 @@ pub(super) enum RoutedEffect {
 pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
         AgentEffect::CloneRepository(job) => RoutedEffect::Shell(Box::new(ShellEffect::CloneRepository(job))),
+        AgentEffect::SaveDrafts(drafts) => RoutedEffect::Shell(Box::new(ShellEffect::SaveDrafts(drafts))),
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
         AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
         AgentEffect::RevokeShare {
@@ -304,6 +306,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                     .read(cx)
                     .tx
                     .send(agent::AgentEvent::CloneFinished(job, Err(error)).into());
+            }
+            false
+        }
+        ShellEffect::SaveDrafts(drafts) => {
+            if let Some(tx) = &model.read(cx).agent_tx {
+                tx.save_drafts(drafts);
             }
             false
         }

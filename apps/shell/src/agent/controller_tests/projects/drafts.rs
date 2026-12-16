@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::agent::controller::{
+    ClipboardShareMode, DraftArchive, GlobalQuoteInput, QuoteSource, QuoteTarget, StagedDocument, StagedImage,
+};
+use crate::agent::slash::Run;
+
+fn connected(available: bool) -> AgentEvent {
+    let mut status = status(true, available);
+    status.harness_started = false;
+    if !available {
+        status.harness_ids.clear();
+        status.harnesses.clear();
+    }
+    AgentEvent::Connected {
+        status,
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    }
+}
+
+fn restored() -> AgentController {
+    let mut ctrl = AgentController::restore(DraftArchive::default(), 12);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
+        Some("/home/person".into()),
+    ));
+    ctrl
+}
+
+fn archive(effects: &[AgentEffect]) -> DraftArchive {
+    let saved: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::SaveDrafts(value) => Some(value.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    let bytes = serde_json::to_vec(saved[0]).unwrap();
+    let result: DraftArchive = serde_json::from_slice(&bytes).unwrap();
+    assert!(result.valid());
+    result
+}
+
+fn image(label: &str) -> StagedImage {
+    StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        label: Some(label.into()),
+        data_base64: "iVBORw0KGgo=".into(),
+        source_path: None,
+    }
+}
+
+fn attachment(target_key: String, name: &str) -> AgentIntent {
+    AgentIntent::StageAttachments {
+        target_key,
+        images: vec![image("diagram.png")],
+        documents: vec![StagedDocument {
+            id: 0,
+            name: name.into(),
+            path: format!("/work/{name}"),
+            canonical_path: format!("/work/{name}"),
+            size: Some(42),
+        }],
+        notice: None,
+    }
+}
+
+fn quote(owner: String, comment: &str) -> AgentIntent {
+    AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+        target: QuoteTarget::Draft(owner),
+        preview: "Excerpt".into(),
+        markdown: "Excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: comment.into(),
+        source: Some(QuoteSource {
+            app_id: Some("editor".into()),
+            title: Some("Report".into()),
+            file_path: Some("/work/Notes.md".into()),
+            line_start: Some(7),
+            ..Default::default()
+        }),
+        images: vec![image("source.png")],
+    }))
+}
+
+fn active(ctrl: &AgentController) -> String {
+    ctrl.render_snapshot().active_unsent.unwrap()
+}
+
+fn no_replay(effects: &[AgentEffect]) {
+    no_start(effects);
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        AgentEffect::GrantShare(_)
+            | AgentEffect::BindShare { .. }
+            | AgentEffect::Root(_)
+            | AgentEffect::SendWithShare { .. }
+            | AgentEffect::ResumeAndSend { .. }
+    )));
+}
+
+fn saved_event(drafts: &DraftArchive, saved: bool) -> AgentEvent {
+    AgentEvent::DraftStorage {
+        key: drafts.key().map(str::to_owned),
+        saved,
+    }
+}
+
+#[test]
+fn three_started_drafts_recover_once_with_destinations_staging_and_the_first_keystroke_offline() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("First\n  Keep spacing ".into()));
+    let first = active(&ctrl);
+    ctrl.handle_intent(quote(first.clone(), "Check the source"));
+    ctrl.handle_intent(attachment(first.clone(), "Budget.pdf"));
+    let before = ctrl.render_snapshot();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "work".into(),
+        model: "beta/pro".into(),
+    }));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Second".into()));
+    let second = active(&ctrl);
+    act(&mut ctrl, ThreadAction::New);
+    let drafts = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Home".into())));
+    let home = active(&ctrl);
+    assert_eq!(
+        drafts.drafts.iter().map(|d| &d.id).collect::<Vec<_>>(),
+        [&home, &second, &first]
+    );
+    assert_eq!(drafts.active.as_ref(), Some(&home));
+    let mut ctrl = AgentController::restore(drafts, 101);
+    let opened = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(opened.contains(&AgentEffect::SetComposerText("Home".into())));
+    assert_eq!(ctrl.state().draft_project(), None);
+    no_replay(&ctrl.handle_intent(AgentIntent::DraftChanged("Home!".into())));
+    no_replay(&ctrl.handle_event(connected(false)));
+    assert!(ctrl.composer_visible());
+    assert_eq!(ctrl.current_draft(), "Home!");
+    let listed = archive(&act(&mut ctrl, ThreadAction::List));
+    let mut ctrl = AgentController::restore(listed, 102);
+    no_replay(&ctrl.handle_event(connected(false)));
+    assert!(
+        ctrl.handle_intent(AgentIntent::DrawerOpened)
+            .contains(&AgentEffect::Focus(FocusTarget::Surface))
+    );
+    assert!(ctrl.state().list_view());
+    assert!(!ctrl.state().needs_first_run_card());
+    let opened = act(&mut ctrl, ThreadAction::OpenDraft(second.clone()));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert_eq!(ctrl.current_draft(), "Second");
+    assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    assert_eq!(ctrl.state().active_instance(), Some("work"));
+    assert_eq!(ctrl.state().pending_model(), Some("beta/pro"));
+    no_replay(&ctrl.handle_intent(AgentIntent::DraftChanged("Second!".into())));
+    act(&mut ctrl, ThreadAction::OpenDraft(first.clone()));
+    assert_eq!(ctrl.current_draft(), "First\n  Keep spacing ");
+    assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    assert_eq!(ctrl.state().draft_project().unwrap().id, "one");
+    assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+    assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
+    assert_eq!(ctrl.state().pending_effort(), Some("high"));
+    assert_eq!(ctrl.state().pending_mode(), Some("full-access"));
+    let after = ctrl.render_snapshot();
+    assert_eq!(after.staged_images, before.staged_images);
+    assert_eq!(after.staged_documents, before.staged_documents);
+    assert_eq!(after.staged_quotes, before.staged_quotes);
+    assert_eq!(after.unsent_threads.len(), 3);
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    let opened = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    ctrl.handle_intent(AgentIntent::DraftChanged("First\n  Keep spacing !".into()));
+    ctrl.handle_intent(quote(first.clone(), "New note"));
+    let drafts = archive(&ctrl.handle_intent(attachment(first.clone(), "More.pdf")));
+    assert_eq!(drafts.quotes[&first].len(), 2);
+    assert_eq!(drafts.images[&first].len(), 2);
+    assert_eq!(drafts.documents[&first].len(), 2);
+    assert_eq!(drafts.drafts[0].text, "Home!");
+    assert_eq!(drafts.drafts[1].text, "Second!");
+    assert_eq!(drafts.drafts[2].text, "First\n  Keep spacing !");
+    assert!(drafts.followups.is_empty() && drafts.pending.is_none());
+    let mut ctrl = AgentController::restore(drafts, 103);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(active(&ctrl), first);
+    let remaining = archive(&act(&mut ctrl, ThreadAction::DiscardDraft(second.clone())));
+    assert_eq!(remaining.drafts.len(), 2);
+    assert!(remaining.drafts.iter().all(|d| d.id != second));
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::DraftChanged("No collisions".into()));
+    assert!(![first, second, home].contains(&active(&ctrl)));
+}
+
+fn start(ctrl: &mut AgentController, shared: bool) -> DraftArchive {
+    act(ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Original".into()));
+    let id = active(ctrl);
+    ctrl.handle_intent(quote(id.clone(), "Check this"));
+    ctrl.handle_intent(attachment(id, "Plan.pdf"));
+    if shared {
+        act(ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance));
+    }
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    no_replay(&effects);
+    let record = archive(&effects);
+    assert_eq!(record.pending.as_ref().unwrap().text, "Original");
+    assert_eq!(record.key().unwrap().len(), 32);
+    record
+}
+
+#[test]
+fn the_first_send_waits_for_a_durable_record_and_stop_or_failure_cannot_release_it() {
+    for interruption in ["stop", "disk", "disconnect"] {
+        let mut ctrl = restored();
+        let drafts = start(&mut ctrl, true);
+        let after = match interruption {
+            "stop" => ctrl.handle_intent(AgentIntent::StopAllFromMark),
+            "disk" => ctrl.handle_event(saved_event(&drafts, false)),
+            _ => ctrl.handle_event(AgentEvent::Disconnected),
+        };
+        if interruption != "stop" {
+            no_replay(&after);
+        }
+        assert!(archive(&after).pending.is_none());
+        assert!(!ctrl.state().sending());
+        assert_eq!(ctrl.current_draft(), "Original");
+        assert_eq!(ctrl.render_snapshot().staged_documents.len(), 1);
+        no_replay(&ctrl.handle_event(saved_event(&drafts, true)));
+    }
+}
+
+#[test]
+fn a_lost_acknowledgement_reconciles_exactly_once_without_replaying_or_restoring_grants() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, true);
+    let sent = ctrl.handle_event(saved_event(&drafts, true));
+    assert!(sent.iter().any(|effect| matches!(effect,
+        AgentEffect::SendWithShare { command: AgentCommand::Send { draft_key: Some(key), shares, .. }, .. }
+        if Some(key.as_str()) == drafts.key() && !shares.is_empty()
+    )));
+    no_replay(&ctrl.handle_event(saved_event(&drafts, true)));
+    let down = ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(down.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    let reconnected = ctrl.handle_event(connected(true));
+    no_replay(&reconnected);
+    assert!(has_command(&reconnected, |c| matches!(c,
+        AgentCommand::ResolveDraft { key } if Some(key.as_str()) == drafts.key()
+    )));
+    let mut ctrl = AgentController::restore(drafts.clone(), 20);
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    let reconnected = ctrl.handle_event(connected(true));
+    no_replay(&reconnected);
+    assert!(has_command(&reconnected, |c| matches!(
+        c,
+        AgentCommand::ResolveDraft { .. }
+    )));
+    let owner = active(&ctrl);
+    no_replay(&act(&mut ctrl, ThreadAction::DiscardDraft(owner.clone())));
+    assert_eq!(active(&ctrl), owner);
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    no_replay(&ctrl.handle_event(AgentEvent::DraftResolved {
+        key: "0".repeat(32),
+        thread: Some("wrong".into()),
+    }));
+    assert_eq!(active(&ctrl), owner);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Original\nMore".into()));
+    ctrl.handle_intent(quote(owner.clone(), "Later"));
+    let edited = archive(&ctrl.handle_intent(attachment(owner, "Other.pdf")));
+    let mut ctrl = AgentController::restore(edited, 21);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(connected(true));
+    let result = AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: Some("t-1".into()),
+    };
+    let reconciled = ctrl.handle_event(result.clone());
+    no_replay(&reconciled);
+    assert!(has_command(
+        &reconciled,
+        |c| matches!(c, AgentCommand::Select { thread:Some(t) } if t == "t-1")
+    ));
+    let recovered = archive(&reconciled);
+    assert!(recovered.drafts.is_empty() && recovered.pending.is_none());
+    assert_eq!(recovered.followups["t-1"], "More");
+    assert_eq!(recovered.quotes["t-1"].len(), 1);
+    assert_eq!(recovered.quotes["t-1"][0].comment, "Later");
+    assert_eq!(recovered.documents["t-1"].len(), 1);
+    assert_eq!(recovered.documents["t-1"][0].name, "Other.pdf");
+    assert_eq!(recovered.images["t-1"].len(), 1);
+    assert_eq!(ctrl.current_draft(), "More");
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    assert!(ctrl.handle_event(result).is_empty());
+}
+
+#[test]
+fn an_uncommitted_send_stays_editable_and_only_an_explicit_retry_gets_a_new_key() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    let old = drafts.key().unwrap();
+    let send = ctrl.handle_event(saved_event(&drafts, true));
+    assert!(has_command(
+        &send,
+        |c| matches!(c, AgentCommand::Send { draft_key:Some(key),.. } if key == old)
+    ));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    no_replay(&ctrl.handle_event(connected(true)));
+    let refused = ctrl.handle_event(AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "Disk".into(),
+        request: Some(old.to_owned()),
+    });
+    no_replay(&refused);
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    let result = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: old.to_owned(),
+        thread: None,
+    });
+    no_replay(&result);
+    assert!(archive(&result).pending.is_none());
+    assert_eq!(ctrl.current_draft(), "Original");
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    let retry = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_ne!(retry.key(), Some(old));
+    let sent = ctrl.handle_event(saved_event(&retry, true));
+    assert!(has_command(
+        &sent,
+        |c| matches!(c, AgentCommand::Send { draft_key: Some(key),.. } if Some(key.as_str()) == retry.key())
+    ));
+    let ack = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-2".into(),
+        turn: 1,
+    });
+    let done = archive(&ack);
+    assert!(done.pending.is_none() && done.drafts.is_empty() && done.followups.is_empty());
+    no_replay(&ctrl.handle_event(AgentEvent::Disconnected));
+    let later = ctrl.handle_event(connected(true));
+    no_replay(&later);
+    assert!(!has_command(&later, |cmd| matches!(
+        cmd,
+        AgentCommand::ResolveDraft { .. }
+    )));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+}
+
+#[test]
+fn new_reuses_only_an_empty_draft_for_that_destination_and_late_files_land_on_their_owner() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let first = active(&ctrl);
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "work".into(),
+        model: "beta/pro".into(),
+    }));
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    let other = active(&ctrl);
+    assert_ne!(other, first);
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    assert_eq!(active(&ctrl), first);
+    assert_eq!(ctrl.state().pending_model(), Some("beta/pro"));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    let (key, _) = ctrl.attachment_intake_context();
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    assert_eq!(active(&ctrl), other);
+    let result = archive(&ctrl.handle_intent(attachment(key, "Notes.pdf")));
+    assert_eq!(result.drafts[0].id, first);
+    assert_eq!(result.drafts[0].project.as_ref().unwrap().primary, "/work/Books");
+    assert_eq!(result.drafts[0].instance.as_deref(), Some("work"));
+    assert_eq!(result.drafts[0].model.as_deref(), Some("beta/pro"));
+    assert!(ctrl.render_snapshot().staged_documents.is_empty());
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    assert_ne!(active(&ctrl), first);
+    assert!(ctrl.current_draft().is_empty());
+    assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 1);
+}

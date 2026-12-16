@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
+mod archive;
+
 use std::collections::{HashMap, HashSet};
 
 use super::types::{
-    AgentEffect, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, UnsentThreadDraft,
+    AgentEffect, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -27,10 +29,10 @@ pub(super) struct Composer {
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
     pub(super) attachment_notice: Option<String>,
     pub(super) current_draft: String,
-    pub(super) submitted: Option<(String, String)>,
-    pub(super) submitted_quotes: Option<(String, Vec<u64>)>,
-    pub(super) submitted_images: Option<(String, Vec<u64>)>,
-    pub(super) submitted_documents: Option<(String, Vec<u64>)>,
+    pub(super) submitted: Option<Submission>,
+    pub(super) waiting_for_save: Option<AgentEffect>,
+    pub(super) save_failed: bool,
+    archive: Option<archive::Archive>,
     pub(super) said_of: Option<String>,
     pub(super) unsent_threads: Vec<UnsentThreadDraft>,
     pub(super) active_unsent: Option<String>,
@@ -42,6 +44,7 @@ pub(super) struct Composer {
     next_image_id: u64,
     next_document_id: u64,
     next_unsent_id: u64,
+    empty_drafts: Vec<UnsentThreadDraft>,
     retired_unsent: HashSet<String>,
     sent_unsent_threads: HashMap<String, String>,
 }
@@ -59,9 +62,9 @@ impl Composer {
             attachment_notice: None,
             current_draft: String::new(),
             submitted: None,
-            submitted_quotes: None,
-            submitted_images: None,
-            submitted_documents: None,
+            waiting_for_save: None,
+            save_failed: false,
+            archive: None,
             said_of: None,
             unsent_threads: Vec::new(),
             active_unsent: None,
@@ -71,6 +74,7 @@ impl Composer {
             next_image_id: 1,
             next_document_id: 1,
             next_unsent_id: 1,
+            empty_drafts: Vec::new(),
             retired_unsent: HashSet::new(),
             sent_unsent_threads: HashMap::new(),
         }
@@ -459,7 +463,11 @@ impl Composer {
             }
             QuoteTarget::Draft(did) => {
                 if self.active_unsent.as_deref() == Some(did.as_str())
-                    || self.unsent_threads.iter().any(|d| d.id == did)
+                    || self
+                        .unsent_threads
+                        .iter()
+                        .chain(&self.empty_drafts)
+                        .any(|d| d.id == did)
                 {
                     did
                 } else {
@@ -505,36 +513,62 @@ impl Composer {
         id
     }
 
+    fn draft_metadata(&self, state: &AgentState, id: &str) -> UnsentThreadDraft {
+        let active = self.active_unsent.as_deref() == Some(id);
+        UnsentThreadDraft {
+            destination_chosen: active && state.destination_chosen(),
+            project: state.draft_project().filter(|_| active).cloned(),
+            effort: state.pending_effort().filter(|_| active).map(str::to_owned),
+            mode: state.draft_mode().filter(|_| active).map(str::to_owned),
+            id: id.to_owned(),
+            text: String::new(),
+            fallback_title: None,
+            instance: state.active_instance().filter(|_| active).map(str::to_owned),
+            model: state.pending_model().filter(|_| active).map(str::to_owned),
+        }
+    }
+
+    pub(super) fn put_away_blank(&mut self, state: &AgentState) {
+        if let Some(id) = &self.active_unsent
+            && state.thread().is_none()
+            && !self.unsent_threads.iter().any(|draft| &draft.id == id)
+        {
+            let blank = self.draft_metadata(state, id);
+            self.empty_drafts
+                .retain(|d| d.id != blank.id && d.project != blank.project);
+            self.empty_drafts.push(blank);
+        }
+    }
+
+    pub(super) fn blank_for(
+        &mut self,
+        project: Option<&crowbar_protocol::lever::ProjectSummary>,
+    ) -> Option<UnsentThreadDraft> {
+        let index = self
+            .empty_drafts
+            .iter()
+            .position(|d| d.project.as_ref().map(|p| (&p.id, &p.primary)) == project.map(|p| (&p.id, &p.primary)))?;
+        Some(self.empty_drafts.swap_remove(index))
+    }
+
     fn ensure_unsent_row(&mut self, state: &AgentState, id: &str, fallback_title: Option<String>) {
         if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
             if existing.fallback_title.is_none() {
                 existing.fallback_title = fallback_title;
             }
         } else {
-            let text = self.drafts.get(id).cloned().unwrap_or_default();
-            self.unsent_threads.insert(
-                0,
-                UnsentThreadDraft {
-                    destination_chosen: self.active_unsent.as_deref() == Some(id) && state.destination_chosen(),
-                    project: self
-                        .active_unsent
-                        .as_deref()
-                        .filter(|key| *key == id)
-                        .and_then(|_| state.draft_project().cloned()),
-                    effort: state.pending_effort().map(str::to_owned),
-                    mode: state.draft_mode().map(str::to_owned),
-                    id: id.to_string(),
-                    text,
-                    fallback_title,
-                    instance: state.active_instance().map(str::to_string),
-                    model: state.pending_model().map(str::to_owned),
-                },
-            );
+            let mut draft = match self.empty_drafts.iter().position(|d| d.id == id) {
+                Some(index) => self.empty_drafts.swap_remove(index),
+                None => self.draft_metadata(state, id),
+            };
+            draft.text = self.drafts.get(id).cloned().unwrap_or_default();
+            draft.fallback_title = fallback_title;
+            self.unsent_threads.insert(0, draft);
         }
     }
 
-    fn prune_unsent_if_empty(&mut self, key: &str) {
-        if !key.starts_with(UNSENT_DRAFT_PREFIX) {
+    pub(super) fn prune_unsent_if_empty(&mut self, key: &str) {
+        if !key.starts_with(UNSENT_DRAFT_PREFIX) || self.pending_owner() == Some(key) {
             return;
         }
         let has_text = self.drafts.get(key).is_some_and(|t| has_meaningful_draft_text(t));
@@ -663,26 +697,10 @@ impl Composer {
                 }
             };
             self.drafts.insert(id.clone(), text.to_string());
-            let fallback_title = self
-                .unsent_threads
-                .iter()
-                .find(|d| d.id == id)
-                .and_then(|d| d.fallback_title.clone());
-            let entry = UnsentThreadDraft {
-                destination_chosen: state.destination_chosen(),
-                project: state.draft_project().cloned(),
-                effort: state.pending_effort().map(str::to_owned),
-                mode: state.draft_mode().map(str::to_owned),
-                id: id.clone(),
-                text: text.to_string(),
-                fallback_title,
-                instance: state.active_instance().map(str::to_string),
-                model: state.pending_model().map(str::to_owned),
-            };
             if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
-                *existing = entry;
+                text.clone_into(&mut existing.text);
             } else {
-                self.unsent_threads.insert(0, entry);
+                self.ensure_unsent_row(state, &id, None);
             }
         } else if let Some(id) = self.active_unsent.clone() {
             self.drafts.remove(&id);
@@ -692,7 +710,7 @@ impl Composer {
             let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
                 || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
                 || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty());
-            if has_staged {
+            if has_staged || self.pending_owner() == Some(id.as_str()) {
                 if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                     existing.text.clear();
                 }
@@ -708,6 +726,9 @@ impl Composer {
     }
 
     pub(super) fn discard_unsent(&mut self, id: &str) -> bool {
+        if self.pending_owner() == Some(id) {
+            return false;
+        }
         let before = self.unsent_threads.len();
         self.retired_unsent.insert(id.to_string());
         self.unsent_threads.retain(|d| d.id != id);
@@ -725,6 +746,23 @@ impl Composer {
             self.attachment_notice = None;
         }
         before != self.unsent_threads.len() || was_active
+    }
+
+    pub(super) fn acknowledge(&mut self, thread: &str, open: bool) -> Option<String> {
+        let sent = self.submitted.take()?;
+        let owner = sent.owner;
+        self.rechecks.remove(&owner);
+        self.ignored.remove(&owner);
+        reconcile_quotes_on_sent(&mut self.quotes, &owner, thread, &sent.quotes);
+        reconcile_staged_images_on_sent(&mut self.attached_images, &owner, thread, &sent.images);
+        reconcile_staged_documents_on_sent(&mut self.attached_documents, &owner, thread, &sent.documents);
+        let input = open.then_some(self.current_draft.as_str());
+        let next = reconcile_draft_on_sent(&mut self.drafts, &owner, thread, &sent.text, input);
+        self.finish_sent_unsent(&owner, thread);
+        if sent.key.is_some() {
+            self.keep_followup(thread);
+        }
+        next
     }
 
     /// Drops only the virtual unsent-thread row after Lever acknowledges `Sent`,
@@ -792,8 +830,11 @@ impl Composer {
     }
 
     pub(super) fn has_current_content(&self, state: &AgentState) -> bool {
-        has_meaningful_draft_text(&self.current_draft)
-            || !self.current_quotes(state).is_empty()
+        self.active_unsent
+            .as_ref()
+            .is_some_and(|id| self.unsent_threads.iter().any(|d| &d.id == id))
+            || has_meaningful_draft_text(&self.current_draft)
+            || self.has_current_quotes(state)
             || self.has_current_attachments(state)
     }
 
@@ -874,7 +915,7 @@ pub(crate) fn collect_send_images(quotes: &[StagedQuote], draft_images: &[Staged
             }
             out.push(SendImage {
                 mime_type: img.mime_type.clone(),
-                data_base64: img.data_base64.clone(),
+                data_base64: img.data_base64.to_string(),
                 label: img.label.clone().or_else(|| source_label.clone()),
             });
         }
@@ -885,7 +926,7 @@ pub(crate) fn collect_send_images(quotes: &[StagedQuote], draft_images: &[Staged
         }
         out.push(SendImage {
             mime_type: img.mime_type.clone(),
-            data_base64: img.data_base64.clone(),
+            data_base64: img.data_base64.to_string(),
             label: img.label.clone(),
         });
     }

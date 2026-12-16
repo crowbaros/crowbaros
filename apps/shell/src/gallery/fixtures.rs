@@ -1150,7 +1150,7 @@ pub(super) fn picture(kind: &str) -> StagedImage {
         width: W,
         height: H,
         label: None,
-        data_base64: base64::engine::general_purpose::STANDARD.encode(png),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(png).into(),
         source_path: None,
     }
 }
@@ -1164,7 +1164,7 @@ pub(super) fn sent_picture(id: &str, kind: &str, label: &str) -> crate::agent::I
         width: staged.width,
         height: staged.height,
         label: Some(label.into()),
-        thumbnail_base64: Some(staged.data_base64),
+        thumbnail_base64: Some(staged.data_base64.to_string()),
     }
 }
 

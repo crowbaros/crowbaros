@@ -103,6 +103,14 @@ pub(crate) enum AgentEvent {
         turns: Vec<Turn>,
         more: bool,
     },
+    DraftStorage {
+        key: Option<String>,
+        saved: bool,
+    },
+    DraftResolved {
+        key: String,
+        thread: Option<String>,
+    },
     Sent {
         thread: String,
         turn: u64,
@@ -397,7 +405,11 @@ pub(crate) enum AgentCommand {
         path: Option<String>,
         exact: bool,
     },
+    ResolveDraft {
+        key: String,
+    },
     Send {
+        draft_key: Option<String>,
         project: Option<Box<ProjectSummary>>,
         thread: Option<String>,
         instance: Option<String>,

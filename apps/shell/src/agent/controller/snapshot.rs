@@ -104,7 +104,11 @@ impl AgentController {
             removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
-            attachment_notice: self.composer.attachment_notice.clone(),
+            attachment_notice: if self.composer.save_failed {
+                Some("Drafts could not be saved. Keep the shell open and check local storage.".into())
+            } else {
+                self.composer.attachment_notice.clone()
+            },
             draft_threads: self.composer.draft_thread_ids(),
             unsent_threads: self.composer.unsent_threads.clone(),
             active_unsent: self.composer.active_unsent.clone(),

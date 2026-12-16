@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::composer::{
-    draft_key, reconcile_quotes_on_sent, reconcile_staged_documents_on_sent, reconcile_staged_images_on_sent,
-};
-use super::{
-    AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, reconcile_draft_on_sent,
-};
+use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, draft_key};
 use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, RequestState};
 
 impl AgentController {
@@ -53,6 +48,87 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        let mut effects = match event {
+            AgentEvent::DraftStorage { key, saved } => self.drafts_saved(key, saved),
+            AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread),
+            AgentEvent::Error { request: Some(key), .. } if self.composer.pending_key() == Some(key.as_str()) => {
+                self.state
+                    .show_error("Could not check whether Lever saved the first message. Try again.");
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+            }
+            event => self.update_event(event),
+        };
+        self.composer.save_changes(&self.state, &mut effects);
+        effects
+    }
+
+    fn drafts_saved(&mut self, key: Option<String>, saved: bool) -> Vec<AgentEffect> {
+        let mut effects = Vec::new();
+        let changed = self.composer.save_failed == saved;
+        self.composer.save_failed = !saved;
+        if key.is_some()
+            && self.composer.pending_key() == key.as_deref()
+            && let Some(effect) = self.composer.waiting_for_save.take()
+        {
+            if saved && self.state.connected() && self.state.sending() {
+                effects.push(effect);
+            } else {
+                self.cancel_before_send(
+                    "Could not save this draft. Check local storage and try again.",
+                    &mut effects,
+                );
+            }
+        }
+        if changed {
+            effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+        }
+        effects
+    }
+
+    fn cancel_before_send(&mut self, message: &str, effects: &mut Vec<AgentEffect>) {
+        self.composer.submitted = None;
+        self.shares.restore_unsent_picks();
+        self.shares.revoke_unsent_shares(&self.state, effects);
+        self.state.share_grant_failed(None, message.to_owned());
+        effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+    }
+
+    fn resolve_draft(&mut self, key: &str, thread: Option<String>) -> Vec<AgentEffect> {
+        if self.composer.pending_key() != Some(key) || self.composer.waiting_for_save.is_some() {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        let active = self.composer.active_unsent.as_deref() == self.composer.pending_owner()
+            && self.state.thread().is_none()
+            && !self.state.list_view();
+        if let Some(thread) = thread {
+            self.acknowledge_message(&thread, false);
+            if active {
+                self.apply_action(ThreadAction::Open(thread), &mut effects);
+            }
+        } else if let Some(submitted) = self.composer.submitted.take() {
+            self.composer.prune_unsent_if_empty(&submitted.owner);
+            if active && self.state.error().is_none() {
+                self.state
+                    .show_error("The first message was not sent. Send it again when ready.");
+            }
+        }
+        effects.extend([AgentEffect::SyncAgentView, AgentEffect::RefreshWindows]);
+        effects
+    }
+
+    fn request_receipt(&self, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = self.composer.pending_key()
+            && self.composer.waiting_for_save.is_none()
+            && self.state.connected()
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
+                key: key.to_owned(),
+            }));
+        }
+    }
+
+    fn update_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if matches!(&event, AgentEvent::Resumed(record) | AgentEvent::Recovered(record) if self.state.thread() != Some(&record.thread))
         {
             return Vec::new();
@@ -122,7 +198,7 @@ impl AgentController {
             _ => {}
         }
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
-        let event = self.state.placed(event);
+        let mut event = self.state.placed(event);
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
         if let AgentEvent::Lifecycle { thread, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);
@@ -133,6 +209,33 @@ impl AgentController {
             AgentEvent::Sent { .. } | AgentEvent::SteerTaken { .. } | AgentEvent::QueueTaken { .. }
         );
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
+        let connected = matches!(event, AgentEvent::Connected { .. });
+        if let AgentEvent::Connected {
+            resumed,
+            preserved_thread,
+            resume_error,
+            ..
+        } = &mut event
+            && self.state.thread().is_none()
+            && self.composer.active_unsent.is_some()
+            && (resumed.is_some() || preserved_thread.is_some())
+        {
+            *resumed = None;
+            *preserved_thread = None;
+            *resume_error = None;
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+        }
+        if (is_disconnected
+            || connected
+            || matches!(event, AgentEvent::Instances(_))
+            || matches!(&event, AgentEvent::Status(status) if status.harnesses.is_empty()))
+            && self.state.thread().is_none()
+            && !self.state.destination_chosen()
+            && let Some(active) = self.composer.active_unsent.as_ref()
+            && let Some(draft) = self.composer.unsent_threads.iter().find(|d| &d.id == active).cloned()
+        {
+            self.composer.restore_selection(&mut self.state, &draft);
+        }
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
@@ -266,10 +369,9 @@ impl AgentController {
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {
-            self.composer.submitted = None;
-            self.composer.submitted_quotes = None;
-            self.composer.submitted_images = None;
-            self.composer.submitted_documents = None;
+            if self.composer.pending_key().is_none() || self.composer.waiting_for_save.take().is_some() {
+                self.composer.submitted = None;
+            }
             self.shares.disconnected(&self.state, &mut effects);
         }
 
@@ -277,56 +379,24 @@ impl AgentController {
             self.shares
                 .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
         }
+        if connected
+            || (is_error
+                && error_request.is_none()
+                && error_code
+                    .as_ref()
+                    .is_some_and(|code| code.as_str() != crate::agent::types::DISCONNECTED))
+        {
+            self.request_receipt(&mut effects);
+        }
         if is_sent {
             self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
-            let submitted_quotes = self.take_sent_quotes(&new_key);
-            let submitted_images = self.composer.submitted_images.take();
-            let submitted_documents = self.composer.submitted_documents.take();
-            if let Some((key, submitted_text)) = self.composer.submitted.take() {
-                self.composer.rechecks.remove(&key);
-                self.composer.ignored.remove(&key);
-                let sent_quote_ids = submitted_quotes
-                    .as_ref()
-                    .filter(|(q_key, _)| q_key == &key)
-                    .map_or(&[][..], |(_, ids)| ids.as_slice());
-                reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, sent_quote_ids);
-                let sent_image_ids = submitted_images
-                    .as_ref()
-                    .filter(|(i_key, _)| i_key == &key)
-                    .map_or(&[][..], |(_, ids)| ids.as_slice());
-                reconcile_staged_images_on_sent(&mut self.composer.attached_images, &key, &new_key, sent_image_ids);
-                let sent_doc_ids = submitted_documents
-                    .as_ref()
-                    .filter(|(d_key, _)| d_key == &key)
-                    .map_or(&[][..], |(_, ids)| ids.as_slice());
-                reconcile_staged_documents_on_sent(&mut self.composer.attached_documents, &key, &new_key, sent_doc_ids);
-                let open_input = self.drawer_up.then_some(self.composer.current_draft.as_str());
-                if let Some(next) =
-                    reconcile_draft_on_sent(&mut self.composer.drafts, &key, &new_key, &submitted_text, open_input)
-                {
-                    self.slash_menu.forget_dismissal_unless_for(&next);
-                    self.composer.current_draft.clone_from(&next);
-                    effects.push(AgentEffect::SetComposerText(next));
-                }
-                self.composer.finish_sent_unsent(&key, &new_key);
-                effects.push(AgentEffect::RefreshWindows);
-            } else {
-                if let Some((key, sent_ids)) = submitted_quotes {
-                    reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, &sent_ids);
-                }
-                if let Some((key, sent_ids)) = submitted_images {
-                    reconcile_staged_images_on_sent(&mut self.composer.attached_images, &key, &new_key, &sent_ids);
-                }
-                if let Some((key, sent_ids)) = submitted_documents {
-                    reconcile_staged_documents_on_sent(
-                        &mut self.composer.attached_documents,
-                        &key,
-                        &new_key,
-                        &sent_ids,
-                    );
-                }
+            if let Some(next) = self.acknowledge_message(&new_key, self.drawer_up) {
+                self.slash_menu.forget_dismissal_unless_for(&next);
+                self.composer.current_draft.clone_from(&next);
+                effects.push(AgentEffect::SetComposerText(next));
             }
+            effects.push(AgentEffect::RefreshWindows);
             if self.drawer_up {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 notify_drawer = true;
@@ -372,6 +442,12 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        let mut effects = self.update_intent(intent);
+        self.composer.save_changes(&self.state, &mut effects);
+        effects
+    }
+
+    fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         if !matches!(
             intent,
             AgentIntent::RememberPlace { .. }
@@ -605,6 +681,12 @@ impl AgentController {
             }
             // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
+                if self.composer.waiting_for_save.take().is_some() {
+                    self.cancel_before_send(
+                        "The Agent was stopped before sending. Send this message again to carry on.",
+                        &mut effects,
+                    );
+                }
                 self.stop_all_hands(&mut effects);
             }
             AgentIntent::AnswerRequest { request, answer } => {
@@ -747,6 +829,9 @@ impl AgentController {
                     &mut effects,
                 );
                 self.state.share_grant_failed(request.as_deref(), message);
+                if request.is_none() {
+                    self.request_receipt(&mut effects);
+                }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
@@ -755,17 +840,7 @@ impl AgentController {
             AgentIntent::SendNotSent { message } => {
                 // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
                 self.state.mark_hands_stopped();
-                self.composer.submitted = None;
-                self.composer.submitted_quotes = None;
-                self.composer.submitted_images = None;
-                self.composer.submitted_documents = None;
-                self.shares.restore_unsent_picks();
-                self.shares.revoke_unsent_shares(&self.state, &mut effects);
-                self.state.share_grant_failed(None, message);
-                if self.drawer_up {
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
+                self.cancel_before_send(&message, &mut effects);
             }
             AgentIntent::AddQuote {
                 preview,

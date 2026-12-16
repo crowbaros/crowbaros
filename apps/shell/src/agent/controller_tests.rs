@@ -7359,7 +7359,7 @@ fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft
 
     let mut ctrl = connected_controller();
     let (key_before, _) = ctrl.attachment_intake_context();
-    assert!(key_before.is_empty());
+    assert!(key_before.starts_with("draft:"));
 
     let clip_img = || StagedImage {
         id: 0,

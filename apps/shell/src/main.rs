@@ -50,7 +50,7 @@ use std::{
     time::Duration,
 };
 
-use agent::{AgentController, AgentIntent, AgentViewSnapshot};
+use agent::{AgentIntent, AgentViewSnapshot};
 use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
@@ -544,9 +544,7 @@ fn run() -> anyhow::Result<()> {
             None
         });
 
-    let agent_tx = agent::start_from_env(tx.carrying());
-    let agent_configured = agent_tx.is_some();
-    let agent_controller = AgentController::new(agent_configured);
+    let (agent_controller, agent_tx) = agent::start_from_env(tx.carrying());
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
         state: agent_controller.state().clone(),
         ..Default::default()
@@ -726,9 +724,10 @@ fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::agent::AgentController;
     use super::{
-        AgentController, AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient,
-        apply_appearance, events, theme, theme_catalog, tick,
+        AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient, apply_appearance,
+        events, theme, theme_catalog, tick,
     };
     use gpui::AppContext;
     use std::io::ErrorKind;
