@@ -12,9 +12,9 @@ pub mod crowbar_agent_manager_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_agent_manager_v1";
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "thread_asks", since: 2, destructor: false, args: &[ArgInfo { name: "threads", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "check_thread_allowances", since: 3, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "caller", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "pending_alias", kind: ArgKind::String, nullable: true, interface: None }, ] }, ], events: &[MessageInfo { name: "thread_asks", since: 2, destructor: false, args: &[ArgInfo { name: "threads", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "thread_allowances", since: 3, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "allowed", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -34,6 +34,13 @@ pub mod crowbar_agent_manager_v1 {
         },
         /// destroy the manager
         Destroy,
+        /// check the caller's access for a send or Stop
+        CheckThreadAllowances {
+            serial: u32,
+            caller: String,
+            target: String,
+            pending_alias: Option<String>,
+        },
     }
 
     impl Request {
@@ -43,6 +50,7 @@ pub mod crowbar_agent_manager_v1 {
                 Self::EndTurn { .. } => 1,
                 Self::RevokeThreadShares { .. } => 2,
                 Self::Destroy => 3,
+                Self::CheckThreadAllowances { .. } => 4,
             }
         }
 
@@ -59,6 +67,12 @@ pub mod crowbar_agent_manager_v1 {
                     thread_id: args.string()?,
                 },
                 3 => Self::Destroy,
+                4 => Self::CheckThreadAllowances {
+                    serial: args.uint()?,
+                    caller: args.string()?,
+                    target: args.string()?,
+                    pending_alias: args.string_opt()?,
+                },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
             args.finish()?;
@@ -78,6 +92,12 @@ pub mod crowbar_agent_manager_v1 {
                     out.string(&thread_id);
                 }
                 Self::Destroy => {}
+                Self::CheckThreadAllowances { serial, caller, target, pending_alias } => {
+                    out.uint(serial);
+                    out.string(&caller);
+                    out.string(&target);
+                    out.string_opt(pending_alias.as_deref());
+                }
             }
         }
     }
@@ -99,12 +119,18 @@ pub mod crowbar_agent_manager_v1 {
         ThreadAsks {
             threads: String,
         },
+        /// answer a thread allowance check
+        ThreadAllowances {
+            serial: u32,
+            allowed: u32,
+        },
     }
 
     impl Event {
         pub fn opcode(&self) -> u16 {
             match self {
                 Self::ThreadAsks { .. } => 0,
+                Self::ThreadAllowances { .. } => 1,
             }
         }
 
@@ -112,6 +138,10 @@ pub mod crowbar_agent_manager_v1 {
             let message = match opcode {
                 0 => Self::ThreadAsks {
                     threads: args.string()?,
+                },
+                1 => Self::ThreadAllowances {
+                    serial: args.uint()?,
+                    allowed: args.uint()?,
                 },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
@@ -123,6 +153,10 @@ pub mod crowbar_agent_manager_v1 {
             match self {
                 Self::ThreadAsks { threads } => {
                     out.string(&threads);
+                }
+                Self::ThreadAllowances { serial, allowed } => {
+                    out.uint(serial);
+                    out.uint(allowed);
                 }
             }
         }

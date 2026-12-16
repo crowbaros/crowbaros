@@ -425,6 +425,27 @@ impl Shares {
         self.once.retain(|(t, target, _), _| !(t == thread && target.is_use()));
     }
 
+    pub(crate) fn covered_by(&self, target: &str, caller: &str) -> bool {
+        let covers = |owner: &str, item: &ShareTarget, grant: &ShareGrant| {
+            owner != target
+                || grant.session_id != self.agent_session
+                || self
+                    .allowances
+                    .get(&(caller.to_owned(), item.clone()))
+                    .is_some_and(|held| {
+                        held.session_id == self.agent_session
+                            && (!matches!(item, ShareTarget::UseDisplay(_)) || held.workspace == grant.workspace)
+                    })
+        };
+        self.allowances
+            .iter()
+            .all(|((owner, item), grant)| covers(owner, item, grant))
+            && self
+                .once
+                .iter()
+                .all(|((owner, item, _), grant)| covers(owner, item, grant))
+    }
+
     pub(crate) fn allowances_json(&self) -> String {
         let mut entries: Vec<(&String, &ShareTarget)> = self.allowances.keys().map(|(t, k)| (t, k)).collect();
         entries.sort_by(|(ta, ka), (tb, kb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
@@ -604,6 +625,41 @@ impl Shares {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covering_a_thread_requires_every_live_target_kind_and_pinned_workspace() {
+        let mut shares = Shares::default();
+        let grant = ShareGrant {
+            session_id: 0,
+            workspace: 1,
+        };
+        let item = ShareTarget::UseDisplay("TEST-1".into());
+        shares.grant(ShareScope::Allowance, "other", item.clone(), None, grant);
+        assert!(shares.covered_by("target", "caller"));
+        shares.grant(ShareScope::Allowance, "target", item.clone(), None, grant);
+        shares.grant(
+            ShareScope::Allowance,
+            "caller",
+            ShareTarget::Display("TEST-1".into()),
+            None,
+            grant,
+        );
+        assert!(!shares.covered_by("target", "caller"));
+        for wrong in [
+            ShareGrant { workspace: 2, ..grant },
+            ShareGrant { session_id: 1, ..grant },
+        ] {
+            shares.grant(ShareScope::Allowance, "caller", item.clone(), None, wrong);
+            assert!(!shares.covered_by("target", "caller"));
+        }
+        shares.grant(ShareScope::Allowance, "caller", item, None, grant);
+        assert!(shares.covered_by("target", "caller"));
+        shares.grant(ShareScope::Once, "target", ShareTarget::UseWindow(11), None, grant);
+        shares.grant(ShareScope::Once, "caller", ShareTarget::UseWindow(11), None, grant);
+        assert!(!shares.covered_by("target", "caller"));
+        shares.grant(ShareScope::Allowance, "caller", ShareTarget::UseWindow(11), None, grant);
+        assert!(shares.covered_by("target", "caller"));
+    }
 
     #[test]
     fn share_once_is_consumed_while_allowance_persists_and_respects_consumer() {

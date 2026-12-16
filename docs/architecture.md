@@ -370,6 +370,13 @@ that takes no other program's word for who is asking.
   request only while the desktop is unlocked, the Agent's surface is showing,
   and it has just seen the person's own input there. Shares are kept in
   memory alone, and end when Lever or Fulcrum restarts.
+  Version 3 of Lever's private `crowbar_agent_manager_v1` lets Lever ask
+  whether one thread covers another's root and share allowances before
+  a send or Stop. Fulcrum checks both threads and the destination's pending
+  share alias together. It compares the resource, kind of access and pinned
+  workspace, including one-use shares. The check grants, transfers and
+  consumes no access. Lever accepts a reply only for the pending serial
+  on the same connection, before its deadline.
 - **An app is offered what a program is on any desktop**, ordinary screencopy
   included. It is refused the capture and the list of windows that go by
   shares, virtual input, the actions on windows, and every one of the Agent's

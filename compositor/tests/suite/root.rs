@@ -11,7 +11,13 @@ use super::ask::{
     RootHelperClient, THREAD, THREAD_ACT, click_rect, control_reply, drawer_rect, install_act, open_drawer, person_ask,
     press_confirm_chord, send_thread_ask, start_with_root_helper, wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
 };
-use crate::common::{Compositor, agent_ops::WaylandAgentClient, control::Control, own_uid};
+use crate::common::{
+    Compositor,
+    agent_ops::WaylandAgentClient,
+    capture::{LeverWayland, WireFailure},
+    control::Control,
+    own_uid,
+};
 
 const KEY_ESC: u32 = 1;
 const OTHER_THREAD: &str = "t-ba9876543210";
@@ -339,6 +345,70 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
     );
     send_thread_ask(&mut rh, "a-3", THREAD, THREAD_ACT);
     assert_eq!(wait_for_ask(&compositor).id, "a-3");
+}
+
+#[test]
+fn the_manager_keeps_thread_sockets_at_one_reports_asks_from_two_and_checks_allowances_from_three() {
+    for version in 1..=3 {
+        let (compositor, socket) = start_with_root_helper(own_uid());
+        let _shell = open_drawer(&compositor);
+        let mut lever = LeverWayland::connect_version(&compositor.agent_wayland_socket(), version).unwrap();
+        let thread_socket = lever.create_thread_socket(THREAD).unwrap();
+        let mut rh = RootHelperClient::connect(&socket);
+        send_thread_ask(&mut rh, "waiting", THREAD, THREAD_ACT);
+        assert_eq!(wait_for_ask(&compositor).id, "waiting");
+        if version == 3 {
+            assert!(lever.covers(OTHER_THREAD, THREAD, None));
+        } else {
+            lever.roundtrip().unwrap();
+        }
+        assert_eq!(lever.thread_asks, if version >= 2 { THREAD } else { "" });
+        lever.destroy_thread_socket(&thread_socket).unwrap();
+        if version < 3 {
+            assert!(matches!(
+                lever.check_allowances(OTHER_THREAD, THREAD, None),
+                Err(WireFailure::ProtocolError { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn the_manager_checks_root_and_shares_together_without_changing_them() {
+    let (compositor, _socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let _shell = open_drawer(&compositor);
+    let mut lever = compositor.lever_wayland();
+    assert!(lever.covers(THREAD, OTHER_THREAD, None));
+    assert!(!lever.covers(THREAD, THREAD, None));
+    assert!(!lever.covers("", OTHER_THREAD, None));
+    give_root_allowance(&compositor, &mut control, OTHER_THREAD);
+    assert!(!lever.covers(THREAD, OTHER_THREAD, None));
+    assert!(lever.covers(OTHER_THREAD, THREAD, None));
+    give_root_allowance(&compositor, &mut control, THREAD);
+    assert!(lever.covers(THREAD, OTHER_THREAD, None));
+    let mut share = |thread: &str| {
+        press_on_drawer(&compositor);
+        assert_eq!(
+            control_reply(
+                &mut control,
+                &format!(r#"{{"op":"grant_share","thread":"{thread}","kind":"clipboard","scope":"allowance"}}"#)
+            ),
+            r#"{"reply":"ok"}"#
+        );
+    };
+    share("pending:42");
+    assert!(!lever.covers(THREAD, OTHER_THREAD, Some("pending:42")));
+    share(OTHER_THREAD);
+    assert!(!lever.covers(THREAD, OTHER_THREAD, None));
+    compositor.with(|state| state.set_yolo_mode(true));
+    assert!(lever.covers(THREAD, OTHER_THREAD, None));
+    compositor.with(|state| state.set_yolo_mode(false));
+    assert!(!lever.covers(THREAD, OTHER_THREAD, None));
+    share(THREAD);
+    assert!(lever.covers(THREAD, OTHER_THREAD, Some("pending:42")));
+    lever.revoke_thread_shares(THREAD).unwrap();
+    assert!(!lever.covers(THREAD, OTHER_THREAD, None));
 }
 
 #[test]

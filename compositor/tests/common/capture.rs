@@ -155,6 +155,7 @@ pub(crate) struct LeverWayland {
     pub context: super::agent_ops::ContextState,
     pub closed_sockets: Vec<u32>,
     pub thread_asks: String,
+    allowance_reply: Option<bool>,
     bridge_id: Option<u32>,
     /// What Fulcrum told the tree bridge, in order.
     pub bridge_events: Vec<super::trees::BridgeEvent>,
@@ -163,6 +164,10 @@ pub(crate) struct LeverWayland {
 
 impl LeverWayland {
     pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
+        Self::connect_version(path, crowbar_agent_manager_v1::VERSION)
+    }
+
+    pub(crate) fn connect_version(path: &Path, version: u32) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -179,7 +184,7 @@ impl LeverWayland {
                 break;
             }
         }
-        let manager_id = raw.bind_global(crowbar_agent_manager_v1::NAME, crowbar_agent_manager_v1::VERSION)?;
+        let manager_id = raw.bind_global(crowbar_agent_manager_v1::NAME, version)?;
         Ok(Self {
             raw,
             manager_id,
@@ -187,6 +192,7 @@ impl LeverWayland {
             context: super::agent_ops::ContextState::default(),
             closed_sockets: Vec::new(),
             thread_asks: String::new(),
+            allowance_reply: None,
             bridge_id: None,
             bridge_events: Vec::new(),
             updates: BTreeMap::new(),
@@ -198,10 +204,13 @@ impl LeverWayland {
         use super::trees::{BridgeEvent, UpdateOutcome};
         let mut reader = ArgReader::new(&msg.body, self.raw.fds());
         if msg.header.object == self.manager_id {
-            if let Ok(crowbar_agent_manager_v1::Event::ThreadAsks { threads }) =
-                crowbar_agent_manager_v1::Event::decode(msg.header.opcode, &mut reader)
-            {
-                self.thread_asks = threads;
+            match crowbar_agent_manager_v1::Event::decode(msg.header.opcode, &mut reader).unwrap() {
+                crowbar_agent_manager_v1::Event::ThreadAsks { threads } => self.thread_asks = threads,
+                crowbar_agent_manager_v1::Event::ThreadAllowances { serial, allowed } => {
+                    assert_eq!(serial, 17);
+                    assert!(allowed <= 1);
+                    assert!(self.allowance_reply.replace(allowed == 1).is_none());
+                }
             }
             return true;
         }
@@ -451,6 +460,29 @@ impl LeverWayland {
     pub(crate) fn destroy_thread_socket(&mut self, socket: &ThreadSocket) -> Result<(), WireFailure> {
         self.raw
             .send(socket.object_id, crowbar_thread_socket_v1::Request::Destroy)?;
+        self.roundtrip()
+    }
+
+    pub(crate) fn covers(&mut self, caller: &str, target: &str, alias: Option<&str>) -> bool {
+        self.check_allowances(caller, target, alias).unwrap();
+        self.allowance_reply.take().unwrap()
+    }
+
+    pub(crate) fn check_allowances(
+        &mut self,
+        caller: &str,
+        target: &str,
+        alias: Option<&str>,
+    ) -> Result<(), WireFailure> {
+        self.raw.send(
+            self.manager_id,
+            crowbar_agent_manager_v1::Request::CheckThreadAllowances {
+                serial: 17,
+                caller: caller.into(),
+                target: target.into(),
+                pending_alias: alias.map(str::to_owned),
+            },
+        )?;
         self.roundtrip()
     }
 
