@@ -1531,7 +1531,7 @@ impl SettingsPage for AppearancePage {
         if state.trial.is_some() {
             return format!("Previewing on your desktop. Undo returns to {}.", state.saved_name());
         }
-        "Preview in Settings. Save to apply it to your desktop.".into()
+        "Preview in Settings. Save to keep your changes.".into()
     }
 
     fn error(&self) -> Option<String> {

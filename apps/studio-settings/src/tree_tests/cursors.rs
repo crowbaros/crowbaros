@@ -166,6 +166,11 @@ fn an_offline_cursor_preview_can_be_saved_without_promising_desktop_support(cx: 
     let note = "Can’t check desktop cursor support. You can still preview and save.";
     assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
     choose(cx, "Cursor size", "40 px");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Preview in Settings. Save to keep your changes.")
+            .is_some()
+    );
     keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap().cursor.size.value.pixels(), 40);
     assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
