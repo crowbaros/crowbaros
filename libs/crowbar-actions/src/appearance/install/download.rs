@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePaths, MAX_ARCHIVE_BYTES, Staging, ThemePackagesPort, archive, verify_digest};
+use super::{AppearancePaths, MAX_ARCHIVE_BYTES, Publication, Staging, ThemePackagesPort, archive, verify_digest};
 use crate::{ActionError, appearance::hex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -110,6 +110,8 @@ pub fn download(
     let bytes = data.len();
     verify_digest(Some(&args.sha256), &format!("{:x}", Sha256::digest(&data)))?;
     let files = BTreeMap::from([(DATA.into(), data), (RECEIPT.into(), receipt)]);
-    Staging::prepare(&parent, files)?.publish(&download, cancelled)?;
+    if let Publication::Taken = Staging::prepare(&parent, files)?.publish(&download, cancelled)? {
+        cached(paths, &download)?;
+    }
     Ok(DownloadReport { download, bytes })
 }

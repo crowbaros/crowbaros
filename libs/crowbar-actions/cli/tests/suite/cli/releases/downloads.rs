@@ -117,6 +117,42 @@ fn verified_downloads_are_private_reusable_offline_and_distinct_from_install_and
 }
 
 #[test]
+fn simultaneous_downloads_of_one_pin_share_the_verified_copy() {
+    let home = TempHome::new("same-download");
+    let paths = home.appearance_paths();
+    let revision = "3".repeat(40);
+    let bytes = release_tar(&revision, &format!("52 comment={revision}\n"));
+    let pin = pinned(&revision, &bytes);
+    let remote = Repository(bytes.clone());
+    let ready = std::sync::Barrier::new(2);
+    let run = || {
+        let first = Cell::new(true);
+        download(&paths, &pin, Some(&remote), &|| {
+            if first.replace(false) {
+                ready.wait();
+            }
+            false
+        })
+    };
+    let [left, right] = std::thread::scope(|scope| {
+        let other = scope.spawn(run);
+        [run().unwrap(), other.join().unwrap().unwrap()]
+    });
+    assert_eq!(left.download, right.download);
+    assert_eq!((left.bytes, right.bytes), (bytes.len(), bytes.len()));
+    let cache = paths.config_dir().join("theme-downloads");
+    assert_eq!(cache.read_dir().unwrap().count(), 1);
+    let data = cache.join(&left.download).join("theme.tar.gz");
+    assert_eq!(fs::read(&data).unwrap(), bytes);
+    fs::write(&data, b"changed").unwrap();
+    let err = download(&paths, &pin, Some(&remote), &|| false).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert_eq!(fs::read(&data).unwrap(), b"changed");
+    assert!(!paths.theme_store().releases_dir().exists());
+    assert!(!paths.theme_store().active_path().exists());
+}
+
+#[test]
 fn a_changed_digest_or_cancelled_transfer_never_leaves_a_cached_download() {
     let home = TempHome::new("cancel-download");
     let paths = home.appearance_paths();

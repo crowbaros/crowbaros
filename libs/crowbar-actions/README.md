@@ -847,8 +847,13 @@ crowbar theme install --download "$download" --sha256 "$sha256" --json
 ```
 
 Each call checks the receipt and the archive against the original pin.
-Stop on a mismatch. No call runs a setup script, checks out a repository
-or fetches parents. Ctrl+C before publication cancels the operation.
+If the saved copy has changed, the download stops and leaves it alone.
+Check the commit and digest with the publisher. To retry, move only
+`$XDG_CONFIG_HOME/crowbaros/theme-downloads/ID` aside and run the
+download again with the verified values.
+
+No call runs a setup script, checks out a repository or fetches parents.
+Ctrl+C before publication cancels the operation.
 After a hard stop a hidden staging directory can remain outside the
 catalog. A published release no longer needs its source or download.
 

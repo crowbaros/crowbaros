@@ -13,10 +13,14 @@ use tempfile::TempDir;
 
 fn failure(error: io::Error) -> ActionError {
     match error.kind() {
-        io::ErrorKind::AlreadyExists => ActionError::conflict("This name is taken. Choose another ID."),
         io::ErrorKind::PermissionDenied => ActionError::permission_denied("Cannot write the theme folder."),
         _ => ActionError::io("Could not save the theme files."),
     }
+}
+
+pub(super) enum Publication {
+    Saved,
+    Taken,
 }
 
 pub(super) struct Staging {
@@ -109,7 +113,7 @@ impl Staging {
         entries.is_empty()
     }
 
-    pub(super) fn publish(self, name: &str, cancelled: &dyn Fn() -> bool) -> Result<(), ActionError> {
+    pub(super) fn publish(self, name: &str, cancelled: &dyn Fn() -> bool) -> Result<Publication, ActionError> {
         let root = self.folder.path();
         let changed = || ActionError::conflict("The staged files changed. Check the release again.");
         let dir = root.parent().ok_or_else(changed)?;
@@ -127,10 +131,13 @@ impl Staging {
         if cancelled() {
             return Err(ActionError::conflict("Cancelled before saving the theme."));
         }
-        renameat_with(&self.parent, staged, &self.parent, name, RenameFlags::NOREPLACE)
-            .map_err(|e| failure(e.into()))?;
+        match renameat_with(&self.parent, staged, &self.parent, name, RenameFlags::NOREPLACE) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::EXIST) => return Ok(Publication::Taken),
+            Err(error) => return Err(failure(error.into())),
+        }
         let _ = self.folder.keep();
         let _ = self.parent.sync_all();
-        Ok(())
+        Ok(Publication::Saved)
     }
 }

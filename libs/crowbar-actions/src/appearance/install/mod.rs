@@ -17,7 +17,7 @@ use crowbar_theme::{
 };
 pub use download::{DownloadReport, ThemeDownloadArgs, download};
 use package::Package;
-use publish::Staging;
+use publish::{Publication, Staging};
 pub use review::{LocalReview, install_reviewed, review_local};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
@@ -272,7 +272,9 @@ impl Prepared {
             let staging = Staging::prepare(&store.releases_dir(), self.staged)?;
             let _writer = revision::lock(paths)?;
             check_ids(&store, &self.release)?;
-            staging.publish(&self.id, cancelled)?;
+            if let Publication::Taken = staging.publish(&self.id, cancelled)? {
+                return Err(ActionError::conflict("This name is taken. Choose another ID."));
+            }
         }
         Ok(InstallReport {
             id: self.id,
