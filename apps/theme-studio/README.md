@@ -131,12 +131,14 @@ draft. Finish sampling or reviewing a correction before saving.
 
 Choose **Compare** beside the picture (Ctrl+Shift+C). **A** starts with
 your work. If you have unsaved edits to an existing draft, **B** shows
-its saved version. Otherwise B shows
+its [saved version](docs/assets/compare-edits.webp). Otherwise B shows
 another draft when one is available, or a second tone of the same design.
+
+![The same code in Breakwater and River. The underlined keyword changes from cyan to orange.](docs/assets/compare-code.webp)
 
 Select **A** or **B** with the pointer, Left and Right, or the letter
 keys. The check marks the selected side. Use the arrow beside a name
-(Ctrl+B) to choose a draft. Up,
+(Ctrl+B) to [choose a draft](docs/assets/compare-chooser.webp). Up,
 Down, Home and End move through the list. Press Enter to choose or
 Escape to go back. **Change tone** (Ctrl+L) cycles the selected side
 through Dark, Light and Warm Paper without editing the draft.
@@ -146,14 +148,16 @@ Use the wheel, Up and Down, Page Up and Page Down, Home or End.
 In a narrow window you see one side at a time. Switch between them to
 compare the same part of a scene.
 
+![Dark and light versions of the same notification and Agent thread.](docs/assets/compare-scenes.webp)
+
 Press N for the next color difference or P for the previous one.
 The bracket keys also work. The view moves to an underlined example,
-such as a keyword, a button state or one terminal color.
+such as a keyword, a button state or [one terminal color](docs/assets/compare-terminal.webp).
 The comparison checks all 36 roles, including colors that follow another
 role. **Same colors** refers to the palette. Pictures can still differ.
 
 The values beside the arrows come from the designs. The examples use
-readable colors and follow high contrast
+readable colors and follow [high contrast](docs/assets/compare-compact.webp)
 and Studio Mode. In a small window, hover over the role for the scene
 name and both hex values. A screen reader announces the same details.
 
@@ -165,14 +169,16 @@ The desktop keeps a pinned photo and honors your personal locks.
 An unsaved side stays in the simulator. Return to the editor and save it
 if you want to try it on the desktop.
 
+![A light draft on the desktop with Cancel desktop preview focused above the comparison.](docs/assets/compare-trial.webp)
+
 Choose **Cancel desktop preview**, Ctrl+T or Escape to return to the
 saved desktop. Closing the window, locking the screen or reaching the
-time limit also ends the preview.
+[time limit](docs/assets/compare-ended.webp) also ends the preview.
 Neither draft, desktop history nor saved application settings change.
 Press Escape again to return to the editor with your edits and Undo
 history intact.
 
-If the draft changed, return to the
+If [the draft changed](docs/assets/compare-stale.webp), return to the
 editor, refresh with Ctrl+R and review it again. You can compare drafts
 without a desktop session. A live preview needs a running CrowbarOS
 session. To keep a design, choose its tone in the editor and follow the
