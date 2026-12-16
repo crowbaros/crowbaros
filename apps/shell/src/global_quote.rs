@@ -975,6 +975,7 @@ fn open_quote_popover(
                 let mut c = Composer::new("Add a comment…", 4096, cx);
                 c.palette = palette;
                 c.trap_tab = true;
+                c.begin_comment(String::new(), cx);
                 c
             });
             w.focus(&comment_input.focus_handle(cx), cx);
@@ -1252,5 +1253,95 @@ mod tests {
         assert_eq!(output, "DP-2");
         assert_eq!(source.app_id.as_deref(), Some("google-chrome"));
         assert_eq!(source.card_label(), "Chrome · Docs App");
+    }
+
+    #[gpui::test]
+    fn spelling_changes_only_a_global_quotes_comment(cx: &mut gpui::TestAppContext) {
+        use super::{GlobalQuotePopover, PendingImage, QuoteSource, StagedImage, open_quote_popover};
+        use crate::agent::{AgentIntent, ThreadAction};
+        use base64::Engine;
+        use gpui::{Focusable, Role, px, size};
+        let _updates = cx.update(|cx| {
+            crowbar_ui::spelling::install_for_tests(
+                || crowbar_spelling::Checker::for_tests(&["installation"]),
+                |_| Ok(()),
+                cx,
+            )
+        });
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        let model = crate::tests::test_model(Default::default(), cx);
+        model.update(cx, |model, _| model.agent = crate::agent::connected_controller());
+        let source = "🖊 instalation\n  **mistkae**\r\n";
+        let pixels = image::RgbaImage::from_pixel(4, 3, image::Rgba([20, 120, 220, 255]));
+        let png = base64::engine::general_purpose::STANDARD.encode(crate::capture::png(&pixels).unwrap());
+        let image = StagedImage {
+            id: 1,
+            mime_type: "image/png".into(),
+            width: 4,
+            height: 3,
+            label: Some("instalation".into()),
+            data_base64: png,
+            source_path: None,
+        };
+        for cancel in [true, false] {
+            let pending = PendingImage {
+                staged: image.clone(),
+                render: crowbar_ui::render_image_from_rgba(4, 3, pixels.clone().into_raw()).unwrap(),
+            };
+            assert!(cx.update(|cx| open_quote_popover(
+                &model,
+                "Virtual-1".into(),
+                (0, 0),
+                source.into(),
+                QuoteSource::default(),
+                vec![pending],
+                cx
+            )));
+            let handle = cx
+                .windows()
+                .into_iter()
+                .find(|w| w.downcast::<GlobalQuotePopover>().is_some())
+                .unwrap();
+            let mut win = gpui::VisualTestContext::from_window(handle, cx);
+            win.simulate_resize(size(px(660.), px(580.)));
+            win.run_until_parked();
+            win.simulate_input("instalation");
+            win.simulate_keystrokes("shift-f10");
+            assert!(
+                crowbar_ui::capture_window_tree(&mut win)
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::MenuItem && n.label() == Some("installation"))
+            );
+            win.simulate_keystrokes("ctrl-enter");
+            win.update(|w, cx| {
+                let view = w.root::<GlobalQuotePopover>().unwrap().unwrap();
+                let popover = view.read(cx);
+                assert!(popover.comment_input.focus_handle(cx).is_focused(w));
+                assert_eq!(popover.comment_input.read(cx).text(), "installation");
+                assert_eq!(popover.text, source);
+                assert_eq!(popover.images[0].staged, image);
+            });
+            win.simulate_keystrokes("ctrl-z menu escape");
+            win.simulate_keystrokes("ctrl-shift-z");
+            if cancel {
+                win.simulate_keystrokes("escape");
+                assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+            } else {
+                win.simulate_keystrokes("enter");
+            }
+        }
+        model.update(cx, |m, _| {
+            let id = m.agent.primary_quoted_target().unwrap();
+            m.agent.handle_intent(AgentIntent::Action(ThreadAction::OpenDraft(id)));
+            let staged = m.agent.render_snapshot().staged_quotes;
+            assert_eq!(staged.len(), 1);
+            assert_eq!(staged[0].comment, "installation");
+            assert_eq!(staged[0].preview, source);
+            assert_eq!(staged[0].markdown, source);
+            assert_eq!(staged[0].images, [image]);
+        });
     }
 }

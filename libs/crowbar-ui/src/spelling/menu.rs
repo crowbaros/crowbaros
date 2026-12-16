@@ -18,7 +18,24 @@ pub struct Editing {
     pub can_select_all: bool,
 }
 
+fn text_offered(types: Option<Vec<String>>, fallback: impl FnOnce() -> bool) -> bool {
+    types.map_or_else(fallback, |offers| {
+        offers
+            .iter()
+            .any(|mime| matches!(mime.as_str(), "text/plain;charset=utf-8" | "UTF8_STRING"))
+    })
+}
+
 impl Editing {
+    /// Check for text GPUI can paste without transferring the Wayland selection.
+    pub fn can_paste_text(cx: &App) -> bool {
+        text_offered(cx.clipboard_mime_types(), || {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|s| !s.is_empty())
+        })
+    }
+
     pub fn for_buffer(state: &TextBuffer, can_paste: bool) -> Self {
         let selection = !state.selected_range().is_empty() && !state.is_sensitive();
         Self {
@@ -64,7 +81,8 @@ pub enum EditAction {
 
 /// A field keeps the menu with the edit it belongs to and drops it on any change.
 pub trait MenuHost: Sized + 'static {
-    fn edit_menu(&mut self) -> &mut Option<EditMenu>;
+    fn edit_menu(&mut self) -> Option<&mut EditMenu>;
+    fn dismiss_edit_menu(&mut self);
     fn apply_edit(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>);
 }
 
@@ -183,7 +201,7 @@ impl EditMenu {
         self.lookup = Some(cx.spawn(async move |this, cx| {
             let options = work.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(menu) = this.edit_menu().as_mut().filter(|m| Rc::ptr_eq(&id, &m.identity)) else {
+                let Some(menu) = this.edit_menu().filter(|m| Rc::ptr_eq(&id, &m.identity)) else {
                     return;
                 };
                 menu.lookup = None;
@@ -221,7 +239,7 @@ impl EditMenu {
     }
 
     fn pick<T: MenuHost>(host: &mut T, choice: Choice, window: &mut Window, cx: &mut Context<T>) {
-        let Some(menu) = host.edit_menu().as_mut() else { return };
+        let Some(menu) = host.edit_menu() else { return };
         if menu.saving || !menu.items.iter().any(|item| item.enabled && item.choice == choice) {
             return;
         }
@@ -240,13 +258,12 @@ impl EditMenu {
             cx.spawn(async move |this, cx| {
                 let result = save.await;
                 let _ = this.update(cx, |this, cx| {
-                    let slot = this.edit_menu();
-                    if let Some(menu) = slot.as_mut().filter(|m| Rc::ptr_eq(&id, &m.identity)) {
+                    if let Some(menu) = this.edit_menu().filter(|m| Rc::ptr_eq(&id, &m.identity)) {
                         if result == Err(SaveError::Failed) {
                             menu.saving = false;
                             menu.failed = true;
                         } else {
-                            *slot = None;
+                            this.dismiss_edit_menu();
                         }
                         cx.notify();
                     }
@@ -257,7 +274,7 @@ impl EditMenu {
             return;
         }
         let target = menu.target.take().filter(|t| t.dictionary.is_current());
-        *host.edit_menu() = None;
+        host.dismiss_edit_menu();
         cx.notify();
         let action = match choice {
             Choice::Cut => EditAction::Cut,
@@ -329,7 +346,7 @@ pub fn menu_keys<T: MenuHost, E: InteractiveElement>(element: E, cx: &mut Contex
         }))
         .on_action(cx.listener(|host, _: &Choose, w, cx| EditMenu::confirm(host, w, cx)))
         .on_action(cx.listener(|host, _: &Dismiss, _, cx| {
-            *host.edit_menu() = None;
+            host.dismiss_edit_menu();
             cx.notify();
         }))
 }

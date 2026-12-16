@@ -903,7 +903,9 @@ impl Render for AgentSurface {
                 }
                 if this.renaming.is_some() && matches!(key, "enter" | "escape") {
                     cx.stop_propagation();
-                    this.finish_rename(key == "enter", w, cx);
+                    if !event.is_held && !modifiers.modified() && !this.rename_composing(cx) {
+                        this.finish_rename(key == "enter", w, cx);
+                    }
                     return;
                 }
                 if modifiers.control && modifiers.alt && matches!(key, "left" | "right") {
@@ -1152,11 +1154,17 @@ impl Render for AgentSurface {
             .when(composing, |root| {
                 root.children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
             })
-            .children(crate::composer::Composer::context_menu_overlay(
-                &self.quote_comment_entity(),
-                window,
-                cx,
-            ))
+            .when(
+                quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
+                |root| {
+                    root.children(crate::composer::Composer::context_menu_overlay(
+                        &self.quote_comment_entity(),
+                        window,
+                        cx,
+                    ))
+                },
+            )
+            .children(self.rename_overlay(window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })

@@ -172,3 +172,180 @@ fn text_input_ime_range_methods_follow_shared_utf16_rules_and_masking_policy(cx:
         });
     });
 }
+
+#[gpui::test]
+fn spelling_is_absent_from_ordinary_disabled_and_ever_masked_fields(cx: &mut TestAppContext) {
+    let _updates = cx.update(|cx| {
+        crate::spelling::install_for_tests(
+            || panic!("ineligible field requested a dictionary"),
+            |_| panic!("unexpected save"),
+            cx,
+        )
+    });
+    cx.update(bind_text_input_keys);
+    let (input, win) = cx.add_window_view(|_, cx| TextInput::new("Search", 128, cx));
+    win.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+    for mode in ["plain", "disabled", "masked", "revealed"] {
+        input.update(win, |input, cx| {
+            input.set_disabled(mode == "disabled");
+            input.set_masked(mode == "masked", cx);
+            input.set_text("instalation", cx);
+            if mode != "plain" {
+                input.begin_writing(cx);
+            }
+        });
+        win.run_until_parked();
+        win.simulate_keystrokes("menu shift-f10");
+        input.read_with(win, |input, _| {
+            assert!(input.writing.is_none(), "{mode}");
+            assert!(!input.has_edit_menu());
+        });
+    }
+}
+
+#[gpui::test]
+fn spelling_in_a_scrolled_line_preserves_selection_and_tracks_dictionary_changes(cx: &mut TestAppContext) {
+    use crowbar_protocol::launcher::SpellingSnapshot;
+    use gpui::{MouseButton, point, size};
+    let updates = cx.update(|cx| {
+        crate::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation", "notes"]),
+            |_| Ok(()),
+            cx,
+        )
+    });
+    cx.update(bind_text_input_keys);
+    let original = "instalation notes notes notes notes 📚instalation";
+    let last = original.rfind("instalation").unwrap();
+    let (input, win) = cx.add_window_view(|_, cx| TextInput::new("Title", 128, cx));
+    win.simulate_resize(size(px(180.), px(175.)));
+    win.update(|window, cx| {
+        window.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| {
+            input.set_text_selected(original, 0..original.len(), cx);
+            input.begin_writing(cx);
+        });
+    });
+    win.run_until_parked();
+    let marks = |win: &mut VisualTestContext| {
+        win.run_until_parked();
+        input.read_with(win, |input, _| {
+            input.writing.as_ref().unwrap().marks().collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(marks(win), vec![0..11, last..original.len()]);
+    let pos = input.read_with(win, |input, _| {
+        let bounds = input.last_bounds.unwrap();
+        assert!(input.scroll_x > px(0.));
+        let x = input.last_layout.as_ref().unwrap().x_for_index(last + 3);
+        point(bounds.left() + x - input.scroll_x, bounds.center().y)
+    });
+    for key in ["escape", "enter"] {
+        win.simulate_mouse_down(pos, MouseButton::Right, Default::default());
+        win.simulate_mouse_up(pos, MouseButton::Right, Default::default());
+        win.run_until_parked();
+        assert!(input.read_with(win, |input, _| input.has_edit_menu()));
+        win.simulate_keystrokes(key);
+        if key == "enter" {
+            assert_eq!(
+                input.read_with(win, |input, _| input.text().to_owned()),
+                format!("{}installation", &original[..last])
+            );
+            win.simulate_keystrokes("ctrl-z");
+        }
+        input.read_with(win, |input, _| {
+            assert_eq!(input.text(), original);
+            assert_eq!(input.state.selected_range(), 0..original.len());
+        });
+    }
+    win.simulate_keystrokes("ctrl-shift-z shift-f10");
+    assert_eq!(marks(win), std::slice::from_ref(&(0..11)));
+    for (enabled, words, expected) in [
+        (true, vec!["instalation".into()], 0),
+        (false, vec![], 0),
+        (true, vec![], 1),
+    ] {
+        updates.try_send(Some(SpellingSnapshot { enabled, words })).unwrap();
+        assert_eq!(marks(win).len(), expected);
+        assert!(!input.read_with(win, |input, _| input.has_edit_menu()));
+    }
+    input.update(win, |input, cx| {
+        input.end_writing(cx);
+        input.begin_writing(cx);
+    });
+    win.simulate_keystrokes("ctrl-z");
+    assert_eq!(marks(win).len(), 1);
+}
+
+#[gpui::test]
+fn a_late_spelling_save_cannot_reopen_a_finished_edit(cx: &mut TestAppContext) {
+    let (saved, edits) = async_channel::bounded(1);
+    let _updates = cx.update(|cx| {
+        crate::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["notes"]),
+            move |word| {
+                saved.try_send(word).unwrap();
+                Ok(())
+            },
+            cx,
+        )
+    });
+    cx.update(bind_text_input_keys);
+    let (input, win) = cx.add_window_view(|_, cx| TextInput::new("Title", 128, cx));
+    win.update(|w, cx| {
+        w.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| {
+            input.set_text("Velorian", cx);
+            input.begin_writing(cx);
+        });
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("menu");
+    win.simulate_keystrokes("down");
+    win.update(|w, cx| {
+        input.update(cx, |input, cx| {
+            EditMenu::confirm(input, w, cx);
+            input.end_writing(cx);
+        });
+    });
+    win.run_until_parked();
+    assert!(edits.try_recv().is_ok());
+    assert!(input.read_with(win, |input, _| input.writing.is_none()));
+}
+
+#[gpui::test]
+fn clipboard_shortcuts_and_spelling_choices_never_submit_or_leave_a_stale_menu(cx: &mut TestAppContext) {
+    let _updates = cx.update(|cx| {
+        let updates = crate::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation"]),
+            |_| Ok(()),
+            cx,
+        );
+        let _menu = EditMenu::new(
+            Default::default(),
+            crate::spelling::Editing::for_buffer(&TextBuffer::new("", 32), false),
+            cx,
+        );
+        bind_text_input_keys(cx);
+        updates
+    });
+    let (input, win) = cx.add_window_view(|_, cx| TextInput::new("Title", 128, cx));
+    win.update(|w, cx| {
+        w.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |i, cx| {
+            i.set_text("instalation", cx);
+            i.begin_writing(cx);
+        });
+    });
+    win.run_until_parked();
+    for key in ["ctrl-x", "ctrl-v", "ctrl-c", "escape", "enter"] {
+        if key == "ctrl-c" {
+            win.simulate_keystrokes("ctrl-a");
+        }
+        win.simulate_keystrokes("menu");
+        assert!(input.read_with(win, |i, _| i.has_edit_menu()));
+        win.simulate_keystrokes(key);
+        assert!(!input.read_with(win, |i, _| i.has_edit_menu()), "{key}");
+    }
+    assert_eq!(input.read_with(win, |i, _| i.text().to_owned()), "installation");
+}

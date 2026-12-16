@@ -628,3 +628,25 @@ fn a_marked_search_cannot_open_a_menu_or_copy_an_unconfirmed_calculation(cx: &mu
         Some("24")
     );
 }
+
+#[gpui::test]
+fn spelling_skips_launcher_search_and_calculations(cx: &mut gpui::TestAppContext) {
+    let _updates = cx.update(|cx| {
+        crowbar_ui::spelling::install_for_tests(
+            || panic!("launcher requested a dictionary"),
+            |_| panic!("unexpected save"),
+            cx,
+        )
+    });
+    let (_, handle, mut win) = opened(cx);
+    for query in ["instalation", "sqrt(144)"] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        handle
+            .read_with(cx, |launcher, cx| {
+                assert_eq!(launcher.query, query);
+                assert!(!launcher.input.read(cx).has_edit_menu());
+            })
+            .unwrap();
+    }
+}

@@ -1023,6 +1023,15 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn rename_composing(&self, cx: &App) -> bool {
+        self.rename_input.read(cx).is_composing()
+    }
+
+    pub(super) fn rename_overlay(&self, window: &Window, cx: &App) -> Option<Deferred> {
+        self.renaming.as_ref()?;
+        crowbar_ui::TextInput::editing_overlay(&self.rename_input, window, cx)
+    }
+
     /// Turns `thread`'s title into a field, with all of it selected.
     pub(crate) fn start_rename(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
         let title = self
@@ -1044,8 +1053,10 @@ impl AgentSurface {
         self.finish_rename(true, window, cx);
         let all = 0..title.len();
         self.rename_was.clone_from(&title);
-        self.rename_input
-            .update(cx, |input, cx| input.set_text_selected(title, all, cx));
+        self.rename_input.update(cx, |input, cx| {
+            input.set_text_selected(title, all, cx);
+            input.begin_writing(cx);
+        });
         self.renaming = Some(thread);
         let field = self.rename_input.focus_handle(cx);
         if self.rename_blur.is_none() {
@@ -1065,7 +1076,10 @@ impl AgentSurface {
         if self.rename_input.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
-        let title = self.rename_input.read(cx).text().to_string();
+        let title = self.rename_input.update(cx, |input, cx| {
+            input.end_writing(cx);
+            input.take_text(cx)
+        });
         // Skip unchanged input so closing the field cannot overwrite a title updated while open.
         if take && title_was_typed(&self.rename_was, &title) {
             self.dispatch_intent(AgentIntent::Action(ThreadAction::Rename { thread, title }), window, cx);

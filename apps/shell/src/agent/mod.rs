@@ -14,6 +14,8 @@ pub(crate) mod wire;
 #[cfg(test)]
 mod controller_tests;
 #[cfg(test)]
+pub(crate) use controller_tests::connected_controller;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use controller::{

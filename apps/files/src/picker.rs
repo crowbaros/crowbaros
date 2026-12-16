@@ -375,6 +375,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn spelling_skips_file_names_and_locations(cx: &mut gpui::TestAppContext) {
+        let _updates = cx.update(|cx| {
+            crowbar_ui::spelling::install_for_tests(
+                || panic!("file field requested a dictionary"),
+                |_| panic!("unexpected save"),
+                cx,
+            )
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (app, win) = save_picker(cx, dir.path(), "instalation");
+        win.simulate_keystrokes("shift-f10");
+        assert!(!app.read_with(win, |app, cx| {
+            app.save_form.as_ref().unwrap().name.read(cx).has_edit_menu()
+        }));
+        win.simulate_keystrokes("ctrl-l");
+        win.simulate_input("instalation");
+        win.simulate_keystrokes("menu");
+        app.read_with(win, |app, cx| {
+            assert!(app.controller.prompt.is_some());
+            assert!(!app.prompt_input.read(cx).has_edit_menu());
+        });
+    }
+
+    #[gpui::test]
     fn returning_to_the_name_dismisses_the_location_prompt(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("notes.txt"), b"original").unwrap();

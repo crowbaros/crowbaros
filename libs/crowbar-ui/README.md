@@ -54,7 +54,15 @@ previous checker intact.
 
 ### Opting in to corrections
 
-A bounded control keeps a default `spelling::Writing` alongside its
+A single-line `TextInput` starts with spelling off. For a prose field such
+as an editable thread title, set its text and call `begin_writing` once
+per edit. Observe the input and attach `TextInput::editing_overlay` at
+the window root while editing. Call `end_writing` on both completion
+and cancellation, before reusing the input. This drops pending choices,
+undo history and temporary exceptions. Keep technical, read-only and
+secret fields out. An input that has been masked cannot opt in.
+
+A custom bounded control keeps a default `spelling::Writing` alongside its
 `TextBuffer` and implements `WritingField` and `MenuHost`. Call `enable`
 only for editable prose. Return the appropriate `Prose` format or `None`
 for structured input. A sensitive buffer stays excluded even when revealed.
