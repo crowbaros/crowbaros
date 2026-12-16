@@ -53,7 +53,7 @@ pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
 
 /// One thing an output shows.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Element {
     /// A surface, drawn into `rect` at the size it is shown, in the output's
     /// pixels.

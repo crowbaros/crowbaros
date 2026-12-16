@@ -22,7 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
 
 void_base = guest.void_base
 
@@ -69,12 +69,32 @@ def unlock_desktop(session):
     session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
 
 
+def check_programs(session, built, programs, label):
+    paths = ' '.join('/usr/local/bin/' + name for name in programs)
+    digests = session.run('sha256sum ' + paths).splitlines()
+    session.check(label, all(f'{built[name]}  /usr/local/bin/{name}' in digests for name in programs))
+
+
+def run_appearance(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor',
+                                    'crowbar-launcher', 'crowbar'),
+                   'Studio Settings, shell, Fulcrum, launcher service and crowbar match the build')
+    settings = apps.launch_settings(session, 'Dark', shortcut=True)
+    apps.appearance_drafts(session, settings, review=True)
+
+
+def run_drawer(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-launcher'),
+                   'Shell, Fulcrum, Lever and the launcher service match the build')
+    drawer.run(session)
+
+
 def run_notifications(session, built, *, profile=None, case=None):
     unlock_desktop(session)
     programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
-    digests = session.run('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
-    session.check(compact_notifications.BUILD_CHECK,
-                  all(f'{built[name]}  /usr/local/bin/{name}' in digests for name in programs))
+    check_programs(session, built, programs, compact_notifications.BUILD_CHECK)
     if profile == 'compact':
         cases = compact_notifications.compact(session, case)
         compact_notifications.recording(session.work, cases)
@@ -113,7 +133,8 @@ def run_snapshots(session, built):
     snapshots.rollback(session)
 
 
-ONLY = {'default-apps': run_default_apps, 'portal': run_portal, 'launcher': run_launcher_entries,
+ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
+        'portal': run_portal, 'launcher': run_launcher_entries,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'notifications': run_notifications}
 

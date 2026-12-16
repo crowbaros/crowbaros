@@ -493,12 +493,14 @@ impl Overlay {
                 .with_submit_cancel_keys(false);
             input.set_palette(palette.ui);
             input.set_text(text, cx);
+            input.begin_writing(cx);
             input
         });
         w.prevent_default();
         w.focus(&input.focus_handle(cx), cx);
         editor.selected = None;
         editor.label = Some(Label {
+            _changes: cx.observe(&input, |_, _, cx| cx.notify()),
             input,
             point: at,
             index,

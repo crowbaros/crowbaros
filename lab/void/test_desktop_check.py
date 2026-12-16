@@ -85,6 +85,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.session = Mock(spec=desktop_session.DesktopSession)
         self.actions = []
         self.session.key.side_effect = lambda *keys: self.actions.append('+'.join(keys))
+        self.session.tap.side_effect = lambda key: self.actions.append('tap ' + key)
         self.session.capture.side_effect = self.actions.append
         self.session.click.side_effect = lambda x, y: self.actions.append((x, y))
         self.session.app_log.return_value = ''
@@ -217,9 +218,137 @@ class StudioSettingsNavigation(unittest.TestCase):
         first = self.actions.index('ctrl+l')
         self.assertEqual(self.actions[first:], [
             *self.visits('dark'), 'ctrl+l', *(['shift+tab'] * len(self.pages)), 'ret',
-            'ctrl+f', 'ret', 'right', 'ctrl+s', '03-settings-saved', 'right', 'ctrl+z', 'ctrl+q', (720, 935),
+            'ctrl+f', 'ret', 'tap right', 'ctrl+s', '03-settings-saved', 'tap right', 'ctrl+z', 'ctrl+q', (720, 935),
         ])
         self.session.run.assert_not_called()
+
+    def test_gallery_arrows_press_and_release_in_one_guest_command(self):
+        self.session.qmp = Mock()
+        self.session.tap.side_effect = lambda key: desktop_session.DesktopSession.tap(self.session, key)
+        apps.settings_key(self.session, 'preview theme=Light ', 'right')
+        self.session.qmp.command.assert_called_once_with('input-send-event', events=[
+            {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'right'}}}
+            for down in (True, False)])
+        self.session.key.assert_not_called()
+
+    def test_appearance_alone_visits_six_states_by_keyboard(self):
+        programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
+        built = {name: f'digest-{name}' for name in programs}
+        self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
+        opened = {'address': 'first', 'class': 'com.crowbaros.StudioSettings'}
+        reopened = dict(opened, address='second')
+        saved = {'theme': 'light'}
+        self.session.preferences.side_effect = [None, saved, saved, saved, saved]
+        self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
+        windows = iter([opened, reopened])
+
+        def wait(name, probe):
+            if name == 'Settings has keyboard focus':
+                return next(windows)
+            if name == 'Settings Save':
+                return probe()
+            return True
+
+        def frame(session, window, stage, pane, bar, *, preview=None):
+            self.assertEqual(preview, '02-preview-light' if stage == '03-saved-light' else None)
+            self.assertEqual(window, reopened if stage == '06-reopened' else opened)
+            self.actions.append((stage, pane, bar))
+            return stage
+
+        self.session.wait.side_effect = wait
+        with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(apps, 'appearance_frame', frame):
+            desktop_check.ONLY['appearance'](self.session, built)
+        unlock.assert_called_once_with(self.session)
+        self.assertEqual(self.actions, [
+            'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
+            'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'dark'),
+            'ctrl+s', ('03-saved-light', 'light', 'light'),
+            'tap right', ('04-preview-warm-paper', 'warm-paper', 'light'),
+            'ctrl+z', ('05-undo', 'light', 'light'),
+            'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
+        ])
+
+    def test_program_checks_reject_a_partial_digest_match(self):
+        self.session.run.return_value = 'wrong-digest  /usr/local/bin/crowbar'
+        desktop_check.check_programs(self.session, {'crowbar': 'digest'}, ('crowbar',), 'guest program')
+        self.session.check.assert_called_once_with('guest program', False)
+
+    def test_save_waits_for_settings_even_if_the_bar_and_dock_are_already_light(self):
+        dark = bytes(desktop_session.CANVAS['dark']) * 1280
+        light = bytes(desktop_session.CANVAS['light']) * 1280
+        preview = [dark] * 24 + [light] * 400 + [dark] * 536
+        stale = [light] * 24 + preview[24:-40] + [light] * 40
+        saved = [*stale[:240], dark, *stale[241:]]
+        self.session.work = Path('run')
+        self.session.snapshot.return_value = {'active': {'address': 'settings'}}
+
+        def wait(name, probe, timeout):
+            for _ in range(3 if '03-saved' in name else 1):
+                self.assertFalse(probe(), name)
+            return probe()
+
+        self.session.wait.side_effect = wait
+        settings = {'address': 'settings'}
+        frames = [preview, preview, stale, stale, saved, saved]
+        with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in frames]):
+            gallery = apps.appearance_frame(self.session, settings, '02-preview-light', 'light', 'dark')
+            apps.appearance_frame(self.session, settings, '03-saved-light', 'light', 'light', preview=gallery)
+        self.assertTrue(self.session.check.call_args.args[1])
+
+    def test_save_waits_for_the_bar_to_repaint_even_if_the_gallery_has_settled(self):
+        dark = bytes(desktop_session.CANVAS['dark']) * 1280
+        light = bytes(desktop_session.CANVAS['light']) * 1280
+        gallery = [light] * 400 + [dark] * 536
+        early = [dark] * 24 + gallery
+        ready = [light] * 24 + gallery
+        blink = [*ready[:-1], light[:60] + dark[60:]]
+        self.session.work = Path('run')
+        self.session.snapshot.return_value = {'active': {'address': 'settings'}}
+
+        def wait(name, probe, timeout):
+            self.assertFalse(probe())
+            self.assertFalse(probe())
+            self.assertFalse(probe())
+            return probe()
+
+        self.session.wait.side_effect = wait
+        with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in [early, early, ready, blink]]):
+            apps.appearance_frame(self.session, {'address': 'settings'}, '03-saved-light', 'light', 'light')
+        self.assertTrue(self.session.check.call_args.args[1])
+
+    def test_appearance_needs_a_settled_gallery_the_saved_bar_and_the_same_focus(self):
+        dark = bytes(desktop_session.CANVAS['dark']) * 1280
+        light = bytes(desktop_session.CANVAS['light']) * 1280
+        gallery = [light] * 400 + [dark] * 536
+        self.session.work = Path('run')
+        self.session.snapshot.return_value = {'active': {'address': 'settings'}}
+
+        def wait(name, probe, timeout):
+            self.assertFalse(probe())
+            self.assertFalse(probe())
+            result = probe()
+            if not result:
+                raise TimeoutError(name)
+            return result
+
+        self.session.wait.side_effect = wait
+        for bar, body, focus, passes in [
+            (dark, gallery, 'settings', True),
+            (light, gallery, 'settings', False),
+            (dark, [dark] * 936, 'settings', False),
+            (dark, [light] * 936, 'settings', False),
+            (dark, gallery, 'other', False),
+        ]:
+            rows = [bar] * 24 + body
+            loading = [*rows[:-1], light]
+            with self.subTest(bar=bar[:3], focus=focus, passes=passes), patch.object(
+                    guest, 'png_pixels', side_effect=[(1280, 960, frame) for frame in [loading, rows, rows]]):
+                if not passes and focus == 'settings':
+                    with self.assertRaisesRegex(TimeoutError, 'light in Settings and dark in the bar'):
+                        apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                else:
+                    apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                    self.assertEqual(self.session.check.call_args.args[1], passes)
 
 
 class StudioPicker(unittest.TestCase):

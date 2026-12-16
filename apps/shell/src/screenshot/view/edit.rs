@@ -3,7 +3,7 @@
 use super::{
     Overlay, Palette, Pt, button, card,
     controls::{fresh, help_button},
-    hint, panel, rect, strip,
+    hint, panel, strip,
 };
 use crate::screenshot::{
     Output,
@@ -337,8 +337,12 @@ impl Overlay {
                 );
             return el
                 .child(
-                    rect(left, top, width, 42.)
+                    div()
                         .id("label-field")
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(width))
                         .debug_selector(|| "Label field".to_owned())
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .child(label.input.clone()),

@@ -71,6 +71,21 @@ def like(colour, expected):
     return len(colour) == len(expected) == 3 and all(abs(a - b) <= 2 for a, b in zip(colour, expected))
 
 
+def canvas_fraction(rows, theme):
+    samples = [row[i:i + 3] for row in rows[::8] for i in range(0, len(row), 24)]
+    return sum(like(pixel, CANVAS[theme]) for pixel in samples) / len(samples)
+
+
+def frames_differ(before, after, *, channels=300):
+    changed = 0
+    for old, new in zip(before, after, strict=True):
+        if old != new:
+            changed += sum(abs(a - b) > 48 for a, b in zip(old, new, strict=True))
+            if changed >= channels:
+                return True
+    return False
+
+
 def qmp_keys_for_text(text):
     """Maps plain ASCII text to QMP key chord tuples for `DesktopSession.key(*seq)`."""
     chords = []
@@ -318,6 +333,11 @@ class DesktopSession:
     def click_v1(self, x, y):
         """Click coordinates on Virtual-1 when Virtual-2 (1024x768) is plugged to its right."""
         self.click(x, y, size=(1280 + 1024, 960))
+
+    def tap(self, key):
+        self.qmp.command('input-send-event', events=[
+            {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': key}}}
+            for down in (True, False)])
 
     def key(self, *keys):
         for key in keys:

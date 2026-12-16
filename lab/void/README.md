@@ -6,6 +6,91 @@ build --lab-account` and boot a fresh copy of it under UEFI in an isolated run
 directory. Base builds the only Void root and the only disk image; this lab
 keeps the checks and the code that drives a guest.
 
+## Check a desktop change
+
+From the repository root, run one check at a time. Each builds the current
+checkout and drives a disposable guest with QEMU input. See [host
+requirements](../../base/README.md#what-the-host-needs). The build replaces
+`.lab/base/base.raw` with a lab image with a public password.
+
+| Changed behavior | Run | Inspect in the printed run directory |
+| --- | --- | --- |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Nine `drawer-*.png` frames, keyboard focus, draft and thread checks |
+| [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
+| Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
+| App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
+| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
+| Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
+| [Drawer requests and recovery, Editor, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
+| [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
+
+Headless tests can check a control while leaving shell focus, window
+placement and the displayed frame untested. The full desktop run reaches
+many of these paths late, so an unrelated failure can leave no capture.
+The full check visits nine system pages before trying Light. The focused
+check goes straight to Appearance. A new interaction outside
+the scripted path still needs a step in the relevant [scenario](scenarios/)
+and a capture of its result.
+
+### Review an Appearance change
+
+```sh
+lab/void/desktop_check.py --only appearance
+```
+
+Open the six PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+The [check](desktop_check.py) compares guest programs with the build.
+The [scenario](scenarios/apps.py) waits for fresh app events and two
+settled frames with the expected gallery and bar colors, checks
+keyboard focus and reads the saved
+appearance through `crowbar`. Inspect the words and layout yourself.
+
+| Input after unlock | Frames | What to look for |
+| --- | --- | --- |
+| Super+Shift+A | 01 | Nullkeel Dark is active. The gallery and thumbnails have loaded. |
+| Ctrl+F, Enter, Right | 02 | Light has the focus ring and check mark. The bar stays dark. The saved name, Undo and Save changes are readable. |
+| Ctrl+S | 03 | Light is active across the window and bar. Draft actions disappear. |
+| Right, then Ctrl+Z | 04 → 05 | Warm Paper stays local. Undo restores Light and clears the draft without moving focus out of Settings. |
+| Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
+
+For a defect, compare the same numbered frames before and after. Give the
+input, expected and observed result, revision and base on main, and relevant
+`results.json` checks. Keep raw logs and `run.json` local. On failure, inspect
+the last frame, `final-or-failure.png` and `desktop.log`. If a build or boot
+failed, report where it stopped and which states remain unseen.
+Use `--no-build` only to iterate on the driver. It cannot show a source edit.
+These captures cover the default 1280 × 960 guest. Use a recording for
+motion, timing data for speed and the full check for reboot persistence.
+
+### Review a drawer change
+
+```sh
+lab/void/desktop_check.py --only drawer
+```
+
+The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter
+and gives it a purple background to distinguish it from the drawer.
+After the first summon it configures OpenCode in the guest to use a local
+scripted Model. Lever and OpenCode run for real. No sign-in is needed.
+Open `drawer-*.png` in order in the printed run directory.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Super+Space, then the lab refreshes the Model list | 01 → 02 | The Lever Settings card gives way to the message box. Check the Model, mode and Send control. |
+| Type `please`, Shift+Enter, `show-markdown` | 03 | Both lines fit above the controls. Nothing has been sent. |
+| Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
+| Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
+| Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
+
+Pair the frames with `results.json`. The check reads the shell's controls,
+compares pixels on the right and verifies the message reached the stub.
+Inspect wrapping, overlap and readability yourself. Keep the raw Model
+and Lever logs local. This covers the default drawer on one display.
+Use the full desktop check for requests, locking, two displays and recovery.
+
+## Lab tools
+
 Through the substrate vision this lab also ran
 [Milestone 1](../../docs/archive/substrate-vision/milestones/milestone-1.md)
 and the Warden's tests; those are at the
@@ -18,7 +103,7 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |

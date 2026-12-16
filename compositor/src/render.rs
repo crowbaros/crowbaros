@@ -19,12 +19,22 @@ pub use crate::model::render::Renderer;
 use crate::{
     State,
     geometry::Rect,
-    image::Image,
+    image::{Image, format},
     model::{
+        ids::SurfaceId,
         scene::{Element, OutputView, Scene},
         surface::{Content, GpuContent},
     },
 };
+
+fn layers_for_clip(elements: &[Element], clip: Rect, opaque: impl Fn(SurfaceId) -> bool) -> &[Element] {
+    let first = elements.iter().rposition(|element| match element {
+        Element::Solid { rect, .. } => rect.intersection(&clip) == clip,
+        Element::Surface { surface, .. } => element.visible_rect().intersection(&clip) == clip && opaque(*surface),
+        _ => false,
+    });
+    &elements[first.unwrap_or(0)..]
+}
 
 impl Renderer {
     pub fn new(gles: Gles) -> Renderer {
@@ -232,6 +242,29 @@ impl Renderer {
         self.draw_inner(state, scene, target, damage, true)
     }
 
+    fn opaque(&self, state: &State, id: SurfaceId) -> bool {
+        let Some(surface) = state.surface(id) else {
+            return false;
+        };
+        let current = &surface.current;
+        let no_alpha = match &current.content {
+            Some(Content::Copied(_, format)) => {
+                if !matches!(self.textures.get(&id), Some((serial, ..)) if *serial == current.content_serial) {
+                    return false;
+                }
+                *format == format::XRGB8888
+            }
+            Some(Content::Gpu(gpu)) => gpu.opaque,
+            None => return false,
+        };
+        no_alpha
+            || (current.source.is_none()
+                && current.opaque.as_ref().is_some_and(|region| {
+                    let (width, height) = current.size();
+                    region.has_covering_rect(Rect::new(0, 0, width, height))
+                }))
+    }
+
     fn draw_inner(
         &mut self,
         state: &State,
@@ -247,7 +280,7 @@ impl Renderer {
         for clip in damage {
             let clip_box = (clip.x, clip.y, clip.width, clip.height);
             frame.clear(clip_box, scene.background);
-            for element in &scene.elements {
+            for element in layers_for_clip(&scene.elements, *clip, |id| self.opaque(state, id)) {
                 match element {
                     Element::Surface {
                         surface: id,
@@ -540,6 +573,59 @@ mod tests {
             state.set_cursor_style(style);
             assert!(!tracker.changes(&state, &state.scene_with_cursor(output).unwrap()));
         }
+    }
+
+    #[test]
+    fn a_copied_xrgb_surface_only_covers_other_layers_with_its_current_texture() {
+        use crate::identity::Identity;
+        use fulcrum_wire::{NewId, ObjectId, protocol::wayland::wl_compositor};
+        use std::os::unix::net::UnixStream;
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        state.add_client(server, Identity::App, None);
+        state
+            .compositor_request(1, 6, wl_compositor::Request::CreateSurface { id: NewId(2) })
+            .unwrap();
+        let id = state.checked_surface(1, ObjectId(2));
+        let mut image = Image::new(2, 2);
+        image.pixels.fill(0xff00_8000);
+        let texture = renderer.gles.upload(2, 2, &image.pixels).unwrap();
+        let current = &mut state.surface_mut(id).current;
+        current.content = Some(Content::Copied(image, format::XRGB8888));
+        current.content_serial = 1;
+        assert!(!renderer.opaque(&state, id));
+        renderer.textures.insert(id, (1, 1, texture));
+        assert!(renderer.opaque(&state, id));
+        state.surface_mut(id).current.content_serial += 1;
+        assert!(!renderer.opaque(&state, id));
+    }
+
+    #[test]
+    fn each_clip_starts_at_its_topmost_opaque_cover_and_keeps_transparent_layers_above_it() {
+        let whole = Rect::new(0, 0, 120, 80);
+        let tile = Rect::new(0, 0, 60, 80);
+        let window = |surface, clip| Element::Surface {
+            surface,
+            rect: whole,
+            clip,
+        };
+        let stack = [window(1, None), window(2, Some(tile)), window(3, None)];
+        assert_eq!(layers_for_clip(&stack, tile, |id| id == 2), &stack[1..]);
+        assert_eq!(layers_for_clip(&stack, whole, |id| id == 2), stack);
+        assert_eq!(layers_for_clip(&stack, tile, |_| false), stack);
+        assert_eq!(layers_for_clip(&stack, tile, |_| true), &stack[2..]);
+        let frame = Element::Solid {
+            rect: tile,
+            colour: 0xff00_0000,
+        };
+        let stack = [window(1, None), frame, window(2, None)];
+        assert_eq!(layers_for_clip(&stack, tile, |_| false), &stack[1..]);
+        assert_eq!(layers_for_clip(&stack, whole, |_| false), stack);
     }
 
     #[test]

@@ -19,6 +19,11 @@ cargo test --release --locked
 CI runs `cargo fmt --check` and
 `cargo clippy --locked --all-targets -- -D warnings` before the tests.
 
+To drive the Agent drawer on CrowbarOS, run
+`lab/void/desktop_check.py --only drawer` from the repository root.
+The [nine captures](../../lab/void/README.md#review-a-drawer-change)
+cover a draft, a scripted answer and reopening the thread.
+
 The drawer gallery shows the Agent's surface in each of its states from fixed
 records, with no Lever and on any compositor that has layer shell, for design
 work. It is built only with the `gallery` feature, which Base never builds:
@@ -1374,6 +1379,12 @@ Click the color dot or press `P` to choose a color and size. Use `+` and
 to style it, then close the menu to resume typing. **Done** places the
 label and **Cancel** abandons that label edit.
 
+Right-click inside the field or press **Shift+F10** or **Menu** to edit
+the text and check spelling. Use the arrow keys and Enter to choose a
+correction. Escape closes the menu. **Ctrl+Z** undoes a correction while
+you type. Ignore lasts until you finish or cancel the edit. Only the
+finished text appears in the picture, with no spelling marks or menus.
+
 On a short or narrow desktop, the controls share one row below the
 picture. **Finish** (`O`) offers **Copy**, **Save**, **Copy and save**
 and **Discard**. Choose an action by clicking it, or move with the arrow
@@ -1406,7 +1417,7 @@ marker to reposition it or click elsewhere to place the next one. Press
 | `F`, `H`, `C` | Draw freehand, highlight, or place a numbered marker. |
 | `R`, `E` | Draw a rectangle or ellipse. Repeat the key to toggle fill. |
 | `S`, `D` | Spotlight an area or cover it with an opaque redaction. Repeat `S` for another shape or `D` for a mosaic independent of the hidden pixels. |
-| `T` | Click to type a label. Enter or Escape finishes the label. Right-click cancels it. Repeat `T` before placing it to toggle the background. Double-click to edit a label, or clear it to delete it. |
+| `T` | Click to type a label. Enter or Escape finishes the label. Right-click outside the field cancels it. Repeat `T` before placing it to toggle the background. Double-click to edit a label, or clear it to delete it. |
 | `K`, `X`, `Ctrl+X` | Crop to a rectangle, cut a strip, or insert a transparent strip. Drag vertically for rows and horizontally for columns. |
 | `1`–`8`, `I` | Pick a color or sample one from the image to recolor a selected mark or draw the next one. |
 | Arrow keys, `Alt+D`, Delete | Nudge, duplicate, or remove a selected mark. Hold Shift to nudge by ten pixels. |
