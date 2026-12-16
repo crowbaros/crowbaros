@@ -1292,6 +1292,25 @@ pub(super) fn answer_blocks_at(
 }
 
 impl AgentSurface {
+    pub(super) fn selection_render_ctx<'a>(
+        &'a self,
+        state: &'a agent::AgentState,
+        scroll: &'a ScrollHandle,
+        p: crate::theme::Palette,
+        cx: &Context<Self>,
+    ) -> SelectionRenderCtx<'a> {
+        let mut highlight: Hsla = rgb(p.focus).into();
+        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
+        SelectionRenderCtx::new(
+            cx.entity().downgrade(),
+            self.quote_selection(),
+            &self.frame,
+            state,
+            scroll,
+            highlight,
+        )
+    }
+
     pub(super) fn quote_sources(&self, cx: &Context<Self>) -> QuoteSources<'_> {
         QuoteSources {
             view: cx.entity().downgrade(),

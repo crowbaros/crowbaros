@@ -1296,23 +1296,3 @@ impl Render for AgentSurface {
         })
     }
 }
-impl AgentSurface {
-    fn selection_render_ctx<'a>(
-        &'a self,
-        state: &'a agent::AgentState,
-        scroll: &'a ScrollHandle,
-        p: crate::theme::Palette,
-        cx: &Context<Self>,
-    ) -> super::selection::SelectionRenderCtx<'a> {
-        let mut highlight: Hsla = rgb(p.focus).into();
-        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
-        super::selection::SelectionRenderCtx::new(
-            cx.entity().downgrade(),
-            self.quote_selection(),
-            &self.frame,
-            state,
-            scroll,
-            highlight,
-        )
-    }
-}
