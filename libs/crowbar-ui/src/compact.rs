@@ -101,7 +101,7 @@ pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
 pub fn focus_ring<T: Styled>(mut element: T, p: UiPalette) -> T {
     element.style().border_style = None;
     element.shadow(vec![
-        BoxShadow::new(px(0.), px(0.), rgb(signal(p)).into()).spread_radius(px(4.)),
+        BoxShadow::new(px(0.), px(0.), rgb(p.focus).into()).spread_radius(px(4.)),
         BoxShadow::new(px(0.), px(0.), rgb(p.canvas).into()).spread_radius(px(2.)),
     ])
 }
@@ -115,7 +115,7 @@ pub fn choice_frame<T: Styled + FluentBuilder>(element: T, p: UiPalette, selecte
         } else {
             transparent_black()
         })
-        .when(selected, |el| el.bg(rgba((signal(p) << 8) | 0x18)))
+        .when(selected, |el| el.bg(rgba(p.selection_bg())))
         .when(focused, |el| focus_ring(el, p))
 }
 
@@ -140,7 +140,8 @@ pub fn search_field(
         .rounded(px(8.))
         .bg(rgb(p.surface))
         .border_2()
-        .border_color(if focused { rgb(signal(p)) } else { ink(p, 48) })
+        .border_color(rgb(if focused { p.focus } else { p.line }))
+        .when(focused, gpui::Styled::border_dashed)
         .cursor_text()
         .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
         .child(div().flex_1().min_w_0().flex().child(input.clone()))
@@ -171,7 +172,10 @@ mod tests {
         assert_eq!(focused.style().border_color, plain.style().border_color);
         assert_eq!(tile.style().border_widths.top, focused.style().border_widths.top);
         assert_eq!(plain.style().border_widths.top, focused.style().border_widths.top);
-        assert!(focused.style().box_shadow.is_some());
+        let shadows = focused.style().box_shadow.as_ref().unwrap();
+        assert_eq!(shadows[0].color, rgb(p.focus).into());
+        assert_eq!(shadows[1].color, rgb(p.canvas).into());
+        assert!(shadows[0].spread_radius > shadows[1].spread_radius);
         assert_eq!(focused.style().background, tile.style().background);
         assert_ne!(focused.style().background, plain.style().background);
     }

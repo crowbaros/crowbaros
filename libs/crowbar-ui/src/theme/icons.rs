@@ -3,9 +3,9 @@
 use super::UiPalette;
 use crate::{Icon, IconPalette};
 use crowbar_theme::{
+    color::selection_background,
     contrast_ratio, ensure_contrast,
     icons::{FolderColor, ResolvedIcons},
-    mix,
 };
 use gpui::{Svg, prelude::*, px, rgb, svg};
 
@@ -36,8 +36,8 @@ impl UiPalette {
             FolderColor::Violet => pair(0x7142bf, 0xc4a0ff),
             FolderColor::Neutral => self.text,
         };
-        let surfaces = [self.canvas, self.surface, self.surface_elevated]
-            .map(|bg| [bg, mix(bg, self.focus, f64::from(self.selection_bg() & 255) / 255.)]);
+        let surfaces =
+            [self.canvas, self.surface, self.surface_elevated].map(|bg| [bg, selection_background(bg, self.focus)]);
         let surfaces = surfaces.as_flattened();
         let corrected = surfaces.iter().fold(ink, |fg, &bg| ensure_contrast(fg, bg, 3.25));
         if surfaces.iter().all(|&bg| contrast_ratio(corrected, bg) >= 3.) {

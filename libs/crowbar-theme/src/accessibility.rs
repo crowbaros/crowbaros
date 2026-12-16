@@ -36,6 +36,7 @@ impl ContrastMode {
 /// Live colors and their source, separate from the author's palette and personal edits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayColors {
+    pub is_dark: bool,
     pub colors: ThemeColors,
     pub accent: Resolved<Accent>,
     pub contrast: ContrastMode,
@@ -90,6 +91,7 @@ impl AppearancePreferences {
             accent.source = Source::Accessibility;
         }
         DisplayColors {
+            is_dark: self.studio || appearance.is_dark(),
             colors,
             accent,
             contrast,
