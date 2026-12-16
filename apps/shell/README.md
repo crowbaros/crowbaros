@@ -19,6 +19,11 @@ cargo test --release --locked
 CI runs `cargo fmt --check` and
 `cargo clippy --locked --all-targets -- -D warnings` before the tests.
 
+To drive the Agent drawer on CrowbarOS, run
+`lab/void/desktop_check.py --only drawer` from the repository root.
+The [nine captures](../../lab/void/README.md#review-a-drawer-change)
+cover a draft, a scripted answer and reopening the thread.
+
 The drawer gallery shows the Agent's surface in each of its states from fixed
 records, with no Lever and on any compositor that has layer shell, for design
 work. It is built only with the `gallery` feature, which Base never builds:
