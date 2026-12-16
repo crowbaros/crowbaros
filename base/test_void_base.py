@@ -1092,6 +1092,18 @@ class Desktop(BuildFixture):
             self.assertEqual(command[command.index('--harness') + 1], '$kind')
         self.assertNotIn('several harnesses', ' '.join(wallpaper.lower().split()))
 
+    def test_installed_guide_imports_local_colors_as_a_private_draft(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        section = guide.read_text().split('## Importing colors\n', 1)[1].split('\n## ', 1)[0]
+        commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme [^`]+)`', section)]
+        self.assertEqual(commands, [
+            ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
+            ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
+        ])
+        for text in ('private draft', 'Never run', 'credits', 'Apply separately'):
+            self.assertIn(text, ' '.join(section.split()))
+
     def test_installed_guides_keep_theme_download_review_and_install_separate(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
