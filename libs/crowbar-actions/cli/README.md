@@ -13,8 +13,8 @@ password off the desktop are in [the library's README](../README.md).
 
 It is a crate of its own because its dispatch must be able to install a
 vendor app. It links [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md)
-and hands that engine to the dispatch context as its vendor-apps port, which
-the library cannot do without depending on the engine itself.
+and supplies that engine for the vendor-app and theme package ports.
+This keeps the HTTP client and archive readers out of the actions library.
 
 [`crowbar git clone`](../README.md#clone-a-git-repository) checks out a
 repository at an unused path. For example,
@@ -26,6 +26,13 @@ checkout as a project.
 [Spelling commands](../README.md#spelling) read and set the preference
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.
+
+[Theme releases](../README.md#install-a-theme) use three separate
+commands. `crowbar theme download` saves an archive pinned by GitHub
+commit and SHA-256. `crowbar theme install` checks a download ID, local
+folder, manifest or archive offline. Use `--review` to see the proposed
+IDs and digest without writing. Install with `--sha256` to require the
+reviewed bytes, then use `crowbar theme apply ID` to select a variant.
 
 [Draft commands](../README.md#editable-theme-drafts) share private designs
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and

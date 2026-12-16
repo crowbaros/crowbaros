@@ -791,6 +791,59 @@ and exact file list. A no-replace rename publishes the directory only
 after verification. A concurrent creator keeps the name. Export never
 takes the appearance writer, installs a theme or starts a trial.
 
+## Installed releases
+
+[Installing a theme](../../libs/crowbar-actions/README.md#install-a-theme)
+changes the catalog for one account. Download, installation and
+activation are separate actions. None needs root.
+
+1. **Download** accepts a public GitHub repository, full commit and
+   SHA-256 of the exact archive. The command supplies
+   [`ThemePackagesPort`](../../libs/crowbar-actions/src/appearance/install/mod.rs).
+   Its engine reads one HTTPS response from `codeload.github.com` with a
+   two-minute deadline, no redirects and no content coding. The action
+   checks the size and digest, then privately publishes `source.json`
+   and `theme.tar.gz` together in `theme-downloads/ID` under the
+   CrowbarOS configuration directory. The download ID hashes the compact
+   JSON receipt with `repository`, `revision` and `sha256` in that order.
+   Cache reuse checks the receipt and archive again. Downloads stay
+   outside the catalog.
+2. **Review** reads a complete local folder or one archive into a
+   bounded set of files. The command's archive reader passes entries
+   directly to the action. Theme Studio uses Files to select a local
+   manifest and checks its folder on a worker. Neither path extracts
+   untrusted files to disk. The [package rules](theme-spec.md#installable-packages)
+   apply to both. The theme library resolves exact installed parents
+   and validates the same bytes the action will stage. The report
+   identifies the digest and every catalog ID. A collision requires
+   another ID. Studio suggests one and keeps Cancel focused.
+3. **Install** repeats preparation. A supplied digest must match.
+   Studio also compares the reviewed variants and the parent pins.
+   The action builds a private sibling of `theme-releases/ID`. It
+   preserves the original files and notices in `source/`. For derived
+   themes it keeps independent copies of resolved wallpapers in
+   `resolved/`. The bounded `release.json` index holds the family,
+   version, source and content digests, any remote repository and
+   commit, exact parent pins, default variant and complete catalog
+   choices. An alias changes the catalog IDs and display labels while
+   leaving the source intact.
+4. **Publish** under `appearance.lock`. Recheck every ID against
+   installed and personal designs. Check directory identity, private
+   modes, the file list and each byte against the prepared set.
+   Check cancellation and rename the entire directory without replacing
+   an existing target. Catalog readers ignore hidden staging folders,
+   including any left by abrupt termination. A reader sees all variants
+   together. The catalog watcher follows the index and artwork.
+5. **Apply** selects one installed variant through the ordinary
+   appearance writer. It alone changes the saved desktop and updates
+   applications. Removing the original folder or downloaded archive
+   leaves the installed copy usable. Undo keeps the release available.
+
+The installer never reads a theme as a vendor-app recipe, runs a setup
+step or looks for a different download if a pin fails. A digest checks
+identity against a trusted value. It cannot establish authorship or
+permission to redistribute a work.
+
 ## Action contracts
 
 The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
@@ -846,7 +899,9 @@ Update the command, generated catalog and readers together.
 | `theme drafts`, `theme create` | Offset, or name and optional source and choices | Page of draft summaries, or a new draft at revision 1 |
 | `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |
 | [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
-| `theme install`, `theme update` | Validated local bundle or pinned source | Installed identity or update comparison, with activation separate |
+| [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |
+| [`theme install`](#installed-releases) | Local package or download ID, optional review, digest and alias | Family ID, version, variant IDs, warnings, digest and whether the release was installed |
+| `theme update` (planned) | Installed release and proposed replacement | Update comparison, with activation separate |
 | `profile apply`, `profile save` | Profile ID or named combination | Applied revision or saved definition |
 
 For example, these proposed CLI commands let a person compare two themes,
