@@ -177,9 +177,7 @@ impl ClaudeHarness {
                 }
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 self.signed_in_as = who;
-                let parsed = parse_initialize_catalog(body);
-                self.cached_catalog = Some(parsed.catalog);
-                self.model_efforts = parsed.efforts;
+                self.cached_catalog = Some(parse_initialize_catalog(body));
                 self.cached_commands = Some(parse_initialize_commands(body));
                 self.initialized = true;
                 events.push(HarnessEvent::Initialized);
@@ -392,7 +390,7 @@ impl ClaudeHarness {
         thread_id: String,
         session_id: String,
         afresh: bool,
-        parsed: super::format::ParsedCatalog,
+        catalog: super::ModelCatalog,
         mode: String,
         events: &mut Vec<HarnessEvent>,
     ) {
@@ -401,8 +399,8 @@ impl ClaudeHarness {
             .review
             .as_ref()
             .map(|review| review.model.clone())
-            .or_else(|| parsed.catalog.default_model.clone());
-        self.model_efforts = parsed.efforts;
+            .or_else(|| catalog.default_model.clone());
+        self.cached_catalog = Some(catalog.clone());
         self.thread_to_session.insert(thread_id.clone(), session_id.clone());
         self.session_to_thread.insert(session_id.clone(), thread_id.clone());
         self.session_modes.insert(session_id.clone(), mode);
@@ -410,13 +408,12 @@ impl ClaudeHarness {
             self.session_models.insert(session_id.clone(), m.clone());
             self.sync_session_effort(&session_id, m);
         }
-        self.cached_catalog = Some(parsed.catalog.clone());
 
         events.push(HarnessEvent::SessionReady {
             thread_id,
             session_id,
             afresh,
-            catalog: Some(parsed.catalog),
+            catalog: Some(catalog),
             current_model,
         });
     }

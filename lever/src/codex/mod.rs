@@ -224,6 +224,12 @@ impl Protocol {
     fn catalog(&self) -> ModelCatalog {
         ModelCatalog {
             supported: true,
+            efforts: self
+                .models
+                .iter()
+                .filter(|m| !m.hidden)
+                .map(|m| (m.id.clone(), m.efforts()))
+                .collect(),
             models: self
                 .models
                 .iter()
@@ -704,14 +710,6 @@ impl Harness for Codex {
 }
 
 impl Protocol {
-    fn report_model_efforts(&mut self) {
-        self.events
-            .extend(self.models.iter().filter(|m| !m.hidden).map(|m| Event::EffortsProbed {
-                target: EffortTarget::new(&self.cwd, &m.id),
-                result: Ok(m.efforts()),
-            }));
-    }
-
     fn report_efforts(&mut self, target: EffortTarget) {
         let efforts = self
             .models

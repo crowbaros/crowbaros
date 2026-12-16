@@ -75,6 +75,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  key TEXT PRIMARY KEY,\n\
                  value TEXT NOT NULL\n\
              );\n\
+             CREATE TABLE IF NOT EXISTS harness_catalogs (\n\
+                 instance TEXT NOT NULL,\n\
+                 cwd TEXT NOT NULL,\n\
+                 fingerprint BLOB NOT NULL CHECK(length(fingerprint) = 32),\n\
+                 offers BLOB NOT NULL,\n\
+                 PRIMARY KEY (instance, cwd)\n\
+             );\n\
              CREATE TABLE IF NOT EXISTS threads (\n\
                  id TEXT PRIMARY KEY,\n\
                  title TEXT NOT NULL,\n\

@@ -9,7 +9,8 @@ use crate::mcp::McpServerSpec;
 use crowbar_protocol::lever::{
     AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
 };
-use std::collections::VecDeque;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
@@ -220,7 +221,7 @@ pub struct PromptAttachments<'a> {
 }
 
 /// One Model option offered by a harness.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     /// The Model's name, without its provider.
@@ -245,7 +246,7 @@ impl EffortTarget {
 }
 
 /// One effort level a harness offers for a session's Model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffortOption {
     pub id: String,
     pub name: String,
@@ -268,12 +269,13 @@ impl EffortSelector {
 pub use crowbar_protocol::lever::CommandInfo as HarnessCommand;
 
 /// The Models and modes a harness offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCatalog {
     /// Whether this harness exposes Model selection (or reported that no
     /// Models are currently available).
     pub supported: bool,
     pub models: Vec<ModelOption>,
+    pub efforts: HashMap<String, Vec<EffortOption>>,
     pub default_model: Option<String>,
     /// Lever's modes the harness offers, in Lever's order.
     pub modes: Vec<String>,
@@ -763,10 +765,6 @@ pub trait Harness {
     fn session_current_mode(&self, session_id: &str) -> Option<&str>;
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
-
-    fn catalog_efforts(&self, _model: &str) -> Option<&[EffortOption]> {
-        None
-    }
 
     fn can_prompt_for_title(&self, _session_id: &str) -> bool {
         true

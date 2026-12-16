@@ -6,6 +6,7 @@
 //! Organized internally by aggregate while keeping [`Store`] concrete against
 //! real SQLite.
 
+mod catalogs;
 mod records;
 mod root_asks;
 mod schema;
@@ -455,6 +456,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn catalogs(&self) -> catalogs::Catalogs<'_> {
+        catalogs::Catalogs(&self.conn)
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

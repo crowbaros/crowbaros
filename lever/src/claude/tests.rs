@@ -97,7 +97,6 @@ fn a_claude_model_is_named_with_its_version_where_its_description_gives_one() {
         ]
     });
     let names: Vec<String> = parse_initialize_catalog(&init)
-        .catalog
         .models
         .into_iter()
         .map(|m| m.name)
@@ -134,17 +133,17 @@ fn parses_initialize_catalog_models_efforts_and_commands() {
         ]
     });
     let parsed = parse_initialize_catalog(&init);
-    assert!(parsed.catalog.supported);
-    assert_eq!(parsed.catalog.default_model.as_deref(), Some("default"));
-    assert_eq!(parsed.catalog.modes.len(), 5);
-    assert_eq!(parsed.catalog.models.len(), 2);
-    assert_eq!(parsed.catalog.models[0].provider.as_ref().unwrap().0, "anthropic");
+    assert!(parsed.supported);
+    assert_eq!(parsed.default_model.as_deref(), Some("default"));
+    assert_eq!(parsed.modes.len(), 5);
+    assert_eq!(parsed.models.len(), 2);
+    assert_eq!(parsed.models[0].provider.as_ref().unwrap().0, "anthropic");
 
     let def_efforts = parsed.efforts.get("default").unwrap();
     assert_eq!(def_efforts.len(), 5);
     assert_eq!(def_efforts[3].id, "xhigh");
     assert_eq!(def_efforts[3].name, "Extra high");
-    assert!(!parsed.efforts.contains_key("haiku"));
+    assert!(parsed.efforts["haiku"].is_empty());
 
     let cmds = parse_initialize_commands(&init);
     assert_eq!(cmds.len(), 2);
@@ -227,6 +226,7 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     assert!(should_auto_allow_crowbar_mcp("read_thread", &perms));
     assert!(should_auto_allow_crowbar_mcp("list_threads", &perms));
     assert!(should_auto_allow_crowbar_mcp("wait_thread", &perms));
+    assert!(should_auto_allow_crowbar_mcp("list_harnesses", &perms));
     assert!(should_auto_allow_crowbar_mcp("wifi_scan", &perms));
     assert!(should_auto_allow_crowbar_mcp("package_install", &perms));
 
@@ -1279,13 +1279,14 @@ fn claude_catalog_offers_efforts_without_answering_unrequested_probes() {
         "full-access".into(),
         &mut events,
     );
-    assert!(matches!(events.as_slice(), [HarnessEvent::SessionReady { .. }]));
-    assert_eq!(harness.catalog_efforts("sonnet").unwrap()[0].id, "high");
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::SessionReady { catalog: Some(catalog), .. }] if catalog.efforts["sonnet"][0].id == "high")
+    );
     harness.pending_events.clear();
     harness.probe_models("/tmp");
     assert!(matches!(
         harness.pending_events.make_contiguous(),
-        [HarnessEvent::ModelsProbed { .. }]
+        [HarnessEvent::ModelsProbed { result: Ok(catalog), .. }] if catalog.efforts["sonnet"][0].id == "high" && catalog.efforts["default"].is_empty()
     ));
 }
 

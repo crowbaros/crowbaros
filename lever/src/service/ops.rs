@@ -682,6 +682,7 @@ impl Service {
         self.discovery.clear_history_load_for(thread_id);
         let mut effects = Effects::default();
         if let Some(cat) = catalog
+            && !self.slot_is_stale(&HarnessKey::Thread(thread_id.to_string()))
             && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
         {
             let dir = self.thread_models_dir(thread_id, &instance_id);
@@ -712,7 +713,7 @@ impl Service {
         if chosen_effort.is_none() {
             effects.broadcasts.extend(self.mirror_effort(thread_id, log));
         } else {
-            self.note_session_efforts(thread_id);
+            self.note_session_efforts(thread_id, log);
         }
 
         let resumed_outcome = self.resume_from_store(thread_id);

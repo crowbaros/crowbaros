@@ -1,0 +1,279 @@
+mod matches;
+
+use super::{CatalogChoice, DirectoryOffers, HarnessKey, Log, Service};
+use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, is_valid_instance_id};
+use serde::Deserialize;
+use serde_json::Value;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, mpsc};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+const MAX_INSTANCES: usize = 8;
+const TIMEOUT: Duration = Duration::from_secs(24);
+const FAILED: &str = "Lever could not search the harnesses. Try again shortly.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    #[serde(default)]
+    search: String,
+    instance: Option<String>,
+    start_instance: Option<String>,
+    #[serde(default)]
+    refresh: bool,
+    #[serde(default)]
+    include_hidden: bool,
+}
+
+#[derive(PartialEq)]
+struct Instance {
+    id: String,
+    name: String,
+    kind: HarnessKind,
+    state: InstanceState,
+    models: InstanceModelsConfig,
+    available: bool,
+}
+
+struct Source {
+    instance: Instance,
+    offers: Option<Arc<DirectoryOffers>>,
+    saved: bool,
+}
+
+struct Snapshot {
+    sources: Vec<Source>,
+    omitted: usize,
+    next_instance: Option<String>,
+}
+
+impl Snapshot {
+    fn same(&self, other: &Self) -> bool {
+        self.next_instance == other.next_instance
+            && self.omitted == other.omitted
+            && self.sources.len() == other.sources.len()
+            && self.sources.iter().zip(&other.sources).all(|(a, b)| {
+                a.instance == b.instance
+                    && match (&a.offers, &b.offers) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+    }
+}
+
+enum Found {
+    Efforts(Vec<(String, String)>),
+    Reply(String),
+}
+
+struct Job {
+    snapshot: Arc<Snapshot>,
+    wake: UnixStream,
+    result: mpsc::Receiver<Result<Found, &'static str>>,
+}
+
+impl Job {
+    fn start(snapshot: Snapshot, query: &Query, lazy: bool) -> Result<Self, &'static str> {
+        let (wake, signal) = UnixStream::pair().map_err(|_| FAILED)?;
+        let (tx, result) = mpsc::channel();
+        let snapshot = Arc::new(snapshot);
+        let input = Arc::clone(&snapshot);
+        let search = query.search.clone();
+        let hidden = query.include_hidden;
+        std::thread::Builder::new()
+            .name("lever-catalog".into())
+            .spawn(move || {
+                let _ = tx.send(matches::find(&input, &search, hidden, lazy));
+                drop(signal);
+            })
+            .map_err(|_| FAILED)?;
+        Ok(Self { snapshot, wake, result })
+    }
+}
+
+enum Phase {
+    Start,
+    Probing { checks: Vec<CatalogChoice>, lazy: bool },
+    Matching(Job),
+}
+
+pub(in super::super) struct Search {
+    query: Query,
+    phase: Phase,
+    deadline: Instant,
+}
+
+impl Search {
+    pub(in super::super) fn new(arguments: &Value) -> Result<Self, &'static str> {
+        let invalid =
+            "Use strings for search, instance and start_instance, and booleans for refresh and include_hidden.";
+        if !arguments.is_object()
+            || ["instance", "start_instance"]
+                .iter()
+                .any(|key| arguments.get(*key).is_some_and(|v| !v.is_string()))
+        {
+            return Err(invalid);
+        }
+        let query: Query = Query::deserialize(arguments).map_err(|_| invalid)?;
+        if query.instance.is_some() && query.start_instance.is_some() {
+            return Err("Use instance for one harness or start_instance for the next page.");
+        }
+        if query
+            .instance
+            .as_deref()
+            .or(query.start_instance.as_deref())
+            .is_some_and(|id| !is_valid_instance_id(id))
+        {
+            return Err("Specify one exact instance ID from list_harnesses.");
+        }
+        if query.search.chars().count() > 256
+            || matches::words(&query.search).count() > 16
+            || (!query.search.trim().is_empty() && matches::words(&query.search).next().is_none())
+        {
+            return Err("Search for up to 16 words in 256 characters.");
+        }
+        Ok(Self {
+            query,
+            phase: Phase::Start,
+            deadline: Instant::now() + TIMEOUT,
+        })
+    }
+
+    pub(in super::super) fn fd(&self) -> Option<RawFd> {
+        match &self.phase {
+            Phase::Matching(job) => Some(job.wake.as_raw_fd()),
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    pub(in super::super) fn advance(
+        &mut self,
+        service: &mut Service,
+        peer: u64,
+        cwd: &str,
+        log: &mut Log,
+    ) -> Poll<Result<String, &'static str>> {
+        if self.remaining().is_zero() {
+            return Poll::Ready(Err("The harness lookup timed out. Try again with one instance."));
+        }
+        if service.instances.settings_error().is_some() {
+            return Poll::Ready(Err("Check Lever Settings before searching harnesses."));
+        }
+        if service.checking_instances() {
+            return Poll::Pending;
+        }
+        match &self.phase {
+            Phase::Start => {
+                let snapshot = service.catalog_snapshot(cwd, &self.query)?;
+                let checks = snapshot
+                    .sources
+                    .iter()
+                    .filter(|s| s.instance.available)
+                    .map(|s| CatalogChoice::new(&s.instance.id, cwd, None, None, None).refresh(self.query.refresh))
+                    .collect();
+                self.phase = Phase::Probing { checks, lazy: true };
+            }
+            Phase::Matching(job) => {
+                let found = match job.result.try_recv() {
+                    Ok(result) => result?,
+                    Err(mpsc::TryRecvError::Empty) => return Poll::Pending,
+                    Err(mpsc::TryRecvError::Disconnected) => return Poll::Ready(Err(FAILED)),
+                };
+                if !job.snapshot.same(&service.catalog_snapshot(cwd, &self.query)?) {
+                    return Poll::Ready(Err("The harness choices changed. Run list_harnesses again."));
+                }
+                match found {
+                    Found::Reply(text) => return Poll::Ready(Ok(text)),
+                    Found::Efforts(models) => {
+                        let checks = models
+                            .into_iter()
+                            .map(|(id, model)| CatalogChoice::new(&id, cwd, Some(&model), None, None).probe_efforts())
+                            .collect();
+                        self.phase = Phase::Probing { checks, lazy: false };
+                    }
+                }
+            }
+            Phase::Probing { .. } => {}
+        }
+        if let Phase::Probing { checks, lazy } = &mut self.phase {
+            checks.retain_mut(|choice| choice.validate(service, peer, log).is_pending());
+            if checks.is_empty() {
+                let mut snapshot = service.catalog_snapshot(cwd, &self.query)?;
+                if self.query.refresh {
+                    for source in &mut snapshot.sources {
+                        source.saved = source.offers.is_some()
+                            && service
+                                .catalog
+                                .instance(&source.instance.id)
+                                .is_some_and(|cat| !cat.refreshed.contains(&peer));
+                    }
+                }
+                self.phase = Phase::Matching(Job::start(snapshot, &self.query, *lazy)?);
+            }
+        }
+        Poll::Pending
+    }
+}
+
+impl Service {
+    fn catalog_snapshot(&self, cwd: &str, query: &Query) -> Result<Snapshot, &'static str> {
+        let mut sources = Vec::new();
+        let mut omitted = 0;
+        let mut next_instance = None;
+        let mut start = query.start_instance.as_deref();
+        for inst in self.instances.settings().enabled_instances() {
+            if start.is_some_and(|id| id != inst.id) {
+                continue;
+            }
+            start = None;
+            if query.instance.as_deref().is_some_and(|id| id != inst.id) {
+                continue;
+            }
+            if sources.len() == MAX_INSTANCES {
+                next_instance.get_or_insert_with(|| inst.id.clone());
+                omitted += 1;
+                continue;
+            }
+            let available = self.resolve_runnable_instance(&inst.id, false, None).is_ok()
+                && !self.any_free_models_stale_for(&inst.id)
+                && !self.slot_is_stale(&HarnessKey::Probe(inst.id.clone()))
+                && !self.models_refresh_pending(&inst.id);
+            let instance = Instance {
+                id: inst.id.clone(),
+                name: inst.name.clone(),
+                kind: inst.kind,
+                state: self.instance_status(inst).state,
+                models: inst.models.clone(),
+                available,
+            };
+            let dir = self.models_dir(&inst.id, Some(cwd));
+            let offers = self
+                .catalog
+                .instance(&inst.id)
+                .filter(|_| available)
+                .and_then(|cat| cat.offers.get(&dir))
+                .cloned();
+            sources.push(Source {
+                instance,
+                offers,
+                saved: false,
+            });
+        }
+        if (query.instance.is_some() || start.is_some()) && sources.is_empty() {
+            return Err("No enabled harness has that ID. Use list_harnesses without an instance to see the choices.");
+        }
+        Ok(Snapshot {
+            sources,
+            omitted,
+            next_instance,
+        })
+    }
+}

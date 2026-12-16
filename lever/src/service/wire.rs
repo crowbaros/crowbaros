@@ -116,6 +116,7 @@ impl Effects {
 }
 
 /// Result of handling one request from a peer.
+#[derive(Default)]
 pub(super) struct RequestOutcome {
     /// Immediate reply, or `None` when the reply waits on the harness.
     pub(super) reply: Option<ReplyFrame>,

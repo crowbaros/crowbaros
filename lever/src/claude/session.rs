@@ -150,7 +150,13 @@ impl ClaudeHarness {
     }
 
     pub(super) fn sync_session_effort(&mut self, session_id: &str, model: &str) {
-        if let Some(opts) = self.model_efforts.get(model).cloned() {
+        if let Some(opts) = self
+            .cached_catalog
+            .as_ref()
+            .and_then(|c| c.efforts.get(model))
+            .filter(|opts| !opts.is_empty())
+            .cloned()
+        {
             let cur = self
                 .session_current_effort
                 .get(session_id)
@@ -186,7 +192,12 @@ impl ClaudeHarness {
     }
 
     pub(super) fn enqueue_probe_efforts_result(&mut self, target: EffortTarget) {
-        let levels = self.model_efforts.get(&target.model).cloned().unwrap_or_default();
+        let levels = self
+            .cached_catalog
+            .as_ref()
+            .and_then(|c| c.efforts.get(&target.model))
+            .cloned()
+            .unwrap_or_default();
         self.pending_events.push_back(HarnessEvent::EffortsProbed {
             target,
             result: Ok(levels),

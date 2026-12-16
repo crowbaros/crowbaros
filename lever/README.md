@@ -1214,6 +1214,9 @@ ACP today:
   current turn (and any outliving subagents or waiting requests on that
   session) finishes on the old session and Lever detaches that session once all
   of its work settles so the next turn opens in the project folder.
+- **Finding a Model.** `list_harnesses` finds the [harness choices](#list_harnesses) in the
+  calling thread's folder. It is read-only and allowed by default in Ask
+  first (`crowbar_list_harnesses`).
 - **Reading and waiting for a thread.**
   `list_threads` lists this thread and other available threads in the
   [same project](#who-can-read-a-thread). `read_thread` reads this thread
@@ -2427,9 +2430,57 @@ lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-1
 A catalog entry alone cannot start a review. Lever verifies the session
 on each launch.
 
+#### `list_harnesses`
+
+This MCP tool finds enabled harnesses and the choices they offer in the
+calling thread's folder. The caller must belong to a live turn. It cannot
+supply another thread or folder. A Stop, move, archive, deletion or loss
+of the session ends the lookup. For delegated work check `review_targets`
+in the parent thread. A catalog match grants no access.
+
+All arguments are optional. For example, to find a Model and effort by
+the words the person used, pass
+
+```json
+{"search":"Gemini Neon 8 High","instance":"work"}
+```
+
+- `instance` selects one exact enabled instance ID. Without it the tool
+  checks up to eight enabled instances per page in settings order.
+- Pass the returned `next_instance` as `start_instance` with the same
+  search to continue, even when the current page has no matches. Stop
+  when `next_instance` is `null`. Omit `instance` when paging.
+- `search` matches words or parts of words regardless of case, in any
+  order, across the instance ID, name and kind, Model and provider IDs
+  and names, and one effort's ID and name. Use up to 16 words in 256
+  characters. Search covers each selected instance's full visible catalog.
+- `include_hidden` includes Models hidden in Settings. It defaults to
+  `false`. Added Models, stars and the person's order apply to the results.
+- `refresh` asks for a fresh catalog. It defaults to `false`. Lever
+  probes a runnable instance on the first lookup in a folder. A focused
+  search can check unknown efforts for up to four matching Models.
+  A broad listing never starts one probe per Model. If the refresh fails,
+  a note identifies any saved choices returned for that instance.
+
+The tool returns JSON in the MCP text result. `instances` contains each
+match's `id`, `name`, `kind`, `state`, `modes`, visible `default_model` or
+`null`, `models` and `omitted` Model count. Each Model has `id`, `name`,
+`provider`, `provider_name`, `starred`, `efforts` (pairs of `id` and
+`name`) and `efforts_known`. With `efforts_known: true` an empty list
+means there is no effort selector. A failed probe leaves unknown efforts
+unknown. An unavailable instance has a status and an empty list. Launch
+arguments, environment, keyring values, account details and raw probe
+errors stay out of the result.
+
+A listing puts stars first and includes up to eight other Models. Any
+query returns at most 24 Models per instance and 64 KiB overall. Check
+`omitted_instances`, `omitted` and `note`, then narrow the search or
+specify an instance. Up to four lookups run at once, each for up to
+24 seconds.
+
 #### `models`
 
-Lists the Models an instance offers via ACP session configuration options,
+Lists the Models an instance offers through its harness adapter,
 starting a short-lived probe harness on demand if needed. Pass `"instance": "<id>"`
 to query a specific instance (defaults to the starting instance), `"refresh": true`
 to restart an idle probe harness first (for instance after signing in to a
@@ -2442,6 +2493,25 @@ are those of the person's home. A thread's Model and its checks follow the
 Models of the thread's own `cwd`. The drawer also supplies the working
 folder of an unsent project draft. Lever checks saved project folders
 before using their catalogs, including on a cache hit.
+
+Lever keeps each folder's catalog in SQLite across harness exits and
+Lever restarts. Lever keeps up to 256 of the most recently updated
+catalogs, up to 4 MiB each and 16 MiB in total. If an entry is too
+large or falls outside that budget, Lever can ask the harness again.
+It checks the instance's kind, program, arguments,
+configuration folder, environment settings, free hosted Models setting
+and detected version before reusing it. If a version check times out,
+saved choices wait for a successful check. A settings file that cannot
+be read leaves the saved catalogs intact. Changing those settings, rotating
+a secret through Lever, disabling the instance or removing it discards
+its saved offers. A `models` refresh with a `cwd` replaces that folder's
+offers. A refresh without a `cwd` clears every folder for the instance,
+for example after sign-in.
+
+A probe or a live session updates Models, modes and efforts. Claude Code
+and Codex can report efforts for all Models together. ACP reports the
+current Model's selector and can check another Model on demand. Opening
+a thread record does not run a catalog probe.
 
 Request:
 

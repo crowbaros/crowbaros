@@ -6,7 +6,6 @@ use super::sanitize_snapshot_for_surface;
 use crate::factory;
 use crate::keyring::{KeyringError, KeyringStatus};
 use crate::log::{Event, Log};
-use crate::probe::ProbeRunner;
 use crate::settings;
 use crowbar_protocol::lever::{
     DelegationSettings, ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, ProjectDelegation,
@@ -31,9 +30,7 @@ fn keyring_error_outcome(err: KeyringError) -> RequestOutcome {
 impl Service {
     pub(in super::super) fn handle_instances(&mut self, peer_id: u64, is_person: bool) -> RequestOutcome {
         // Defer reply while a probe is in flight so callers see settled versions.
-        if self.instances.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
-            && self.instances.completed_gen < self.instances.requested_gen
-        {
+        if self.instances.checking() {
             self.instances
                 .pending_checks
                 .push((peer_id, is_person, self.instances.requested_gen));
@@ -397,7 +394,7 @@ impl Service {
         let mut effects = self.apply_settings_diff(&prev, false, log);
         // Mark slots stale even on secret rotation (when apply_settings_diff sees no config diff) so new processes read it.
         self.mark_instance_slots_stale(instance_id, log);
-        self.catalog.clear_instance_catalog(instance_id);
+        self.forget_catalogs(instance_id, log);
         self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None);
         self.reply_later_all(effects.replies);
         effects.broadcasts = vec![self.instances_broadcast()];
@@ -453,7 +450,7 @@ impl Service {
 
         let effects = self.apply_settings_diff(&prev, false, log);
         self.mark_instance_slots_stale(instance_id, log);
-        self.catalog.clear_instance_catalog(instance_id);
+        self.forget_catalogs(instance_id, log);
         self.apply_unlocked_secret_probe(instance_id, &[], Some(name));
         self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(instance_id) else {

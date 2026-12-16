@@ -339,6 +339,10 @@ pub(crate) fn extract_model_catalog(
         ModelCatalog {
             supported: true,
             models,
+            efforts: default_model
+                .iter()
+                .map(|id| (id.clone(), extract_effort(options).map_or_default(|(s, _)| s.options)))
+                .collect(),
             default_model,
             modes: Vec::new(),
         },

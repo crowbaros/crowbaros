@@ -1945,6 +1945,66 @@ fn deleting_moved_thread_cleans_up_all_prior_instances_and_skips_off_or_removed(
 }
 
 #[test]
+fn mcp_search_of_another_harness_reuses_the_folders_models_and_efforts_after_restart() {
+    let dir = TempDir::new();
+    let caller = write_named_script(
+        &dir.0,
+        "caller.json",
+        &json!({"turns":[{"steps":[{
+            "kind":"mcp_call", "id":"lookup", "tool":"list_harnesses",
+            "arguments":{"instance":"target","search":"Gemini Neon 8 High"},
+            "reply":"{mcp_result}"
+        }]}]}),
+    );
+    let target = write_named_script(
+        &dir.0,
+        "target.json",
+        &json!({
+            "models":[
+                {"id":"gemini/other","name":"gemini/Other"},
+                {"id":"gemini/neon-8","name":"gemini/Neon 8","efforts":["low","high"]}
+            ],
+            "default_model":"gemini/other",
+            "turns":[]
+        }),
+    );
+    let log = dir.0.join("target.jsonl");
+    let settings = json!({"version":1,"instances":[
+        acp_instance("caller", "Caller", &caller, None),
+        acp_instance("target", "Target", &target, Some(&log))
+    ]});
+    for _ in 0..2 {
+        let (_, mut lever) = start_with_settings(&dir.0, &settings, &[]);
+        let mut peer = handshake(&lever.person);
+        let (thread, turn) = send_req(
+            &mut peer,
+            &json!({"op":"send","instance":"caller","cwd":dir.0,"text":"Find a Model"}),
+        );
+        let text = text_of(&turn_events(&mut peer, &thread, turn));
+        let result: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+        let instance = &result["instances"][0];
+        assert_eq!(instance["id"], "target", "{result}");
+        assert_eq!(instance["default_model"], "gemini/other");
+        assert_eq!(instance["models"].as_array().unwrap().len(), 1);
+        let model = &instance["models"][0];
+        assert_eq!(model["id"], "gemini/neon-8");
+        assert_eq!(model["efforts_known"], true);
+        assert_eq!(model["efforts"][1]["id"], "high");
+        assert!(!text.contains("target.json"));
+        lever.signal(libc::SIGTERM);
+        assert!(lever.wait().success());
+        assert_eq!(stub_config_set(&log, "model"), ["gemini/neon-8"]);
+        let sessions: Vec<_> = live_log_entries(&log)
+            .into_iter()
+            .filter(|entry| entry["method"] == "session/new")
+            .map(|entry| entry["params"]["cwd"].clone())
+            .collect();
+        assert_eq!(sessions, [json!(dir.0), json!(dir.0)]);
+        assert!(!rpc_methods(&log).iter().any(|method| method == "session/prompt"));
+    }
+}
+
+#[test]
 fn mcp_read_thread_and_list_threads_end_to_end() {
     let dir = TempDir::new();
     let script = write_named_script(

@@ -1,7 +1,7 @@
 //! Decomposed JSON-RPC response handlers for [`AcpHarness`].
 
 use super::discovery::{MAX_LIST_PAGES, session_info_to_external};
-use super::format::{extract_effort, extract_model_catalog, extract_modes, model_option};
+use super::format::{ModeSelector, extract_effort, extract_model_catalog, extract_modes, model_option};
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
 use crate::format::redact_ids;
@@ -9,8 +9,8 @@ use crate::harness::{EffortTarget, HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
-    ListSessionsResponse, LoadSessionResponse, NewSessionResponse, PromptResponse, SessionConfigId, SessionId,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+    ListSessionsResponse, LoadSessionResponse, NewSessionResponse, PromptResponse, SessionConfigId,
+    SessionConfigOption, SessionId, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -212,6 +212,7 @@ impl AcpHarness {
                 self.probing_models.remove(&cwd);
                 let result = if no_models {
                     Ok(ModelCatalog {
+                        efforts: Default::default(),
                         supported: true,
                         models: Vec::new(),
                         default_model: None,
@@ -415,6 +416,7 @@ impl AcpHarness {
                     Some((cat, cid)) => (cat, Some(cid)),
                     None => (
                         ModelCatalog {
+                            efforts: Default::default(),
                             supported: false,
                             models: Vec::new(),
                             default_model: None,
@@ -434,21 +436,11 @@ impl AcpHarness {
                 if let Some(cid) = model_cid {
                     self.model_config_id = Some(cid);
                 }
-                // The probe session starts on the default Model, so its options also supply that Model's efforts.
-                let efforts = catalog.default_model.clone().map(|model| HarnessEvent::EffortsProbed {
-                    target: EffortTarget::new(&cwd, model),
-                    result: Ok(resp
-                        .config_options
-                        .as_deref()
-                        .and_then(extract_effort)
-                        .map_or_default(|(selector, _)| selector.options)),
-                });
                 self.close_probe(resp.session_id);
                 events.push(HarnessEvent::ModelsProbed {
                     cwd,
                     result: Ok(catalog),
                 });
-                events.extend(efforts);
             }
             Err(_) => events.push(HarnessEvent::ModelsProbed {
                 cwd,
@@ -760,6 +752,32 @@ impl AcpHarness {
         }
     }
 
+    fn publish_config_offers(
+        &mut self,
+        thread_id: &str,
+        options: &[SessionConfigOption],
+        modes: Option<ModeSelector>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        let catalog = extract_model_catalog(options, self.dialect.as_ref()).map(|(mut catalog, id)| {
+            self.model_config_id = Some(id);
+            if let Some(selector) = modes {
+                catalog.modes = selector.modes;
+            }
+            catalog
+        });
+        let effort_changed = extract_effort(options).is_some();
+        if catalog.is_some() || effort_changed {
+            events.push(HarnessEvent::CatalogUpdated {
+                thread_id: thread_id.into(),
+                catalog,
+                current_model: None,
+                current_mode: None,
+                effort_changed,
+            });
+        }
+    }
+
     fn on_set_mode_result(
         &mut self,
         thread_id: String,
@@ -772,11 +790,13 @@ impl AcpHarness {
         match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => {
                 self.take_effort(&session_id, &resp.config_options);
-                let confirmed = self.take_modes(&session_id, Some(&resp.config_options)).map_or_else(
+                let modes = self.take_modes(&session_id, Some(&resp.config_options));
+                let confirmed = modes.as_ref().map_or_else(
                     || !self.dialect.requires_mode_confirmation(),
                     |selector| selector.current.as_deref() == Some(mode.as_str()),
                 );
                 if confirmed {
+                    self.publish_config_offers(&thread_id, &resp.config_options, modes, events);
                     self.session_modes.confirmed.insert(session_id, mode);
                     events.push(HarnessEvent::ModeSet { thread_id, turn });
                 } else {
@@ -808,7 +828,7 @@ impl AcpHarness {
         match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => {
                 // Trust ok response for effort because OpenCode replies with the stale effort while another session runs, updating via notification.
-                self.take_modes(&session_id, Some(&resp.config_options));
+                let modes = self.take_modes(&session_id, Some(&resp.config_options));
                 let told = match extract_effort(&resp.config_options) {
                     Some((selector, cid)) => {
                         self.session_effort_config_ids.insert(session_id.clone(), cid);
@@ -820,6 +840,7 @@ impl AcpHarness {
                     selector.current = effort;
                     self.session_efforts.insert(session_id, selector);
                 }
+                self.publish_config_offers(&thread_id, &resp.config_options, modes, events);
                 events.push(HarnessEvent::EffortSet { thread_id, turn });
             }
             Err(_) => events.push(HarnessEvent::EffortSetFailed {
@@ -884,7 +905,13 @@ impl AcpHarness {
     ) {
         self.probing_efforts.remove(&target);
         let outcome = match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
-            Ok(resp) => Ok(extract_effort(&resp.config_options).map_or_default(|(s, _)| s.options)),
+            Ok(resp)
+                if model_option(&resp.config_options)
+                    .is_some_and(|(_, select)| select.current_value.0.as_ref() == target.model) =>
+            {
+                Ok(extract_effort(&resp.config_options).map_or_default(|(s, _)| s.options))
+            }
+            Ok(_) => Err("The harness did not confirm the requested Model.".into()),
             Err(_) => Err("The harness returned an invalid configuration response.".to_string()),
         };
         self.close_probe(SessionId::new(session_id));

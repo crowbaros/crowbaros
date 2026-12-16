@@ -210,6 +210,10 @@ impl InstanceCoordinator {
         self.probed.get(instance_id)
     }
 
+    pub(super) fn checking(&self) -> bool {
+        self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight) && self.completed_gen < self.requested_gen
+    }
+
     /// Whether an instance's keyring was locked when Lever last looked.
     pub(super) fn keyring_was_locked(&self, instance_id: &str) -> bool {
         self.probed.get(instance_id).is_some_and(|p| p.keyring_locked)
@@ -466,19 +470,29 @@ impl Service {
         };
         let mut changed = false;
         let mut unlocked_ids = Vec::new();
+        let mut merged_home = Vec::new();
         if batch.generation >= self.instances.settings_probe_gen {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
-                    let current_ids: Vec<String> = self
-                        .instances
-                        .settings
-                        .settings()
-                        .instances
-                        .iter()
-                        .map(|i| i.id.clone())
-                        .collect();
                     for (id, res) in results {
-                        if current_ids.iter().any(|cur| cur == &id) {
+                        if let Some(config) = self.instances.settings().instance(&id) {
+                            let version_changed = config.enabled
+                                && self.instances.settings_error().is_none()
+                                && self
+                                    .catalog
+                                    .verify(&self.store, config, res.version.as_deref())
+                                    .map_or_else(
+                                        |err| {
+                                            store_failed(log, &err);
+                                            true
+                                        },
+                                        |verified| {
+                                            if verified.merged_home {
+                                                merged_home.push(id.clone());
+                                            }
+                                            verified.version_changed
+                                        },
+                                    );
                             let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
                             if self.instances.probed.get(&id) != Some(&res) {
                                 changed = true;
@@ -488,7 +502,7 @@ impl Service {
                             }
                             let previous = self.background_compaction_for(&id);
                             self.instances.probed.insert(id.clone(), res);
-                            if previous != self.background_compaction_for(&id) {
+                            if version_changed || previous != self.background_compaction_for(&id) {
                                 self.mark_instance_slots_stale(&id, log);
                             }
                         }
@@ -601,7 +615,16 @@ impl Service {
             Vec::new()
         };
         self.drain_skill_sync_warnings(log);
-        Effects { broadcasts, replies }
+        let mut effects = Effects { broadcasts, replies };
+        for id in merged_home {
+            if let Ok(instance) = self.resolve_runnable_instance(&id, false, None) {
+                effects.broadcasts.extend(self.catalog.home_models_event(&instance));
+            }
+        }
+        if !self.instances.checking() {
+            self.answer_saved_queries(log, &mut effects);
+        }
+        effects
     }
 
     /// Applies differences between `prev` and the newly active settings:
@@ -636,6 +659,7 @@ impl Service {
                         &mut replies,
                     );
                     self.instances.probed.remove(&old.id);
+                    self.forget_catalogs(&old.id, log);
                     self.catalog.remove_instance(&old.id);
                 }
                 Some(new_inst) => {
@@ -663,7 +687,7 @@ impl Service {
                     }
                     if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
                         stale_ids.push(old.id.clone());
-                        self.catalog.clear_instance_catalog(&old.id);
+                        self.forget_catalogs(&old.id, log);
                     } else if old.prompt_suggestions != new_inst.prompt_suggestions
                         || (old.background_compaction != new_inst.background_compaction
                             && old.kind.native_background_compaction())

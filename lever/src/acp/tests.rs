@@ -145,6 +145,8 @@ fn effort_is_the_thought_level_option_and_a_selector_with_no_levels_is_none() {
     ]))
     .unwrap();
     let (selector, cid) = extract_effort(&options).unwrap();
+    let (catalog, _) = super::format::extract_model_catalog(&options, &GenericAcpDialect).unwrap();
+    assert_eq!(catalog.efforts["a/b"], selector.options);
     assert_eq!(cid, "effort");
     assert_eq!(selector.current, "default");
     assert!(selector.offers("high") && !selector.offers("max"));
@@ -988,6 +990,66 @@ fn an_os_actions_request_carries_every_field_of_its_input() {
     }))
     .unwrap();
     assert_eq!(request_detail(Some(ToolKind::Other), &huge, home), (None, None));
+}
+
+#[test]
+fn mode_and_effort_replies_publish_new_choices_without_a_notification() {
+    let config = HarnessConfig {
+        id: "catalog".into(),
+        name: "Catalog".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&config, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
+    assert!(harness.bind_session("t", "s"));
+    for mode in [true, false] {
+        if mode {
+            harness.set_session_mode("t", Some(1), "s", "plan");
+        } else {
+            harness.set_session_effort("t", 1, "s", "high");
+        }
+        let id = harness
+            .pending
+            .iter()
+            .find_map(|(id, p)| matches!(p, PendingRpc::SetMode { .. } | PendingRpc::SetEffort { .. }).then_some(*id))
+            .unwrap();
+        let level = if mode { "high" } else { "low" };
+        let options = json!([
+            {"id":"model","name":"Model","type":"select","category":"model","currentValue":"first","options":[{"value":"first","name":"First"}]},
+            {"id":"mode","name":"Mode","type":"select","category":"mode","currentValue":"plan","options":[{"value":"plan","name":"Plan"}]},
+            {"id":"effort","name":"Effort","type":"select","category":"thought_level","currentValue":level,"options":[{"value":level,"name":"Level"}]}
+        ]);
+        let mut events = Vec::new();
+        harness.handle_message(
+            json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":options}}),
+            &mut events,
+        );
+        let [
+            HarnessEvent::CatalogUpdated {
+                thread_id,
+                catalog: Some(catalog),
+                current_model: None,
+                current_mode: None,
+                ..
+            },
+            settled,
+        ] = events.as_slice()
+        else {
+            panic!("missing refreshed offers: {events:?}");
+        };
+        assert_eq!(thread_id, "t");
+        assert_eq!(catalog.modes, ["plan"]);
+        assert_eq!(catalog.efforts["first"][0].id, level);
+        assert!(matches!(
+            (mode, settled),
+            (true, HarnessEvent::ModeSet { .. }) | (false, HarnessEvent::EffortSet { .. })
+        ));
+    }
+    Box::new(harness).kill_tree(&[]);
 }
 
 fn review_harness() -> AcpHarness {

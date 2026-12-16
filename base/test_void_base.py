@@ -1058,6 +1058,7 @@ class Desktop(BuildFixture):
         guide = shipped / 'crowbaros'
         entry = (guide / 'SKILL.md').read_text()
         self.assertIn('name: crowbaros', entry)
+        self.assertIn('list_harnesses(search=', entry)
         topics = {label: guide / target for label, target in re.findall(r'\[([^]]+)\]\(([^)]+)\)', entry)}
         self.assertEqual(set(topics), {'System', 'Software', 'GitHub', 'Delegation'})
         self.assertEqual({'SKILL.md', *(path.name for path in topics.values())}, set(boot_checks.CROWBAROS_GUIDES))

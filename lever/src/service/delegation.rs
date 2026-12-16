@@ -915,15 +915,13 @@ impl Service {
             .into_iter()
             .filter(|m| !m.added && (supported.is_empty() || factory::review_model(inst.kind, &m.id)))
             .map(|m| ReviewModel {
-                efforts: self
-                    .effort_levels(instance, &crate::harness::EffortTarget::new(&dir, &m.id))
-                    .map(|levels| {
-                        levels
-                            .iter()
-                            .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
-                            .map(|level| level.id.clone())
-                            .collect()
-                    }),
+                efforts: self.effort_levels(instance, &dir, &m.id).map(|levels| {
+                    levels
+                        .iter()
+                        .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
+                        .map(|level| level.id.clone())
+                        .collect()
+                }),
                 id: m.id,
             })
             .filter(|model| supported.is_empty() || model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))

@@ -2,6 +2,7 @@
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
 mod bridge_reviews;
+mod catalog;
 mod copies;
 mod history;
 mod review_returns;
@@ -628,6 +629,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     );
 
     let catalog = ModelCatalog {
+        efforts: Default::default(),
         supported: true,
         models: vec![
             ModelOption {
@@ -1357,6 +1359,7 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
         session_id: "s-1".into(),
         afresh: false,
         catalog: Some(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: vec![
                 ModelOption {
@@ -1539,6 +1542,7 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
         session_id: "s-1".into(),
         afresh: false,
         catalog: Some(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: vec![ModelOption {
                 id: "acme/a".into(),
@@ -14488,6 +14492,7 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
         HarnessEvent::ModelsProbed {
             cwd: common::home_dir(),
             result: Ok(ModelCatalog {
+                efforts: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -14519,6 +14524,7 @@ fn an_idle_lever_with_no_harness_wakes_for_nothing() {
 
 fn one_model_catalog(id: &str) -> ModelCatalog {
     ModelCatalog {
+        efforts: Default::default(),
         supported: true,
         models: vec![ModelOption {
             id: id.into(),
@@ -14912,6 +14918,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
         handle.push_event(HarnessEvent::ModelsProbed {
             cwd: project.into(),
             result: Ok(ModelCatalog {
+                efforts: Default::default(),
                 supported,
                 models: vec![],
                 default_model: None,
@@ -15014,6 +15021,7 @@ fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: common::home_dir(),
         result: Ok(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: Vec::new(),
             default_model: None,
@@ -15677,6 +15685,7 @@ fn an_empty_directorys_models_are_read_again_and_the_homes_are_kept() {
         HarnessEvent::ModelsProbed {
             cwd: project.clone(),
             result: Ok(ModelCatalog {
+                efforts: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -15904,6 +15913,7 @@ fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: common::home_dir(),
         result: Ok(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: Vec::new(),
             default_model: None,

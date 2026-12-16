@@ -71,12 +71,6 @@ pub(crate) fn parse_account_auth(account: &Value) -> (bool, Option<String>) {
     (authenticated, email)
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ParsedCatalog {
-    pub(crate) catalog: ModelCatalog,
-    pub(crate) efforts: HashMap<String, Vec<EffortOption>>,
-}
-
 pub(crate) fn effort_label(id: &str) -> String {
     match id {
         "low" => "Low".to_string(),
@@ -103,9 +97,7 @@ fn versioned_name(name: &str, description: &str) -> Option<String> {
         .then(|| lead.to_string())
 }
 
-/// Extracts Lever's [`ModelCatalog`], per-model [`EffortOption`]s, and alias map
-/// from Claude Code's `initialize` response payload.
-pub(crate) fn parse_initialize_catalog(init: &Value) -> ParsedCatalog {
+pub(crate) fn parse_initialize_catalog(init: &Value) -> ModelCatalog {
     let mut models = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut efforts = HashMap::new();
@@ -136,8 +128,8 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ParsedCatalog {
                 .and_then(|desc| versioned_name(&name, desc))
                 .unwrap_or(name);
             let supports_effort = item.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false);
+            let mut opts = Vec::new();
             if supports_effort && let Some(levels) = item.get("supportedEffortLevels").and_then(Value::as_array) {
-                let mut opts = Vec::new();
                 let mut seen_efforts = HashSet::new();
                 for level in levels {
                     let Some(eid) = level.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
@@ -150,10 +142,8 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ParsedCatalog {
                         });
                     }
                 }
-                if !opts.is_empty() {
-                    efforts.insert(id.to_string(), opts);
-                }
             }
+            efforts.insert(id.to_string(), opts);
             models.push(ModelOption {
                 id: id.to_string(),
                 name,
@@ -163,13 +153,13 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ParsedCatalog {
     }
 
     let default_model = models.first().map(|m| m.id.clone());
-    let catalog = ModelCatalog {
+    ModelCatalog {
         supported: true,
+        efforts,
         models,
         default_model,
         modes: CLAUDE_MODES.iter().map(|m| (*m).to_string()).collect(),
-    };
-    ParsedCatalog { catalog, efforts }
+    }
 }
 
 /// Extracts slash commands reported in Claude Code's `initialize` response.
@@ -288,6 +278,7 @@ pub(crate) fn format_tool_call(
                 | mcp::TOOL_READ_THREAD
                 | mcp::TOOL_LIST_THREADS
                 | mcp::TOOL_WAIT_THREAD
+                | mcp::TOOL_LIST_HARNESSES
         ) {
             "read"
         } else {

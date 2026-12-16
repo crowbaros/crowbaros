@@ -44,6 +44,10 @@ impl Service {
         let mut fds = self.wait_source_fds();
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
+        if !self.checking_instances() {
+            fds.extend(self.catalog_search_fds());
+            fds.extend(self.catalog_key_fds());
+        }
         fds
     }
 
@@ -71,6 +75,7 @@ impl Service {
             self.next_held_start_wait(),
             self.next_project_check(),
             self.next_copy_deadline(),
+            self.next_catalog_search(),
             self.next_compaction_wait(),
         ]
         .into_iter()
@@ -122,6 +127,7 @@ impl Service {
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
         effects.replies.extend(self.advance_copies(log));
+        self.advance_catalog_searches(log, &mut effects.replies);
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
