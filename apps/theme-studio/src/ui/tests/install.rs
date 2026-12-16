@@ -297,6 +297,15 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
     click(cx, "Choose update…");
     choose(cx, &file);
     visible(cx, &["Cancel", "Accept update"]);
+    let tree = assert_window_tree(cx);
+    let bar = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap().y0;
+    for label in ["Current · 1.0.0", "Proposed · 2.0.0"] {
+        let bounds = tree.find(Role::Status, label).unwrap().bounds.unwrap();
+        assert!(
+            bounds.y0 >= 0. && bounds.y1 < bar,
+            "{label} outside the comparison: {bounds:?}"
+        );
+    }
     keys(cx, "end");
     visible(cx, &["Cancel", "Accept update"]);
     fs::write(dir.path().join("package/LICENSE"), "different").unwrap();

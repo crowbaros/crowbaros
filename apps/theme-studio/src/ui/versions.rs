@@ -167,6 +167,7 @@ impl Workspace {
         cx.notify();
     }
 }
+
 fn status(id: &'static str, text: String, p: UiPalette) -> Stateful<Div> {
     div()
         .id(id)
@@ -179,46 +180,55 @@ fn status(id: &'static str, text: String, p: UiPalette) -> Stateful<Div> {
         .child(text)
 }
 
-fn edition(label: &'static str, item: &Edition, p: UiPalette, wide: bool) -> Div {
-    let title = format!("{label} · {}", item.version.as_deref().unwrap_or("Unversioned"));
-    let source = if item.author.is_empty() {
+fn source(item: &Edition) -> String {
+    if item.author.is_empty() {
         item.origin()
     } else {
         format!("{} · {}", item.author, item.origin())
+    }
+}
+
+fn edition(label: &'static str, item: &Edition, p: UiPalette, wide: bool) -> Div {
+    let version = item.version.as_deref().unwrap_or("Unversioned");
+    let title = format!("{label} · {version}");
+    let heading = if wide {
+        status(label, title, p)
+    } else {
+        status(label, format!("{label}\n{version}"), p)
+            .aria_label(title)
+            .text_size(p.interface.px(12.))
+            .line_height(px(17.))
     };
     let colors = div()
         .w_full()
         .flex()
-        .gap_1()
+        .gap(px(if wide { 4. } else { 2. }))
         .children(item.swatches.into_iter().map(|color| {
             compact::color_sample(p, color)
                 .flex_1()
-                .h(px(if wide { 23. } else { 14. }))
+                .h(px(if wide { 23. } else { 12. }))
                 .rounded(px(3.))
         }));
     div()
         .min_w_0()
+        .flex_1()
         .flex()
         .flex_col()
         .gap_1()
         .rounded(px(10.))
         .bg(rgb(p.surface))
-        .when(wide, |d| d.flex_1().p_4())
-        .when(!wide, |d| d.w_full().flex_none().p_2())
-        .child(status(label, title, p).font_weight(p.interface.emphasis()))
+        .when(wide, Styled::p_4)
+        .when(!wide, |d| d.p_1().gap(px(2.)))
+        .child(heading.font_weight(p.interface.emphasis()))
         .child(colors)
-        .child(
-            status(
-                if label == "Current" {
-                    "current-source"
-                } else {
-                    "other-source"
-                },
-                source,
-                p,
-            )
-            .text_color(rgb(p.muted)),
-        )
+        .when(wide, |d| {
+            let id = if label == "Current" {
+                "current-source"
+            } else {
+                "other-source"
+            };
+            d.child(status(id, source(item), p).text_color(rgb(p.muted)))
+        })
 }
 
 fn digest(label: &str, item: &Edition) -> String {
@@ -252,7 +262,7 @@ fn body(studio: &Studio, page: &Workspace, w: &Window) -> Div {
         .flex()
         .flex_col()
         .when(wide, |d| d.px_6().py_5().gap_3())
-        .when(!wide, |d| d.px_2().py_1().gap_2())
+        .when(!wide, |d| d.px_2().py_1().gap_1())
         .child(
             div()
                 .text_size(p.interface.px(if wide { 22. } else { 15. }))
@@ -269,7 +279,10 @@ fn body(studio: &Studio, page: &Workspace, w: &Window) -> Div {
     } else {
         "Desktop unchanged. Apply separately in Themes."
     };
-    text = text.child(status("release-intro", note.into(), p).text_color(rgb(p.muted)));
+    let intro = || status("release-intro", note.into(), p).text_color(rgb(p.muted));
+    if wide {
+        text = text.child(intro());
+    }
     if !report.conflicts.is_empty() {
         text =
             text.child(status("release-conflicts", report.conflicts.join("\n"), p).font_weight(p.interface.emphasis()));
@@ -282,11 +295,22 @@ fn body(studio: &Studio, page: &Workspace, w: &Window) -> Div {
     let cards = div()
         .flex()
         .flex_none()
-        .gap_2()
-        .when(!wide, Styled::flex_col)
+        .gap(px(if wide { 8. } else { 4. }))
         .child(edition("Current", &report.current, p, wide))
         .when_some(other, |d, (label, item)| d.child(edition(label, item, p, wide)));
     text = text.child(cards);
+    if !wide {
+        let current = source(&report.current);
+        let origins = match other {
+            Some((label, item)) if source(item) != current => {
+                format!("Current · {current}\n{label} · {}", source(item))
+            }
+            _ => current,
+        };
+        text = text
+            .child(status("release-sources", origins, p).text_color(rgb(p.muted)))
+            .child(intro());
+    }
     for (title, id, items) in [
         ("Missing in this release", "release-missing", &report.missing),
         ("Changes", "release-changes", &report.changes),
