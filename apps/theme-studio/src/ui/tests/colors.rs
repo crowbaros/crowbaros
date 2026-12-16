@@ -14,12 +14,8 @@ fn click(cx: &mut VisualTestContext, name: &str) {
     let button = tree
         .find(Role::Button, name)
         .unwrap_or_else(|| panic!("missing {name}"));
-    let rect = button.bounds.unwrap_or_else(|| panic!("hidden {name}"));
-    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
-    let p = point(
-        px((f64::midpoint(rect.x0, rect.x1) / scale) as f32),
-        px((f64::midpoint(rect.y0, rect.y1) / scale) as f32),
-    );
+    let scale = cx.update(|w, _| w.scale_factor());
+    let p = button.center_logical(scale).unwrap_or_else(|| panic!("hidden {name}"));
     cx.simulate_click(p, Modifiers::none());
     cx.run_until_parked();
 }
@@ -287,4 +283,98 @@ fn the_blank_draft_eyedropper_can_copy_a_role_without_changing_its_source(cx: &m
         assert_eq!(d.plan.link(d.variant, Ink::Canvas), Link::Linked);
         assert_eq!(d.plan.link(d.variant, Ink::Accent), Link::Custom);
     });
+}
+
+#[gpui::test]
+fn the_working_example_and_pair_measurements_follow_the_selected_role_and_simulation(cx: &mut TestAppContext) {
+    use crowbar_theme::editing::{Vision, measurements};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    cx.run_until_parked();
+    let initial = cx.update(|_, cx| studio.read(cx).design.as_ref().unwrap().colors());
+    let check = |cx: &mut VisualTestContext, role: Ink, vision: Vision| {
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        let usage = format!("{} · {}", role.label(), role.usage());
+        assert!(tree.find(Role::Status, &usage).is_some(), "{usage}");
+        let sample = tree.find(Role::Group, "Working preview").unwrap();
+        assert!(sample.value.as_ref().unwrap().contains(vision.label()));
+        let pairs = measurements(&initial);
+        for pair in pairs.iter().filter(|p| p.uses(role)) {
+            let label = pair.simulate(vision).to_string();
+            assert!(tree.find(Role::Status, &label).is_some(), "missing {label}");
+        }
+    };
+    for vision in crowbar_theme::editing::Vision::ALL {
+        check(cx, Ink::Accent, vision);
+        click(cx, vision.label());
+    }
+    for (keys, role) in [
+        ("home right", Ink::Text),
+        ("right down", Ink::OnAccent),
+        ("right right right", Ink::Keyword),
+        ("right down down", Ink::Ansi2),
+        ("end", Ink::Ansi15),
+    ] {
+        cx.simulate_keystrokes("ctrl-g");
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("enter");
+        check(cx, role, Vision::Standard);
+    }
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.design.as_ref().unwrap().colors(), initial);
+        assert!(!s.draft.is_dirty());
+    });
+    assert!(!store.active_path().exists());
+}
+
+#[gpui::test]
+fn previewing_a_correction_keeps_the_original_until_accepted_and_is_one_undo_step(cx: &mut TestAppContext) {
+    use crowbar_theme::{editing::measurements, hex};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_keystrokes("ctrl-n b a y ctrl-e");
+    click(cx, "Lock");
+    click(cx, "Text");
+    let draft = |cx: &mut VisualTestContext| cx.update(|_, cx| studio.read(cx).design.clone().unwrap());
+    let start = draft(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(&hex(start.colors().canvas));
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Status, "Contrast adjusted").is_some());
+    assert_eq!(draft(cx).plan, start.plan);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let before = draft(cx);
+    let proposed = before.correction().unwrap();
+    let tree = assert_window_tree(cx);
+    assert!(
+        tree.find(Role::Status, "Text on Canvas · 1.000:1 (target 4.5:1)")
+            .is_some()
+    );
+    click(cx, "Preview correction");
+    assert!(assert_window_tree(cx).find(Role::Button, "Use correction").is_some());
+    cx.simulate_keystrokes("ctrl-s ctrl-l ctrl-z");
+    assert_eq!(draft(cx).plan, before.plan);
+    assert_eq!(draft(cx).revision(), 0);
+    click(cx, "Cancel");
+    assert_eq!(draft(cx).plan, before.plan);
+    click(cx, "Preview correction");
+    click(cx, "Use correction");
+    let after = draft(cx);
+    assert_eq!(after.plan, proposed);
+    assert_eq!(after.colors().accent, start.colors().accent);
+    assert_eq!(after.plan.link(after.variant, Ink::Accent), Link::Locked);
+    assert!(measurements(&after.colors()).iter().all(|pair| pair.contrast.passes()));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(draft(cx).plan, before.plan);
+    cx.simulate_keystrokes("ctrl-shift-z");
+    assert_eq!(draft(cx).plan, after.plan);
+    assert!(!store.active_path().exists());
 }

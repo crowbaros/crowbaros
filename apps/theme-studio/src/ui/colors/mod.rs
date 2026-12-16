@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod dropper;
+mod preview;
 mod view;
 use dropper::Picker;
 
@@ -7,7 +8,7 @@ use super::{Action, Appearance, Draft, Studio, StudioControl as Control, Study};
 use crowbar_actions::appearance::drafts::ColorChange;
 use crowbar_theme::{
     color::Rgb,
-    editing::{ColorFormat, ColorPlan, Group, Link, Role as Ink, Swatch},
+    editing::{ColorFormat, ColorPlan, Group, Link, Role as Ink, Swatch, Vision},
 };
 use crowbar_ui::scroll;
 use gpui::{App, AppContext, Context, Entity, KeyDownEvent, ScrollHandle, Subscription, Window, px};
@@ -23,6 +24,9 @@ pub(super) enum Command {
     Set,
     Pick,
     UseSample,
+    Vision,
+    Correct,
+    Accept,
     Tone(usize),
     Lock,
     Relink,
@@ -38,6 +42,7 @@ enum Page {
     Edit,
     Roles,
     Sample(Picker),
+    Correction,
 }
 
 #[derive(PartialEq, Eq)]
@@ -76,6 +81,7 @@ struct Session {
     roles: ScrollHandle,
     body: ScrollHandle,
     mapped: bool,
+    vision: Vision,
 }
 
 pub(super) struct Workspace {
@@ -128,6 +134,27 @@ impl Workspace {
 
     fn sampling(&self) -> bool {
         matches!(self.session.page, Page::Sample(_))
+    }
+
+    fn correcting(&self) -> bool {
+        self.session.page == Page::Correction
+    }
+
+    fn preview(&self, draft: &Draft, cx: &App) -> Draft {
+        let mut preview = draft.clone();
+        if self.correcting() {
+            if let Some(proposal) = draft.correction() {
+                preview.plan = proposal;
+            }
+        } else if self.pending(cx)
+            && let Ok(swatch) = self.input(cx)
+        {
+            let _ = preview.change_color(ColorChange::Set {
+                role: self.role,
+                value: Rgb::from_color(swatch.rgb),
+            });
+        }
+        preview
     }
 
     fn role_list(&self, w: &Window) -> bool {
@@ -188,7 +215,9 @@ impl Studio {
     }
 
     pub(super) fn focus_color(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.colors.sampling() {
+        if self.colors.correcting() {
+            self.color_focus(Command::Back, w, cx);
+        } else if self.colors.sampling() {
             self.color_focus(Command::UseSample, w, cx);
         } else if self.colors.role_list(w) {
             self.color_focus(Command::Select(self.colors.role), w, cx);
@@ -235,10 +264,11 @@ impl Studio {
     }
 
     pub(super) fn finish_colors(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.colors.sampling() || !self.accept_input(w, cx) {
+        if self.colors.sampling() || self.colors.correcting() || !self.accept_input(w, cx) {
             return false;
         }
         self.colors.session.page = Page::Closed;
+        self.colors.session.vision = Vision::Standard;
         self.color_focus(Command::Open, w, cx);
         cx.notify();
         true
@@ -266,6 +296,17 @@ impl Studio {
         self.colors.session.mapped = false;
         let role = self.colors.role;
         let locked = self.colors.locked(draft);
+        if self.colors.correcting() {
+            match command {
+                Command::Back | Command::Open => (),
+                Command::Accept => self.change_color(ColorChange::Correct {}),
+                _ => return,
+            }
+            self.colors.session.page = Page::Edit;
+            self.colors.session.body.set_offset(Default::default());
+            self.sync_color(w, cx);
+            return;
+        }
         if let Page::Sample(picker) = self.colors.session.page {
             match command {
                 Command::Back | Command::Open => (),
@@ -283,6 +324,23 @@ impl Studio {
             return;
         }
         match command {
+            Command::Vision => {
+                let v = &mut self.colors.session.vision;
+                let i = Vision::ALL.iter().position(|x| x == v).unwrap_or_default();
+                *v = Vision::ALL[(i + 1) % Vision::ALL.len()];
+                self.color_focus(command, w, cx);
+                cx.notify();
+                return;
+            }
+            Command::Correct => {
+                if !self.colors.pending(cx) && draft.correction().is_some() {
+                    self.colors.session.page = Page::Correction;
+                    self.colors.session.body.set_offset(Default::default());
+                    self.focus_color(w, cx);
+                    cx.notify();
+                }
+                return;
+            }
             Command::Back | Command::Open => {
                 if self.colors.pending(cx) || self.colors.role_list(w) {
                     self.colors.session.page = Page::Edit;
@@ -371,6 +429,13 @@ impl Studio {
 
     pub(super) fn color_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.colors.sampling() {
+            return;
+        }
+        if self.colors.correcting() {
+            if scroll::read(&self.colors.session.body, event) {
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         let handle = self.controls.get(&Control::Color(Command::Select(self.colors.role)));

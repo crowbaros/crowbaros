@@ -600,6 +600,12 @@ impl Studio {
         } else {
             ("Expand", "Full screen")
         };
+        let tiny = self.colors.open() && !single && w.viewport_size().width < px(340.);
+        let label = if tiny {
+            ButtonLabel::icon(Icon::Display, name)
+        } else {
+            label.into()
+        };
         crowbar_ui::action_button(
             "studio-fullscreen",
             &self.fullscreen,
@@ -617,6 +623,7 @@ impl Studio {
         .aria_label(name)
         .aria_keyshortcuts("F11")
         .px_2()
+        .when(tiny, |d| d.px_0().w(px(30.)))
         .h(px(26.))
         .tooltip(move |w, cx| Tooltip::new(format!("{name} · F11")).build(w, cx))
     }

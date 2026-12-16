@@ -22,6 +22,7 @@ impl Studio {
             Command::Undo => !history.undo.is_empty() || self.colors.pending(cx),
             Command::Redo => !history.redo.is_empty() && !self.colors.pending(cx),
             Command::Set => self.colors.pending(cx),
+            Command::Correct => !self.colors.pending(cx),
             _ => true,
         };
         self.control(
@@ -32,7 +33,7 @@ impl Studio {
                 Action::Color(command),
             )
             .enabled(enabled)
-            .primary(command == Command::Set && enabled),
+            .primary(matches!(command, Command::Set | Command::Accept) && enabled),
             w,
             cx,
         )
@@ -42,7 +43,8 @@ impl Studio {
 
     pub(in crate::ui) fn color_toolbar(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let compact = w.viewport_size().width < px(560.);
-        let cancel = self.colors.pending(cx) || self.colors.role_list(w) || self.colors.sampling();
+        let cancel =
+            self.colors.pending(cx) || self.colors.role_list(w) || self.colors.sampling() || self.colors.correcting();
         let text = if cancel { "Cancel" } else { "Back to draft" };
         let label = if compact {
             ButtonLabel::icon(Icon::ArrowLeft, text)
@@ -56,6 +58,48 @@ impl Studio {
         );
         if self.colors.sampling() {
             return bar;
+        }
+        if self.colors.correcting() {
+            let title = if w.viewport_size().width < px(320.) {
+                "Use"
+            } else {
+                "Use correction"
+            };
+            return bar.child(
+                self.color_button(Command::Accept, title, w, cx)
+                    .aria_label("Use correction"),
+            );
+        }
+        if let Some(draft) = &self.design
+            && !self.colors.role_list(w)
+        {
+            let contrast = self.draft_display(&self.colors.preview(draft, cx)).contrast;
+            if let Some(label) = contrast.notice().or(self.studio_mode.then_some("Studio Mode")) {
+                let tiny = w.viewport_size().width < px(340.);
+                let short = if tiny {
+                    match label {
+                        "Contrast adjusted" => "Safer\ncolors",
+                        "High contrast" => "High\ncontrast",
+                        _ => "Studio\nMode",
+                    }
+                } else {
+                    label
+                };
+                let p = self.palette;
+                bar = bar.child(
+                    div()
+                        .id("color-warning")
+                        .role(Role::Status)
+                        .aria_label(label)
+                        .aria_description(
+                            "The working preview follows display settings. Swatches and measurements use the design.",
+                        )
+                        .text_color(rgb(p.muted))
+                        .text_size(p.interface.px(if tiny { 11. } else { 12. }))
+                        .when(tiny, |d| d.line_height(px(14.)).text_center())
+                        .child(short),
+                );
+            }
         }
         for (command, icon, name, how) in [
             (Command::Undo, Icon::Undo, "Undo", "Undo · Ctrl+Z"),
@@ -355,7 +399,14 @@ impl Studio {
             .w(px(width))
             .gap_2()
             .child(heading)
-            .child(div().text_color(rgb(p.muted)).child(role.usage()))
+            .child(
+                div()
+                    .id("color-usage")
+                    .role(Role::Status)
+                    .aria_label(format!("{} · {}", role.label(), role.usage()))
+                    .text_color(rgb(p.muted))
+                    .child(role.usage()),
+            )
             .child(states)
             .when(!locked, |d| d.child(self.color_entry(color, width, w, cx)))
             .when(locked, |d| {
@@ -382,11 +433,13 @@ impl Studio {
     }
 
     pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(draft) = self.design.clone() else { return div() };
+        let Some(design) = &self.design else { return div() };
+        let draft = self.colors.preview(design, cx);
         if let Page::Sample(picker) = self.colors.session.page {
             return self.eyedropper(&draft, picker, w, cx);
         }
-        let wide = Workspace::wide(w);
+        let correcting = self.colors.correcting();
+        let wide = Workspace::wide(w) && !correcting;
         let list = self.colors.role_list(w);
         let mut body = div().flex_1().min_h_0().flex();
         if wide || list {
@@ -394,9 +447,36 @@ impl Studio {
         }
         if !list {
             let room = f32::from(w.viewport_size().width) - if wide { 222. } else { 0. };
-            let width = (room - if room > 440. { 40. } else { 16. }).min(692.);
-            let panel = self.color_detail(&draft, width, w, cx);
-            let content = div().w_full().flex().flex_col().items_center().py_3().child(panel);
+            let width = (room - if room > 440. { 40. } else { 16. }).min(940.);
+            let split = width
+                >= if self.palette.interface.px(12.) > px(12.) {
+                    746.
+                } else {
+                    660.
+                };
+            let column = if split { (width - 24.) * 0.5 } else { width.min(560.) };
+            let detail = if correcting {
+                self.color_changes(&draft, column)
+            } else {
+                self.color_detail(&draft, column, w, cx)
+            };
+            let proof = self.color_example(&draft, column, w, cx);
+            let checks = self.color_checks(&draft, if split { width } else { column }, w, cx);
+            let panel = div()
+                .flex()
+                .when(!split, Styled::flex_col)
+                .gap_6()
+                .child(detail)
+                .child(proof);
+            let content = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .py_3()
+                .gap_4()
+                .child(panel)
+                .child(checks);
             let scroll = &self.colors.session.body;
             body = body.child(
                 scroll::follow(div().child(content), scroll, !self.browsing, Some(&self.focus))

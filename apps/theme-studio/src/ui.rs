@@ -259,12 +259,16 @@ impl Studio {
 
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
+        UiPalette::from_display(&self.draft_display(draft))
+    }
+
+    fn draft_display(&self, draft: &Draft) -> crowbar_theme::accessibility::DisplayColors {
         let preferences = crowbar_theme::preferences::AppearancePreferences {
             studio: self.studio_mode,
             high_contrast: self.palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
             ..Default::default()
         };
-        UiPalette::from_display(&preferences.display_colors(draft.variant, &draft.colors(), Default::default()))
+        preferences.display_colors(draft.variant, &draft.colors(), Default::default())
     }
 
     pub(super) fn browse(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
