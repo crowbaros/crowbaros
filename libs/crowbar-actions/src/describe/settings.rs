@@ -55,7 +55,7 @@ pub(super) fn accent_schema() -> Value {
     let chosen = json!({"type":"string","enum":["locked","adjustment","author"]});
     json!({
         "type":"object", "additionalProperties":false,
-        "description":"Studio Mode and contrast may mask the chosen accent.",
+        "description":"Studio Mode or contrast may mask the displayed value. The choice and choice_source stay intact.",
         "required":["value","source","choice","choice_source"],
         "properties":{
             "value":color,
@@ -106,16 +106,16 @@ pub(super) fn appearance_output_schema() -> Value {
             "icons": super::icons::choices(),
             "cursor": super::cursor::choices(),
             "personal_theme": { "type": "boolean", "description": "True for a personal design." },
-            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved theme filename." },
+            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved wallpaper filename in the theme." },
             "background_revision": pixels,
             "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Filename matching the saved wallpaper." },
             "wallpaper_origin": { "type": "string", "enum": ["built-in", "bundled", "personal", "ambiguous"] },
             "wallpaper_revision": pixels,
-            "wallpaper_pinned": { "type": "boolean", "description": "Keep this picture across themes." },
+            "wallpaper_pinned": { "type": "boolean", "description": "Personal or unidentified pictures stay across theme changes." },
             "theme": {
                 "type": "string",
                 "enum": theme_slugs(),
-                "description": "Active theme family."
+                "description": "Active built-in theme family."
             },
             "wallpaper": {
                 "type": "string",
@@ -131,7 +131,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Prefer less motion."
             },
             "high_contrast": { "type": "boolean", "description": "High contrast with opaque surfaces and instant transitions." },
-            "contrast_adjusted": { "type": "boolean", "description": "Readability corrections outside Studio Mode and high contrast preserve the saved design." },
+            "contrast_adjusted": { "type": "boolean", "description": "True when readability fixes change the palette outside Studio Mode and high contrast. Saved colors stay intact." },
             "automation_paused": { "type": "boolean", "description": "Recovery paused automatic changes." },
             "custom_wallpaper": {
                 "type": "boolean",

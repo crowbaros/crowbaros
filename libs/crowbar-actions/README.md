@@ -903,9 +903,9 @@ their origin separately. Downloaded packages must use the same GitHub
 repository. To keep both designs, [install](#install-a-theme) under a
 different ID.
 
-Only after approving the comparison, put the returned `review` code
-in `review` and repeat the proposal. A changed release, pin, catalog
-conflict or saved appearance can require another review.
+After approving the comparison, repeat the proposal with `--accept`
+and the returned `review` code. A changed release, pin, catalog conflict
+or saved appearance can require another review.
 
 ```sh
 crowbar theme update harbor "$path" --accept "$review" --json
