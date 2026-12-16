@@ -460,6 +460,7 @@ fn a_portable_copy_reopens_with_reviewed_pixels_credits_and_fallbacks() {
     assert!(reread.report.export_restrictions.is_empty());
     let again = reread.portable(&["sea"]).unwrap();
     assert_eq!(again.manifest, copy.manifest);
+    assert_eq!(again.manifest.to_string(), copy.manifest.to_string());
     assert_eq!(again.wallpapers, copy.wallpapers);
     for name in [".hidden", "wallpapers/old.png"] {
         let private = fresh.path().join(name);

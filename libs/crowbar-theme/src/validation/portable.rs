@@ -243,9 +243,10 @@ impl ResolvedBundle {
                 default: variant.default_wallpaper.clone(),
             });
         }
-        let manifest = self
+        let mut manifest = self
             .flatten(&selected.iter().map(String::as_str).collect::<Vec<_>>())?
             .manifest;
+        manifest.sort_all_objects();
         let wallpapers = self
             .wallpapers
             .into_iter()
