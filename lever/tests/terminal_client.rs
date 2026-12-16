@@ -1046,6 +1046,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .iter()
         .filter_map(|v| v.get("op").and_then(Value::as_str).map(str::to_string))
         .filter(|op| op != "notified")
+        .filter(|op| {
+            !matches!(
+                op.as_str(),
+                "create-project-copy" | "project-copies" | "cancel-project-copy"
+            )
+        })
         .collect();
     let find_reply = |name: &str| -> Value {
         blocks

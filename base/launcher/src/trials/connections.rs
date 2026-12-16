@@ -699,6 +699,7 @@ fn selection(file: Option<&str>) -> appearance::ThemePreviewArgs {
 
 fn keep(trial: &appearance::TrialInfo) -> appearance::ThemeApplyArgs {
     appearance::ThemeApplyArgs {
+        draft: None,
         id: trial.theme_id.clone(),
         background: None,
         trial_id: Some(trial.trial_id.clone()),

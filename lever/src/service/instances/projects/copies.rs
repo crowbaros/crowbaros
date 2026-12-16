@@ -1,0 +1,219 @@
+use super::Service;
+use crate::log::Log;
+use crate::project::{ProjectError, copies};
+use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
+use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, ProjectCopy, Reply};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+const MAX_WORKERS: usize = 2;
+
+enum Step {
+    Prepared(Box<ProjectCopy>, mpsc::Sender<Result<(), ProjectError>>),
+    Finished(Result<(), ProjectError>),
+}
+
+pub(in crate::service::instances) struct PendingCopy {
+    peer: Option<u64>,
+    request: CreateProjectCopy,
+    cancel: Arc<AtomicBool>,
+    wake: UnixStream,
+    steps: mpsc::Receiver<Step>,
+    deadline: Instant,
+    saved: Option<Box<ProjectCopy>>,
+}
+
+impl Drop for PendingCopy {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl PendingCopy {
+    pub(in crate::service::instances) fn forget(&mut self, peer: u64) {
+        if self.peer == Some(peer) {
+            self.peer = None;
+            self.cancel();
+        }
+    }
+
+    fn cancel(&self) -> bool {
+        if self.saved.is_some() {
+            return false;
+        }
+        self.cancel.store(true, Ordering::Relaxed);
+        true
+    }
+
+    fn step(&mut self) -> Result<Step, mpsc::TryRecvError> {
+        let _ = self.wake.read(&mut [0; 8]);
+        self.steps.try_recv()
+    }
+}
+
+impl Service {
+    pub(in crate::service) fn pending_copy_key(&self, project: &str) -> Option<&str> {
+        self.instances
+            .copies
+            .iter()
+            .find(|job| job.request.project == project)
+            .map(|job| job.request.key.as_str())
+    }
+
+    pub(in crate::service) fn cancel_copy(&self, project: &str, key: &str) -> bool {
+        self.instances
+            .copies
+            .iter()
+            .any(|job| job.request.project == project && job.request.key == key && job.cancel())
+    }
+
+    pub(in crate::service) fn start_copy(
+        &mut self,
+        peer: u64,
+        request: CreateProjectCopy,
+        source: CopyFolder,
+        state: PathBuf,
+    ) -> RequestOutcome {
+        let pending = &mut self.instances.copies;
+        if pending.len() >= MAX_WORKERS {
+            return error_outcome(
+                ErrorCode::Working,
+                "Two project copies are in progress. Try again shortly.",
+            );
+        }
+        let failed = || error_outcome(ErrorCode::ProjectError, "Lever could not start the copy.");
+        let Ok((wake, mut signal)) = UnixStream::pair() else {
+            return failed();
+        };
+        if wake.set_nonblocking(true).is_err() {
+            return failed();
+        }
+        let (tx, steps) = mpsc::channel();
+        let deadline = Instant::now() + copies::TIME_LIMIT;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = PendingCopy {
+            peer: Some(peer),
+            request: request.clone(),
+            cancel: cancel.clone(),
+            wake,
+            steps,
+            deadline,
+            saved: None,
+        };
+        if std::thread::Builder::new()
+            .spawn(move || {
+                let result = copies::create(&request, source, &state, &cancel, deadline, |copy| {
+                    let (permit, answer) = mpsc::channel();
+                    tx.send(Step::Prepared(copy, permit))
+                        .map_err(|_| ProjectError::Cancelled)?;
+                    signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
+                    answer
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or(Err(ProjectError::Cancelled))
+                });
+                let _ = tx.send(Step::Finished(result));
+                drop(signal);
+            })
+            .is_err()
+        {
+            return failed();
+        }
+        pending.push(job);
+        RequestOutcome {
+            reply: None,
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
+    pub(in crate::service) fn copy_fds(&self) -> impl Iterator<Item = RawFd> {
+        self.instances.copies.iter().map(|job| job.wake.as_raw_fd())
+    }
+
+    pub(in crate::service) fn next_copy_deadline(&self) -> Option<Duration> {
+        self.instances
+            .copies
+            .iter()
+            .filter(|job| job.peer.is_some())
+            .map(|job| job.deadline.saturating_duration_since(Instant::now()))
+            .min()
+    }
+
+    pub(in crate::service) fn advance_copies(&mut self, log: &mut Log) -> Vec<PeerReply> {
+        let mut replies = Vec::new();
+        let mut pending = std::mem::take(&mut self.instances.copies);
+        pending.retain_mut(|job| {
+            if job.deadline <= Instant::now()
+                && let Some(peer_id) = job.peer.take()
+            {
+                let error = if job.cancel.load(Ordering::Relaxed) {
+                    ProjectError::Cancelled
+                } else if job.cancel() {
+                    ProjectError::Filesystem(copies::TIMEOUT.into())
+                } else {
+                    ProjectError::Filesystem(
+                        "The copy is taking longer than expected to save. Check the project's copies before retrying."
+                            .into(),
+                    )
+                };
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_reply(error.code(), error.message()),
+                    subscribe: None,
+                });
+            }
+            let result = match job.step() {
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => Err(ProjectError::Filesystem(
+                    "The copy was interrupted. Check the project's copies.".into(),
+                )),
+                Ok(Step::Prepared(copy, permit)) => {
+                    let decision = if job.cancel.load(Ordering::Relaxed) {
+                        Err(ProjectError::Cancelled)
+                    } else {
+                        self.record().save_copy(&job.request, &copy)
+                    };
+                    if decision.is_ok() {
+                        job.saved = Some(copy);
+                    }
+                    let _ = permit.send(decision);
+                    return true;
+                }
+                Ok(Step::Finished(result)) => {
+                    if result.is_err()
+                        && let Some(copy) = job.saved.take()
+                        && let Err(error) = self.record().forget_unpublished_copy(&copy.id)
+                    {
+                        store_failed(log, error.message());
+                    }
+                    result
+                }
+            };
+            if let Some(peer_id) = job.peer {
+                let result = if job.cancel.load(Ordering::Relaxed) {
+                    Err(ProjectError::Cancelled)
+                } else {
+                    result
+                };
+                let message = match (result, job.saved.take()) {
+                    (Ok(()), Some(copy)) => Reply::ProjectCopy { copy }.into(),
+                    (Ok(()), None) => error_reply(ErrorCode::StorageError, "Could not find the saved copy."),
+                    (Err(error), _) => error_reply(error.code(), error.message()),
+                };
+                replies.push(PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: None,
+                });
+            }
+            false
+        });
+        self.instances.copies = pending;
+        replies
+    }
+}

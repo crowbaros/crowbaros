@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::{Action, ButtonLabel, ControlSpec, Section, Start, Studio, StudioControl as Control};
 use super::{swatches, toggled};
-use crowbar_ui::{Icon, bind_activate, compact};
+use crowbar_ui::{Icon, UiPalette, bind_activate, compact};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -51,22 +51,43 @@ impl Studio {
             Section::Drafts => {
                 let summary = &self.library.drafts[i];
                 let info = &summary.info;
-                let caption = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        compact::color_sample(p, summary.result_accent.rgb())
-                            .size(px(10.))
-                            .rounded_full(),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(p.interface.px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(format!("{} · {}", info.study.label(), info.variant.label())),
-                    );
+                let caption = if info.suggestion.is_some() {
+                    let colors = summary.colors_for(info.variant);
+                    let group = self.library.suggestions(i);
+                    let caption = if self.library.sidebar {
+                        "Suggestion".to_owned()
+                    } else {
+                        format!("{} of {}", i - group.start + 1, group.len())
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(swatches(p, &colors, 10., 10.))
+                        .child(
+                            div()
+                                .text_size(p.interface.px(11.))
+                                .text_color(rgb(p.muted))
+                                .child(caption),
+                        )
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            compact::color_sample(p, summary.result_accent.rgb())
+                                .size(px(10.))
+                                .rounded_full(),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(p.interface.px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(format!("{} · {}", info.study.label(), info.variant.label())),
+                        )
+                };
                 (
                     info.id.clone(),
                     info.name.clone(),
@@ -91,7 +112,11 @@ impl Studio {
                 let row = &self.library.drafts[i];
                 d.aria_value(format!(
                     "{} · {} · {}",
-                    row.info.study.label(),
+                    if row.info.suggestion.is_some() {
+                        "Suggestion"
+                    } else {
+                        row.info.study.label()
+                    },
                     row.info.variant.label(),
                     row.result_accent
                 ))
@@ -150,13 +175,104 @@ impl Studio {
         })
     }
 
+    pub(super) fn suggestions(&mut self, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let enabled = self.interactive();
+        let group = self.library.suggestions(self.library.index);
+        let tile_width = ((width - 48.) / group.len().max(1) as f32).min(284.);
+        let mut tiles = div().flex().gap_2().items_center();
+        for (slot, i) in group.enumerate() {
+            let row = &self.library.drafts[i];
+            let info = &row.info;
+            let name = info.name.clone();
+            let id = info.id.clone();
+            let colors = row.colors_for(info.variant);
+            let display = self.samples.display(p, info.variant, &colors);
+            let label = format!("Edit {name}");
+            let value = format!(
+                "{} · Canvas {} · Accent {}",
+                info.variant.label(),
+                crowbar_theme::hex(colors.canvas),
+                crowbar_theme::hex(colors.accent)
+            );
+            let handle = self.controls.handle(Control::Suggestion(slot), cx).tab_stop(enabled);
+            let focused = handle.is_focused(w);
+            let current = self.library.index == i;
+            let tile = div()
+                .id(("suggestion", slot))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_value(value)
+                .aria_toggled(toggled(current))
+                .aria_disabled(!enabled)
+                .track_focus(&handle)
+                .map(|d| crowbar_ui::scroll::target(d, focused))
+                .w(px(tile_width))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .p_1()
+                .gap_2()
+                .rounded(px(10.))
+                .map(|d| compact::choice_frame(d, p, current, focused))
+                .when(enabled, |d| d.cursor_pointer().hover(|h| h.bg(rgb(p.surface))))
+                .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                .child(crowbar_ui::desktop_scene(
+                    None,
+                    UiPalette::from_display(&display),
+                    tile_width - 12.,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .font_weight(p.interface.emphasis())
+                        .child(name),
+                )
+                .child(swatches(p, &colors, 15., 10.));
+            let target = cx.weak_entity();
+            tiles = tiles.child(bind_activate(tile, enabled, move |w, cx| {
+                let _ = target.update(cx, |s, cx| {
+                    s.library.reveal(Section::Drafts, Some(&id));
+                    s.execute(Action::Start(Start::Open(id.clone())), w, cx);
+                });
+            }));
+        }
+        let notice = self.samples.notice(p.contrast);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(p.interface.px(23.))
+                    .font_weight(p.interface.emphasis())
+                    .child("Warmer versions"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child("Choose a draft to edit or compare. Your fonts stay in place."),
+            )
+            .child(tiles)
+            .when_some(notice, |d, note| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .text_size(p.interface.px(12.))
+                        .child(format!("{note} · Swatches show the draft colors.")),
+                )
+            })
+    }
+
     fn theme_actions(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let Some(theme) = self.library.themes.get(self.library.index) else {
             return div();
         };
         let (id, personal) = (theme.id.clone(), !theme.builtin);
-        let small =
-            w.viewport_size().width < px(270.) || self.library.sidebar && self.palette.interface.px(12.) > px(12.);
+        let small = w.viewport_size().width < px(340.) || self.library.sidebar;
         let duplicate = self
             .control(
                 ControlSpec::new(
@@ -173,8 +289,18 @@ impl Studio {
                 cx,
             )
             .px_1()
-            .when(small, |d| d.w(px(32.)))
+            .when(small, |d| d.w(px(28.)).px_0())
             .tooltip(|w, cx| Tooltip::new("Duplicate the selected theme · Ctrl+D").build(w, cx));
+        let warmer = self
+            .control(
+                ControlSpec::new("suggest-themes", Control::Suggest, "Warmer", Action::Suggest),
+                w,
+                cx,
+            )
+            .aria_label("Three warmer versions")
+            .aria_keyshortcuts("Control+Shift+D")
+            .px_1()
+            .tooltip(|w, cx| Tooltip::new("Three warmer drafts · Ctrl+Shift+D").build(w, cx));
         let apply = self
             .control(
                 ControlSpec::new("apply-theme", Control::Apply, "Apply", Action::Apply(id.clone()))
@@ -182,7 +308,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_2();
+            .px_1();
         div()
             .flex()
             .flex_shrink_0()
@@ -191,6 +317,7 @@ impl Studio {
             .gap_1()
             .child(duplicate)
             .child(apply)
+            .child(warmer)
             .when(personal, |d| {
                 d.child(
                     self.control(
@@ -216,7 +343,7 @@ impl Studio {
         let short = height < px(260.);
         let small = w.viewport_size().width < px(300.) || self.library.sidebar;
         let footer =
-            self.confirm_delete.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
+            self.decision.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
         if let Some((old_height, had_footer)) = self.library.view.replace((height, footer))
             && (height < old_height || (footer && !had_footer))
         {
@@ -312,6 +439,17 @@ impl Studio {
             .child(list)
             .when(self.library.section == Section::Themes, |d| {
                 d.child(self.theme_actions(w, cx))
+            })
+            .when(self.library.request().is_some(), |d| {
+                d.child(
+                    self.control(
+                        ControlSpec::new("dismiss-suggestions", Control::Dismiss, "Dismiss set…", Action::Dismiss),
+                        w,
+                        cx,
+                    )
+                    .aria_label("Dismiss suggestions…")
+                    .tooltip(|w, cx| Tooltip::new("Dismiss the remaining suggestions in this set").build(w, cx)),
+                )
             })
     }
 }

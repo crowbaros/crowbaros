@@ -9,7 +9,9 @@ pub use human::format_human;
 #[cfg(test)]
 use human::format_window_list;
 
-use crate::appearance::drafts::{self, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs};
+use crate::appearance::drafts::{
+    self, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs,
+};
 use crate::appearance::export::{self, ThemeExportArgs};
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
@@ -134,6 +136,7 @@ pub fn run_json_streaming_in(
             | ActionId::ThemeEdit
             | ActionId::ThemeSave
             | ActionId::ThemeExport
+            | ActionId::ThemeSuggest
             | ActionId::ThemeList
             | ActionId::ThemeFavorite
             | ActionId::ThemePreview
@@ -222,6 +225,11 @@ pub fn run_json_streaming_in(
             let parsed: ThemeEditArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme edit: {e}")))?;
             serde_json::json!(drafts::edit(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ThemeSuggest => {
+            let parsed: ThemeSuggestArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme suggest: {e}")))?;
+            serde_json::json!(parsed.run(appearance_paths()?)?)
         }
         ActionId::ThemeExport => {
             let parsed: ThemeExportArgs = serde_json::from_value(args)

@@ -5,7 +5,9 @@ mod actions;
 mod colors;
 mod pictures;
 mod storage;
+mod suggestions;
 mod trial;
+pub(super) use actions::{add_to_catalog, reviewed};
 pub(super) use storage::summary;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,8 @@ pub use actions::{
 };
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
-pub use storage::{open_draft, save_draft, summaries};
+pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};
+pub use suggestions::{Suggestion, SuggestionResult, Suggestions, ThemeSuggestArgs, suggest};
 
 use crate::{ActionError, appearance::AppearancePaths};
 use crowbar_theme::{Appearance, ThemeColors, editing::ColorPlan, extract::Study, personalization::Accent, slugify};
@@ -27,6 +30,8 @@ use serde::{Deserialize, Serialize};
 pub struct DraftInfo {
     pub id: String,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
     pub name: String,
     pub variant: Appearance,
     pub study: Study,
@@ -127,8 +132,13 @@ impl Draft {
         let credit = theme
             .palette_credit()
             .map_err(|e| ActionError::internal(e.to_string()))?;
-        let mut colors = theme.colors;
-        let plan = ColorPlan::from_palette(theme.appearance, &mut colors);
+        let mut draft = Self::from_palette(copy_name(theme.name), theme.appearance, theme.colors, credit);
+        draft.pictures = pictures;
+        Ok(draft)
+    }
+
+    fn from_palette(name: String, variant: Appearance, mut colors: ThemeColors, credit: Option<String>) -> Self {
+        let plan = ColorPlan::from_palette(variant, &mut colors);
         let mut samples = Vec::new();
         for color in [
             colors.accent,
@@ -148,23 +158,22 @@ impl Draft {
                 break;
             }
         }
-        let name = copy_name(theme.name);
-        Ok(Self {
+        Self {
             saved: None,
             name,
-            variant: theme.appearance,
+            variant,
             study: Study::Natural,
             accent: Accent::from_color(colors.accent),
             plan,
             original: Some(Original {
-                variant: theme.appearance,
+                variant,
                 colors,
                 credit,
             }),
             samples,
-            pictures,
+            pictures: Vec::new(),
             selected: 0,
-        })
+        }
     }
 
     /// Keep the working choices and picture references, but save them under a new identity.

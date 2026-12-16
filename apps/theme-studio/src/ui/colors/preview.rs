@@ -173,7 +173,7 @@ impl super::Editor<'_> {
         };
         let role = self.colors.role;
         let example = Example {
-            colors: crate::ui::draft_display(draft, self.palette, self.studio_mode).colors,
+            colors: self.samples.draft(self.palette, draft).colors,
             role,
             vision,
             p,

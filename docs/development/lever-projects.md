@@ -32,6 +32,12 @@ existing thread and prepare a [session handoff](../../lever/README.md#make-proje
 Choosing an existing project for a new draft must work before the first
 message. It must leave every other thread alone.
 
+The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
+without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
+cover current work, clean local Git revisions, exclusions and failed
+preparations. Choosing a copy in the drawer, launching there and bringing
+work back belong to [stage 5](lever-project-issues.md#5-concurrent-work).
+
 T3 Code's [thread guide](https://github.com/pingdotgg/t3code/blob/eadde95c0b5bbd1658f97f5a17e3c0ca8cabb394/docs/user/thread-sidebar.md)
 separates starting in a project from grouping threads by project. The
 useful combination here is direct creation on a project heading, an

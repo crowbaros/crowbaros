@@ -3,6 +3,7 @@
 
 mod history;
 mod spelling;
+mod suggestions;
 mod theme;
 mod trials;
 

@@ -99,11 +99,12 @@ pub enum ActionId {
     ThemeEdit,
     ThemeSave,
     ThemeExport,
+    ThemeSuggest,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 64;
+    pub const COUNT: usize = 65;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -171,6 +172,7 @@ impl ActionId {
         Self::ThemeEdit,
         Self::ThemeSave,
         Self::ThemeExport,
+        Self::ThemeSuggest,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -240,6 +242,7 @@ impl ActionId {
             Self::ThemeEdit => 61,
             Self::ThemeSave => 62,
             Self::ThemeExport => 63,
+            Self::ThemeSuggest => 64,
         }
     }
 
@@ -293,6 +296,7 @@ impl ActionId {
             | Self::ThemeEdit
             | Self::ThemeSave
             | Self::ThemeExport
+            | Self::ThemeSuggest
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
         }
@@ -316,6 +320,7 @@ impl ActionId {
             Self::SnapshotsCreate | Self::ThemeCreate => "create",
             Self::ThemeDrafts => "drafts",
             Self::ThemeExport => "export",
+            Self::ThemeSuggest => "suggest",
             Self::ThemeEdit => "edit",
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
@@ -425,6 +430,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ThemeEdit => drafts::edit(id),
         ActionId::ThemeSave => drafts::save(id),
         ActionId::ThemeExport => export::describe(id),
+        ActionId::ThemeSuggest => drafts::suggest(id),
         ActionId::ThemeFavorite => theme::favorite(id),
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),

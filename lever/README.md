@@ -594,7 +594,8 @@ person or applicable instructions ask for them. The
 [council check](../docs/development/lever-council-2026-12-13.md)
 records what ran with OpenCode and Codex parents. The
 [Lever plan](../docs/development/lever-plan.md) distinguishes these
-reviews from planned work such as reusable teams and project copies.
+reviews from planned work such as reusable teams and assignments in
+[separate copies](#create-project-copy-project-copies-cancel-project-copy).
 
 Lever links skills from `/usr/share/crowbaros/skills/` into the shared
 `~/.agents/skills/` folder and the skills folders of active or existing
@@ -2849,6 +2850,117 @@ durable evidence of a project. Unrecognized work stays in the list.
 A thread process cannot use the person's project controls. The Agent
 can still use `make_project` through its authenticated tool session.
 
+#### `create-project-copy`, `project-copies`, `cancel-project-copy`
+
+A client on the person or surface socket can prepare a writable copy
+before starting a thread. Lever verifies the caller and refuses requests
+from threads and the tool socket. These operations start no harness, run
+no setup scripts and make no changes to the original. The copy belongs
+to the project and survives a restart independently of any thread.
+
+```json
+{"op":"create-project-copy","project":"p-book","key":"ending-1","exclude":["notes/private"]}
+```
+
+This copies the primary folder. To copy another registered folder, set
+`folder` to its absolute path from `projects`. Each request copies one
+root. Pick a key of up to 128 bytes. Repeat the same request after a
+lost reply to get the saved copy, including any work done there. Changing
+the choices requires a new key. Lever refuses to substitute a different
+folder if the source or copy has moved or been replaced.
+
+| `start` | Files in the copy |
+| --- | --- |
+| `"current"` or omitted | Current files including untracked work, edits and deletions. Git also keeps staged changes separate from subsequent edits. |
+| `{"revision":"HEAD"}` | A clean copy of the current commit. A full local SHA-1 in place of `HEAD` selects an earlier commit. |
+| `{"branch":"main"}` | A clean copy of the named local branch tip. |
+| `"remote-default"` | A clean copy of the last locally fetched tip named by `origin/HEAD`. Lever never fetches. Update that reference first if freshness matters. |
+
+Only a Git working root offers revision and branch choices. Set the
+top-level `branch` to name the **new** branch, or let Lever choose
+`lever/<copy-id>`. A conflicting branch, unresolved index or unavailable
+revision needs another choice. A clean start can still work when Git
+is staging changes or the current index has conflicts.
+
+The `project-copy` reply carries `copy`. Use its `id` with `project` for
+future reads. Both `source` and `working` contain `path` and `identity`.
+Use `working.path` for the actual files. The record includes `key`,
+`start`, creation time in Unix seconds, and initial working file and byte
+counts. A Git copy has its own main worktree and private object store.
+Its `git` field records the new `branch`, `source_branch` when known,
+`source_revision` and `base_revision`. It carries only the selected tip.
+If exclusions change its tree, the copy starts at a new filtered commit
+and both revisions are reported. Before the first commit the revisions
+are null. No source hooks, remotes, filters or shared object store are
+installed. A clean start writes the bytes in the commit. Choose current
+work to keep local line endings, working-tree encodings or other
+checkout conversions.
+
+```json
+{
+  "reply":"project-copy",
+  "copy":{
+    "id":"c-ending","project":"p-book","key":"ending-1","start":"current",
+    "source":{"path":"/work/Book","identity":"1:2:3"},
+    "working":{"path":"/state/copies/c-ending","identity":"1:4:5"},
+    "created_at":1797400800,"files":1,"bytes":5,
+    "requested_exclusions":["notes/private"],
+    "exclusions":[{"reason":"requested","count":1,"examples":["notes/private"]}]
+  }
+}
+```
+
+Review `exclusions` before using the copy. Each reason has a count and
+up to three example paths. An omitted directory counts once. Lever
+skips Git metadata, submodules, links, special files, other devices,
+common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
+paths such as `build`, `target` and `node_modules`. These name checks
+also apply to tracked files. Local `.gitignore` files and Git's
+`info/exclude` filter untracked work. A symbolic link, hard link or separate
+mount at `.gitignore` blocks a current copy. Use a regular local file
+of up to 64 KiB. Lever stops if an ignore pattern has an unclosed
+character class, a chained or ambiguous range, an escape or non-ASCII
+character inside a class, or an unsupported POSIX class. Rewrite the
+pattern before copying. Name checks cannot detect every secret.
+Use `exclude` for up to 32 additional relative paths totaling
+4 KiB. Lever records these as `requested_exclusions`.
+
+List up to 16 copies, newest first. Each entry has `copy`,
+`source_available` and `working_available`. The two checks verify the
+folder identities on disk. Keep unavailable copies visible. Send the
+returned `before` value to get the next page, or supply `id` alone with
+`project` to inspect one copy. A project with no copies returns an
+empty list.
+
+```json
+{"op":"project-copies","project":"p-book"}
+```
+
+```json
+{"reply":"project-copies","copies":[]}
+```
+
+Cancel preparation on another connection using the same key.
+
+```json
+{"op":"cancel-project-copy","project":"p-book","key":"ending-1"}
+```
+
+An `ok` accepts cancellation and the original request gets `cancelled`.
+Disconnecting the creator also cancels preparation. Once Lever has
+recorded the copy for publication, cancellation returns `refused`.
+Check the list or retry the original request to learn the outcome.
+Published copies are never replaced or automatically deleted.
+
+Lever prepares at most two copies at a time and one per project.
+Another creation can return `working`. A retry of a completed request
+still returns its saved copy. The worker checks a two-minute
+deadline, 150,000 entry visits across the tree, index and files, 64
+directory levels, 1 GiB per file and 4 GiB across working files and Git
+blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
+the scope or choose another starting point. No operation falls back to
+working in the original.
+
 #### `make-project`
 
 Makes an idle thread a project: creates the project folder if missing (an
@@ -3671,6 +3783,9 @@ Pushed to every connection that sent `waits` with `watch`:
 
 Lever stores its state in `--state` (mode `0700`, owned by the person):
 
+- `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
+  The `projects`, `project_folders` and `project_copies` tables in
+  `lever.sqlite` keep the IDs, choices and folder identities.
 - `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
