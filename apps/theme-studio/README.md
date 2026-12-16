@@ -37,30 +37,39 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
 
 ## Agent artwork
 
-For a new picture, choose **Agent artwork…** (Ctrl+Shift+I) at the
-start or below **Wallpapers**. The check shares no pictures. Without
-a Model or a suitable generator, choose [**Generate**](#generate-a-wallpaper)
-to draw a wallpaper locally. You can also use the local tools without
-checking first.
+Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below
+**Wallpapers**. The check shares no pictures. With [no Model](docs/assets/agent-artwork-no-model.webp)
+or [no image generator](docs/assets/agent-artwork-unsupported.webp),
+choose [**Generate**](#generate-a-wallpaper) to draw a wallpaper locally.
+You can also [save a local design](docs/assets/agent-artwork-local.webp)
+without checking first.
 
 Ask the Agent in a thread, for example “Draw a sunset over a bay for
-my desktop.” The Agent [checks that thread](../../libs/crowbar-actions/README.md#agent-artwork)
-and its generator. Share only the words and pictures you want it to use.
-Opening a local picture here keeps it on this computer.
+my desktop.” If [the thread lists an image generator](docs/assets/agent-artwork-offered.webp),
+the Agent [checks access](../../libs/crowbar-actions/README.md#agent-artwork).
+Share only the words and pictures you want it to use. Opening a local
+picture in Studio keeps it on this computer.
+
+![A sample sunset in Drafts with Review artwork selected, four color studies and the choices Discard and Keep draft.](docs/assets/agent-artwork-review.webp)
 
 1. Open **Drafts** (Ctrl+B). Press Ctrl+R if Studio was already open.
    Choose the name the Agent gave you, marked **Review artwork**.
-2. Inspect the picture and try the color studies. **Keep draft** (Ctrl+S)
-   saves this private draft with your edits. **Discard…** asks before
-   removing the trial, including any unsaved edits. Cancel returns to
+2. Inspect the picture, try the color studies or [preview the wallpaper](docs/assets/agent-artwork-preview.webp).
+   **Keep draft** (Ctrl+S) saves this private draft with your edits.
+   [**Discard…**](docs/assets/agent-artwork-discard.webp) asks before
+   removing the trial, including unsaved edits. **Cancel** returns to
    the review. In a small window, use **Keep** or the trash button.
 3. To change the desktop, [review and apply](#apply-a-draft) the kept
-   draft separately. A pinned picture stays in place.
+   draft in a [separate step](docs/assets/agent-artwork-apply.webp).
+   A pinned picture stays in place.
+
+![In a small window at 300% scale, the selected sunset appears above the trash button and Keep.](docs/assets/agent-artwork-compact.webp)
 
 The trial stays in **Drafts** if you close Studio. Both choices work
 offline and leave the original file alone. If another window already
-made a choice, use **Edit a copy** to keep your changes independently.
-Imported artwork stays private when you [export a theme](#export-a-theme).
+made a choice, use [**Edit a copy**](docs/assets/agent-artwork-copy.webp)
+to keep your changes independently. Imported artwork stays private
+when you [export a theme](#export-a-theme).
 
 ## Compare warmer versions
 
