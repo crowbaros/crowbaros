@@ -195,6 +195,43 @@ fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice(
 }
 
 #[test]
+fn a_failed_session_handoff_rolls_back_the_folder_and_the_thread() {
+    let store = store_in_temp("project-rollback");
+    let home = store.path().parent().unwrap().to_owned();
+    let path = home.join("Book");
+    fs::create_dir(&path).unwrap();
+    let destination = crate::project::PreparedProject {
+        cwd: path.to_str().unwrap().into(),
+        folder: folder(&path),
+        created: false,
+    };
+    let turn = begin_thread(&store, "book", "keep this");
+    store.finish_turn("book", turn, &TurnState::Done, None, 31).unwrap();
+    store.set_harness_session_id("book", "original").unwrap();
+    let original = store.thread_meta("book").unwrap().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refuse_move BEFORE INSERT ON ignored_sessions
+         BEGIN SELECT RAISE(ABORT,'cannot retire the session'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .move_thread_to_project("book", &destination, true, Some("original"), 32)
+            .is_err()
+    );
+    assert!(store.projects().unwrap().is_empty());
+    let after = store.thread_meta("book").unwrap().unwrap();
+    assert_eq!(after.cwd, original.cwd);
+    assert_eq!(after.harness_session_id, original.harness_session_id);
+    assert_eq!(after.needs_handoff, original.needs_handoff);
+    assert!(summary_of(&store, "book").project.is_none());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
     let store = store_in_temp("project-current");
     let home = store.path().parent().unwrap().to_owned();

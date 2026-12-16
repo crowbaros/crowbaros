@@ -2749,7 +2749,9 @@ home stays outside projects.
   working directories, including terminal sessions in subfolders, in
   the background. Lever checks up to 64 paths at once. After five seconds
   it can continue with other paths while a slow check finishes. At most
-  three of eight folder workers can be matching threads at a time.
+  three of eight folder workers can be matching threads at a time. If all
+  three stall, matching resumes when one returns. Other folder actions
+  can still use the remaining workers.
   The actual working directory stays with the thread.
   `{"op":"choose-project","thread":"t-book","project":"p-book"}` chooses
   an offered project after checking its folder again. A new overlapping
@@ -2780,7 +2782,10 @@ that folder even when the thread matched an enclosing project.
 Lever prepares the folder in a worker. Before moving a thread it checks
 that the thread, session and turn still match. If another turn has
 started, the thread stays in place. A folder created by the first
-request can be used again without changing its contents.
+request can be used again without changing its contents. Lever refuses
+a missing or replaced project folder. It saves the verified project,
+thread location and session handoff together. A refusal leaves the
+original session in place.
 
 Request:
 

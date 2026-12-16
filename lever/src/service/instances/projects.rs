@@ -25,12 +25,33 @@ pub(in super::super) struct ProjectCaller {
     pub(in super::super) session: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(in super::super) struct ProjectSource {
+    cwd: String,
+    turn: Option<u64>,
+    instance: Option<String>,
+    session: Option<String>,
+    mode: String,
+}
+
+impl From<&crate::store::ThreadMeta> for ProjectSource {
+    fn from(meta: &crate::store::ThreadMeta) -> Self {
+        Self {
+            cwd: meta.cwd.clone(),
+            turn: meta.latest_turn,
+            instance: meta.harness_instance.clone(),
+            session: meta.harness_session_id.clone(),
+            mode: meta.mode.clone(),
+        }
+    }
+}
+
 pub(in super::super) struct ProjectMove {
     pub(in super::super) thread: String,
     pub(in super::super) target: ProjectTarget,
     pub(in super::super) reserved: Vec<String>,
     pub(in super::super) caller: Option<ProjectCaller>,
-    pub(in super::super) expected: crate::store::ThreadMeta,
+    pub(in super::super) expected: ProjectSource,
 }
 
 pub(in super::super) enum ProjectCheck {
@@ -216,6 +237,7 @@ impl ProjectResult {
 }
 
 pub(super) struct PendingProject {
+    moving: Option<String>,
     evidence: bool,
     request: Option<(Option<u64>, ProjectCheck)>,
     deadline: Instant,
@@ -378,11 +400,11 @@ impl Service {
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
         let pending = &mut self.instances.projects;
-        if let ProjectCheck::Make(request) = &check
-            && pending.iter().any(
-                |job| matches!(&job.request, Some((_, ProjectCheck::Make(other))) if other.thread == request.thread),
-            )
-        {
+        let moving = match &check {
+            ProjectCheck::Make(request) => Some(request.thread.clone()),
+            _ => None,
+        };
+        if moving.is_some() && pending.iter().any(|job| job.moving == moving) {
             return error_outcome(
                 ErrorCode::Working,
                 "Lever is already preparing a folder for this thread.",
@@ -449,6 +471,7 @@ impl Service {
             return failed();
         }
         pending.push(PendingProject {
+            moving,
             evidence,
             request: Some((peer, check)),
             deadline: Instant::now() + Duration::from_secs(5),
@@ -512,6 +535,7 @@ mod tests {
         let (tx, result) = mpsc::channel();
         let folders = FolderJob::Match(vec!["/work/slow".into(), "/work/local".into()].into());
         let pending = PendingProject {
+            moving: None,
             evidence: false,
             request: Some((None, ProjectCheck::Folders(folders.clone()))),
             deadline: now,
@@ -542,11 +566,92 @@ mod tests {
     }
 
     #[test]
+    fn a_bridge_move_expires_without_reusing_its_worker_or_applying_a_late_result() {
+        let now = Instant::now();
+        let (tx, result) = mpsc::channel();
+        let request = ProjectMove {
+            thread: "t-book".into(),
+            target: ProjectTarget::Exact("/work/Book".into()),
+            reserved: Vec::new(),
+            caller: Some(ProjectCaller {
+                auth: String::new(),
+                turn: 1,
+                token: None,
+                session: None,
+            }),
+            expected: ProjectSource {
+                cwd: "/work".into(),
+                turn: Some(1),
+                instance: None,
+                session: None,
+                mode: "ask-first".into(),
+            },
+        };
+        let mut job = PendingProject {
+            moving: Some(request.thread.clone()),
+            evidence: false,
+            request: Some((Some(12), ProjectCheck::Make(Box::new(request)))),
+            deadline: now,
+            wake: UnixStream::pair().unwrap().0,
+            result,
+        };
+        let mut ready = Vec::new();
+        let mut replies = Vec::new();
+        assert!(job.poll(now, &mut ready, &mut replies));
+        assert_eq!(job.moving.as_deref(), Some("t-book"));
+        let (peer, _, result) = ready.pop().unwrap();
+        assert_eq!(peer, Some(12));
+        assert!(result.prepared.is_none());
+        tx.send(ProjectResult {
+            prepared: Some(Ok(PreparedProject {
+                cwd: "/work/Book".into(),
+                created: false,
+                folder: crate::project::Folder {
+                    path: "/work/Book".into(),
+                    identity: "1:2".into(),
+                },
+            })),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!job.poll(now, &mut ready, &mut replies));
+        assert!(ready.is_empty() && replies.is_empty());
+    }
+
+    #[test]
+    fn three_stalled_batches_leave_room_for_the_person_and_resume_after_one_returns() {
+        let now = Instant::now();
+        let mut jobs = (0..3)
+            .map(|i| PendingProject {
+                moving: None,
+                evidence: false,
+                request: Some((
+                    None,
+                    ProjectCheck::Folders(FolderJob::Match(vec![format!("/work/{i}")].into())),
+                )),
+                deadline: now,
+                wake: UnixStream::pair().unwrap().0,
+                result: mpsc::channel().1,
+            })
+            .collect::<Vec<_>>();
+        let mut scheduled = false;
+        assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, now).is_none());
+        assert!(scheduled && jobs.iter().all(|job| job.deadline().is_none()));
+        assert!(PendingProject::has_room(&jobs, Some(11), false));
+        jobs.remove(0);
+        assert_eq!(
+            PendingProject::next_matches(&mut jobs, &mut scheduled, now),
+            Some(vec!["/work/1".into(), "/work/2".into()])
+        );
+    }
+
+    #[test]
     fn creation_keeps_its_result_past_the_reply_deadline() {
         for already_finished in [false, true] {
             let (tx, result) = mpsc::channel();
             let now = Instant::now();
             let mut job = PendingProject {
+                moving: None,
                 evidence: false,
                 request: Some((
                     Some(7),
@@ -591,6 +696,7 @@ mod tests {
     #[test]
     fn review_evidence_checks_have_a_separate_share_of_the_worker_limit() {
         let job = |peer, evidence| PendingProject {
+            moving: None,
             evidence,
             request: Some((
                 Some(peer),

@@ -146,7 +146,7 @@ impl Service {
                 target,
                 reserved,
                 caller,
-                expected,
+                expected: (&expected).into(),
             })),
         );
         if bridge && let Some(reason) = outcome.reply.as_ref().and_then(|reply| reply.refusal_message()) {
@@ -174,25 +174,30 @@ impl Service {
                 );
             }
         };
+        let unchanged = |code, message: &str| {
+            if destination.created {
+                refused(
+                    bridge,
+                    code,
+                    &format!("{message} Lever created the folder but left the thread in place."),
+                )
+            } else {
+                refused(bridge, code, message)
+            }
+        };
         let meta = match self.project_thread(thread, pending.caller.as_ref(), log) {
             Ok(meta) => meta,
-            Err((code, message)) => return refused(bridge, code, &message),
+            Err((code, message)) => return unchanged(code, &message),
         };
-        let expected = &pending.expected;
-        if meta.cwd != expected.cwd
-            || meta.latest_turn != expected.latest_turn
-            || meta.harness_instance != expected.harness_instance
-            || meta.harness_session_id != expected.harness_session_id
-        {
-            return refused(
-                bridge,
+        if pending.expected != (&meta).into() {
+            return unchanged(
                 ErrorCode::Working,
                 "The thread changed while Lever prepared the folder. Check the thread and try again.",
             );
         }
         let broadcasts = match self.apply_make_project(thread, &meta, &destination, bridge, log) {
             Ok(events) => events,
-            Err((code, message)) => return refused(bridge, code, &message),
+            Err((code, message)) => return unchanged(code, &message),
         };
         let PreparedProject { cwd, created, .. } = destination;
         let reply = if bridge {
