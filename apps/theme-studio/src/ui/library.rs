@@ -84,6 +84,8 @@ impl Library {
 
     pub(super) fn contains(&self, key: &Control) -> bool {
         match key {
+            Control::Dismiss => self.request().is_some(),
+            Control::Suggestion(slot) => self.request().is_some() && *slot < self.suggestions(self.index).len(),
             Control::Row(Section::Themes, id) => self.themes.iter().any(|t| t.id == *id),
             Control::Row(Section::Drafts, id) => self.drafts.iter().any(|d| d.info.id == *id),
             _ => true,

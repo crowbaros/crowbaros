@@ -244,7 +244,7 @@ struct Studio {
     art: wallpapers::Workspace,
     palette: UiPalette,
     message: String,
-    copy_notice: Option<&'static str>,
+    brief_notice: Option<(String, &'static str)>,
     error: bool,
     busy: bool,
     decision: Option<Decision>,
@@ -322,7 +322,7 @@ impl Studio {
             art: wallpapers::Workspace::new(w, cx),
             palette,
             message: String::new(),
-            copy_notice: None,
+            brief_notice: None,
             error: false,
             busy: false,
             decision: None,
@@ -457,7 +457,7 @@ impl Studio {
         let current = self.design.clone();
         self.busy = true;
         self.error = false;
-        self.copy_notice = None;
+        self.brief_notice = None;
         self.message = match job {
             Job::Picture(..) => "Reading picture…",
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
@@ -485,10 +485,21 @@ impl Studio {
                 let mut warning = None;
                 let mut restore_row = false;
                 if let Some((themes, drafts)) = library {
-                    let old = s.library.current();
+                    let slots = 0..s.library.suggestions(s.library.index).len();
+                    let mut previous = [s.library.current(), StudioControl::Dismiss]
+                        .into_iter()
+                        .chain(slots.map(StudioControl::Suggestion));
                     warning = s.library.refresh(themes, drafts, &s.active);
-                    restore_row = !s.library.contains(&old) && s.controls.get(&old).is_some_and(|h| h.is_focused(w));
+                    restore_row = previous
+                        .any(|key| !s.library.contains(&key) && s.controls.get(&key).is_some_and(|h| h.is_focused(w)));
                     s.controls.retain(|key| s.library.contains(key));
+                    if s.superseded()
+                        && [StudioControl::ApplyDraft, StudioControl::Export(ExportCommand::Open)]
+                            .iter()
+                            .any(|key| s.controls.get(key).is_some_and(|h| h.is_focused(w)))
+                    {
+                        s.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
+                    }
                 }
                 if restore_row {
                     s.controls.handle(s.library.current(), cx).focus(w, cx);
@@ -506,8 +517,8 @@ impl Studio {
                     Err(error) => {
                         s.message = error.message;
                         s.error = true;
+                        s.brief_notice = error.brief.map(|brief| (s.message.clone(), brief));
                         if refresh && s.superseded() {
-                            s.copy_notice = error.brief;
                             if s.naming_theme || saving_draft {
                                 s.offer_copy(w, cx);
                             }

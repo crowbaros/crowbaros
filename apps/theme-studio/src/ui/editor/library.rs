@@ -197,11 +197,13 @@ impl Studio {
             );
             let handle = self.controls.handle(Control::Suggestion(slot), cx).tab_stop(enabled);
             let focused = handle.is_focused(w);
+            let current = self.library.index == i;
             let tile = div()
                 .id(("suggestion", slot))
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .aria_value(value)
+                .aria_toggled(toggled(current))
                 .aria_disabled(!enabled)
                 .track_focus(&handle)
                 .map(|d| crowbar_ui::scroll::target(d, focused))
@@ -213,7 +215,7 @@ impl Studio {
                 .p_1()
                 .gap_2()
                 .rounded(px(10.))
-                .map(|d| compact::choice_frame(d, p, false, focused))
+                .map(|d| compact::choice_frame(d, p, current, focused))
                 .when(enabled, |d| d.cursor_pointer().hover(|h| h.bg(rgb(p.surface))))
                 .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
                 .child(crowbar_ui::desktop_scene(

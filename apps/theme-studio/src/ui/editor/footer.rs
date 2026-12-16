@@ -226,8 +226,12 @@ impl Studio {
             } else {
                 "Choose an accent and name your draft.".into()
             };
-            let visible = if compact_warning && stale {
-                self.copy_notice.unwrap_or("Draft changed.").to_owned()
+            let visible = if compact_warning {
+                self.brief_notice
+                    .as_ref()
+                    .filter(|(full, _)| *full == message)
+                    .map_or(if stale { "Draft changed." } else { &message }, |(_, brief)| *brief)
+                    .to_owned()
             } else {
                 message.clone()
             };

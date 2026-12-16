@@ -152,7 +152,18 @@ impl Job {
             }
             Self::ApplyDraft(revision) => {
                 let draft = current.ok_or_else(missing)?;
-                let applied = appearance::apply_saved_draft(paths, &draft, revision)?;
+                let applied = appearance::apply_saved_draft(paths, &draft, revision).map_err(|error| {
+                    if error.kind == ErrorKind::Conflict
+                        && appearance::get(paths).is_ok_and(|current| current.revision != revision)
+                    {
+                        Failure {
+                            message: "The appearance changed. Review the draft again.".into(),
+                            brief: Some("Desktop changed."),
+                        }
+                    } else {
+                        error.into()
+                    }
+                })?;
                 let message = if let Some(warning) = applied.applications.warning() {
                     format!("Theme applied. {warning}")
                 } else {

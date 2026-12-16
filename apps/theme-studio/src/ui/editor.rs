@@ -97,19 +97,25 @@ impl Studio {
 
     fn choose_source(&mut self, empty: bool, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let title = if empty { "Choose image…" } else { "Change image…" };
+        let gallery = self.design.is_none() && self.show_suggestions(w);
         self.control(
-            ControlSpec::new("extract-colors", Control::Extract, title, Action::Choose(Pick::Study)).primary(empty),
+            ControlSpec::new("extract-colors", Control::Extract, title, Action::Choose(Pick::Study))
+                .primary(empty && !gallery),
             w,
             cx,
         )
         .tooltip(|w, cx| Tooltip::new("Choose a picture and extract its colors · Ctrl+O").build(w, cx))
     }
 
+    fn show_suggestions(&self, w: &Window) -> bool {
+        w.viewport_size().height >= px(320.) && self.library.sidebar && self.library.request().is_some()
+    }
+
     fn start(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let width = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
         let short = w.viewport_size().height < px(320.);
-        let suggestions = !short && self.library.sidebar && self.library.request().is_some();
+        let suggestions = self.show_suggestions(w);
         div()
             .min_h_full()
             .w_full()

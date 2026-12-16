@@ -301,6 +301,9 @@ fn a_set_opens_with_three_previews_and_an_unchanged_choice_can_be_kept(cx: &mut 
         let detail = tile.value.as_deref().unwrap();
         assert!(detail.contains(&choice.changes[&crowbar_theme::editing::Role::Canvas][1].to_string()));
     }
+    selected(cx, "Edit Nord Honey");
+    keys(cx, "ctrl-b home down");
+    selected(cx, "Edit Nord Clay");
     click(cx, "Edit Nord Rosewood");
     selected(cx, "Open draft Nord Rosewood");
     assert!(
@@ -361,4 +364,99 @@ fn compact_apply_reveals_the_actual_selected_personal_theme(cx: &mut TestAppCont
             .disabled
     );
     assert_eq!(store.appearance_history().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn refreshing_a_dismissed_suggestion_keeps_the_keyboard_on_edit_a_copy(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let ideas = drafts::suggest(&paths, Some("nord")).unwrap();
+    let (studio, cx) = compact(cx, store.clone());
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-shift-a");
+    keys(cx, "escape");
+    assert_eq!(drafts::cancel_suggestions(&paths, &ideas.request).unwrap(), 3);
+    keys(cx, "ctrl-r");
+    assert!(assert_window_tree(cx).find(Role::Button, "Edit a copy").is_some());
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(
+            s.controls
+                .get(&super::super::StudioControl::DraftAction)
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    keys(cx, "enter b a y ctrl-s");
+    let kept = drafts::open_draft(&paths, "bay").unwrap();
+    assert_eq!(kept.name, "bay");
+    assert_eq!(kept.revision(), 1);
+    assert_eq!(drafts::summaries(&paths).unwrap().len(), 1);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn compact_apply_shows_a_complete_warning_when_the_desktop_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    drafts::suggest(&paths, Some("nord")).unwrap();
+    let (_, cx) = compact(cx, store.clone());
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-shift-a");
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keys(cx, "tab enter");
+    let tree = assert_window_tree(cx);
+    let warning = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("appearance changed"))
+        .unwrap()
+        .bounds
+        .unwrap();
+    let text = cx.debug_bounds("Draft message").unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        f64::from(f32::from(text.size.height)) * scale <= warning.height(),
+        "{text:?} in {warning:?}"
+    );
+    assert!(store.get_theme("nord-honey").is_none());
+    keys(cx, "ctrl-shift-a");
+    assert!(assert_window_tree(cx).find(Role::Button, "Apply draft").is_some());
+}
+
+#[gpui::test]
+fn refreshing_a_removed_set_from_dismiss_returns_focus_to_the_library(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let ideas = drafts::suggest(&paths, Some("nord")).unwrap();
+    let (studio, cx) = compact(cx, store);
+    keys(cx, "ctrl-b home tab");
+    cx.update(|w, cx| {
+        assert!(
+            studio
+                .read(cx)
+                .controls
+                .get(&super::super::StudioControl::Dismiss)
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    drafts::cancel_suggestions(&paths, &ideas.request).unwrap();
+    keys(cx, "ctrl-r");
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.controls.get(&s.library.current()).unwrap().is_focused(w));
+    });
+    keys(cx, "ctrl-shift-b home ctrl-shift-d");
+    assert_eq!(drafts::summaries(&paths).unwrap().len(), 3);
 }
