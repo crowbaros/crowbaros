@@ -340,3 +340,46 @@ fn clipboard_shortcuts_dismiss_the_menu_even_when_they_leave_text_intact(cx: &mu
     assert_eq!(text(&editor, win), "instalationinstalation");
     assert!(!offers(win, "Paste"));
 }
+
+#[gpui::test]
+fn confirming_before_the_visible_words_arrive_cannot_cut_the_selection(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    win.simulate_input("instalation");
+    win.simulate_keystrokes("ctrl-a");
+    win.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            e.start_spelling(cx);
+            e.spelling_keyboard(&super::OpenCorrections, w, cx);
+            assert!(e.edit_menu().is_some());
+            super::EditMenu::confirm(e, w, cx);
+        });
+    });
+    assert_eq!(text(&editor, win), "instalation");
+    assert!(offers(win, "installation"));
+    win.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, win), "installation");
+}
+
+#[gpui::test]
+fn typing_keeps_finished_lines_marked_while_the_changed_line_is_pending(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let (editor, win) = open(cx, vec![]);
+    let buffer = win.update(|_, cx| editor.read(cx).tab().buffer.clone());
+    win.update(|w, cx| {
+        buffer.update(cx, |s, cx| {
+            s.replace_text_in_range(None, "instalation\ninstalation", w, cx);
+        });
+    });
+    assert_eq!(marks(&editor, win), [0..11, 12..23]);
+    win.update(|w, cx| {
+        buffer.update(cx, |s, cx| s.replace_text_in_range(None, "x", w, cx));
+    });
+    win.update(|_, cx| {
+        let ranges = editor.read(cx).tab().marks.as_ref().unwrap().get_ranges(cx);
+        assert!(matches!(ranges.as_slice(), [word] if word == &(0..11)));
+    });
+    assert_first_word_marked(&editor, win);
+    win.simulate_keystrokes("home");
+    assert_eq!(marks(&editor, win), [0..11, 12..24]);
+}

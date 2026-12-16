@@ -5,6 +5,10 @@ use std::path::Path;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+pub(crate) fn remaining_bytes(len: usize) -> usize {
+    (MAX_BYTES as usize).saturating_sub(len)
+}
+
 pub(crate) fn read(path: &Path) -> io::Result<String> {
     let bytes = crowbar_fs::read_regular_bounded(path, MAX_BYTES).map_err(|err| match err {
         crowbar_fs::ReadError::NotRegularFile => io::Error::other("Choose a regular file"),
@@ -83,6 +87,13 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     use std::io::Read;
+
+    #[test]
+    fn suggestions_cannot_grow_a_document_past_the_save_limit() {
+        assert_eq!(remaining_bytes(32 * 1024 * 1024 - 1), 1);
+        assert_eq!(remaining_bytes(32 * 1024 * 1024), 0);
+        assert_eq!(remaining_bytes(32 * 1024 * 1024 + 1), 0);
+    }
 
     #[test]
     fn spelling_requires_a_known_prose_name_even_when_highlighting_falls_back_to_text() {

@@ -28,7 +28,8 @@ pub(crate) struct Writing {
     edits: Vec<InputEdit>,
     task: Option<Task<()>>,
     view: Range<usize>,
-    page: Option<Vec<Finding>>,
+    page: Vec<Finding>,
+    pending: bool,
     active: Option<usize>,
     menu: Option<EditMenu>,
     target: Option<WordAt>,
@@ -58,7 +59,7 @@ impl Editor {
             if let Some(writing) = &mut editor.writing
                 && writing.buffer == buffer
             {
-                writing.changed(event, cx);
+                writing.changed(event, editor.palette, cx);
             }
         });
         let movement = cx.observe(&buffer, |editor, buffer, cx| {
@@ -81,7 +82,8 @@ impl Editor {
             edits: vec![],
             task: None,
             view: viewport(state),
-            page: None,
+            page: Vec::new(),
+            pending: true,
             active: None,
             menu: None,
             target: None,
@@ -123,7 +125,7 @@ impl Writing {
         self.menu = None;
     }
 
-    fn changed(&mut self, event: &InputEditsEvent, cx: &mut Context<Editor>) {
+    fn changed(&mut self, event: &InputEditsEvent, palette: crowbar_ui::UiPalette, cx: &mut Context<Editor>) {
         self.dismiss();
         let state = self.buffer.read(cx);
         self.selection = state.selected_range();
@@ -138,8 +140,15 @@ impl Writing {
             .edits()
             .last()
             .map_or_else(|| state.text().clone(), |(_, text)| text.clone());
-        self.page = None;
-        self.marks.clear(cx);
+        let stable = event
+            .edits()
+            .iter()
+            .map(|(e, _)| e.start_byte - e.start_position.column)
+            .min()
+            .unwrap_or(0);
+        self.page.truncate(self.page.partition_point(|f| f.range.end <= stable));
+        self.pending = true;
+        self.paint(palette, cx);
         if self.dictionary.is_some() {
             if !event.edits().is_empty() {
                 self.edits.extend(event.edits().iter().map(|(edit, _)| *edit));
@@ -172,7 +181,7 @@ impl Writing {
             self.composing = composing;
             self.dismiss();
             self.paint(palette, cx);
-            if self.page.is_none() || resume {
+            if self.pending || resume {
                 self.schedule(cx);
             }
             cx.notify();
@@ -191,7 +200,7 @@ impl Writing {
         let rows = text.lines_len();
         let view = self.view.start.min(rows)..self.view.end.min(rows);
         let refresh = std::mem::take(&mut self.refresh);
-        let need_page = self.page.is_none();
+        let need_page = self.pending;
         let format = self.format;
         let mut scan = self.scan.take();
         let edits = std::mem::take(&mut self.edits);
@@ -224,6 +233,11 @@ impl Writing {
                 writing.task = None;
                 let Some((scan, batch, view)) = result else {
                     writing.edits.clear();
+                    writing.page.clear();
+                    writing.pending = false;
+                    writing.paint(editor.palette, cx);
+                    writing.lookup(cx);
+                    cx.notify();
                     return;
                 };
                 if !writing.dictionary.as_ref().is_some_and(Dictionary::is_current) {
@@ -235,12 +249,13 @@ impl Writing {
                     && view == writing.view
                     && let Some(page) = batch.page
                 {
-                    writing.page = Some(page);
+                    writing.page = page;
+                    writing.pending = false;
                     writing.paint(editor.palette, cx);
                     writing.lookup(cx);
                     cx.notify();
                 }
-                if batch.more || writing.page.is_none() {
+                if batch.more || writing.pending {
                     writing.schedule(cx);
                 }
             });
@@ -250,7 +265,6 @@ impl Writing {
     fn visible(&self) -> impl Iterator<Item = &Range<usize>> {
         self.page
             .iter()
-            .flatten()
             .filter(|f| {
                 !f.learned && !self.composing && self.active.is_none_or(|at| !WordAt::Caret(at).matches(&f.range))
             })
@@ -273,16 +287,20 @@ impl Writing {
 
 impl Writing {
     fn lookup(&mut self, cx: &mut Context<Editor>) {
-        let (Some(menu), Some(page), Some(at)) = (&mut self.menu, &self.page, self.target) else {
+        let (Some(menu), Some(at)) = (&mut self.menu, self.target) else {
             return;
         };
+        if self.pending && self.task.is_some() {
+            menu.set_word_pending(true);
+            return;
+        }
         self.target = None;
-        if let Some(hit) = page.iter().find(|f| at.matches(&f.range)) {
+        if let Some(hit) = self.page.iter().find(|f| at.matches(&f.range)) {
             let range = hit.range.clone();
-            let text = self.buffer.read(cx).text().clone();
+            let text = self.text.clone();
             menu.lookup(
                 self.ignored.clone(),
-                usize::MAX,
+                document::remaining_bytes(text.len()),
                 move || {
                     Some(Word {
                         text: text.slice(range.clone()).to_string(),
@@ -291,6 +309,8 @@ impl Writing {
                 },
                 cx,
             );
+        } else {
+            menu.set_word_pending(false);
         }
     }
 
@@ -311,8 +331,8 @@ impl Writing {
         cx.notify();
     }
 
-    fn description(&self, cx: &App) -> Option<String> {
-        let text = self.buffer.read(cx).text();
+    fn description(&self) -> Option<String> {
+        let text = &self.text;
         let words: Vec<_> = self
             .visible()
             .take(5)
@@ -405,7 +425,8 @@ impl Editor {
                     let view = viewport(buffer.read(cx));
                     if view != writing.view {
                         writing.view = view;
-                        writing.page = None;
+                        writing.page.clear();
+                        writing.pending = true;
                         writing.dismiss();
                         writing.schedule(cx);
                         cx.notify();
@@ -432,7 +453,7 @@ impl Editor {
                     .capture_action(cx.listener(Self::clipboard_action::<input::Paste>))
             });
         body.id("document")
-            .when_some(writing.description(cx), |body, description| {
+            .when_some(writing.description(), |body, description| {
                 body.role(Role::Group)
                     .aria_label("Document spelling")
                     .aria_description(description)
@@ -474,7 +495,8 @@ impl MenuHost for Editor {
                 });
             }
             EditAction::Ignore => {
-                writing.page = None;
+                writing.page.clear();
+                writing.pending = true;
                 writing.refresh = true;
                 writing.marks.clear(cx);
                 writing.schedule(cx);

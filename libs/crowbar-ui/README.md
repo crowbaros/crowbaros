@@ -89,6 +89,10 @@ using `correct` for a replacement, `refresh` after Ignore and `undo` for
 correction undo or redo. An ordinary edit or a new scope ends that history.
 For a document with its own edit history and background scanner, share
 `EditMenu` and use its `lookup` callback to locate the requested word.
+If the document scan is still pending, call `set_word_pending(true)` to
+hold the default choice. Start `lookup` when a word is ready or call
+`set_word_pending(false)` if there is no word at the target. This keeps an
+early Enter press from choosing Cut while corrections are loading.
 
 ## Choosing a file
 
