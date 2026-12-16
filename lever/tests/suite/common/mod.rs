@@ -30,6 +30,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
+pub(crate) fn link_fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite").join(script);
+    let program = dir.join(name);
+    std::os::unix::fs::symlink(source, &program).unwrap();
+    program
+}
+
 pub(crate) fn stub_bin() -> &'static str {
     static BUILT: OnceLock<String> = OnceLock::new();
     BUILT.get_or_init(|| built_example("crowbar-stub-harness"))

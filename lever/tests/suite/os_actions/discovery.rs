@@ -1,12 +1,13 @@
 use crate::common::fake_root_helper::{Answer, FakeRootHelper};
-use crate::common::{Stub, TempDir, handshake, my_uid, read_until, resume, send, text_of, turn_events, write_script};
+use crate::common::{
+    Stub, TempDir, handshake, link_fixture, my_uid, read_until, resume, send, text_of, turn_events, write_script,
+};
 use crowbar_protocol::describe::CatalogDescription;
 use crowbar_protocol::lever::action_tool_name;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -88,9 +89,7 @@ fn check_catalog(catalog: &CatalogDescription, config: &Value) {
 #[test]
 fn a_large_catalog_keeps_the_first_and_last_actions_callable_with_their_own_permissions() {
     let dir = TempDir::new();
-    let bin = dir.0.join("crowbar");
-    fs::write(&bin, include_str!("large_catalog.py")).unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let bin = link_fixture(&dir.0, "crowbar", "os_actions/large_catalog.py");
     let description = Command::new(&bin).arg("describe").output().unwrap();
     assert!(description.status.success());
     assert!(description.stdout.len() > 256 * 1024);

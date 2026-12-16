@@ -1,14 +1,11 @@
 use super::*;
-use crate::common::{alive, read_pid_file, wait_until};
+use crate::common::{alive, link_fixture, read_pid_file, wait_until};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 const MODEL: &str = "opencode/example-free";
 
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
-    let program = dir.join("fixture-opencode");
-    fs::write(&program, include_str!("opencode_stub.py")).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    link_fixture(dir, "fixture-opencode", "codex/opencode_stub.py");
     let instance = json!({"id":"work","kind":"opencode","name":"OpenCode","enabled":true,
         "free_hosted_models":true,"program":"fixture-opencode","config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary","PATH":dir}});
     let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![instance]);

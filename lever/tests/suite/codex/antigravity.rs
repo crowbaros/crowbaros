@@ -176,11 +176,7 @@ const ID: &str = "builtin-antigravity";
 const NEON: &str = "gemini-4-neon";
 
 fn antigravity_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let program = dir.join("fixture-agy");
-    std::fs::write(&program, include_str!("antigravity_review_stub.py")).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let program = crate::common::link_fixture(dir, "fixture-agy", "codex/antigravity_review_stub.py");
     let instance = json!({"id":ID,"kind":"antigravity","name":"Antigravity","enabled":true,
         "program":program,"args":["acp","--disable-telemetry","--sandbox"]});
     let cwd = dir.join("example folder");
