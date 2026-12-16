@@ -94,7 +94,10 @@ fn a_live_comparison_shares_matching_settings_and_only_offers_refresh_for_recove
     assert!(remove.x0 >= selected.x0 - 32. && remove.x1 + 80. < restore.x0);
     assert!(remove.x1 < pin.x0 && pin.x0 - remove.x1 <= 16. * scale);
     assert!(pin.x1 < restore.x0 && restore.x0 - pin.x1 <= 16. * scale);
-    status(cx, "Shared settings · Studio Mode off · Reduced motion on");
+    status(
+        cx,
+        "Shared settings · Studio Mode off · Reduced motion on · High contrast off",
+    );
     fs::remove_dir_all(paths.theme_store().user_themes_dir().join("harbor")).unwrap();
     keypress(cx, "f5");
     status(cx, "Design unavailable · saved colors");
@@ -438,8 +441,8 @@ fn a_personal_picture_stays_out_of_the_comparison_and_studio_uses_neutral_colors
     let store = paths.theme_store();
     let cx = open(paths, backends, cx);
     status(cx, "Personal picture · Locked");
-    status(cx, "Studio Mode on · Reduced motion on");
-    status(cx, "Studio Mode off · Reduced motion on");
+    status(cx, "Studio Mode on · Reduced motion on · High contrast off");
+    status(cx, "Studio Mode off · Reduced motion on · High contrast off");
     let report = assert_window_tree(cx);
     for side in ["Current", "Selected"] {
         assert!(
@@ -1009,4 +1012,47 @@ fn history_shows_the_saved_cursor_under_a_lock_and_restores_both_fields(cx: &mut
     keypress(cx, "u");
     keypress(cx, "enter");
     assert_eq!(appearance::get(&paths).unwrap().cursor, latest);
+}
+
+#[gpui::test]
+fn history_keeps_both_samples_readable_and_names_access_changes_before_restore(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let store = paths.theme_store();
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            high_contrast: Some(true),
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cx = open(paths, backends, cx);
+    status(cx, "Studio Mode off · Reduced motion off · High contrast on");
+    status(cx, "Studio Mode off · Reduced motion on · High contrast off");
+    cx.update(|w, _| {
+        let ink = crowbar_theme::builtin::nullkeel_dark().colors.accent;
+        assert!(
+            !w.painted_quads()
+                .iter()
+                .any(|q| q.background.as_solid() == Some(gpui::rgb(ink).into()))
+        );
+    });
+    keypress(cx, "enter");
+    status(cx, "Reduced motion turns on. High contrast turns off.");
+    let cancel = assert_window_tree(cx).find(Role::Button, "Cancel").unwrap().id;
+    assert_eq!(capture_window_tree(cx).unwrap().focus, cancel);
+    keypress(cx, "escape");
+    assert!(store.display_appearance().unwrap().preferences().high_contrast);
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    let restored = store.display_appearance().unwrap();
+    assert!(!restored.preferences().high_contrast);
+    assert!(restored.preferences().reduced_motion);
+    keypress(cx, "u");
+    status(cx, "Reduced motion turns off. High contrast turns on.");
+    keypress(cx, "enter");
+    assert!(store.display_appearance().unwrap().preferences().high_contrast);
 }

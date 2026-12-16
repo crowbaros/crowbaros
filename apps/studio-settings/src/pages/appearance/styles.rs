@@ -258,6 +258,9 @@ fn sample(
     };
     let caption = format!("{sizes} · {material}");
     let note = match settings.effects {
+        _ if p.contrast == crowbar_theme::accessibility::ContrastMode::High => {
+            "High contrast uses solid surfaces, bold borders and no shadows."
+        }
         Effects::Minimal => "Minimal keeps surfaces opaque and hides shadows.",
         _ if style.opacity.choice < 100 => "Opacity applies to the bar and dock. Frames stay opaque without blur.",
         Effects::Full => "Full uses all supported effects.",

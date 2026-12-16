@@ -568,6 +568,7 @@ impl AppearancePage {
         } else {
             detail.clone()
         };
+        let notice = p.contrast.notice().filter(|_| ready && !state.load_error);
         let tight = compact && super::compact_content_height(state, window) < 96.;
         let width = if tight { width.min(56.) } else { width };
         let summary = div()
@@ -619,37 +620,46 @@ impl AppearancePage {
                                 .aria_description(scope),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .when(stack, gpui::Styled::w_full)
-                            .when(!stack, gpui::Styled::flex_1)
-                            .when(!compact && changed && ready && !state.load_error, |row| {
-                                row.child(
-                                    status(p, "preview-context", context.clone(), p.muted)
+                    .when_some(notice, |d, note| {
+                        d.child(
+                            status(p, "contrast-notice", note, p.focus)
+                                .truncate()
+                                .font_weight(p.interface.emphasis()),
+                        )
+                    })
+                    .when(!compact || notice.is_none(), |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .min_w_0()
+                                .when(stack, gpui::Styled::w_full)
+                                .when(!stack, gpui::Styled::flex_1)
+                                .when(!compact && changed && ready && !state.load_error, |row| {
+                                    row.child(
+                                        status(p, "preview-context", context.clone(), p.muted)
+                                            .truncate()
+                                            .flex_1()
+                                            .text_size(p.interface.px(13.))
+                                            .tooltip(move |_, cx| {
+                                                cx.new(|_| super::Hint(context.clone().into(), p)).into()
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    status(p, "active-design", caption.clone(), p.muted)
                                         .truncate()
-                                        .flex_1()
-                                        .text_size(p.interface.px(13.))
-                                        .tooltip(move |_, cx| {
-                                            cx.new(|_| super::Hint(context.clone().into(), p)).into()
-                                        }),
-                                )
-                            })
-                            .child(
-                                status(p, "active-design", caption.clone(), p.muted)
-                                    .truncate()
-                                    .when(!compact && changed && ready && !state.load_error, |item| {
-                                        item.flex_shrink_0().max_w(gpui::relative(0.52))
-                                    })
-                                    .text_size(p.interface.px(if tight { 12. } else { 13. }))
-                                    .aria_label(saved)
-                                    .aria_description(caption)
-                                    .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
-                            ),
-                    ),
+                                        .when(!compact && changed && ready && !state.load_error, |item| {
+                                            item.flex_shrink_0().max_w(gpui::relative(0.52))
+                                        })
+                                        .text_size(p.interface.px(if tight { 12. } else { 13. }))
+                                        .aria_label(saved)
+                                        .aria_description(caption)
+                                        .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
+                                ),
+                        )
+                    }),
             )
             .when(!editing && stack && !compact, |d| {
                 d.child(self.inspection_controls(p, window, cx).mt_1())

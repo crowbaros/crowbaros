@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
+//! Appearance page for theme, wallpaper, personalization and access preferences.
 
 mod accents;
 mod catalog;
@@ -12,6 +12,7 @@ mod inspector;
 pub(crate) use inspector::Section;
 mod pictures;
 mod styles;
+mod switches;
 mod typography;
 mod wallpaper;
 
@@ -37,9 +38,15 @@ use crowbar_theme::{
 use crowbar_ui::{
     ButtonVariant, action_button,
     compact::{focus_ring, quiet_action},
-    toggle_pill,
 };
 use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppearanceToggle {
+    Studio,
+    ReducedMotion,
+    HighContrast,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadState {
@@ -172,6 +179,7 @@ impl PendingSave {
                 digest: choice.digest,
                 studio: self.selection.studio.then_some(self.draft.studio),
                 reduced_motion: self.selection.reduced_motion.then_some(self.draft.reduced_motion),
+                high_contrast: self.selection.high_contrast.then_some(self.draft.high_contrast),
             };
             appearance::save_catalog_checked(&self.paths, &self.expected, edit, &NoAnimations)
         } else {
@@ -184,7 +192,7 @@ impl PendingSave {
 impl From<appearance::SaveResult> for SavedAppearance {
     fn from(saved: appearance::SaveResult) -> Self {
         Self {
-            live_theme: theme::LiveTheme::from_active(saved.active_theme, Some(&saved.revision)),
+            live_theme: theme::LiveTheme::from_active(saved.active_theme),
             revision: saved.revision,
             theme_sync_warning: saved.theme_sync_warning,
             restart_notice: saved.applications.and_then(appearance::AppReport::restart_notice),
@@ -282,7 +290,7 @@ impl AppearanceState {
             Ok((revision, active)) => (Ok(revision), active),
             Err(error) => (Err(error), appearance::load_active_theme(&paths)),
         };
-        let live_theme = theme::LiveTheme::from_active(active, revision.as_ref().ok());
+        let live_theme = theme::LiveTheme::from_active(active);
         let mut state = Self::new(paths, live_theme, ReadState::Ready);
         state.catalog = catalog::ordered(appearance::theme_catalog(&state.paths));
         match revision {
@@ -430,13 +438,19 @@ impl AppearanceState {
             .map_or_default(|(prefs, key)| prefs.accents(key))
     }
 
-    fn accent(&self) -> Option<Resolved<Accent>> {
-        let theme = self.chosen_design();
-        let colors = match theme {
-            Some(theme) => &theme.colors,
-            None => self.latest_revision()?.choice().colors(),
+    fn display_colors(&self, theme: Option<&Design>) -> Option<crowbar_theme::accessibility::DisplayColors> {
+        let (appearance, colors) = match theme {
+            Some(theme) => (theme.appearance, &theme.colors),
+            None => (self.live_theme.appearance, self.latest_revision()?.choice().colors()),
         };
-        Some(self.accents(theme).resolve(colors, self.displayed().studio))
+        Some(
+            self.displayed()
+                .display_colors(appearance, colors, self.accents(theme).into()),
+        )
+    }
+
+    fn accent(&self) -> Option<Resolved<Accent>> {
+        Some(self.display_colors(self.chosen_design())?.accent)
     }
 
     fn change_personalization(&mut self, edit: impl FnOnce(&mut Personalization)) {
@@ -468,12 +482,10 @@ impl AppearanceState {
     }
 
     fn swatch_palette(&self, theme: &Design) -> Palette {
-        if self.displayed().studio {
-            Palette::studio_neutral()
-        } else {
-            let colors = self.accents(Some(theme)).colors(&theme.colors, false);
-            Palette::from_colors(&colors, theme.appearance.is_dark())
-        }
+        let colors = self
+            .displayed()
+            .display_colors(theme.appearance, &theme.colors, self.accents(Some(theme)).into());
+        Palette::from_display(&colors)
     }
 
     fn latest_revision(&self) -> Option<&AppearanceRevision> {
@@ -481,18 +493,13 @@ impl AppearanceState {
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
-        if self.targets_theme() || self.selection.personalization.is_some() {
-            if let Some(design) = self.chosen_design() {
-                return self.swatch_palette(design);
+        if self.previewing || self.targets_theme() || self.selection.personalization.is_some() {
+            if let Some(display) = self.display_colors(self.chosen_design()) {
+                return Palette::from_display(&display);
             }
-            if let Some(saved) = self.latest_revision() {
-                let studio = self.displayed().studio;
-                let colors = self.accents(None).colors(saved.choice().colors(), studio);
-                return Palette::from_colors(&colors, studio || self.live_theme.is_dark());
-            }
+            return theme::palette_for_preferences(&self.displayed());
         }
-        self.live_theme
-            .resolve(self.previewing.then_some(&self.displayed()), self.targets_theme())
+        self.live_theme.palette
     }
 
     fn latest(&self) -> &Preferences {
@@ -523,6 +530,11 @@ impl AppearanceState {
                 self.draft.reduced_motion
             } else {
                 latest.reduced_motion
+            },
+            high_contrast: if self.selection.high_contrast {
+                self.draft.high_contrast
+            } else {
+                latest.high_contrast
             },
             ..self.draft
         }
@@ -571,36 +583,6 @@ impl AppearanceState {
         self.catalog_draft = None;
         self.draft.wallpaper = wallpaper;
         self.selection.wallpaper = true;
-        self.mark_changed();
-        true
-    }
-
-    pub(crate) fn toggle_studio(&mut self) -> bool {
-        if self.in_flight() {
-            return false;
-        }
-        let value = !self.displayed().studio;
-        self.selection.studio = value != self.latest().studio;
-        self.draft.studio = if self.selection.studio {
-            value
-        } else {
-            self.baseline().studio
-        };
-        self.mark_changed();
-        true
-    }
-
-    pub(crate) fn toggle_reduced_motion(&mut self) -> bool {
-        if self.in_flight() {
-            return false;
-        }
-        let value = !self.displayed().reduced_motion;
-        self.selection.reduced_motion = value != self.latest().reduced_motion;
-        self.draft.reduced_motion = if self.selection.reduced_motion {
-            value
-        } else {
-            self.baseline().reduced_motion
-        };
         self.mark_changed();
         true
     }
@@ -827,7 +809,7 @@ impl AppearanceState {
                 return;
             }
         };
-        self.live_theme = theme::LiveTheme::from_active(active, Some(&latest));
+        self.live_theme = theme::LiveTheme::from_active(active);
         if self.load_error
             || (!keep_draft
                 && self.error.is_some()
@@ -943,21 +925,7 @@ pub(crate) struct AppearancePage {
     pub(crate) scroll: gpui::ScrollHandle,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AppearanceToggle {
-    Studio,
-    ReducedMotion,
-}
-
-struct ToggleRowSpec<'a> {
-    id: &'static str,
-    handle: &'a FocusHandle,
-    toggle: AppearanceToggle,
-    title: &'static str,
-    description: &'static str,
-    value: bool,
+    high_contrast_handle: FocusHandle,
 }
 
 impl AppearancePage {
@@ -980,6 +948,7 @@ impl AppearancePage {
             scroll: gpui::ScrollHandle::new(),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
+            high_contrast_handle: tab_focus(cx),
         }
     }
 
@@ -1144,10 +1113,12 @@ impl AppearancePage {
         if state.trial.is_some() || !state.has_unsaved_edits() {
             return (preview, preview);
         }
-        let frame = if studio {
+        let saved = state.live_theme.palette;
+        let high = crowbar_theme::accessibility::ContrastMode::High;
+        let frame = if preview.contrast == high || studio && saved.contrast != high {
             preview
         } else {
-            state.live_theme.resolve(None, false)
+            saved
         };
         let saved = state.latest_revision().map(AppearanceRevision::choice);
         let fonts = saved.map_or_default(store::SavedAppearance::typography);
@@ -1264,112 +1235,6 @@ impl AppearancePage {
 
     pub(crate) fn needs_footer(&self) -> bool {
         self.history.is_some() || self.state.needs_footer()
-    }
-
-    fn show_switch_descriptions(&self, window: &Window) -> bool {
-        !short_window(window)
-            || window.viewport_size().height >= px(620.)
-                && !self.inspector.expanded()
-                && self.state.results.as_ref().is_some_and(|indices| indices.len() <= 3)
-    }
-
-    fn toggle_row(
-        &self,
-        spec: ToggleRowSpec<'_>,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Stateful<Div> {
-        let focus_click = spec.handle.clone();
-        let toggle = spec.toggle;
-        let (name, changed) = match toggle {
-            AppearanceToggle::Studio => ("Studio Mode", self.state.selection.studio),
-            AppearanceToggle::ReducedMotion => ("Reduced motion", self.state.selection.reduced_motion),
-        };
-        let value = if spec.value { "On" } else { "Off" };
-        let scope = if changed {
-            "Unsaved global setting"
-        } else {
-            "Global setting"
-        };
-        div()
-            .id(spec.id)
-            .role(Role::Switch)
-            .aria_label(spec.title)
-            .aria_description(spec.description)
-            .when(!self.show_switch_descriptions(window), |d| {
-                d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description.into(), p)).into())
-            })
-            .aria_disabled(self.state.in_flight())
-            .aria_toggled(toggled(spec.value))
-            .track_focus(spec.handle)
-            .map(|d| crate::scroll::target(d, spec.handle.is_focused(window)))
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_1()
-            .min_w_0()
-            .py_2()
-            .px_3()
-            .when(content_width(window) < 464., |d| d.flex_none().py_1().px_1().gap_1())
-            .bg(rgb(p.surface))
-            .rounded(px(8.))
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .when(
-                spec.handle.is_focused(window) && window.last_input_was_keyboard(),
-                |d| focus_ring(d, p),
-            )
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(p.surface_elevated)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(p.interface.px(if content_width(window) < 340. { 12. } else { 14. }))
-                            .font_weight(p.interface.emphasis())
-                            .child(name),
-                    )
-                    .when(self.show_switch_descriptions(window), |d| {
-                        d.child(
-                            div()
-                                .text_size(p.interface.px(12.))
-                                .text_color(rgb(p.muted))
-                                .child(spec.description),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id((spec.id, 0_usize))
-                    .role(Role::Status)
-                    .aria_label(format!("{name}: {value} · {scope}"))
-                    .text_size(p.interface.px(12.))
-                    .text_color(rgb(if changed {
-                        crowbar_ui::compact::signal(p)
-                    } else {
-                        p.muted
-                    }))
-                    .child(value),
-            )
-            .child(toggle_pill(spec.value, p))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let changed = match toggle {
-                    AppearanceToggle::Studio => this.pages.appearance.state.toggle_studio(),
-                    AppearanceToggle::ReducedMotion => this.pages.appearance.state.toggle_reduced_motion(),
-                };
-                if changed {
-                    window.focus(&focus_click, cx);
-                    this.close_guard.keep_editing();
-                    this.pages.appearance.state.log_preview();
-                    cx.notify();
-                }
-            }))
     }
 }
 
@@ -1549,7 +1414,6 @@ impl SettingsPage for AppearancePage {
         if let Some(history) = &self.history {
             return history.render(self.state.busy, p, window, cx);
         }
-        let displayed = self.state.displayed();
         div()
             .flex()
             .flex_col()
@@ -1557,40 +1421,7 @@ impl SettingsPage for AppearancePage {
             .when(short_window(window), gpui::Styled::gap_2)
             .child(self.inspector(p, window, cx).flex_shrink_0())
             .child(self.themes(p, window, cx).flex_shrink_0())
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .pt(px(if short_window(window) { 12. } else { 8. }))
-                    .gap_4()
-                    .when(content_width(window) < 464., |d| d.flex_col().gap_2())
-                    .child(self.toggle_row(
-                        ToggleRowSpec {
-                            id: "toggle-studio",
-                            handle: &self.studio_handle,
-                            toggle: AppearanceToggle::Studio,
-                            title: "Studio Mode",
-                            description: "Use neutral grays across the desktop.",
-                            value: displayed.studio,
-                        },
-                        p,
-                        window,
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        ToggleRowSpec {
-                            id: "toggle-reduced-motion",
-                            handle: &self.reduced_motion_handle,
-                            toggle: AppearanceToggle::ReducedMotion,
-                            title: "Reduced motion preference",
-                            description: "Skip the fade between wallpapers.",
-                            value: displayed.reduced_motion,
-                        },
-                        p,
-                        window,
-                        cx,
-                    )),
-            )
+            .child(self.switches(p, window, cx))
     }
 }
 
@@ -1763,7 +1594,7 @@ mod tests {
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         assert!(!state.has_unsaved_edits());
         assert!(!state.can_save());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         save_and_reload(&mut state);
         assert_eq!(state.latest_revision().unwrap().choice().revision(), baseline + 1);
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
@@ -1883,8 +1714,8 @@ mod tests {
         let fx = TempAppearance::new("toggle-back");
         let mut state = theme_draft_with_external_toggles(&fx);
         for _ in 0..2 {
-            assert!(state.toggle_studio());
-            assert!(state.toggle_reduced_motion());
+            assert!(state.toggle(AppearanceToggle::Studio));
+            assert!(state.toggle(AppearanceToggle::ReducedMotion));
         }
         assert!(state.displayed().studio);
         assert!(!state.displayed().reduced_motion);
@@ -1901,8 +1732,8 @@ mod tests {
     fn toggling_after_external_changes_conflicts_even_when_returning_to_the_baseline() {
         let fx = TempAppearance::new("toggle-conflict");
         let mut state = theme_draft_with_external_toggles(&fx);
-        assert!(state.toggle_studio());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::Studio));
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         assert!(!state.draft.studio);
         assert!(state.draft.reduced_motion);
         assert!(!state.active_palette().is_dark);
@@ -1937,7 +1768,7 @@ mod tests {
     fn a_motion_draft_follows_a_new_builtin_wallpaper() {
         let fx = TempAppearance::new("preview-wallpaper");
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         fx.paths
             .theme_store()
             .apply_theme("nullkeel-dark", Some("nightwatch.png"), None)
@@ -1978,7 +1809,7 @@ mod tests {
         let store = fx.paths.theme_store();
         store.apply_theme("nord", None, None).unwrap();
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         for id in ["nullkeel-dark", "tokyo-night"] {
             store.apply_theme(id, None, None).unwrap();
             let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
@@ -2020,7 +1851,7 @@ mod tests {
     fn a_watcher_change_after_publication_survives_the_save_callback() {
         let fx = TempAppearance::new("save-callback");
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         let saved = state.begin_save().unwrap().run();
         appearance::set(
             &fx.paths,
@@ -2044,7 +1875,7 @@ mod tests {
     fn a_motion_draft_merges_a_theme_selected_elsewhere_and_adopts_the_saved_values() {
         let fx = TempAppearance::new("merge-motion");
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         let pending = state.begin_save().unwrap();
         appearance::set(
             &fx.paths,
@@ -2181,7 +2012,7 @@ mod tests {
         assert_eq!(state.active_palette().canvas, 0x1a1b26);
         assert!(!state.has_unsaved_edits());
         assert!(state.select_theme(Theme::Dark));
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         save_and_reload(&mut state);
         assert_eq!(store.load_active().theme_id, "nullkeel-dark");
     }
@@ -2196,7 +2027,7 @@ mod tests {
             assert!(!state.has_unsaved_edits());
             assert_eq!(state.draft.studio, studio);
             assert_eq!(state.draft.wallpaper, Wallpaper::Nightwatch);
-            assert!(state.toggle_reduced_motion());
+            assert!(state.toggle(AppearanceToggle::ReducedMotion));
             save_and_reload(&mut state);
             assert_eq!(store.load_active(), active);
             assert!(!state.draft.reduced_motion);
@@ -2221,17 +2052,17 @@ mod tests {
             .unwrap();
         let palette = Palette::from_theme(&theme);
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         assert_eq!(state.active_palette(), palette);
         save_and_reload(&mut state);
         assert!(!state.draft.reduced_motion);
         assert_eq!(store.load_active(), active);
 
-        assert!(state.toggle_studio());
+        assert!(state.toggle(AppearanceToggle::Studio));
         assert_eq!(state.active_palette(), Palette::studio_neutral());
         let save = state.begin_save().unwrap();
         assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
-        assert!(state.toggle_studio());
+        assert!(state.toggle(AppearanceToggle::Studio));
         assert_eq!(state.active_palette(), palette);
         assert!(state.undo());
         assert_eq!(state.active_palette(), Palette::studio_neutral());
@@ -2239,7 +2070,7 @@ mod tests {
         reload(&mut state);
         assert!(state.draft.studio);
         assert_eq!(store.load_active().theme_id, theme.id);
-        assert!(state.toggle_studio());
+        assert!(state.toggle(AppearanceToggle::Studio));
         assert_eq!(state.active_palette(), palette);
         save_and_reload(&mut state);
         let restored = store.load_active();
@@ -2265,8 +2096,8 @@ mod tests {
         assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
         assert_eq!(state.selected_picture(), Some("harbor-east.png"));
         assert!(state.choose_picture(1, None));
-        assert!(state.toggle_studio());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::Studio));
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         assert_eq!(state.selected_picture(), Some("harbor-west.png"));
         assert_eq!(state.active_palette(), Palette::studio_neutral());
         for design in &state.catalog {
@@ -2285,15 +2116,15 @@ mod tests {
         assert!(!store.appearance_directory().exists());
         assert!(state.choose_design(index));
         assert!(state.choose_picture(1, None));
-        assert!(state.toggle_studio());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::Studio));
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         save_and_reload(&mut state);
         assert_eq!(state.live_theme.name, "Harbor");
         assert_eq!(state.selected_picture(), Some("harbor-west.png"));
         assert!(state.displayed().studio && !state.displayed().reduced_motion);
         assert_eq!(store.appearance_history().unwrap().len(), 1);
         let pixels = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
-        assert!(state.toggle_studio());
+        assert!(state.toggle(AppearanceToggle::Studio));
         assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
         assert_eq!(state.swatch_palette(&harbor), Palette::from_theme(&harbor));
         save_and_reload(&mut state);
@@ -2345,7 +2176,7 @@ mod tests {
         assert!(!store.appearance_directory().exists());
         fs::write(file, bytes).unwrap();
         save_and_reload(&mut state);
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         appearance::set_background(&fx.paths, "harbor-east.png").unwrap();
         let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
         state.apply_external_snapshot(Ok(revision), active);
@@ -2425,7 +2256,7 @@ mod tests {
         let store = fx.paths.theme_store();
         let mut state = AppearanceState::load(fx.paths.clone());
         save_and_reload(&mut state);
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         save_and_reload(&mut state);
         assert_eq!(state.latest_revision().unwrap().choice().revision(), 2);
         state.set_theme_accent(Some("#ff8c42".parse().unwrap()));
@@ -2702,7 +2533,7 @@ mod tests {
     fn inheriting_a_new_external_accent_keeps_the_open_motion_draft() {
         let fx = TempAppearance::new("inherit-during-motion");
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         let other = publish_accent(&fx.paths, "#ff8c42");
         let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
         state.apply_external_snapshot(Ok(revision), active);
@@ -2750,7 +2581,7 @@ mod tests {
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         reload(&mut state);
         assert!(state.draft.studio);
-        assert!(state.toggle_studio());
+        assert!(state.toggle(AppearanceToggle::Studio));
         assert_eq!(state.active_palette().canvas, 0x1a1b26);
         let head = fx.paths.theme_store().active_path();
         fs::write(head, "partial").unwrap();
@@ -2768,7 +2599,7 @@ mod tests {
         let store = fx.paths.theme_store();
         store.apply_theme("nord", None, Some(false)).unwrap();
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         let old = state.active_palette();
         let draft = state.draft.clone();
         let head = store.active_path();
@@ -2794,8 +2625,8 @@ mod tests {
     fn external_action_change_updates_open_appearance_state_via_watcher() {
         let fx = TempAppearance::new("external-watch");
         let mut state = AppearanceState::load(fx.paths.clone());
-        assert!(state.toggle_reduced_motion());
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         assert!(!state.has_unsaved_edits());
         assert!(!state.previewing);
         let (handle, rx) = AppearanceWatcher::spawn(fx.paths.clone()).unwrap();
@@ -2832,7 +2663,7 @@ mod tests {
         let mut state = AppearanceState::load(fx_ui.paths.clone());
         assert!(state.select_theme(Theme::Light));
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
-        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle(AppearanceToggle::ReducedMotion));
         let save = state.begin_save().unwrap();
         assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
 
