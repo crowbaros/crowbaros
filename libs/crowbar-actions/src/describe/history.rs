@@ -156,7 +156,7 @@ pub(super) fn history(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "List saved appearances or find a date or Agent edit.".into(),
-        description: "Search the latest 30 changes and older pins, newest first. Pictures have metadata only. For a request like 'Go back to Friday', pass on=Friday. If lookup.status is choose, ask which revision by local time and changes. If missing, explain what history retains. Never guess. Use next_before as before with the same filters and resolved date for older matches. After a choice, pass its revision to appearance restore, or theme undo to reverse one edit, with lookup.current_revision as expected_revision.".into(),
+        description: "Search the latest 30 changes and older pins, newest first. Pictures have metadata only. For 'Go back to Friday', pass on=Friday. If lookup.status is choose, ask which revision by local time and changes. For single, show the match and confirm before restoring. For missing, explain what history retains. Never guess. For older matches, pass next_before as before with the same filters and resolved date. Pass the chosen revision to appearance restore, or theme undo for one edit, with lookup.current_revision as expected_revision.".into(),
         mutates: false,
         needs_root: false,
         input_schema: json!({

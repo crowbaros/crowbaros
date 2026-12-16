@@ -445,6 +445,9 @@ and press **E** or choose **Undo Agent edit…**. Review starts on **Cancel**.
 The first group lists what Undo can reverse without disturbing your
 later work. If you edited some of the same settings, the next group
 shows your current values and what replacing them would bring back.
+When two versions of the same theme have different colors, the review
+shows one color that differs and how many more would change. These are
+the saved colors, even in Studio Mode.
 
 ![Undo would revert the corners. The later style and accent are a separate decision.](docs/assets/history-agent-review.webp)
 

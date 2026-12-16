@@ -1555,7 +1555,7 @@ Use the resolved date in `lookup.on` with the same filters and
 | Status | What to do |
 | --- | --- |
 | `choose` | Show local times, offsets and changes. Ask which revision the person means, even if only one match fits on this page. |
-| `single` | Show the matching revision and what it would bring back. |
+| `single` | Show the matching revision and what it would bring back. Confirm before restoring. |
 | `missing` | Explain that history keeps the last 30 changes and pins unless removed. Never substitute a nearby choice. |
 | `end` | There are matches, but none older than this cursor. |
 
@@ -1572,8 +1572,8 @@ to refuse a change after another save. If history reports an unreadable
 older pin, restore its record from a backup or remove the pin by the
 reported revision number. Removing that pin works even if the record
 is gone. An unfiltered list can still show other pages. A filtered search
-needs every retained record to count matches, so an unreadable pin
-prevents that search. You can still undo or restore other changes by
+reads every retained record on each page to count matches, so an unreadable
+pin prevents that search. You can still undo or restore other changes by
 revision number.
 
 Use `crowbar appearance remove 28 --expected-revision 36` to permanently
@@ -1592,7 +1592,9 @@ the Agent made edit 34 and the desktop is at 36, run
 `crowbar theme undo 34 --agent --review --expected-revision 36`.
 The Agent filter refuses a personal edit. Review writes nothing. It
 shows current and proposed values, including separate changes for locks
-and theme adjustments. A `review` result can be applied by omitting `--review`.
+and theme adjustments. If the same theme ID has two palettes, the review
+names the first differing color and counts the others. A `review`
+result can be applied by omitting `--review`.
 For `needs-decision`, ask whether to keep or replace the later choices.
 Keep `--agent` and both revision numbers when sending the decision.
 Cancel by leaving the review without sending a command.

@@ -157,6 +157,7 @@ fn selecting_a_dated_revision_restores_that_choice_and_the_restore_is_itself_rev
         .unwrap();
     assert!(!history.mutates && !history.needs_root);
     assert!(history.description.contains("ask which revision"));
+    assert!(history.description.contains("confirm before restoring"));
     for flag in ["on", "at", "agent", "before"] {
         assert!(history.input_schema["properties"].get(flag).is_some());
     }
