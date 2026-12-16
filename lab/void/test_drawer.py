@@ -13,22 +13,30 @@ class FocusedDrawer(unittest.TestCase):
         self.session.person.return_value = ('person', '/home/person')
         self.session.snapshot.return_value = {'active': {'class': 'foot', 'address': 'terminal'}}
 
-    def test_waits_through_a_blank_drawer_stale_content_and_cursor_blink(self):
+    def test_waits_for_two_matching_frames_after_a_blank_stale_or_partial_drawer(self):
         dark = bytes(CANVAS['dark'])
         text = bytes((250, 250, 250))
         old = dark * 3500 + text * 500
         new = dark * 2500 + text * 1500
-        self.session.region.side_effect = [dark * 4000, old, text * 10 + old[30:], new]
+        partial = dark * 3000 + text * 1000
+        self.session.region.side_effect = [dark * 4000, old, text * 10 + old[30:], partial, new, new]
         self.session.snapshot.return_value = {'active': {'address': ''}}
         self.session.agent_view.return_value = {'drawer_up': True, 'drawer_output': 'Virtual-1'}
 
         def wait(name, probe, timeout):
-            for _ in range(3):
+            for _ in range(5):
                 self.assertFalse(probe(), name)
             return probe()
 
         self.session.wait.side_effect = wait
         self.assertEqual(drawer.frame(self.session, '03-draft', previous=old), new)
+
+    def test_a_done_turn_with_stop_still_on_screen_is_not_the_finished_answer(self):
+        view = dict(drawer_up=True, controls=[dict(id='copy:md-1-3'), dict(id='stop')],
+                    state=dict(thread='one', list_view=False, turns=[dict(state=dict(kind='done'))]))
+        self.assertFalse(drawer.completed(view))
+        view['controls'].pop()
+        self.assertTrue(drawer.completed(view))
 
     def test_dismissing_the_drawer_must_return_focus_to_the_same_window(self):
         self.session.wait.side_effect = lambda name, probe, timeout: probe()
