@@ -1,0 +1,100 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateProjectCopy {
+    pub project: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub start: CopyStart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyStart {
+    #[default]
+    Current,
+    Revision(String),
+    Branch(String),
+    RemoteDefault,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectCopies {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelProjectCopy {
+    pub project: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCopy {
+    pub id: String,
+    pub project: String,
+    pub key: String,
+    pub source: CopyFolder,
+    pub working: CopyFolder,
+    pub start: CopyStart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<CopyGit>,
+    pub created_at: i64,
+    pub files: u64,
+    pub bytes: u64,
+    pub exclusions: Vec<CopyExclusions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyFolder {
+    pub path: String,
+    pub identity: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyGit {
+    pub branch: String,
+    pub source_branch: Option<String>,
+    pub source_revision: Option<String>,
+    pub base_revision: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyExclusions {
+    pub reason: CopyExclusion,
+    pub count: u64,
+    pub examples: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyExclusion {
+    Sensitive,
+    Generated,
+    Requested,
+    GitMetadata,
+    Ignored,
+    Link,
+    Special,
+    Submodule,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCopyStatus {
+    pub copy: ProjectCopy,
+    pub source_available: bool,
+    pub working_available: bool,
+}
