@@ -48,6 +48,7 @@ pub enum Op {
     PowerConfig,
     /// Sets the lock and suspend timers.
     ConfigurePower,
+    /// Asks which frame and cursor choices Fulcrum supports.
     FrameCapabilities,
 }
 
@@ -327,6 +328,8 @@ pub enum Reply {
     FrameCapabilities(FrameCapabilities),
 }
 
+/// Features Fulcrum advertises for this frame protocol version.
+/// Older peers omit the icon and cursor flags when they lack those features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FrameCapabilities {
     pub version: u8,

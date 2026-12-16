@@ -308,8 +308,10 @@ unlock the size. [History](#appearance-history) shows both values.
 [Locked size and local choice](docs/assets/cursor-history.webp)
 
 **Save changes** applies the cursor to the desktop and apps that ask
-for a standard pointer shape. An app can supply its own cursor or hide
-it. Settings says when the [desktop keeps its own cursor](docs/assets/cursor-unsupported.webp)
+for a standard pointer shape. An app can hide the cursor or supply its
+own. Apps that read the session’s XCursor settings can still show
+Vanilla-DMZ at 24 px even with **Lock size** on.
+Settings says when the [desktop keeps its own cursor](docs/assets/cursor-unsupported.webp)
 or when it [cannot check support](docs/assets/cursor-offline.webp).
 You can still preview and save in either case.
 The lock screen and protected prompts keep their own pointer.
