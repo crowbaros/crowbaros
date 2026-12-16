@@ -159,6 +159,14 @@ impl Draft {
         self.name = copy_name(std::mem::take(&mut self.name));
     }
 
+    /// Check that the saved record of an open draft is still readable and unchanged, without loading its pictures.
+    pub fn check_saved(&self, paths: &AppearancePaths) -> Result<(), ActionError> {
+        if let Some(saved) = &self.saved {
+            storage::check_current(paths, saved)?;
+        }
+        Ok(())
+    }
+
     /// Compare the opened revision, including its original palette and artwork, without reading the pictures.
     pub fn matches_saved(&self, row: &DraftSummary) -> bool {
         self.saved.as_deref() == Some(row)

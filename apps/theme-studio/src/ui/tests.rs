@@ -1249,8 +1249,17 @@ fn saving_an_unreadable_draft_keeps_the_reason_beside_edit_a_copy(cx: &mut TestA
                 .is_focused(w)
         );
     });
+    cx.simulate_keystrokes("ctrl-r");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Status, reason).is_some());
+    fs::remove_file(&file).unwrap();
+    cx.simulate_keystrokes("ctrl-r");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, "Draft not found.").is_some());
+    assert!(tree.find(Role::Button, "Edit a copy").is_some());
+    fs::write(&file, original).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(file, original).unwrap();
     cx.simulate_keystrokes("ctrl-r");
     cx.run_until_parked();
     assert!(assert_window_tree(cx).find(Role::Button, "Save draft").is_some());

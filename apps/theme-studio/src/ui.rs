@@ -357,9 +357,11 @@ impl Studio {
                     Err(error) => {
                         s.message = error.message;
                         s.error = true;
-                        if (s.naming_theme || saving_draft) && s.superseded() {
+                        if refresh && s.superseded() {
                             s.copy_notice = error.brief;
-                            s.offer_copy(w, cx);
+                            if s.naming_theme || saving_draft {
+                                s.offer_copy(w, cx);
+                            }
                         } else if s.naming_theme || saving_draft {
                             let name = if s.naming_theme { &s.theme_name } else { &s.name };
                             name.update(cx, |field, cx| {

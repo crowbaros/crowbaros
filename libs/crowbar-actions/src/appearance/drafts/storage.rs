@@ -215,8 +215,8 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
     let bytes = serde_json::to_vec_pretty(&record).map_err(|_| ActionError::internal("Could not encode the draft."))?;
     crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
     let _lock = revision::lock(paths)?;
-    let flags = if let Some(expected) = &draft.saved {
-        check_current(paths, expected)?;
+    draft.check_saved(paths)?;
+    let flags = if draft.saved.is_some() {
         RenameFlags::EXCHANGE
     } else {
         RenameFlags::NOREPLACE

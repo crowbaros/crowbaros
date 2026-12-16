@@ -59,7 +59,12 @@ impl Job {
         let paths = AppearancePaths::from(store);
         let missing = || "Choose or create a draft first.".to_owned();
         Ok(match self {
-            Self::Refresh => Outcome::Message(String::new()),
+            Self::Refresh => {
+                if let Some(draft) = current {
+                    draft.check_saved(&paths)?;
+                }
+                Outcome::Message(String::new())
+            }
             Self::Duplicate(id) => Outcome::Opened(Artwork::prepare(Draft::duplicate(&paths, &id)?)?),
             Self::Open(id) => Outcome::Opened(Artwork::prepare(drafts::open_draft(&paths, &id)?)?),
             Self::Picture(path, kind) => {
