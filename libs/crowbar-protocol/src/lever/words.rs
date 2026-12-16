@@ -136,6 +136,7 @@ wire_word! {
         Harness => "harness",
         /// A wait the thread set came.
         Wait => "wait",
+        Launch => "launch",
         TaskResult => "task-result",
         Review => "review",
         Research => "research",
