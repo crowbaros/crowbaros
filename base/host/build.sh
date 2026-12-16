@@ -17,6 +17,8 @@ chroot "$B" /usr/bin/env -i HOME=/root PATH=/opt/rust/bin:/usr/bin:/usr/sbin \
     CARGO_TARGET_DIR=/target/compositor \
       cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml \
         --bin crowbar-compositor --bin crowbar-probe
+    PKG_CONFIG=$(sh /src/base/host/fontconfig.sh /tmp /usr/lib/libfontconfig.so /usr/lib/libfreetype.so)
+    export PKG_CONFIG
     CARGO_TARGET_DIR=/target \
       cargo build --release --locked --offline --manifest-path /src/Cargo.toml "$@"
   ' sh "$@"

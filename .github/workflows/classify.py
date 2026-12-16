@@ -397,7 +397,7 @@ def classify(repo_root, env):
                 lab_scripts = True
             matched = True
 
-        if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
+        if f == b"base/host/fontconfig.sh" or f.startswith(GPUI_PATCH_PREFIXES):
             seed_pkgs |= gpui_pkgs
             boot = True
             matched = True
