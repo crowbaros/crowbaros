@@ -303,7 +303,16 @@ impl AgentController {
                 | AgentEvent::ReviewParent { .. }
                 | AgentEvent::EarlierTurns { .. }
         );
+        let opening = connected && self.drawer_up && self.state.thread().is_none();
         let changed = self.state.apply(event, self.drawer_up);
+        if opening
+            && !self.state.list_view()
+            && let Some(thread) = self.state.thread()
+            && let Some(text) = self.composer.saved_followup(thread).cloned()
+        {
+            self.composer.set_composer_text_only(text, &mut effects);
+            effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        }
         if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
                 "The available choices changed. Check them and send again.".into(),

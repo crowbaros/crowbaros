@@ -6589,7 +6589,9 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
     assert_eq!(snap3.unsent_threads.len(), 1);
     assert_eq!(snap3.unsent_threads[0].id, first_id);
 
-    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })));
     let _ = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-3".into(),
         turn: 1,
@@ -6916,6 +6918,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
     });
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
 
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
     let effects = ctrl.handle_intent(AgentIntent::Enter);
     let sent = effects.iter().find_map(|e| match e {
         AgentEffect::SendLeverCommand(AgentCommand::Send { text, images, .. }) => Some((text.clone(), images.clone())),

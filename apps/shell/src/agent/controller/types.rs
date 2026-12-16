@@ -590,7 +590,6 @@ pub(crate) struct StagedQuote {
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UnsentThreadDraft {
-    pub(crate) destination_chosen: bool,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
     pub(crate) effort: Option<String>,
     pub(crate) mode: Option<String>,

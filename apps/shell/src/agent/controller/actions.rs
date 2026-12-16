@@ -222,7 +222,6 @@ impl AgentController {
                 self.shares.close_share_menu();
                 self.project.close();
                 self.shares.clear_new_thread_shares();
-                self.composer.active_unsent = Some(draft_id.clone());
                 self.composer.sticky_quote_target = None;
                 self.composer.attachment_notice = None;
                 if self.state.select_thread(None) {
@@ -231,20 +230,7 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                if saved.destination_chosen
-                    || self.state.no_harness()
-                    || !self.state.connected()
-                    || saved.project.is_some()
-                    || (!self.project.saved.is_empty() && self.state.last_model().is_some())
-                {
-                    self.state.choose_destination(saved.project);
-                }
-                self.state.restore_new_thread_pick(
-                    saved.instance.as_deref(),
-                    saved.model.as_deref(),
-                    saved.mode,
-                    saved.effort,
-                );
+                self.composer.restore_selection(&mut self.state, &saved);
                 let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);

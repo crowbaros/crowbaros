@@ -95,7 +95,6 @@ mod tests {
             last_draft: 1,
             active: Some(id.clone()),
             drafts: vec![UnsentThreadDraft {
-                destination_chosen: true,
                 project: None,
                 effort: None,
                 mode: None,

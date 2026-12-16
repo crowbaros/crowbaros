@@ -391,3 +391,158 @@ fn new_reuses_only_an_empty_draft_for_that_destination_and_late_files_land_on_th
     assert!(ctrl.current_draft().is_empty());
     assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 1);
 }
+
+#[test]
+fn a_receipt_for_a_background_draft_never_takes_focus_or_restores_authority() {
+    for list in [false, true] {
+        let mut ctrl = restored();
+        ctrl.handle_intent(AgentIntent::RootState {
+            yolo: true,
+            until: None,
+            allowances: vec!["t-1".into()],
+        });
+        assert!(ctrl.state().root_sign().is_some());
+        let first = start(&mut ctrl, true);
+        ctrl.handle_event(saved_event(&first, true));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        act(&mut ctrl, ThreadAction::New);
+        let mut latest = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Working offline".into())));
+        let other = active(&ctrl);
+        if list {
+            latest = archive(&act(&mut ctrl, ThreadAction::List));
+        }
+        let mut ctrl = AgentController::restore(latest, 100);
+        no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+        no_replay(&ctrl.handle_event(connected(true)));
+        let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+            key: first.key().unwrap().to_owned(),
+            thread: Some("t-1".into()),
+        });
+        no_replay(&settled);
+        assert!(!has_command(&settled, |cmd| matches!(cmd, AgentCommand::Select { .. })));
+        assert!(
+            !settled
+                .iter()
+                .any(|e| matches!(e, AgentEffect::Focus(_) | AgentEffect::SetComposerText(_)))
+        );
+        let record = archive(&settled);
+        assert!(record.pending.is_none() && record.followups.is_empty());
+        assert_eq!(record.drafts.len(), 1);
+        assert_eq!(record.drafts[0].id, other);
+        assert_eq!(record.drafts[0].text, "Working offline");
+        assert_eq!(record.listed, list);
+        assert_eq!(ctrl.state().list_view(), list);
+        if !list {
+            assert_eq!(active(&ctrl), other);
+            assert_eq!(ctrl.current_draft(), "Working offline");
+        }
+        assert!(ctrl.state().root_sign().is_none());
+        assert!(ctrl.state().active_allowances().is_empty());
+        assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    }
+}
+
+#[test]
+fn a_saved_home_draft_keeps_a_removed_harness_even_without_any_projects() {
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::InstancesSnapshot;
+
+    let mut ctrl = AgentController::restore(DraftArchive::default(), 1);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "other".into(),
+        model: "beta/pro".into(),
+    }));
+    ctrl.handle_intent(AgentIntent::DraftChanged("At home".into()));
+    let owner = active(&ctrl);
+    let listed = archive(&act(&mut ctrl, ThreadAction::List));
+    let mut ctrl = AgentController::restore(listed, 2);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![harness_instance("opencode", "opencode", "OpenCode")],
+        ..Default::default()
+    }));
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::OpenDraft(owner));
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert!(ctrl.state().instance_unusable().is_some());
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(!ctrl.state().sending());
+    let edit = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("At home!".into())));
+    assert_eq!(edit.drafts[0].instance.as_deref(), Some("other"));
+    assert!(edit.pending.is_none());
+}
+
+#[test]
+fn a_saved_model_without_an_instance_never_lends_its_effort_to_the_last_model() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    let mut record = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Home".into())));
+    record.drafts[0].instance = None;
+    let mut ctrl = AgentController::restore(record, 3);
+    let mut event = connected(true);
+    let AgentEvent::Connected { status, .. } = &mut event else {
+        unreachable!()
+    };
+    status.last_pick.model = Some("acme/small".into());
+    ctrl.handle_event(event);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.state().last_model(), Some("acme/small"));
+    assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
+    assert_eq!(ctrl.state().pending_effort(), Some("high"));
+    let changed = archive(&ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "opencode".into(),
+        model: "acme/small".into(),
+    })));
+    assert_eq!(changed.drafts[0].model.as_deref(), Some("acme/small"));
+    assert_eq!(changed.drafts[0].effort, None);
+    assert_eq!(ctrl.current_draft(), "Home");
+}
+
+#[test]
+fn a_followup_typed_during_acknowledgement_returns_if_the_drawer_opens_before_bootstrap() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Original\nKeep typing".into()));
+    let done = archive(&ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    }));
+    assert_eq!(done.followups["t-1"], "Keep typing");
+    let mut ctrl = AgentController::restore(done, 4);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let AgentEvent::Resumed(record) = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"Chapter","working":false,"turns":[]
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    let opened = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    no_replay(&opened);
+    assert_eq!(ctrl.current_draft(), "Keep typing");
+    assert!(opened.contains(&AgentEffect::SetComposerText("Keep typing".into())));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    let edit = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Keep typing!".into())));
+    assert_eq!(edit.followups["t-1"], "Keep typing!");
+    assert!(
+        archive(&ctrl.handle_intent(AgentIntent::DraftChanged(String::new())))
+            .followups
+            .is_empty()
+    );
+    assert!(
+        !ctrl
+            .handle_intent(AgentIntent::DraftChanged("Regular reply".into()))
+            .iter()
+            .any(|e| matches!(e, AgentEffect::SaveDrafts(_)))
+    );
+}

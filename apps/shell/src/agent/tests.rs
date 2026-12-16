@@ -7882,3 +7882,55 @@ fn a_draft_without_a_saved_instance_drops_its_effort_when_picking_the_last_model
     assert_eq!(state.shown_model().as_deref(), Some("b"));
     assert_eq!(state.shown_effort(), None);
 }
+
+#[test]
+fn a_restored_draft_skips_both_thread_fallbacks_and_only_asks_for_its_receipt() {
+    let dir = short_temp_dir("cs-lever-draft");
+    let sock = dir.join("surface");
+    let state_path = dir.join("active-thread");
+    save_active_thread(Some(&state_path), Some("t-older"));
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        use serde_json::json;
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        answer_watches(&mut peer);
+        let check = read_frame(&mut peer).unwrap();
+        assert_eq!(check, json!({"op": "resolve-draft", "key": "a".repeat(32)}));
+        peer.write_all(&encode_frame(&json!({
+            "reply": "draft-resolved", "key": check["key"], "thread": "t-new"
+        })))
+        .unwrap();
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start_with_stream_clone(
+        sock,
+        tx.carrying(),
+        INIT_DEADLINE,
+        Some(state_path.clone()),
+        true,
+        UnixStream::try_clone,
+    );
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| match event {
+        AgentEvent::Connected {
+            resumed: None,
+            preserved_thread: None,
+            ..
+        } => {
+            assert_eq!(load_saved_thread(Some(&state_path)), None);
+            sender.dispatch(AgentCommand::ResolveDraft { key: "a".repeat(32) });
+            false
+        }
+        AgentEvent::DraftResolved { key, thread } => {
+            assert_eq!(key, "a".repeat(32));
+            assert_eq!(thread.as_deref(), Some("t-new"));
+            true
+        }
+        AgentEvent::Activity { .. } | AgentEvent::Threads { .. } | AgentEvent::Waits(_) | AgentEvent::Projects(..) => {
+            false
+        }
+        other => panic!("unexpected reply: {other:?}"),
+    });
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

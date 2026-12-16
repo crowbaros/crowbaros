@@ -56,6 +56,10 @@ impl Composer {
         Some(format!("{key:032x}"))
     }
 
+    pub(in crate::agent::controller) fn saved_followup(&self, thread: &str) -> Option<&String> {
+        self.archive.as_ref()?.latest.followups.get(thread)
+    }
+
     pub(in crate::agent::controller) fn keep_followup(&mut self, thread: &str) {
         if let Some(archive) = &mut self.archive {
             archive.followups.insert(thread.to_owned());
