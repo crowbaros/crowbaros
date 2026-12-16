@@ -61,7 +61,8 @@ class Observations(unittest.TestCase):
 
         with patch.object(driver.time, 'monotonic', lambda: now), patch.object(driver, 'WHEEL_STEPS', 4), \
                 patch.object(driver, 'visible_rows', lambda p: p):
-            burst = driver.scroll(qmp, read)
+            burst, last_rows = driver.scroll(qmp, read)
+            self.assertEqual(last_rows, bytes([2]) * 200)
             self.assertEqual(len(burst['sent_ms']), 4)
             self.assertEqual(burst['updates_ms'], [15, 40])
             self.assertEqual(qmp.command.call_count, 4)
@@ -78,6 +79,27 @@ class Observations(unittest.TestCase):
                 patch.object(driver.time, 'sleep'):
             with self.assertRaisesRegex(AssertionError, 'entire edited note'):
                 driver.exercise(s, lambda: bytes(220 * 3840), 1)
+
+    def test_a_last_update_after_sampling_invalidates_the_burst(self):
+        now = 0
+        s = Mock()
+        s.clipboard.return_value = ('m' + driver.NOTE).encode()
+
+        def read():
+            nonlocal now
+            now += .005
+            return bytes([int(now >= .025) + int(now >= .050) + int(now >= .310)]) * 200
+
+        def select_row():
+            nonlocal now
+            now += .300
+
+        s.qmp.click.side_effect = select_row
+        with patch.object(driver.time, 'monotonic', lambda: now), patch.object(driver.time, 'sleep'), \
+                patch.object(driver, 'response'), patch.object(driver, 'WHEEL_STEPS', 4), \
+                patch.object(driver, 'visible_rows', lambda p: p), patch.object(driver, 'current_row', side_effect=[10, 18]):
+            with self.assertRaisesRegex(AssertionError, 'after sampling'):
+                driver.exercise(s, read, 1)
 
 
 def fixture():
@@ -109,7 +131,8 @@ class Reports(unittest.TestCase):
         for key, value in [('build', 'reused'), ('target', 'other'), ('workload', {'runs': 2})]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 report.compare(fixture(), fixture() | {key: value})
-        for key, value in [('end_row', 10), ('end_row', 15), ('sent_ms', [0]), ('updates_ms', [10, 22]),
+        for key, value in [('end_row', 10), ('end_row', 15), ('end_row', 18.5), ('start_row', float('nan')),
+                           ('sent_ms', [0]), ('updates_ms', [10, 22]),
                            ('updates_ms', [20, 10]), ('polls_ms', [2, float('nan')])]:
             after = fixture()
             after['trace']['scroll'][0][key] = value

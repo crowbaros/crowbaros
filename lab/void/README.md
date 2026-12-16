@@ -98,6 +98,8 @@ Inspect `interaction-01-source.png` through `interaction-04-scrolled.png`
 in the printed run directory. Each trial in `trace` records milliseconds
 from input on one host clock. The last poll for a key or click saw the
 expected pixels. Scroll trials include actual sends, polls and changes.
+The check rejects a burst if the visible rows move between the last
+sample and the clipboard check of the final row.
 Sampling QEMU's display adds overhead and can miss intermediate frames.
 Physical display latency is outside this measurement.
 

@@ -90,7 +90,7 @@ def scroll(qmp, read):
             previous = frame
     if len(updates) < 2:
         raise AssertionError('wheel input produced no visible movement')
-    return {'sent_ms': sent, 'polls_ms': polls, 'updates_ms': updates}
+    return {'sent_ms': sent, 'polls_ms': polls, 'updates_ms': updates}, previous
 
 
 def copy(session):
@@ -137,9 +137,11 @@ def exercise(session, read, runs):
     session.check('Scroll starts at the top of the note', row == 10)
     bursts = []
     for _ in range(runs):
-        burst = scroll(session.qmp, read)
+        burst, last_rows = scroll(session.qmp, read)
         session.qmp.click()
         new_row = current_row(session)
+        if rows_moved(last_rows, visible_rows(read())):
+            raise AssertionError('scroll position changed after sampling ended')
         burst.update(start_row=row, end_row=new_row)
         if new_row <= row:
             raise AssertionError(f'scroll did not advance the document from row {row}')

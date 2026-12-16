@@ -38,6 +38,8 @@ def summarize(report):
     gaps, drive, stalls = [], [], []
     for burst in trace['scroll']:
         sent, updates = burst['sent_ms'], burst['updates_ms']
+        if any(type(burst[key]) is not int or burst[key] < 0 for key in ('start_row', 'end_row')):
+            raise ValueError('expected nonnegative integer row numbers')
         if len(sent) != workload['steps'] or burst['end_row'] <= burst['start_row']:
             raise ValueError('incomplete scroll burst')
         if len(updates) < 2 or burst['polls_ms'][-1] < sent[-1]:
