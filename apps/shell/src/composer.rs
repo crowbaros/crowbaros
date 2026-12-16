@@ -639,8 +639,12 @@ impl Composer {
 }
 
 impl MenuHost for Composer {
-    fn edit_menu(&mut self) -> &mut Option<EditMenu> {
-        &mut self.writing.menu
+    fn edit_menu(&mut self) -> Option<&mut EditMenu> {
+        self.writing.menu.as_mut()
+    }
+
+    fn dismiss_edit_menu(&mut self) {
+        self.writing.menu = None;
     }
 
     fn apply_edit(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -660,8 +664,8 @@ impl MenuHost for Composer {
 }
 
 impl WritingField for Composer {
-    fn writing(&mut self) -> (&mut Writing, &mut TextBuffer) {
-        (&mut self.writing, &mut self.state)
+    fn writing(&mut self) -> Option<(&mut Writing, &mut TextBuffer)> {
+        Some((&mut self.writing, &mut self.state))
     }
 }
 

@@ -1023,6 +1023,10 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn rename_composing(&self, cx: &App) -> bool {
+        self.rename_input.read(cx).is_composing()
+    }
+
     pub(super) fn rename_overlay(&self, window: &Window, cx: &App) -> Option<Deferred> {
         self.renaming.as_ref()?;
         crowbar_ui::TextInput::editing_overlay(&self.rename_input, window, cx)

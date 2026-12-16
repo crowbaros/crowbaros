@@ -269,7 +269,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
-        KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer")),
+        KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer && !WritingInput")),
         KeyBinding::new("tab", Next, Some("AgentSurface")),
         KeyBinding::new("shift-tab", Previous, Some("AgentSurface")),
     ]

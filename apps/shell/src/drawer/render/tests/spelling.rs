@@ -84,6 +84,12 @@ fn renaming_owns_the_keys_only_after_the_spelling_menu_closes(cx: &mut TestAppCo
     win.simulate_keystrokes("enter");
     assert!(view.read_with(win, |v, cx| v.renaming.is_some()
         && v.rename_input.read(cx).text() == "installation"));
+    win.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert!(view.read_with(win, |v, _| v.renaming.is_some()));
     win.simulate_keystrokes("enter");
     assert!(view.read_with(win, |v, cx| v.renaming.is_none() && v.rename_input.read(cx).is_empty()));
 }
@@ -179,6 +185,7 @@ fn shell_search_project_and_path_fields_never_request_spelling(cx: &mut TestAppC
     let (view, win) = drawer(cx);
     let fields = view.read_with(win, |v, _| {
         [
+            v.project_search.clone(),
             v.filter_input.clone(),
             v.picker_search.clone(),
             v.project_name_input.clone(),
@@ -191,4 +198,34 @@ fn shell_search_project_and_path_fields_never_request_spelling(cx: &mut TestAppC
         win.run_until_parked();
         assert!(!input.read_with(win, |i, _| i.has_edit_menu()));
     }
+}
+
+#[gpui::test]
+fn spelling_exceptions_stay_with_a_custom_answer_during_a_rename(cx: &mut TestAppContext) {
+    let _updates = setup(cx);
+    let (view, win) = super::waiting_review_window(cx);
+    win.simulate_resize(size(px(1580.), px(825.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    win.simulate_input("instalation");
+    win.simulate_keystrokes("menu");
+    assert!(offers(win, "installation"));
+    win.simulate_keystrokes("down enter");
+    win.update(|w, cx| view.update(cx, |view, cx| view.start_rename("parent".into(), w, cx)));
+    win.run_until_parked();
+    win.simulate_input("instalation");
+    win.simulate_keystrokes("menu");
+    assert!(offers(win, "installation"));
+    win.simulate_keystrokes("escape escape");
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.renaming.is_none());
+        let question = v.model.read(cx).agent.pending_question().unwrap();
+        assert_eq!(question.custom_answer, "instalation");
+        assert!(!question.sending);
+        w.focus(&v.input.focus_handle(cx), cx);
+    });
+    win.simulate_keystrokes("menu");
+    assert!(offers(win, "Select All"));
+    assert!(!offers(win, "Ignore"));
 }

@@ -903,7 +903,9 @@ impl Render for AgentSurface {
                 }
                 if this.renaming.is_some() && matches!(key, "enter" | "escape") {
                     cx.stop_propagation();
-                    this.finish_rename(key == "enter", w, cx);
+                    if !event.is_held && !modifiers.modified() && !this.rename_composing(cx) {
+                        this.finish_rename(key == "enter", w, cx);
+                    }
                     return;
                 }
                 if modifiers.control && modifiers.alt && matches!(key, "left" | "right") {

@@ -217,10 +217,10 @@ impl Render for TextInput {
         let focused = self.focus_handle.is_focused(window);
         let mut key_ctx = gpui::KeyContext::default();
         key_ctx.add("CrowbarTextInput");
-        if self.emit_submit_cancel {
+        if self.emit_submit_cancel && !self.has_edit_menu() {
             key_ctx.add("CrowbarTextInputSubmit");
         }
-        let writing = self.writing.as_mut().filter(|state| state.enabled());
+        let writing = self.writing.as_mut();
         let participating = writing.is_some();
         let description = writing.and_then(|writing| {
             writing.track_focus(&self.focus_handle, window, cx);

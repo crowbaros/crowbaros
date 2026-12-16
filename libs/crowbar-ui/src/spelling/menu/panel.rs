@@ -48,12 +48,8 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
         move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
             cx.stop_propagation();
             owner.update(cx, |host, cx| {
-                if host
-                    .edit_menu()
-                    .as_ref()
-                    .is_some_and(|m| Rc::ptr_eq(&m.identity, &identity))
-                {
-                    *host.edit_menu() = None;
+                if host.edit_menu().is_some_and(|m| Rc::ptr_eq(&m.identity, &identity)) {
+                    host.dismiss_edit_menu();
                     cx.notify();
                 }
             });
@@ -119,7 +115,7 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             target.update(cx, |host, cx| {
-                                if host.edit_menu().as_ref().is_some_and(|m| Rc::ptr_eq(&m.identity, &id)) {
+                                if host.edit_menu().is_some_and(|m| Rc::ptr_eq(&m.identity, &id)) {
                                     EditMenu::pick(host, action.clone(), window, cx);
                                 }
                             });
@@ -161,6 +157,20 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
 mod tests {
     use super::{EDGE, placement};
     use gpui::{point, px, size};
+
+    #[test]
+    fn spelling_menu_checks_clipboard_offers_without_reading_their_contents() {
+        let fallback = || panic!("requested clipboard data");
+        for mime in ["text/plain", "text/plain;charset=utf-8", "UTF8_STRING"] {
+            assert!(super::super::text_offered(
+                Some(vec!["image/png".into(), mime.into()]),
+                fallback
+            ));
+        }
+        assert!(!super::super::text_offered(Some(vec!["image/png".into()]), fallback));
+        assert!(!super::super::text_offered(Some(vec![]), fallback));
+        assert!(super::super::text_offered(None, || true));
+    }
 
     #[test]
     fn the_longest_menu_fits_even_at_a_corner_of_a_narrow_window() {

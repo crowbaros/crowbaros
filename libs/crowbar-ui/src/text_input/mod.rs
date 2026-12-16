@@ -320,6 +320,9 @@ impl TextInput {
     }
 
     pub(super) fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_edit_menu() {
+            self.moved(cx);
+        }
         if self.disabled {
             return;
         }
@@ -331,12 +334,18 @@ impl TextInput {
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_edit_menu() {
+            self.moved(cx);
+        }
         if let Some(text) = self.state.copy_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     pub(super) fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_edit_menu() {
+            self.moved(cx);
+        }
         if self.disabled {
             return;
         }
@@ -483,24 +492,27 @@ impl TextInput {
 
     fn open_at(&mut self, at: Option<WordAt>, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(writing) = &mut self.writing {
-            let paste = cx
-                .read_from_clipboard()
-                .and_then(|item| item.text())
-                .is_some_and(|text| !text.is_empty());
+            let paste = crate::spelling::Editing::can_paste_text(cx);
             writing.open(&self.state, at, position, paste, cx);
         }
     }
 }
 
 impl WritingField for TextInput {
-    fn writing(&mut self) -> (&mut Writing, &mut TextBuffer) {
-        (self.writing.get_or_insert_default(), &mut self.state)
+    fn writing(&mut self) -> Option<(&mut Writing, &mut TextBuffer)> {
+        Some((self.writing.as_deref_mut()?, &mut self.state))
     }
 }
 
 impl MenuHost for TextInput {
-    fn edit_menu(&mut self) -> &mut Option<EditMenu> {
-        &mut self.writing.get_or_insert_default().menu
+    fn edit_menu(&mut self) -> Option<&mut EditMenu> {
+        self.writing.as_mut()?.menu.as_mut()
+    }
+
+    fn dismiss_edit_menu(&mut self) {
+        if let Some(writing) = &mut self.writing {
+            writing.menu = None;
+        }
     }
 
     fn apply_edit(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>) {

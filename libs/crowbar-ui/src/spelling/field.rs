@@ -8,7 +8,7 @@ use std::{ops::Range, sync::Arc};
 
 /// An opt-in writing field with a bounded text buffer.
 pub trait WritingField: MenuHost {
-    fn writing(&mut self) -> (&mut Writing, &mut TextBuffer);
+    fn writing(&mut self) -> Option<(&mut Writing, &mut TextBuffer)>;
 }
 
 /// A keystroke leaves the active word open. Other sources provide finished prose.
@@ -56,7 +56,9 @@ impl Writing {
         }
         if self.settings.is_none() {
             self.settings = Some(cx.observe_global::<super::Settings>(|host: &mut T, cx| {
-                let (writing, buffer) = host.writing();
+                let Some((writing, buffer)) = host.writing() else {
+                    return;
+                };
                 writing.refresh(buffer, cx);
                 cx.notify();
             }));
@@ -67,15 +69,11 @@ impl Writing {
         cx.notify();
     }
 
-    pub(crate) fn enabled(&self) -> bool {
-        self.format.is_some()
-    }
-
     /// Stop offering choices for a field as soon as the person leaves it.
     pub fn track_focus<T: WritingField>(&mut self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<T>) {
         if self.blur.is_none() {
             self.blur = Some(cx.on_blur(focus, window, |host: &mut T, _, cx| {
-                let (writing, _) = host.writing();
+                let Some((writing, _)) = host.writing() else { return };
                 writing.moved();
                 cx.notify();
             }));
@@ -151,7 +149,9 @@ impl Writing {
                 return;
             };
             let _ = this.update(cx, |host, cx| {
-                let (writing, current) = host.writing();
+                let Some((writing, current)) = host.writing() else {
+                    return;
+                };
                 if dictionary.is_current()
                     && writing.ignored.same_scope(&ignored)
                     && !current.is_sensitive()
