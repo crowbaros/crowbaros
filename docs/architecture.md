@@ -849,8 +849,12 @@ today from the deliveries that establish these guarantees.
   as the person, who owns both the private staging folder and the checkout.
   Closing the write half cancels work until publication. Only a successful
   reply to the current attempt lets the drawer open the reviewed destination
-  through Lever's `open-project` with creation off. The remote stays out of
-  the project definition. A retry after registration fails reuses the checkout.
+  through Lever's `open-project` with creation off. The action takes the
+  directory identity from the private checkout before publication. The
+  launcher returns it to the shell, which supplies it on the first open
+  and every retry. Lever's folder worker verifies the reviewed path and
+  identity before registration. A moved or replaced checkout needs a
+  deliberate choice. The remote stays out of the project definition.
 - **The local record serves navigation.** Persist independent drafts and
   their staged material privately, distinct from sent turns, queues and
   live shares. Acknowledge a send before retiring its draft. After a

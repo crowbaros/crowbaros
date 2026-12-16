@@ -357,7 +357,9 @@ Cancellation stops the Git process group. Failure and cancellation clean
 up the private folder. A completed checkout stays on disk. For a drawer
 clone, the [launcher service](../../base/launcher/README.md#cloning-a-repository)
 runs this action as the person. The staging folder and the published
-checkout both have mode `0700`.
+checkout both have mode `0700`. The library gives the launcher the
+identity of the private folder so Lever can verify the checkout before
+opening it. The command and the Agent receive only the destination.
 
 ## Spelling
 

@@ -113,9 +113,10 @@ half requests cancellation and leaves the reply readable. Losing the
 connection also cancels an unfinished clone. The action stops Git and
 cleans up staging before reporting cancellation. Once it publishes the
 private checkout, the reply is success even if cancellation arrives.
-The launcher replies with `Done` or a structured action error. Neither
-includes the remote or Git output. The drawer asks Lever to open the
-reviewed folder separately.
+The launcher replies with `GitCloneReply` or a structured action error.
+Neither includes the remote or Git output. The success reply carries
+the identity of the private checkout. The drawer passes it to Lever
+with the reviewed destination each time it asks to open the project.
 
 ## Desktop previews
 

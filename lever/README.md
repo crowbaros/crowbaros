@@ -2742,6 +2742,11 @@ home stays outside projects.
   folder it creates. Check the project list before retrying.
   Reopening a known folder checks its identity. A missing or replaced
   folder needs attention before it can be used.
+  On the first open of a clone and every retry, the drawer sends the
+  reviewed absolute path and passes the launcher’s checkout identity
+  as `expected_identity`. Lever refuses a different folder, a redirected
+  path or a request to create a folder with that identity. Ordinary
+  opens and creations omit this field.
 - `{"op":"add-project-folder","project":"p-book","path":"~/Artwork"}`
   adds an existing folder. A folder can belong to several projects.
 - The thread list has `project` for a known owner or `project_choices`
