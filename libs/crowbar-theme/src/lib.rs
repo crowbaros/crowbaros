@@ -4,6 +4,7 @@
 //! Pure Rust with zero GPUI or Wayland dependencies so it can be shared by
 //! `crowbar-ui`, `apps/shell`, `apps/studio-settings`, `apps/files`, CLI tools, and tests.
 
+pub mod accessibility;
 pub mod builtin;
 pub mod color;
 pub mod cursor;

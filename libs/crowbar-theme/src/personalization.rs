@@ -137,6 +137,10 @@ impl Accent {
         format!("This theme: {color}")
     }
 
+    pub(crate) fn from_color(rgb: u32) -> Self {
+        Self(rgb)
+    }
+
     pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
         Self(crate::from_rgb(red, green, blue))
     }

@@ -10,6 +10,7 @@ mod retention;
 use super::{MAX_JSON_BYTES, ThemeStore};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
+    accessibility::DisplayColors,
     personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     style::StyleField,
@@ -347,12 +348,16 @@ impl SavedAppearance {
     }
 
     pub fn accent(&self) -> Resolved<Accent> {
-        self.accents().resolve(self.colors(), self.studio)
+        self.display_colors().accent
     }
 
-    /// The palette applications display while the saved design may be masked by Studio Mode.
+    pub fn display_colors(&self) -> DisplayColors {
+        DisplayColors::resolve(self.design.appearance, self.colors(), self.accents(), self.studio)
+    }
+
+    /// The displayed palette, leaving the saved design intact.
     pub fn effective_colors(&self) -> ThemeColors {
-        self.accents().colors(&self.design.colors, self.studio)
+        self.display_colors().colors
     }
 
     pub fn colors(&self) -> &ThemeColors {
