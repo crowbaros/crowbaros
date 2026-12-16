@@ -19,6 +19,7 @@ mod agent_context;
 mod agent_input;
 mod agent_ops;
 mod agent_workspaces;
+mod artwork;
 pub mod ask;
 pub mod backend;
 mod capture;

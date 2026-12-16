@@ -584,13 +584,13 @@ fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
     Ok([color("focused")?, color("unfocused")?, color("background")?])
 }
 
-fn treatment(value: &Value) -> Result<crate::model::icons::IconTreatment, String> {
-    use crate::model::icons::IconTreatment;
+fn treatment(value: &Value) -> Result<crate::artwork::Treatment, String> {
+    use crate::artwork::Treatment;
     match value {
         Value::String(name) => match name.as_str() {
-            "outline" => Ok(IconTreatment::Outline),
-            "solid" => Ok(IconTreatment::Solid),
-            "duotone" => Ok(IconTreatment::Duotone),
+            "outline" => Ok(Treatment::Outline),
+            "solid" => Ok(Treatment::Solid),
+            "duotone" => Ok(Treatment::Duotone),
             _ => Err("unknown treatment".into()),
         },
         _ => Err("expected a treatment name".into()),

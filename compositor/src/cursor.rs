@@ -124,22 +124,6 @@ impl State {
         PointerImage::Own { cursor, at }
     }
 
-    /// Loads cached cursor shapes and the fallback square for `scale_120`.
-    pub(crate) fn load_cursors_for_scale(&mut self, scale_120: u32) {
-        let desktop = &mut self.cursor_theme.desktop;
-        let has_arrow = desktop.image(crate::xcursor::DEFAULT_SHAPE).is_some();
-        desktop.load_scale(scale_120);
-        if has_arrow
-            && desktop
-                .image_at_scale(crate::xcursor::DEFAULT_SHAPE, scale_120)
-                .is_none()
-        {
-            self.set_cursor_style(crate::xcursor::CursorStyle::default());
-            self.cursor_theme.desktop.load_scale(scale_120);
-        }
-        self.cursor_theme.trusted.load_scale(scale_120);
-    }
-
     /// The client's cursor surface lost the pointer, or is gone: the
     /// compositor's own image is shown.
     pub(crate) fn reset_cursor(&mut self) {

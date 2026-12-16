@@ -1,5 +1,5 @@
 use super::{CursorImage, scale_size};
-use crate::{image::Image, model::icons::IconTreatment as Family};
+use crate::{artwork::Treatment as Family, image::Image};
 use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
 
 const SIDE: usize = 144;
@@ -32,12 +32,7 @@ impl CursorStyle {
 
     pub(super) fn image(self, shape: u32, scale_120: u32) -> CursorImage {
         let mask = mask(shape);
-        let family = match self.family {
-            Family::Outline => 0,
-            Family::Solid => 1,
-            Family::Duotone => 2,
-        };
-        let inks = &INKS.as_chunks::<9>().0[family];
+        let inks = &INKS.as_chunks::<9>().0[self.family.index()];
         let side = (scale_size(self.size, scale_120) as usize).min(SIDE);
         let mut image = Image::new(side as i32, side as i32);
         let layers = mask[2..].as_chunks::<3>().0;
