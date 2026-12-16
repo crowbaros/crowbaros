@@ -508,7 +508,7 @@ jobs:
     outputs:
       root-key: ${{ steps.root.outputs.cache-primary-key }}
       packages-key: ${{ steps.packages.outputs.cache-primary-key }}
-      build-key: ${{ steps.align.outputs.reuse || steps.build.outputs.cache-primary-key }}
+      build-key: ${{ steps.build.outputs.cache-primary-key }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -602,9 +602,7 @@ jobs:
 
       # Reset unchanged file mtimes to @946684800 so Cargo reuses restored target artifacts (tested in test_ci.py).
       - name: Give the files the cached build was made from an old time
-        id: align
         env:
-          PRIMARY: ${{ steps.build.outputs.cache-primary-key }}
           RESTORED: ${{ steps.build.outputs.cache-matched-key }}
         run: |
           built=
@@ -625,9 +623,6 @@ jobs:
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
           if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
             find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
-            if digest=$(python3 .github/workflows/desktop_key.py "$built") && [ "base-build-$digest" = "$PRIMARY" ]; then
-              echo "reuse=$RESTORED" >> "$GITHUB_OUTPUT"
-            fi
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
@@ -674,8 +669,13 @@ jobs:
           path: ~/.cache/crowbaros/root.tar.zst
           key: ${{ steps.root.outputs.cache-primary-key }}
 
+      - name: Prepare the desktop build cache
+        if: steps.build.outputs.cache-hit != 'true'
+        run: |
+          echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
+
       - name: Save the desktop's build
-        if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''
+        if: steps.build.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
