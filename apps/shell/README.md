@@ -1010,8 +1010,9 @@ historical behavior evidence, not a current Fedora workflow.
   Enter a different path starting with `/` or `~/` to put the clone
   elsewhere. The parent folder must exist and the destination must be new.
   **Review clone** or Enter shows the remote and full destination.
-  Choose **Edit** or Escape to return, or **Clone and open** or
-  `Ctrl+Enter` to start the [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository).
+  Use Page Up and Page Down to read long paths. **Edit** or Escape
+  returns to the form. **Clone and open** or `Ctrl+Enter` starts the
+  [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository).
   **Cancel clone** or Escape stops Git. A cancellation or failure keeps
   the fields for another attempt. On success the drawer opens the saved
   project at its primary folder. If the clone finished but Lever could

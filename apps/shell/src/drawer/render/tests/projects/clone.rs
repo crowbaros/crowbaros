@@ -220,7 +220,62 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
             && !agent.state().harness_started()
             && agent.state().threads().is_empty()
     }));
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let bounds = |id| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
+        let error = bounds("project-clone-error");
+        let remote = bounds("project-clone-remote");
+        let destination = bounds("project-clone-destination");
+        let review = bounds("project-clone-review");
+        assert!(error.bottom() <= remote.top(), "{error:?} {remote:?}");
+        assert!(remote.bottom() <= destination.top(), "{remote:?} {destination:?}");
+        assert!(
+            destination.bottom() <= review.top() && review.bottom() <= px(480.),
+            "{destination:?} {review:?}"
+        );
+    });
     assert_eq!(fs::read_to_string(occupied.join("keep")).unwrap(), "Original");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     assert_eq!(fs::read_dir(&occupied).unwrap().count(), 1);
+}
+
+#[gpui::test]
+fn the_short_drawer_can_review_long_addresses_by_keyboard_and_return_to_the_editable_fields(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"projects","home":"/home/person","projects":[]}),
+    );
+    let remote = format!("https://example.org/{}/Book.git", "book".repeat(250));
+    let folder = format!("/work/{}Book", "drawings/".repeat(50));
+    win.simulate_keystrokes("ctrl-p down down enter");
+    win.simulate_input(&remote);
+    win.simulate_keystrokes("tab ctrl-a");
+    win.simulate_input(&folder);
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Label, &format!("Git remote: {remote}")));
+    assert!(has(win, Role::Label, &format!("Destination folder: {folder}")));
+    let scroll = view.read_with(win, |v, _| v.clone_fields().review_scroll.clone());
+    assert!(scroll.max_offset().y > scroll.bounds().size.height);
+    win.simulate_keystrokes("pagedown");
+    assert!(scroll.offset().y < px(0.));
+    win.simulate_keystrokes("pageup");
+    assert_eq!(scroll.offset().y, px(0.));
+    win.simulate_keystrokes("end");
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    click_drawer_control(&view, win, "project-clone-edit");
+    assert_eq!(scroll.offset().y, px(0.));
+    win.update(|w, cx| {
+        let fields = view.read(cx).clone_fields();
+        assert!(fields.remote.focus_handle(cx).is_focused(w));
+        assert_eq!(fields.remote.read(cx).text(), remote);
+        assert_eq!(fields.destination.read(cx).text(), folder);
+    });
+    assert!(!model.read_with(win, |m, _| m.agent.project().saving));
 }

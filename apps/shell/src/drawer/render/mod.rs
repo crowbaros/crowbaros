@@ -1008,6 +1008,7 @@ impl Render for AgentSurface {
                                 _ => {}
                             }
                         }
+                        (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_clone(key, cx),
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
                         _ => taken = false,
                     }

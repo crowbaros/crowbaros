@@ -690,6 +690,21 @@ impl AgentSurface {
         &self.project_folder_input
     }
 
+    fn scroll_clone(&self, key: &str, cx: &mut Context<Self>) -> bool {
+        use agent::controller::{CloneStep, ProjectPanel};
+        if matches!(
+            self.model.read(cx).agent.project().panel,
+            ProjectPanel::Clone(CloneStep::Edit(_))
+        ) {
+            return false;
+        }
+        if !self.project_folder_input.scroll_review(key) {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     fn update_project_field(&mut self, change: AgentIntent, cx: &mut Context<Self>) {
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(change));
         self.apply_effects(effects, None, cx);
@@ -737,6 +752,9 @@ impl AgentSurface {
                 });
             }
             ViewEffect::Focus(target) => {
+                if self.project_step == ProjectStep::Clone {
+                    self.project_folder_input.review_scroll.set_offset(Point::default());
+                }
                 if let Some(window) = window {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus, cx),

@@ -20,6 +20,7 @@ impl AgentSurface {
             .w_full()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.clone_fields().review_scroll)
             .px(px(14.))
             .py(px(12.))
             .flex()
@@ -68,6 +69,19 @@ impl AgentSurface {
             .flex()
             .flex_wrap()
             .gap(px(8.));
+        if let Some(err) = &proj.error {
+            body = body.child(
+                div()
+                    .id("project-clone-error")
+                    .role(Role::Alert)
+                    .aria_label(err.clone())
+                    .w_full()
+                    .flex_none()
+                    .relative()
+                    .child(failure_card(err.clone(), p))
+                    .child(tracked(&self.frame, "project-clone-error".into(), false)),
+            );
+        }
         match stage {
             CloneStep::Edit(remote) => {
                 let checked = proj.clone_request();
@@ -75,20 +89,24 @@ impl AgentSurface {
                 body = body
                     .child(label("Git remote"))
                     .child(field(self.clone_fields().remote.clone(), "project-clone-remote"))
-                    .child(help(if invalid {
-                        "Enter the full address without passwords, tokens or query parameters.".into()
-                    } else {
-                        "Use HTTPS, Git over SSH or a local path. Leave out credentials.".into()
-                    }))
+                    .when(proj.error.is_none(), |body| {
+                        body.child(help(if invalid {
+                            "Enter the full address without passwords, tokens or query parameters.".into()
+                        } else {
+                            "Use HTTPS, Git over SSH or a local path. Leave out credentials.".into()
+                        }))
+                    })
                     .child(label("Destination folder").mt(px(4.)))
                     .child(field(
                         self.clone_fields().destination.clone(),
                         "project-clone-destination",
                     ))
-                    .child(help(match &checked {
-                        Err(message) if !remote.is_empty() && !proj.folder.is_empty() => message.clone(),
-                        _ => "Name a new folder inside an existing one.".into(),
-                    }));
+                    .when(proj.error.is_none(), |body| {
+                        body.child(help(match &checked {
+                            Err(message) if !remote.is_empty() && !proj.folder.is_empty() => message.clone(),
+                            _ => "Name a new folder inside an existing one.".into(),
+                        }))
+                    });
                 actions = actions.child(self.primary_button(
                     "clone-review",
                     "Review clone",
@@ -123,7 +141,7 @@ impl AgentSurface {
                 } else {
                     "Cloning repository…"
                 };
-                body = body.child(summary(&job.args)).child(help(message.into()));
+                body = body.child(help(message.into())).child(summary(&job.args));
                 actions = actions.child(self.button(
                     "clone-cancel",
                     "Cancel clone",
@@ -152,19 +170,6 @@ impl AgentSurface {
                     cx,
                 ));
             }
-        }
-        if let Some(err) = &proj.error {
-            body = body.child(
-                div()
-                    .id("project-clone-error")
-                    .role(Role::Alert)
-                    .aria_label(err.clone())
-                    .w_full()
-                    .flex_none()
-                    .relative()
-                    .child(failure_card(err.clone(), p))
-                    .child(tracked(&self.frame, "project-clone-error".into(), false)),
-            );
         }
         (body, actions)
     }
