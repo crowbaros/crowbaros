@@ -107,6 +107,7 @@ TEST_READ_PREFIXES = {
 DOCS_TESTS_READ = {
     b"docs/appearance/theme-spec.md": ("crowbar-theme",),
     b"lever/README.md": ("crowbar-lever",),
+    b"libs/crowbar-ui/assets/icons/README.md": ("crowbar-ui",),
 }
 
 # Rust sources a Python unit test under base/ or lab/void/ reads, itself or through the script it tests, to hold a value stated in several places together.
