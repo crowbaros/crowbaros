@@ -53,6 +53,7 @@ impl Studio {
 
     pub(super) fn set_design(&mut self, artwork: Artwork, changed: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Artwork { draft, previews } = artwork;
+        self.colors.reset();
         for preview in std::mem::replace(&mut self.previews, previews) {
             let _ = w.drop_image(preview);
         }

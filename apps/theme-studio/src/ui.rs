@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod artwork;
+mod colors;
 mod editor;
 mod library;
 mod review;
@@ -8,6 +9,7 @@ mod tests;
 mod work;
 
 use artwork::Artwork;
+use colors::Command as ColorCommand;
 use crowbar_actions::appearance::drafts::{Draft, PictureUse as Pick};
 use crowbar_actions::appearance::{
     AppearancePaths,
@@ -37,6 +39,10 @@ actions!(
         FullScreen,
         ChooseImage,
         AddImage,
+        EditColors,
+        UndoColor,
+        RedoColor,
+        BrowseColors,
         SaveDraft,
         SaveTheme,
         ToggleMode,
@@ -90,6 +96,7 @@ enum Action {
     Mode(Appearance),
     Study(Study),
     Accent(Accent),
+    Color(ColorCommand),
     Remove,
 }
 
@@ -108,6 +115,7 @@ enum StudioControl {
     KeepEditing,
     DiscardClose,
     Accent(u32),
+    Color(ColorCommand),
     Library,
     Section(Section),
     Row(Section, String),
@@ -137,6 +145,7 @@ struct Studio {
     design: Option<Draft>,
     previews: Vec<Arc<RenderImage>>,
     review: Option<review::Sheet>,
+    colors: colors::Workspace,
     palette: UiPalette,
     message: String,
     copy_notice: Option<&'static str>,
@@ -205,6 +214,7 @@ impl Studio {
             design: None,
             previews: Vec::new(),
             review: None,
+            colors: colors::Workspace::new(w, cx),
             palette,
             message: String::new(),
             copy_notice: None,
@@ -430,7 +440,10 @@ impl Studio {
         if self.busy {
             return false;
         }
-        if self.draft.request_close() {
+        if self
+            .draft
+            .request_close_if(self.draft.is_dirty() || self.colors.pending(cx))
+        {
             return true;
         }
         self.pending = pending;
@@ -463,7 +476,11 @@ impl Studio {
             Action::KeepEditing => {
                 self.pending = None;
                 self.draft.keep_editing();
-                self.focus_editor(w, cx);
+                if self.colors.open() {
+                    self.focus_color(w, cx);
+                } else {
+                    self.focus_editor(w, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -484,6 +501,20 @@ impl Studio {
             || self.naming_theme && !matches!(action, Action::CreateTheme | Action::CancelTheme)
         {
             return;
+        }
+        if let Action::Color(command) = action {
+            self.color_command(command, w, cx);
+            return;
+        }
+        if self.colors.open() {
+            match action {
+                Action::Save | Action::NameTheme if self.finish_colors(w, cx) => (),
+                Action::Mode(_) => {
+                    self.color_command(ColorCommand::Companion, w, cx);
+                    return;
+                }
+                _ => return,
+            }
         }
         if self.library.standalone()
             && matches!(
@@ -587,12 +618,14 @@ impl Studio {
             Action::Remove => self.remove_picture(w, cx),
             Action::Mode(_) | Action::Study(_) | Action::Accent(_) => {
                 if let Some(draft) = &mut self.design {
+                    let before = colors::Snapshot::from(&*draft);
                     match action {
                         Action::Mode(mode) if draft.variant != mode => draft.variant = mode,
                         Action::Study(study) if draft.study != study => draft.study = study,
                         Action::Accent(accent) if draft.accent != accent => draft.accent = accent,
                         _ => return,
                     }
+                    self.colors.record(before);
                     self.edit_draft();
                 }
             }
@@ -616,6 +649,7 @@ impl Studio {
                 | StudioControl::AddBackground
                 | StudioControl::Mode(_)
                 | StudioControl::RemoveBackground
+                | StudioControl::Color(_)
         ) || spec.key == StudioControl::Blank && self.design.is_none();
         let focus = self.controls.handle(spec.key, cx).tab_stop(enabled);
         let entity = cx.entity().downgrade();
@@ -722,6 +756,11 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-2", Muted, Some("ThemeStudio")),
         KeyBinding::new("ctrl-3", Vivid, Some("ThemeStudio")),
         KeyBinding::new("ctrl-4", Monochrome, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-e", EditColors, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-z", UndoColor, Some("ThemeStudioColors")),
+        KeyBinding::new("ctrl-shift-z", RedoColor, Some("ThemeStudioColors")),
+        KeyBinding::new("ctrl-y", RedoColor, Some("ThemeStudioColors")),
+        KeyBinding::new("ctrl-g", BrowseColors, Some("ThemeStudioColors")),
         KeyBinding::new("ctrl-l", ToggleMode, Some("ThemeStudio")),
         KeyBinding::new("ctrl-r", RefreshThemes, Some("ThemeStudio")),
         KeyBinding::new("escape", CancelClose, Some("ThemeStudio")),

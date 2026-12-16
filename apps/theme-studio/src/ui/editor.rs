@@ -2,12 +2,16 @@
 mod footer;
 mod library;
 use super::{
-    Action, AddImage, Appearance, BackTab, BrowseDrafts, BrowseThemes, CancelClose, ChooseImage, ControlSpec, Draft,
-    Duplicate, Job, Monochrome, Muted, Natural, Pick, Quit, RefreshThemes, SaveDraft, SaveTheme, Section, Start,
-    StartBlank, Studio, StudioControl as Control, Study, Tab, ToggleMode, Vivid,
+    Action, AddImage, Appearance, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose, ChooseImage,
+    ColorCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted, Natural, Pick, Quit, RedoColor,
+    RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio, StudioControl as Control, Study, Tab,
+    ToggleMode, UndoColor, Vivid,
 };
 use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
-use crowbar_theme::ThemeColors;
+use crowbar_theme::{
+    ThemeColors,
+    editing::{ColorFormat, Link, Role as Ink},
+};
 use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
@@ -39,7 +43,7 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
 
 impl Studio {
     pub(super) fn drop_picture(&mut self, files: &ExternalPaths, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.interactive() || self.review.is_some() {
+        if !self.interactive() || self.review.is_some() || self.colors.open() {
             return;
         }
         let [path] = files.paths() else {
@@ -49,6 +53,15 @@ impl Studio {
             return;
         };
         self.run_job(Job::Picture(path.clone(), Pick::Study), w, cx);
+    }
+
+    fn number_key(&mut self, study: Study, format: ColorFormat, w: &mut Window, cx: &mut Context<Self>) {
+        let action = if self.colors.open() {
+            Action::Color(ColorCommand::Format(format))
+        } else {
+            Action::Study(study)
+        };
+        self.execute(action, w, cx);
     }
 
     fn tab(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -322,6 +335,21 @@ impl Studio {
             }));
         }
         let result = draft.colors().accent;
+        let linked = draft.plan.link(draft.variant, Ink::Accent) == Link::Linked;
+        let edit = self
+            .color_button(
+                ColorCommand::Open,
+                if narrow {
+                    ButtonLabel::from("Edit colors")
+                } else {
+                    ButtonLabel::leading(Icon::Palette, "Edit colors")
+                },
+                w,
+                cx,
+            )
+            .px_1()
+            .aria_keyshortcuts("Control+E")
+            .tooltip(|w, cx| Tooltip::new("Edit colors · Ctrl+E").build(w, cx));
         let naming = self.name.read(cx).focus_handle(cx).is_focused(w);
         div()
             .w(px(width))
@@ -340,30 +368,31 @@ impl Studio {
             ))
             .child(modes)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(heading(p, "Accent"))
-                    .child(
-                        div()
-                            .id("resulting-accent")
-                            .role(Role::Status)
-                            .aria_label(format!("Theme accent {}", crowbar_theme::hex(result)))
-                            .flex()
-                            .gap_1()
-                            .items_center()
-                            .child(compact::color_sample(p, result).size(px(14.)).rounded_full())
-                            .font(p.mono.font())
-                            .text_size(p.mono.px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(crowbar_theme::hex(result))
-                            .tooltip(|w, cx| {
-                                Tooltip::new("Theme accent after the study and contrast adjustments").build(w, cx)
-                            }),
-                    ),
+                div().flex().items_center().justify_between().child(edit).child(
+                    div()
+                        .id("resulting-accent")
+                        .role(Role::Status)
+                        .aria_label(format!("Theme accent {}", crowbar_theme::hex(result)))
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .child(compact::color_sample(p, result).size(px(14.)).rounded_full())
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(crowbar_theme::hex(result))
+                        .tooltip(|w, cx| Tooltip::new("Accent used by the theme").build(w, cx)),
+                ),
             )
             .child(accents)
+            .when(!linked, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .text_size(p.interface.px(12.))
+                        .child("These samples change the study. The accent is set separately."),
+                )
+            })
     }
 
     fn wallpapers(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -673,7 +702,9 @@ impl Render for Studio {
         }
         let reviewing = self.review.is_some();
         let prompting = self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme;
-        let minimal = short && prompting;
+        self.color_layout(w);
+        let editing_colors = self.colors.open();
+        let minimal = (short || editing_colors) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
         let button = |icon, name: &'static str| {
             if icons {
@@ -695,7 +726,7 @@ impl Render for Studio {
             Action::Review,
         );
         let mut toolbar = div().flex().items_center().gap_1();
-        if !reviewing && !sidebar {
+        if !editing_colors && !reviewing && !sidebar {
             let (icon, title, action) = if back {
                 (Icon::ArrowLeft, "Back to editor", Action::Back)
             } else {
@@ -718,7 +749,7 @@ impl Render for Studio {
                 }),
             );
         }
-        if !reviewing && self.design.is_some() {
+        if !editing_colors && !reviewing && self.design.is_some() {
             toolbar = toolbar.child(
                 self.control(
                     ControlSpec::new(
@@ -734,7 +765,9 @@ impl Render for Studio {
                 .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
             );
         }
-        if !back {
+        if editing_colors && !minimal && !single {
+            toolbar = self.color_toolbar(w, cx);
+        } else if !back && !editing_colors {
             toolbar = toolbar.child(
                 self.control(toggle, w, cx)
                     .when(icons, |b| b.px_0().w(px(32.)))
@@ -771,6 +804,11 @@ impl Render for Studio {
                     .child(self.footer(w, cx))
                     .into_any_element(),
             )
+        } else if editing_colors {
+            (
+                "Theme Studio · Colors".into(),
+                self.color_workspace(w, cx).into_any_element(),
+            )
         } else if let Some(sheet) = &self.review {
             (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
         } else {
@@ -785,7 +823,21 @@ impl Render for Studio {
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
             .when(w.is_fullscreen(), |d| d.py(px(2.)))
-            .key_context("ThemeStudio")
+            .key_context(if editing_colors && !minimal && !single {
+                "ThemeStudio ThemeStudioColors"
+            } else {
+                "ThemeStudio"
+            })
+            .on_action(cx.listener(|s, _: &EditColors, w, cx| s.execute(Action::Color(ColorCommand::Open), w, cx)))
+            .on_action(cx.listener(|s, _: &UndoColor, w, cx| s.execute(Action::Color(ColorCommand::Undo), w, cx)))
+            .on_action(cx.listener(|s, _: &RedoColor, w, cx| s.execute(Action::Color(ColorCommand::Redo), w, cx)))
+            .on_action(cx.listener(|s, _: &BrowseColors, w, cx| s.execute(Action::Color(ColorCommand::Browse), w, cx)))
+            .capture_action(
+                cx.listener(|s, _: &gpui_component::input::Undo, w, cx| s.color_history_key(ColorCommand::Undo, w, cx)),
+            )
+            .capture_action(
+                cx.listener(|s, _: &gpui_component::input::Redo, w, cx| s.color_history_key(ColorCommand::Redo, w, cx)),
+            )
             .on_action(cx.listener(|_, _: &super::FullScreen, w, cx| {
                 w.toggle_fullscreen();
                 cx.notify();
@@ -799,10 +851,12 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &BrowseDrafts, w, cx| s.execute(Action::Browse(Section::Drafts), w, cx)))
             .on_action(cx.listener(|s, _: &BrowseThemes, w, cx| s.execute(Action::Browse(Section::Themes), w, cx)))
             .on_action(cx.listener(|s, _: &Duplicate, w, cx| s.duplicate_selected(w, cx)))
-            .on_action(cx.listener(|s, _: &Natural, w, cx| s.execute(Action::Study(Study::Natural), w, cx)))
-            .on_action(cx.listener(|s, _: &Muted, w, cx| s.execute(Action::Study(Study::Muted), w, cx)))
-            .on_action(cx.listener(|s, _: &Vivid, w, cx| s.execute(Action::Study(Study::Vivid), w, cx)))
-            .on_action(cx.listener(|s, _: &Monochrome, w, cx| s.execute(Action::Study(Study::Monochrome), w, cx)))
+            .on_action(cx.listener(|s, _: &Natural, w, cx| s.number_key(Study::Natural, ColorFormat::Hex, w, cx)))
+            .on_action(cx.listener(|s, _: &Muted, w, cx| s.number_key(Study::Muted, ColorFormat::Rgb, w, cx)))
+            .on_action(cx.listener(|s, _: &Vivid, w, cx| s.number_key(Study::Vivid, ColorFormat::Hsl, w, cx)))
+            .on_action(
+                cx.listener(|s, _: &Monochrome, w, cx| s.number_key(Study::Monochrome, ColorFormat::Oklch, w, cx)),
+            )
             .on_action(cx.listener(|s, _: &RefreshThemes, w, cx| s.execute(Action::Refresh, w, cx)))
             .on_action(cx.listener(|s, _: &ToggleMode, w, cx| {
                 let next = if s.design.as_ref().is_some_and(|d| d.variant.is_dark()) {
@@ -820,15 +874,19 @@ impl Render for Studio {
                     s.execute(Action::CancelTheme, w, cx);
                 } else if s.confirm_delete.is_some() {
                     s.execute(Action::CancelDelete, w, cx);
+                } else if s.colors.open() {
+                    s.execute(Action::Color(ColorCommand::Back), w, cx);
                 } else if s.review.is_some() {
                     s.execute(Action::Review, w, cx);
                 } else if s.library.standalone() {
                     s.execute(Action::Back, w, cx);
                 }
             }))
-            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
-                if s.interactive()
+                if s.colors.open() && s.interactive() {
+                    s.color_key(event, w, cx);
+                } else if s.interactive()
                     && s.review.is_none()
                     && !s.library.standalone()
                     && scroll::page(&s.editor_scroll, event)
