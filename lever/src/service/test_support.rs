@@ -4,7 +4,7 @@
 //! the JSON a peer is sent.
 
 use super::discovery::DiscoveryCoordinator;
-use super::{HarnessKey, Service, ServiceTiming, instances, wire};
+use super::{HarnessKey, RequestSender, Service, ServiceTiming, instances, wire};
 use crate::actions::ActionCatalog;
 use crate::channel::PeerProcess;
 use crate::discovery::SessionDiscoverer;
@@ -285,7 +285,7 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> wire::RequestOutcome {
-        self.answer_request_from(peer_id, is_person, is_tool, None, value, log)
+        self.answer_request_as(peer_id, is_person, is_tool, RequestSender::Person, value, log)
     }
 }
 
@@ -317,6 +317,25 @@ impl Service {
     ) -> RequestOutcome {
         self.answer_request_from(peer_id, is_person, is_tool, peer, value, log)
             .into()
+    }
+
+    pub fn handle_thread_request(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        owner: &str,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.answer_request_as(
+            peer_id,
+            is_person,
+            false,
+            RequestSender::Thread(owner.to_owned()),
+            value,
+            log,
+        )
+        .into()
     }
 
     /// As [`Service::take_reply_frames`].

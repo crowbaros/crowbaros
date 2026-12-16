@@ -3,11 +3,13 @@ mod promotion;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {
     crate::project::PreparedProject {
+        maker: crate::project::ProjectMaker::Person,
         cwd: path.into(),
         folder: crate::project::Folder {
             path: path.into(),
             identity: path.into(),
         },
+        enclosing: Vec::new(),
         created: false,
     }
 }
@@ -2492,8 +2494,8 @@ fn listing_threads_does_not_scan_finished_requests() {
     let store = store_in_temp("list-requests");
     begin_thread(&store, "t-1", "Review");
     let scan_steps = |store: &Store| {
-        let mut list = store.prepare_thread_summaries().unwrap();
-        list.query_one(params![true, -1, 0], |_| Ok(())).unwrap();
+        let mut list = store.prepare_thread_summaries("1").unwrap();
+        list.query_one(params![-1, 0], |_| Ok(())).unwrap();
         list.get_status(rusqlite::StatementStatus::FullscanStep)
     };
     let empty = scan_steps(&store);
@@ -2527,7 +2529,7 @@ fn listing_threads_does_not_scan_finished_requests() {
 }
 
 #[test]
-fn list_threads_page_filters_archived_and_paginates() {
+fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact() {
     let store = store_in_temp("list-threads-page");
     for (idx, (id, ts, archived)) in [
         ("t-1", 10, false),
@@ -2560,18 +2562,29 @@ fn list_threads_page_filters_archived_and_paginates() {
         }
     }
 
-    let (page1, total_active) = store.list_threads_page(false, 0, 2).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO projects VALUES ('p-book','Book');
+         UPDATE threads SET project_id='p-book', project_state='matched';",
+        )
+        .unwrap();
+    let (page1, total_active) = store.agent_history_page("t-1", &[], 0, 2).unwrap();
     assert_eq!(total_active, 3);
     assert_eq!(
         page1.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
         vec!["t-4", "t-3"]
     );
 
-    let (page2, _) = store.list_threads_page(false, 2, 2).unwrap();
+    let (page2, _) = store.agent_history_page("t-1", &[], 2, 2).unwrap();
     assert_eq!(page2.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t-1"]);
 
-    let (all_page, total_all) = store.list_threads_page(true, 0, 10).unwrap();
-    assert_eq!(total_all, 4);
+    let (partial, total) = store.agent_history_page("t-1", &["t-3", "t-4"], 0, 2).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(partial[0].id, "t-1");
+    assert_eq!(store.agent_history_page("t-1", &["t-1"], 0, 2).unwrap().1, 0);
+    let all_page = store.list_threads().unwrap();
+    assert_eq!(all_page.len(), 4);
     assert_eq!(
         all_page.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
         vec!["t-4", "t-3", "t-2", "t-1"]

@@ -22,7 +22,7 @@ def fixture(size):
     return folders, rows
 
 
-def seed_script(database, folders, rows):
+def seed_script(database, folders, rows, *, answers=None):
     return f"""
 from contextlib import closing
 from pathlib import Path
@@ -33,11 +33,12 @@ with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) a
         raise ValueError('expected an empty lab thread store')
     for folder in {folders!r}:
         Path(folder).mkdir()
+    answers = {answers or {}!r}
     for thread, title, cwd, stamp in {rows!r}:
         db.execute('''INSERT INTO threads (id,title,cwd,created_at,updated_at,title_by,harness_instance,model)
                       VALUES (?,?,?,?,?,'person','opencode','stub/stub-1')''', (thread,title,cwd,stamp,stamp+1))
         db.execute('''INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
-                      VALUES (?,1,?,'The route is ready.','done',?,?)''', (thread,title,stamp,stamp+1))
+                      VALUES (?,1,?,?,'done',?,?)''', (thread,title,answers.get(thread, 'The route is ready.'),stamp,stamp+1))
 """
 
 

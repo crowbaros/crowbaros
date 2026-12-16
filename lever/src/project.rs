@@ -4,10 +4,22 @@ mod folders;
 pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget};
 
 use crowbar_protocol::lever::ErrorCode;
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 /// The default parent directory under the person's home for new projects.
 pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
+
+pub(crate) enum ProjectMaker {
+    Person,
+    Agent { working_folders: BTreeSet<String> },
+}
+
+impl ProjectMaker {
+    pub(crate) fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent { .. })
+    }
+}
 
 /// Validation or filesystem failure while resolving or preparing a project
 /// folder.
@@ -20,6 +32,10 @@ pub(crate) enum ProjectError {
 }
 
 impl ProjectError {
+    pub(crate) fn needs_choice() -> Self {
+        Self::Invalid("Ask the person to choose the project for this thread.".into())
+    }
+
     pub(crate) fn code(&self) -> ErrorCode {
         match self {
             Self::Cancelled => ErrorCode::Cancelled,
@@ -210,9 +226,12 @@ pub(crate) fn ensure_project_dir(path: &Path) -> Result<bool, ProjectError> {
                     path.display()
                 )));
             }
-            std::fs::create_dir_all(path).map_err(|e| {
-                ProjectError::Filesystem(format!("Could not create project folder {}: {e}", path.display()))
-            })?;
+            let failed =
+                |e| ProjectError::Filesystem(format!("Could not create project folder {}: {e}", path.display()));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(failed)?;
+            }
+            std::fs::create_dir(path).map_err(failed)?;
             Ok(true)
         }
         Err(err) => Err(ProjectError::Filesystem(format!(

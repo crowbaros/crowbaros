@@ -18,6 +18,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
+| [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
@@ -222,6 +223,32 @@ The check returns to the draft, clicks the link and verifies the same
 target. In 04, both links should be muted after deletion. Check
 `results.json` for the saved draft, original Markdown in the transcript
 and message count.
+
+### Review project history
+
+```sh
+lab/void/desktop_check.py --only project-history
+```
+
+The [scenario](scenarios/project_history.py) uses OpenCode and a local
+scripted Model. It seeds three completed threads in an empty disposable
+store, opens CrowbarOS and Manuscript, then sends a question at home and
+another in CrowbarOS. Inspect the four `drawer-*.png` frames in order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Ctrl+L | 01-person | The person can reach all five threads, including the two questions at home. |
+| Open Chapter notes | 02-source | A single code block in Manuscript has a sentence on either side. Check the Copy control. |
+| Copy the block, Ctrl+L, open the CrowbarOS question, Ctrl+V | 03-selected | Only “A blue heron” is in the composer. Check the destination and keyboard focus. |
+| Enter | 04-refused | The selected text is sent. The Agent cannot open the Manuscript thread named by its earlier link. |
+
+In `results.json`, compare the person's five rows with the Agent's two
+in CrowbarOS and one at home. Check that a saved route in CrowbarOS is
+readable, becomes unavailable with an overlapping root, returns after
+the person chooses CrowbarOS and disappears on archive and deletion.
+The scenario checks the scripted Model's new requests and tool results.
+Keep raw logs local. Pair this with Lever's in-process history and
+assignment tests for session replacement, Stop and task returns.
 
 ### Review an Editor change
 

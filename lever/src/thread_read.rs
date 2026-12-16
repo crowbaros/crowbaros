@@ -4,6 +4,7 @@
 //! at 64 KiB, using Unicode scalar (`char`) indices for per-turn text pagination
 //! and never exposing raw Share payloads or attachment image thumbnails.
 
+use crate::mcp;
 use crate::store::{
     ActRecord, NoteRecord, RequestRecord, SteerRecord, Store, SubagentRecord, ThreadMoveRecord, ThreadRecord,
     ThreadSummary, TurnRecord,
@@ -21,6 +22,8 @@ pub const MAX_THREAD_READ_BYTES: usize = 64 * 1024;
 
 /// Hard UTF-8 byte cap for a single `list_threads` JSON response.
 pub const MAX_LIST_THREADS_BYTES: usize = 64 * 1024;
+
+pub(crate) const UNAVAILABLE: &str = "This thread is unavailable.";
 
 const DEFAULT_READ_LIMIT: usize = 10;
 const MAX_READ_LIMIT: usize = 50;
@@ -52,7 +55,6 @@ struct ReadThreadRequest {
 struct ListThreadsRequest {
     limit: usize,
     offset: usize,
-    include_archived: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,26 +246,17 @@ struct ThreadListItem {
     turns: u64,
 }
 
-/// Executes the `read_thread` MCP tool against `store` with the default 64 KiB
-/// response byte cap.
-pub fn read_thread(store: &Store, calling_thread_id: &str, arguments: &Value) -> Result<String, String> {
-    read_thread_with_cap(store, calling_thread_id, arguments, MAX_THREAD_READ_BYTES)
-}
-
-/// Executes the `read_thread` MCP tool against `store` enforcing `max_bytes`.
-pub fn read_thread_with_cap(
+pub(crate) fn read_thread(
     store: &Store,
-    calling_thread_id: &str,
+    caller: &str,
     arguments: &Value,
     max_bytes: usize,
+    access: impl FnOnce(&str, &str) -> Option<crate::store::HistoryAccess>,
 ) -> Result<String, String> {
-    let req = parse_read_thread_args(calling_thread_id, arguments)?;
-    let Some(meta) = store.thread_meta(&req.thread_id)? else {
-        return Err(format!("There is no thread {}.", req.thread_id));
-    };
-    let Some(record) = store.get_thread(&req.thread_id)? else {
-        return Err(format!("There is no thread {}.", req.thread_id));
-    };
+    let req = parse_read_thread_args(caller, arguments)?;
+    access(caller, &req.thread_id).ok_or(UNAVAILABLE)?;
+    let meta = store.thread_meta(&req.thread_id)?.ok_or(UNAVAILABLE)?;
+    let record = store.get_thread(&req.thread_id)?.ok_or(UNAVAILABLE)?;
 
     let state = derive_thread_state(&record);
     let total_turns = record.turns.len();
@@ -281,7 +274,7 @@ pub fn read_thread_with_cap(
 
     let mut response = ReadThreadResponse {
         thread_id: record.id.clone(),
-        title: record.title.clone(),
+        title: crate::fulcrum::strip_share_fences(&record.title),
         cwd: record.cwd.clone(),
         instance: record.harness_instance.clone(),
         harness_name: record.harness_name.clone(),
@@ -375,16 +368,15 @@ pub fn read_thread_with_cap(
     Ok(encoded)
 }
 
-/// Executes the `list_threads` MCP tool against `store` with the default 64 KiB
-/// response byte cap.
-pub fn list_threads(store: &Store, arguments: &Value) -> Result<String, String> {
-    list_threads_with_cap(store, arguments, MAX_LIST_THREADS_BYTES)
-}
-
-/// Executes the `list_threads` MCP tool against `store` enforcing `max_bytes`.
-pub fn list_threads_with_cap(store: &Store, arguments: &Value, max_bytes: usize) -> Result<String, String> {
+pub(crate) fn list_threads(
+    store: &Store,
+    caller: &str,
+    unavailable: &[&str],
+    arguments: &Value,
+    max_bytes: usize,
+) -> Result<String, String> {
     let req = parse_list_threads_args(arguments)?;
-    let (summaries, total) = store.list_threads_page(req.include_archived, req.offset, req.limit)?;
+    let (summaries, total) = store.agent_history_page(caller, unavailable, req.offset, req.limit)?;
 
     let mut response = ListThreadsResponse {
         threads: Vec::new(),
@@ -515,17 +507,10 @@ fn parse_list_threads_args(arguments: &Value) -> Result<ListThreadsRequest, Stri
         }
         Some(_) => return Err("list_threads 'cursor' must be a string.".to_string()),
     };
-    let include_archived = match map.get("include_archived") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err("list_threads 'include_archived' must be a boolean.".to_string()),
-    };
-
-    Ok(ListThreadsRequest {
-        limit,
-        offset,
-        include_archived,
-    })
+    if !matches!(map.get("include_archived"), None | Some(Value::Null | Value::Bool(_))) {
+        return Err("list_threads 'include_archived' must be a boolean.".to_string());
+    }
+    Ok(ListThreadsRequest { limit, offset })
 }
 
 fn parse_opt_u64_ge_1(map: &serde_json::Map<String, Value>, tool: &str, key: &str) -> Result<Option<u64>, String> {
@@ -581,7 +566,7 @@ fn derive_thread_state(record: &ThreadRecord) -> ThreadState {
 fn thread_list_item(summary: &ThreadSummary) -> ThreadListItem {
     ThreadListItem {
         thread_id: summary.id.clone(),
-        title: summary.title.clone(),
+        title: crate::fulcrum::strip_share_fences(&summary.title),
         cwd: summary.cwd.clone(),
         instance: summary.harness_instance.clone(),
         harness_name: summary.harness_name.clone(),
@@ -843,7 +828,11 @@ fn build_turn_view(
 ) -> TurnView {
     let mut truncated = false;
 
-    let clean_message = crate::fulcrum::strip_share_fences(&turn.message);
+    let clean_message = if turn.origin == Some(TurnOrigin::TaskResult) {
+        crowbar_protocol::lever::task_result_heading(&turn.message).to_owned()
+    } else {
+        crate::fulcrum::strip_share_fences(&turn.message)
+    };
     let (message, msg_trunc) = slice_chars(&clean_message, text_offset, max_chars);
     truncated |= msg_trunc;
 
@@ -891,7 +880,7 @@ fn build_turn_view(
         let requests: Vec<RequestView> = req_slice
             .iter()
             .map(|r| {
-                let detail = r.detail.as_deref().and_then(|d| {
+                let detail = history_detail(&r.title, r.detail.as_deref()).and_then(|d| {
                     let clean = crate::fulcrum::strip_share_fences(d);
                     let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
                     truncated |= t;
@@ -1013,18 +1002,18 @@ fn build_turn_view(
     }
 }
 
+pub(crate) fn history_detail<'a>(title: &str, detail: Option<&'a str>) -> Option<&'a str> {
+    detail.filter(|_| !mcp::is_history_or_task_tool(title) && crate::fulcrum::share_tool_kind(title).is_none())
+}
+
 fn build_act_view(act: &ActRecord, text_offset: usize, max_chars: usize) -> (ActView, bool) {
     let mut truncated = false;
-    let detail = if crate::fulcrum::share_tool_kind(&act.title).is_some() {
-        None
-    } else {
-        act.detail.as_deref().and_then(|d| {
-            let clean = crate::fulcrum::strip_share_fences(d);
-            let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
-            truncated |= t;
-            (!sliced.is_empty()).then_some(sliced)
-        })
-    };
+    let detail = history_detail(&act.title, act.detail.as_deref()).and_then(|d| {
+        let clean = crate::fulcrum::strip_share_fences(d);
+        let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
+        truncated |= t;
+        (!sliced.is_empty()).then_some(sliced)
+    });
     (
         ActView {
             id: act.id.clone(),
@@ -1125,6 +1114,21 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
 
+    fn read_thread(store: &Store, caller: &str, arguments: &Value) -> Result<String, String> {
+        read_thread_with_cap(store, caller, arguments, MAX_THREAD_READ_BYTES)
+    }
+
+    fn read_thread_with_cap(
+        store: &Store,
+        caller: &str,
+        arguments: &Value,
+        max_bytes: usize,
+    ) -> Result<String, String> {
+        super::read_thread(store, caller, arguments, max_bytes, |from, to| {
+            store.agent_history_access(from, to).unwrap()
+        })
+    }
+
     struct TempStore {
         path: PathBuf,
         store: Store,
@@ -1176,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn read_thread_defaults_to_calling_thread_and_reads_other_threads() {
+    fn a_thread_without_a_project_can_read_only_its_own_history() {
         let ts = TempStore::new("same-and-cross");
         seed_turn(&ts.store, "t-one", "First thread", "hi 1", "reply 1", 100);
         seed_turn(&ts.store, "t-two", "Second thread", "hi 2", "reply 2", 200);
@@ -1189,14 +1193,87 @@ mod tests {
         assert_eq!(same["turns"][0]["message"], "hi 1");
         assert_eq!(same["turns"][0]["answer"], "reply 1");
 
-        let cross: Value =
-            serde_json::from_str(&read_thread(&ts.store, "t-one", &json!({ "thread_id": "t-two" })).unwrap()).unwrap();
-        assert_eq!(cross["thread_id"], "t-two");
-        assert_eq!(cross["title"], "Second thread");
-        assert_eq!(cross["turns"][0]["message"], "hi 2");
+        for id in ["t-two", "t-missing", "crowbar-thread://t-two"] {
+            for view in ["messages", "activity"] {
+                let denied = read_thread(&ts.store, "t-one", &json!({"thread_id":id,"view":view,"turn":1}));
+                assert_eq!(denied.unwrap_err(), "This thread is unavailable.");
+            }
+        }
+    }
 
-        let missing = read_thread(&ts.store, "t-one", &json!({ "thread_id": "t-missing" }));
-        assert!(missing.is_err());
+    #[test]
+    fn retitling_an_act_keeps_its_history_and_task_payloads_with_the_person() {
+        let ts = TempStore::new("retitle");
+        let store = &ts.store;
+        let first = seed_turn(store, "t-one", "Draft", "Review", "Done", 100);
+        let (_, sub) = store
+            .upsert_subagent(
+                &SubagentPatch {
+                    thread_id: "t-one",
+                    turn_number: first,
+                    harness_session_id: "helper",
+                    title: Some("Reviewer"),
+                    state: Some(SubagentState::Done),
+                    error: None,
+                },
+                101,
+            )
+            .unwrap();
+        let mut act = ActPatch {
+            thread_id: "t-one",
+            turn_number: first,
+            harness_call_id: "reused",
+            is_new: true,
+            kind: Some("other"),
+            title: Some("crowbar_read_thread"),
+            state: Some(&ActState::Working),
+            detail: Some("Private input"),
+            replace_detail: false,
+        };
+        store.upsert_act(&act, 102).unwrap();
+        let second = seed_turn(store, "t-one", "Draft", "Check", "Ready", 200);
+        act.turn_number = second;
+        act.is_new = false;
+        act.title = Some("Completed tool");
+        act.state = Some(&ActState::Done);
+        act.detail = Some("Private history");
+        store.upsert_act(&act, 201).unwrap();
+        for (title, detail) in [
+            ("mcp__crowbar__task_result", Some("Private result")),
+            ("Completed", None),
+        ] {
+            store
+                .upsert_subagent_act(
+                    &crate::store::SubagentActPatch {
+                        thread_id: "t-one",
+                        subagent_id: &sub.id,
+                        harness_call_id: "reused",
+                        kind: None,
+                        title: Some(title),
+                        state: Some(&ActState::Done),
+                        detail,
+                        replace_detail: false,
+                    },
+                    202,
+                )
+                .unwrap();
+        }
+        act.is_new = true;
+        act.title = Some("Run tests");
+        act.detail = Some("All passed");
+        store.upsert_act(&act, 203).unwrap();
+        let record = store.get_thread("t-one").unwrap().unwrap();
+        assert_eq!(record.turns[0].acts[0].detail.as_deref(), Some("Private history"));
+        assert_eq!(
+            record.turns[0].subagents[0].acts[0].detail.as_deref(),
+            Some("Private result")
+        );
+        let activity = read_thread(store, "t-one", &json!({"view":"activity"})).unwrap();
+        let handoff = crate::handoff::render_thread_handoff_at(&record, "/book", None, 4096, None).unwrap();
+        for view in [activity, handoff] {
+            assert!(!view.contains("Private"), "{view}");
+            assert!(view.contains("All passed"), "{view}");
+        }
     }
 
     #[test]
@@ -1616,6 +1693,14 @@ mod tests {
         seed_turn(&ts.store, "t-2", "Two", "m2", "a2", 200);
         seed_turn(&ts.store, "t-3", "Three", "m3", "a3", 300);
         ts.store.archive_thread("t-2", true).unwrap();
+        let db = rusqlite::Connection::open(&ts.path).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects VALUES ('p-one','Book');
+            UPDATE threads SET project_id='p-one', project_state='matched';",
+        )
+        .unwrap();
+        let list_threads =
+            |store: &Store, args: &Value| super::list_threads(store, "t-1", &[], args, MAX_LIST_THREADS_BYTES);
 
         let p1: Value = serde_json::from_str(&list_threads(&ts.store, &json!({ "limit": 1 })).unwrap()).unwrap();
         assert_eq!(p1["total"], 2);
@@ -1633,12 +1718,14 @@ mod tests {
 
         let all: Value =
             serde_json::from_str(&list_threads(&ts.store, &json!({ "include_archived": true })).unwrap()).unwrap();
-        assert_eq!(all["total"], 3);
-        assert_eq!(all["threads"].as_array().unwrap().len(), 3);
+        assert_eq!(all["total"], 2);
+        assert_eq!(all["threads"].as_array().unwrap().len(), 2);
 
         seed_turn(&ts.store, "t-huge", &"H".repeat(2_000), "m", "a", 400);
+        db.execute_batch("UPDATE threads SET project_id='p-one', project_state='matched' WHERE id='t-huge';")
+            .unwrap();
         let cap = 600;
-        let raw = list_threads_with_cap(&ts.store, &json!({ "limit": 10 }), cap).unwrap();
+        let raw = super::list_threads(&ts.store, "t-huge", &[], &json!({ "limit": 10 }), cap).unwrap();
         assert!(raw.len() <= cap, "len {} > {cap}: {raw}", raw.len());
         let capped: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(capped["response_truncated"], true);

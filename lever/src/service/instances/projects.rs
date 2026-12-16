@@ -6,7 +6,7 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectError, ProjectTarget};
+use crate::project::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ClientRequest, DirectoryIdentity, ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -25,7 +25,7 @@ pub(in super::super) struct ReviewFolders {
 pub(in super::super) struct ProjectCaller {
     pub(in super::super) auth: String,
     pub(in super::super) turn: u64,
-    pub(in super::super) token: Option<String>,
+    pub(in super::super) token: String,
     pub(in super::super) session: Option<String>,
 }
 
@@ -426,7 +426,7 @@ impl Service {
             _ => None,
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
-        let pending = &mut self.instances.projects;
+        let pending = &self.instances.projects;
         let moving = match &check {
             ProjectCheck::Make(request) => Some(request.thread.clone()),
             _ => None,
@@ -462,7 +462,17 @@ impl Service {
             _ => None,
         };
         let target = match &check {
-            ProjectCheck::Make(request) => Some((request.target.clone(), request.reserved.clone())),
+            ProjectCheck::Make(request) => {
+                let maker = if request.caller.is_some() {
+                    match self.recorded().agent_project_folders(&request.thread) {
+                        Ok(working_folders) => ProjectMaker::Agent { working_folders },
+                        Err(error) => return error_outcome(error.code(), error.message()),
+                    }
+                } else {
+                    ProjectMaker::Person
+                };
+                Some((request.target.clone(), request.reserved.clone(), maker))
+            }
             _ => None,
         };
         let require_real = matches!(
@@ -480,7 +490,7 @@ impl Service {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let destination = destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved));
                 let folders_result = job.map(|job| job.run(&home));
-                let prepared = target.map(|(target, reserved)| target.prepare(&home, &reserved));
+                let prepared = target.map(|(target, reserved, maker)| target.prepare(&home, &reserved, maker));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)
@@ -503,7 +513,7 @@ impl Service {
         {
             return failed();
         }
-        pending.push(PendingProject {
+        self.instances.projects.push(PendingProject {
             moving,
             evidence,
             request: Some((peer, check)),
@@ -594,7 +604,7 @@ mod tests {
             caller: Some(ProjectCaller {
                 auth: String::new(),
                 turn: 1,
-                token: None,
+                token: String::new(),
                 session: None,
             }),
             expected: ProjectSource {
@@ -622,8 +632,12 @@ mod tests {
         assert!(result.prepared.is_none());
         tx.send(ProjectResult {
             prepared: Some(Ok(PreparedProject {
+                maker: ProjectMaker::Agent {
+                    working_folders: Default::default(),
+                },
                 cwd: "/work/Book".into(),
                 created: false,
+                enclosing: Vec::new(),
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
                     identity: "1:2".into(),

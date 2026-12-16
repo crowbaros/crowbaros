@@ -1,9 +1,9 @@
 use super::copies::{self, CopyPage};
-use super::{DEFAULT_PROJECTS_DIR, ProjectError, expand_tilde_candidate, list_subdirectories};
+use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
 use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, ProjectCopy, ProjectCopyStatus};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,14 +29,20 @@ fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
 }
 
 fn check_location(path: &Path, reserved: &[Folder]) -> Result<(), ProjectError> {
-    if reserved.is_empty() {
-        return Ok(());
+    if !reserved.is_empty() {
+        resolve_location(path, reserved)?;
     }
+    Ok(())
+}
+
+fn resolve_location(path: &Path, reserved: &[Folder]) -> Result<(PathBuf, bool), ProjectError> {
     let changed = || ProjectError::Filesystem("This project folder is missing or moved. Check its location.".into());
     let mut path = path.to_path_buf();
     'resolve: for _ in 0..=40 {
         let destination = crate::sys::normalize_lexical(&path);
+        let mut overlaps = false;
         for saved in reserved.iter().filter(|saved| destination.starts_with(&saved.path)) {
+            overlaps = true;
             let original = Path::new(&saved.path);
             if !original.canonicalize().is_ok_and(|real| real == original)
                 || Folder::inspect(original).as_ref() != Ok(saved)
@@ -44,7 +50,7 @@ fn check_location(path: &Path, reserved: &[Folder]) -> Result<(), ProjectError> 
                 return Err(changed());
             }
         }
-        let mut current = std::path::PathBuf::new();
+        let mut current = PathBuf::new();
         let mut parts = path.components();
         while let Some(part) = parts.next() {
             if part == Component::ParentDir {
@@ -60,13 +66,38 @@ fn check_location(path: &Path, reserved: &[Folder]) -> Result<(), ProjectError> 
                     continue 'resolve;
                 }
                 Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err(changed()),
             }
         }
-        return Ok(());
+        return Ok((destination, overlaps));
     }
     Err(changed())
+}
+
+fn check_creation(path: &Path, reserved: &[Folder], maker: &ProjectMaker) -> Result<Option<PathBuf>, ProjectError> {
+    let ProjectMaker::Agent { working_folders } = maker else {
+        check_location(path, reserved)?;
+        return Ok(None);
+    };
+    let (destination, overlaps) = resolve_location(path, reserved)?;
+    if overlaps {
+        return Err(ProjectError::needs_choice());
+    }
+    for cwd in working_folders {
+        let saved = Path::new(cwd);
+        if !saved.is_absolute() || saved.exists() {
+            continue;
+        }
+        if let Ok((working, _)) = resolve_location(saved, &[])
+            && (working.starts_with(&destination) || (destination.starts_with(&working) && !working.exists()))
+        {
+            return Err(ProjectError::Invalid(
+                "Ask the person to restore the folder or choose a new project location.".into(),
+            ));
+        }
+    }
+    Ok(Some(destination))
 }
 
 impl Folder {
@@ -233,13 +264,20 @@ pub(crate) enum ProjectTarget {
 }
 
 pub(crate) struct PreparedProject {
+    pub(crate) maker: ProjectMaker,
     pub(crate) cwd: String,
     pub(crate) folder: Folder,
+    pub(crate) enclosing: Vec<Folder>,
     pub(crate) created: bool,
 }
 
 impl ProjectTarget {
-    pub(crate) fn prepare(self, home: &Path, reserved: &[Folder]) -> Result<PreparedProject, ProjectError> {
+    pub(crate) fn prepare(
+        self,
+        home: &Path,
+        reserved: &[Folder],
+        maker: ProjectMaker,
+    ) -> Result<PreparedProject, ProjectError> {
         let (raw, name) = match &self {
             Self::Exact(path) => (Some(path.as_str()), None),
             Self::Named { name, place } => (place.as_deref(), Some(super::validate_name(name)?)),
@@ -256,17 +294,27 @@ impl ProjectTarget {
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
-        let created = match path.canonicalize() {
+        let (created, expected) = match path.canonicalize() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                check_location(&path, reserved)?;
-                super::ensure_project_dir(&path)?
+                let expected = check_creation(&path, reserved, &maker)?;
+                (super::ensure_project_dir(&path)?, expected)
             }
-            _ => false,
+            _ => (false, None),
         };
         let folder = Folder::open(text, home, reserved)?;
+        if expected.is_some_and(|path| path != Path::new(&folder.path)) {
+            return Err(ProjectError::needs_choice());
+        }
+        let enclosing = Path::new(&folder.path)
+            .ancestors()
+            .skip(1)
+            .map(Folder::inspect)
+            .collect::<Result<_, _>>()?;
         Ok(PreparedProject {
+            maker,
             cwd: text.to_owned(),
             folder,
+            enclosing,
             created,
         })
     }

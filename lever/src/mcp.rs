@@ -176,6 +176,22 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
     REVIEW_TOOLS.contains(&tool)
 }
 
+pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    [TOOL_READ_THREAD, TOOL_LIST_THREADS, TOOL_WAIT_THREAD]
+        .iter()
+        .chain(REVIEW_TOOLS)
+        .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool))
+}
+
+pub(crate) fn update_act_title(title: &mut String, update: Option<String>) {
+    if let Some(update) = update
+        && !is_history_or_task_tool(title)
+    {
+        *title = update;
+    }
+}
+
 pub(crate) fn review_tool_definitions() -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
     let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS,
@@ -292,7 +308,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_MAKE_PROJECT,
-            "description": "Tie the main thread to an existing or new project folder. Use the returned path for this turn. Later turns start there.",
+            "description": "Create a new folder for the main thread or reuse its own project folder. Ask the person to open any other existing folder or choose between overlapping projects. Use the returned path for this turn. Later turns start there.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -858,7 +874,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_THREAD,
-            "description": "Read messages or activity from a recorded thread, one page at a time. Returns up to 64 KiB with text offsets and no raw shares.",
+            "description": "Read this thread or another available thread in this project. A link gives no extra access. Returns up to 64 KiB per page with text offsets and no raw shares.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -915,7 +931,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_LIST_THREADS,
-            "description": "Find recorded threads and their IDs, project folders, harnesses and status. Returns a page of up to 64 KiB, most recently updated first.",
+            "description": "List this thread and available threads in its project. Without a project, only this thread is visible. Up to 64 KiB per page, most recently updated first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -928,10 +944,6 @@ pub fn tool_definitions() -> Value {
                     "cursor": {
                         "type": "string",
                         "description": "Optional pagination cursor returned as 'next_cursor' by a previous call."
-                    },
-                    "include_archived": {
-                        "type": "boolean",
-                        "description": "Whether to include archived threads (default false)."
                     }
                 },
                 "additionalProperties": false
