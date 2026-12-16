@@ -544,6 +544,46 @@ fn a_pending_first_send_never_sends_an_edit_a_retarget_or_anything_after_stop() 
 }
 
 #[test]
+fn sending_immediately_at_home_cannot_carry_over_a_projects_incompatible_model_or_effort() {
+    use crate::agent::slash::Run;
+    for same_model in [false, true] {
+        let mut ctrl = project_controller();
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        let folder = ctrl.state().catalog_scope();
+        ctrl.handle_event(catalog(folder.clone(), AgentEvent::Offer(sample_offer())));
+        ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+        ctrl.handle_event(catalog(folder, effort("high")));
+        ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Book draft".into()));
+        act(&mut ctrl, ThreadAction::List);
+        act(&mut ctrl, ThreadAction::New);
+        let home = ctrl.state().catalog_scope();
+        assert_eq!(home.cwd, None);
+        ctrl.handle_intent(AgentIntent::DraftChanged("At home".into()));
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        let mut offer = sample_offer();
+        if !same_model {
+            offer.models.truncate(1);
+        }
+        let reply = ctrl.handle_event(catalog(home.clone(), AgentEvent::Offer(offer)));
+        let sent = if same_model {
+            no_start(&reply);
+            assert!(has_command(
+                &reply,
+                |cmd| matches!(cmd, AgentCommand::FetchEfforts { scope, .. } if *scope == home)
+            ));
+            ctrl.handle_event(catalog(home, effort("low")))
+        } else {
+            reply
+        };
+        assert!(has_command(&sent, |cmd| matches!(cmd,
+            AgentCommand::Send { thread: None, project: None, text, model, effort: None, .. }
+            if text == "At home" && model.as_deref() == same_model.then_some("acme/large")
+        )));
+    }
+}
+
+#[test]
 fn an_effort_check_failure_waits_for_a_retry_and_then_clears() {
     use crate::agent::slash::Run;
     let mut ctrl = project_controller();

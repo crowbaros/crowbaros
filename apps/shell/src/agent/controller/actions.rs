@@ -108,6 +108,7 @@ impl AgentController {
                 } else {
                     None
                 };
+                let recheck_at_home = self.state.cwd().is_some() && self.state.last_model().is_some();
                 let same = self.state.draft_project().map(|p| (&p.id, &p.primary))
                     == project.as_ref().map(|p| (&p.id, &p.primary));
                 if self.state.thread().is_none()
@@ -136,7 +137,8 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                if project.is_some() || !self.state.connected() || self.state.needs_first_run_card() {
+                if project.is_some() || recheck_at_home || !self.state.connected() || self.state.needs_first_run_card()
+                {
                     self.state.choose_destination(project);
                 }
                 self.set_composer_text("", effects);
