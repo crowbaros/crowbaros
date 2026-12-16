@@ -56,7 +56,20 @@ fn only_source(dir: &TempDir) {
 fn clone_checks_out_the_default_branch_without_running_its_actions() {
     let dir = tempfile::tempdir().unwrap();
     let args = fixture(&dir);
-    let result = clone_repository(&args, GitEnvironment::Caller, &|| false).unwrap();
+    let staged = Cell::new(None);
+    let observe = || {
+        if let Some(folder) = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|item| item.file_name().as_encoded_bytes().starts_with(b".crowbar-clone-"))
+        {
+            staged.set(Some(DirectoryIdentity::from(&folder.metadata().unwrap())));
+        }
+        false
+    };
+    let result = clone_repository(&args, GitEnvironment::Caller, &observe).unwrap();
+    assert_eq!(result.identity, staged.take().unwrap());
+    assert!(!format!("{result:?}").contains(&result.identity.0));
     assert_eq!(
         serde_json::to_value(result).unwrap(),
         serde_json::json!({"destination":args.destination})

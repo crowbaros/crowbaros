@@ -208,6 +208,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Transcript { thread: thread() },
         ClientRequest::Projects { watch: true },
         ClientRequest::OpenProject {
+            expected_identity: None,
             path: folder.display().to_string(),
             create: false,
         },

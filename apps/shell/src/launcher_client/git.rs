@@ -1,7 +1,8 @@
 use super::LauncherClient;
 use crowbar_actions::ActionError;
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::launcher::{Done, GitCloneArgs, MAX_REPLY_BYTES, Reply};
+use crowbar_protocol::launcher::{GitCloneArgs, GitCloneReply, MAX_REPLY_BYTES, Reply};
+use crowbar_protocol::lever::DirectoryIdentity;
 use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
@@ -62,7 +63,7 @@ fn cancelled() -> ActionError {
     ActionError::unavailable("Clone cancelled. You can try again.")
 }
 
-pub(crate) fn clone_project(launcher: &LauncherClient, job: &CloneJob) -> Result<(), ActionError> {
+pub(crate) fn clone_project(launcher: &LauncherClient, job: &CloneJob) -> Result<DirectoryIdentity, ActionError> {
     if job.cancelled() {
         return Err(cancelled());
     }
@@ -71,7 +72,7 @@ pub(crate) fn clone_project(launcher: &LauncherClient, job: &CloneJob) -> Result
     exchange(socket, job)
 }
 
-fn exchange(socket: UnixStream, job: &CloneJob) -> Result<(), ActionError> {
+fn exchange(socket: UnixStream, job: &CloneJob) -> Result<DirectoryIdentity, ActionError> {
     let request = job.args.shell_request().ok_or_else(unavailable)?;
     socket
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -86,8 +87,9 @@ fn exchange(socket: UnixStream, job: &CloneJob) -> Result<(), ActionError> {
     }
     write_json_line(&mut &*socket, &request).map_err(|_| if job.cancelled() { cancelled() } else { unavailable() })?;
     let line = read_bounded_line(&*socket, MAX_REPLY_BYTES).map_err(|_| unavailable())?;
-    match serde_json::from_str::<Reply<Done>>(&line).map_err(|_| unavailable())? {
-        Reply::Accepted(_) => Ok(()),
+    match serde_json::from_str::<Reply<GitCloneReply>>(&line).map_err(|_| unavailable())? {
+        Reply::Accepted(reply) if !reply.identity.0.is_empty() => Ok(reply.identity),
+        Reply::Accepted(_) => Err(unavailable()),
         Reply::Refused(error) => Err(serde_json::from_value(error).unwrap_or_else(|_| unavailable())),
     }
 }
@@ -124,8 +126,15 @@ mod tests {
         read_bounded_line(&peer, MAX_SHELL_REQUEST_BYTES).unwrap();
         job.cancel();
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
-        write_json_line(&mut peer, &Reply::Accepted(Done {})).unwrap();
-        assert_eq!(result.join().unwrap(), Ok(()));
+        let identity = DirectoryIdentity("2:8:42".into());
+        write_json_line(
+            &mut peer,
+            &Reply::Accepted(GitCloneReply {
+                identity: identity.clone(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(result.join().unwrap(), Ok(identity));
     }
 
     #[test]
@@ -133,6 +142,9 @@ mod tests {
         for reply in [
             Vec::new(),
             br#"{"ok":true}"#.to_vec(),
+            b"{\"ok\":true}\n".to_vec(),
+            b"{\"ok\":true,\"identity\":null}\n".to_vec(),
+            b"{\"ok\":true,\"identity\":\"\"}\n".to_vec(),
             b"private\n".to_vec(),
             b"{\"ok\":false,\"error\":\"private\"}\n".to_vec(),
             vec![b'x'; MAX_REPLY_BYTES + 1],

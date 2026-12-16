@@ -2,6 +2,7 @@
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, CloneJob, DirEntry, DirListing};
+use crowbar_actions::git::ClonedRepository;
 use crowbar_protocol::launcher::GitCloneArgs;
 use crowbar_protocol::lever::ProjectSummary;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ pub(crate) enum CloneStep {
     Edit(String),
     Review(GitCloneArgs),
     Running(CloneJob),
-    Cloned(String),
+    Cloned(ClonedRepository),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -127,7 +128,11 @@ impl ProjectFormState {
                 let Some(path) = path.filter(|p| Some(p) == self.browse_dir.as_ref()) else {
                     return;
                 };
-                AgentCommand::OpenProject { path, create: false }
+                AgentCommand::OpenProject {
+                    path,
+                    create: false,
+                    expected_identity: None,
+                }
             }
             ProjectPanel::Add => {
                 let (Some(name), Some(place)) = (name, self.place.as_deref()) else {
@@ -136,6 +141,7 @@ impl ProjectFormState {
                 AgentCommand::OpenProject {
                     path: join_project_place(place, &name),
                     create: true,
+                    expected_identity: None,
                 }
             }
             ProjectPanel::Inspect(id) if self.get(id).is_some() && self.browse_open => {

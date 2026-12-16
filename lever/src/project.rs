@@ -1,6 +1,6 @@
 mod folders;
 
-pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget, directory_identity};
+pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::path::{Component, Path, PathBuf};

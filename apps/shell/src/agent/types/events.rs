@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::CloneJob;
-use crowbar_protocol::lever::{ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
+use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -209,7 +209,7 @@ pub(crate) enum AgentEvent {
         moved: ThreadMoveWire,
     },
     Projects(Vec<ProjectSummary>, Option<String>),
-    CloneFinished(CloneJob, Result<(), crowbar_actions::ActionError>),
+    CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::ActionError>),
     ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,
@@ -365,6 +365,7 @@ pub(crate) enum AgentCommand {
     OpenProject {
         path: String,
         create: bool,
+        expected_identity: Option<DirectoryIdentity>,
     },
     AddProjectFolder {
         project: String,

@@ -4,7 +4,7 @@ use crate::events::{self, Event};
 use crate::launcher_client::LauncherClient;
 use crowbar_actions::ActionError;
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::launcher::{Done, MAX_SHELL_REQUEST_BYTES, Reply};
+use crowbar_protocol::launcher::{GitCloneReply, MAX_SHELL_REQUEST_BYTES, Reply};
 use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -44,7 +44,7 @@ fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) 
 }
 
 fn refuse(socket: &mut UnixStream, error: ActionError) {
-    write_json_line(socket, &Reply::<Done>::Refused(json!(error))).unwrap();
+    write_json_line(socket, &Reply::<GitCloneReply>::Refused(json!(error))).unwrap();
 }
 
 fn finish_worker(view: &Entity<AgentSurface>, win: &mut VisualTestContext, rx: &events::Receiver) {
@@ -208,11 +208,15 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
         && m.agent.project().folder == "~/Book"));
     win.simulate_keystrokes("enter ctrl-enter");
     let mut retry = launcher_request(&listener, &source, &target);
-    write_json_line(&mut retry, &json!({"ok":true,"destination":"/another/folder"})).unwrap();
+    write_json_line(
+        &mut retry,
+        &json!({"ok":true,"identity":"2:8:42","destination":"/another/folder"}),
+    )
+    .unwrap();
     finish_worker(&view, win, &rx);
     assert!(model.read_with(win, |m, _| matches!(
         &m.agent.project().panel,
-        ProjectPanel::Clone(CloneStep::Cloned(path)) if Path::new(path) == target
+        ProjectPanel::Clone(CloneStep::Cloned(checkout)) if Path::new(&checkout.destination) == target && checkout.identity.0 == "2:8:42"
     ) && m.agent.project().saving));
     deliver(&view, win, json!({"reply":"project-saved","project":"clone"}));
     deliver(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
+use super::directory::DirectoryIdentity;
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
     InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewTarget, SecretValue, StatusInfo,
@@ -250,6 +251,8 @@ pub enum ClientRequest {
         path: String,
         #[serde(default, skip_serializing_if = "is_false")]
         create: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_identity: Option<DirectoryIdentity>,
     },
     AddProjectFolder {
         project: String,

@@ -282,9 +282,13 @@ impl Service {
                 path,
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
-            ClientRequest::OpenProject { path, create } => self.handle_open_project(peer_id, path, create, None),
+            ClientRequest::OpenProject {
+                path,
+                create,
+                expected_identity,
+            } => self.handle_open_project(peer_id, path, create, expected_identity, None),
             ClientRequest::AddProjectFolder { project, path } => {
-                self.handle_open_project(peer_id, path, false, Some(project))
+                self.handle_open_project(peer_id, path, false, None, Some(project))
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),

@@ -256,6 +256,11 @@ pub struct GitCloneArgs {
     pub destination: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCloneReply {
+    pub identity: crate::lever::DirectoryIdentity,
+}
+
 impl fmt::Debug for GitCloneArgs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("GitCloneArgs")
@@ -352,7 +357,7 @@ pub enum Request {
     },
     /// Save the widths inside the Agent's surface. Replies with [`Done`].
     SaveDrawerColumns { columns: crate::lever::DrawerColumns },
-    /// Clone as the person. Closing the write half cancels pending work. Replies with [`Done`] after publication.
+    /// Clone as the person. Closing the write half cancels pending work. Replies with [`GitCloneReply`] after publication.
     CloneRepository {
         #[serde(deserialize_with = "object")]
         args: GitCloneArgs,
@@ -1991,6 +1996,12 @@ mod tests {
         for (written, line) in [
             (accepted(Done {}), json!({"ok": true})),
             (
+                accepted(GitCloneReply {
+                    identity: crate::lever::DirectoryIdentity("2:8:42".into()),
+                }),
+                json!({"ok":true,"identity":"2:8:42"}),
+            ),
+            (
                 accepted(AppearanceChanged {
                     sequence: 5,
                     revision: Some(42),
@@ -2192,6 +2203,10 @@ mod tests {
             assert_eq!(serde_json::from_str::<Reply<T>>(&line).unwrap(), Reply::Accepted(body));
         }
         back(Done {});
+        back(GitCloneReply {
+            identity: crate::lever::DirectoryIdentity("2:8".into()),
+        });
+        assert!(read::<GitCloneReply>(json!({"ok":true})).is_err());
         for revision in [None, Some(0), Some(u64::MAX)] {
             let event = AppearanceChanged {
                 sequence: u64::MAX,

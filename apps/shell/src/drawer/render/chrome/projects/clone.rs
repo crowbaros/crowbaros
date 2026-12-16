@@ -151,10 +151,12 @@ impl AgentSurface {
                     cx,
                 ));
             }
-            CloneStep::Cloned(destination) => {
-                body = body
-                    .child(label("Cloned folder"))
-                    .child(value("cloned-folder", "Cloned folder", destination));
+            CloneStep::Cloned(checkout) => {
+                body = body.child(label("Cloned folder")).child(value(
+                    "cloned-folder",
+                    "Cloned folder",
+                    &checkout.destination,
+                ));
                 actions = actions.child(self.primary_button(
                     "clone-open",
                     if proj.saving {

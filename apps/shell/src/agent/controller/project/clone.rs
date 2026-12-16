@@ -4,8 +4,9 @@ use super::{
 };
 use crowbar_actions::{
     ActionError, ErrorKind,
-    git::{repository_name, validate_clone},
+    git::{ClonedRepository, repository_name, validate_clone},
 };
+use crowbar_protocol::lever::DirectoryIdentity;
 
 fn suggestion(remote: &str) -> String {
     repository_name(remote).map_or_else(|_| String::new(), |name| format!("~/{name}"))
@@ -112,7 +113,7 @@ impl ProjectFormState {
     pub(in crate::agent::controller) fn finish_clone(
         &mut self,
         job: CloneJob,
-        result: Result<(), ActionError>,
+        result: Result<DirectoryIdentity, ActionError>,
         state: &AgentState,
         effects: &mut Vec<AgentEffect>,
     ) {
@@ -120,9 +121,12 @@ impl ProjectFormState {
             return;
         }
         match result {
-            Ok(()) => {
+            Ok(identity) => {
                 let cancelled = job.cancelled();
-                self.panel = ProjectPanel::Clone(CloneStep::Cloned(job.args.destination));
+                self.panel = ProjectPanel::Clone(CloneStep::Cloned(ClonedRepository {
+                    destination: job.args.destination,
+                    identity,
+                }));
                 if cancelled {
                     self.error =
                         Some("Git finished before cancellation. You can open the folder or leave it on disk.".into());
@@ -143,7 +147,7 @@ impl ProjectFormState {
     }
 
     pub(in crate::agent::controller) fn open_clone(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
-        let ProjectPanel::Clone(CloneStep::Cloned(destination)) = &self.panel else {
+        let ProjectPanel::Clone(CloneStep::Cloned(checkout)) = &self.panel else {
             return;
         };
         if self.saving {
@@ -156,8 +160,9 @@ impl ProjectFormState {
         self.saving = true;
         self.error = None;
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenProject {
-            path: destination.clone(),
+            path: checkout.destination.clone(),
             create: false,
+            expected_identity: Some(checkout.identity.clone()),
         }));
     }
 }

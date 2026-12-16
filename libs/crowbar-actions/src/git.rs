@@ -1,5 +1,6 @@
 use crate::ActionError;
 pub use crowbar_protocol::launcher::GitCloneArgs;
+use crowbar_protocol::lever::DirectoryIdentity;
 use rustix::fs::{Mode, OFlags, RenameFlags, open, renameat_with};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Serialize;
@@ -28,6 +29,8 @@ pub enum GitEnvironment<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ClonedRepository {
     pub destination: String,
+    #[serde(skip)]
+    pub identity: DirectoryIdentity,
 }
 
 fn displayable(value: &str) -> bool {
@@ -234,6 +237,7 @@ pub fn clone_repository(
     if cancelled() {
         return Err(cancelled_error());
     }
+    let identity = DirectoryIdentity::from(&staging.path().symlink_metadata().map_err(|_| unavailable())?);
     let child = git_command(&args.remote, staging.path(), environment)
         .spawn()
         .map_err(|_| ActionError::unavailable("Could not start Git. Check that Git is installed."))?;
@@ -253,5 +257,6 @@ pub fn clone_repository(
     let _ = staging.keep();
     Ok(ClonedRepository {
         destination: args.destination.clone(),
+        identity,
     })
 }

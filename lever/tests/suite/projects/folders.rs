@@ -1,4 +1,5 @@
 use crate::common::*;
+use crowbar_protocol::lever::DirectoryIdentity;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -95,6 +96,43 @@ fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart()
         "project-error"
     );
     assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), saved);
+    assert!(threads(&mut drawer).is_empty());
+}
+
+#[test]
+fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let target = home.join("Book");
+    let moved = home.join("Original");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("text"), "original").unwrap();
+    let identity = DirectoryIdentity::from(&target.symlink_metadata().unwrap());
+    let request = json!({"op":"open-project","path":target,"expected_identity":identity});
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    fs::rename(&target, &moved).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("text"), "replacement").unwrap();
+    for _ in 0..2 {
+        let refused = ask_lever(&mut drawer, request.clone());
+        assert_eq!(refused["code"], "project-error");
+        assert!(refused["message"].as_str().unwrap().contains("cloned folder"));
+        assert!(!refused.to_string().contains(&identity.0));
+        assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"}))["projects"], json!([]));
+    }
+    assert_eq!(fs::read_to_string(moved.join("text")).unwrap(), "original");
+    assert_eq!(fs::read_to_string(target.join("text")).unwrap(), "replacement");
+    fs::rename(&target, home.join("Replacement")).unwrap();
+    fs::rename(&moved, &target).unwrap();
+    let saved = ask_lever(&mut drawer, request.clone());
+    assert_eq!(saved["reply"], "project-saved");
+    assert_eq!(ask_lever(&mut drawer, request), saved);
+    let projects = ask_lever(&mut drawer, json!({"op":"projects"}));
+    assert_eq!(
+        projects["projects"],
+        json!([{"id":saved["project"],"name":"Book","primary":target}])
+    );
     assert!(threads(&mut drawer).is_empty());
 }
 

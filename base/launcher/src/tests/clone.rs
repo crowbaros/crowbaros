@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_protocol::lever::DirectoryIdentity;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -25,6 +26,11 @@ fn request(source: &Path, destination: &Path) -> Value {
     json!({"op":"clone_repository","args":{"remote":source,"destination":destination}})
 }
 
+fn check_success(reply: Value, destination: &Path) {
+    let checkout = destination.symlink_metadata().unwrap();
+    assert!(reply == json!({"ok":true,"identity":DirectoryIdentity::from(&checkout)}));
+}
+
 #[test]
 fn the_shell_can_request_a_private_checkout_owned_by_the_person() {
     let home = Home::new();
@@ -35,7 +41,7 @@ fn the_shell_can_request_a_private_checkout_owned_by_the_person() {
     let server = test_shell_server(&home, &dir, MAX_IN_FLIGHT);
     let accept = accept_shell_connections(server.clone(), UnixListener::bind(&socket).unwrap(), 2, FakeRunner::new);
     let clone = request(&source, &destination);
-    assert_eq!(exchange_json(&socket, &clone), json!({"ok":true}));
+    check_success(exchange_json(&socket, &clone), &destination);
     let checkout = destination.symlink_metadata().unwrap();
     assert!(checkout.is_dir());
     assert_eq!(checkout.uid(), server.person.uid);
@@ -66,7 +72,7 @@ fn clone_refusals_keep_the_remote_private_and_allow_retry() {
     assert!(!destination.exists());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
     bare_repository(&home);
-    assert_eq!(exchange_json(&socket, &invalid), json!({"ok":true}));
+    check_success(exchange_json(&socket, &invalid), &destination);
     assert!(destination.join(".git/HEAD").is_file());
     accept.join().unwrap();
 }
@@ -139,7 +145,7 @@ fn a_running_clone_uses_one_slot_and_stops_on_cancellation_or_disconnect() {
         drop(hold);
         fs::remove_file(&config).unwrap();
         fs::write(&config, "[core]\n\tbare = true\n").unwrap();
-        assert_eq!(exchange_json(&socket, &clone), json!({"ok":true}));
+        check_success(exchange_json(&socket, &clone), &destination);
         accept.join().unwrap();
     }
 }

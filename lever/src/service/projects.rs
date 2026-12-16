@@ -3,7 +3,7 @@ use super::instances::ProjectCheck;
 use super::wire::{Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, error_outcome, store_failed};
 use crate::log::Log;
 use crate::project::{CheckedFolders, FolderJob, ProjectError};
-use crowbar_protocol::lever::{ErrorCode, Event, Reply};
+use crowbar_protocol::lever::{DirectoryIdentity, ErrorCode, Event, Reply};
 
 fn answer(reply: Reply) -> RequestOutcome {
     RequestOutcome {
@@ -32,8 +32,15 @@ impl Service {
         peer: u64,
         path: String,
         create: bool,
+        expected_identity: Option<DirectoryIdentity>,
         project: Option<String>,
     ) -> RequestOutcome {
+        if create && expected_identity.is_some() {
+            return error_outcome(
+                ErrorCode::ProjectError,
+                "Open the cloned folder without creating a new one.",
+            );
+        }
         let reserved = match self.recorded().reserved_project_folders() {
             Ok(paths) => paths,
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
@@ -43,6 +50,7 @@ impl Service {
         } else {
             FolderJob::Open {
                 path,
+                expected_identity,
                 project,
                 reserved,
             }

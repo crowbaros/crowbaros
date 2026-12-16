@@ -7626,6 +7626,10 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         );
         assert_eq!(
             read_frame(&mut peer).unwrap(),
+            json!({"op":"open-project","path":"/work/Reading","expected_identity":"2:8:42"})
+        );
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
             json!({"op":"add-project-folder","project":"one","path":"/docs"})
         );
         assert_eq!(
@@ -7654,10 +7658,17 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
                     sender.dispatch(AgentCommand::OpenProject {
                         path: "/work/Books".into(),
                         create: false,
+                        expected_identity: None,
                     });
                     sender.dispatch(AgentCommand::OpenProject {
                         path: "~/Projects/Notes".into(),
                         create: true,
+                        expected_identity: None,
+                    });
+                    sender.dispatch(AgentCommand::OpenProject {
+                        path: "/work/Reading".into(),
+                        create: false,
+                        expected_identity: Some(crowbar_protocol::lever::DirectoryIdentity("2:8:42".into())),
                     });
                     sender.dispatch(AgentCommand::AddProjectFolder {
                         project: "one".into(),

@@ -40,9 +40,9 @@ use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    BrightnessReply, Done, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest,
-    PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences,
-    ScreenshotSaved, person_socket,
+    BrightnessReply, Done, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES,
+    PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace,
+    SavedPreferences, ScreenshotSaved, person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -580,7 +580,7 @@ struct ShellServer {
 }
 
 impl ShellServer {
-    fn clone_project(&self, connection: &UnixStream, args: &GitCloneArgs) -> Reply<Done> {
+    fn clone_project(&self, connection: &UnixStream, args: &GitCloneArgs) -> Reply<GitCloneReply> {
         let Ok(_guard) = self.writes.checkout.try_lock() else {
             let busy =
                 crowbar_actions::ActionError::unavailable("Another clone is in progress. Try again when it finishes.");
@@ -592,7 +592,9 @@ impl ShellServer {
             session_bus: &session_bus::address(self.person.uid),
         };
         match crowbar_actions::git::clone_repository(args, environment, &|| disconnected(connection)) {
-            Ok(_) => Reply::Accepted(Done {}),
+            Ok(checkout) => Reply::Accepted(GitCloneReply {
+                identity: checkout.identity,
+            }),
             Err(error) => Reply::Refused(serde_json::json!(error)),
         }
     }

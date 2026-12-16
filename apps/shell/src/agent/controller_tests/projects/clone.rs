@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::{controller::CloneStep, types::CloneJob};
-use crowbar_actions::ActionError;
+use crowbar_actions::{ActionError, git::ClonedRepository};
+use crowbar_protocol::lever::DirectoryIdentity;
 
 fn editing() -> AgentController {
     let mut ctrl = AgentController::new(true);
@@ -49,7 +50,7 @@ fn start(ctrl: &mut AgentController) -> CloneJob {
 }
 
 fn completed(job: &CloneJob) -> AgentEvent {
-    AgentEvent::CloneFinished(job.clone(), Ok(()))
+    AgentEvent::CloneFinished(job.clone(), Ok(DirectoryIdentity("2:8:42".into())))
 }
 
 fn only_opens(effects: &[AgentEffect], destination: &str) {
@@ -65,7 +66,8 @@ fn only_opens(effects: &[AgentEffect], destination: &str) {
         commands,
         [&AgentCommand::OpenProject {
             path: destination.into(),
-            create: false
+            create: false,
+            expected_identity: Some(DirectoryIdentity("2:8:42".into())),
         }]
     );
 }
@@ -176,7 +178,10 @@ fn a_clone_published_just_before_cancellation_waits_for_an_explicit_open() {
     assert!(!ctrl.project().saving);
     assert_eq!(
         ctrl.project().panel,
-        ProjectPanel::Clone(CloneStep::Cloned(job.args.destination.clone()))
+        ProjectPanel::Clone(CloneStep::Cloned(ClonedRepository {
+            destination: job.args.destination.clone(),
+            identity: DirectoryIdentity("2:8:42".into()),
+        }))
     );
     assert!(
         ctrl.project()

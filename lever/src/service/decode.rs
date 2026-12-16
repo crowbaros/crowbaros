@@ -1230,10 +1230,12 @@ mod tests {
             ClientRequest::Projects { watch: false },
             ClientRequest::Projects { watch: true },
             ClientRequest::OpenProject {
+                expected_identity: None,
                 path: "~/book".into(),
                 create: true,
             },
             ClientRequest::OpenProject {
+                expected_identity: None,
                 path: "~/book".into(),
                 create: false,
             },
