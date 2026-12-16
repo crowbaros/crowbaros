@@ -748,6 +748,7 @@ impl AgentSurface {
             .id(SharedString::from(heading.clone()))
             .role(Role::Button)
             .aria_label(name.clone())
+            .aria_description(project.primary.clone())
             .aria_expanded(expanded)
             .track_focus(&controls.push(&heading, Some(id), true, cx))
             .tab_index(0)
@@ -785,6 +786,7 @@ impl AgentSurface {
         let enter = start.clone();
         let plus = style::icon_button(SharedString::from(add.clone()), "plus", label, ready, p)
             .track_focus(&controls.push(&add, Some(id), true, cx))
+            .aria_description(project.primary.clone())
             .aria_keyshortcuts("Control+Shift+N")
             .aria_disabled(!ready)
             .child(tracked(&self.frame, add, in_thread_area))

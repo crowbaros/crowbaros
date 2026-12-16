@@ -127,14 +127,19 @@ pub(crate) fn row_title_or_untitled(title: &str) -> String {
 }
 
 pub(crate) fn project_name(project: &ProjectSummary, saved: &[ProjectSummary]) -> String {
-    if saved
-        .iter()
-        .any(|other| other.id != project.id && other.name == project.name)
-    {
-        format!("{} · {}", project.name, project.primary)
-    } else {
-        project.name.clone()
+    let others = saved.iter().filter(|p| p.id != project.id && p.name == project.name);
+    if others.clone().next().is_none() {
+        return project.name.clone();
     }
+    if let Some((parent, leaf)) = project.primary.rsplit_once('/')
+        && leaf == project.name
+        && let Some((start, _)) = parent
+            .rmatch_indices('/')
+            .find(|(i, _)| !others.clone().any(|p| p.primary.ends_with(&project.primary[*i..])))
+    {
+        return format!("{} · {}", project.name, &parent[start + 1..]);
+    }
+    format!("{} · {}", project.name, project.primary)
 }
 
 pub(crate) fn instance_name(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> String {
@@ -794,6 +799,25 @@ mod tests {
             row.name(),
             "Fix the drawer flicker, project crowbaros, Model Sonnet 5.5, on Claude Work, changed 1h ago"
         );
+    }
+
+    #[test]
+    fn matching_project_names_show_the_distinct_folders_before_the_path_can_be_clipped() {
+        let saved = [
+            "/work/notes/Folders/Manuscript",
+            "/work/notes/Folders/other/Manuscript",
+            "/work/archive/Folders/Manuscript",
+        ]
+        .map(|path| ProjectSummary {
+            id: path.into(),
+            name: "Manuscript".into(),
+            primary: path.into(),
+            folders: Vec::new(),
+        });
+        assert_eq!(project_name(&saved[0], &saved), "Manuscript · notes/Folders");
+        assert_eq!(project_name(&saved[1], &saved), "Manuscript · other");
+        assert_eq!(project_name(&saved[2], &saved), "Manuscript · archive/Folders");
+        assert_eq!(project_name(&saved[0], &saved[..1]), "Manuscript");
     }
 
     #[test]

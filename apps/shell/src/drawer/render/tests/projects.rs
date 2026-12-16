@@ -374,7 +374,19 @@ fn same_named_project_rows_show_separate_paths_and_leave_a_list_open_on_return(c
     ];
     let entries = rows.map(|(id, name, primary)| json!({"id":id,"name":name,"primary":primary}));
     deliver(&view, win, json!({"event":"projects","projects":entries}));
-    win.simulate_keystrokes("ctrl-l ctrl-p");
+    win.simulate_keystrokes("ctrl-l");
+    for path in [rows[2].2, rows[3].2] {
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button
+                    && node.label() == Some("New thread in Manuscript")
+                    && node.description() == Some(path))
+        );
+    }
+    win.simulate_keystrokes("ctrl-p");
     for (id, name, path) in rows {
         assert!(has(win, Role::Button, &format!("{name}, {path}")));
         let control = format!("project:{id}");
