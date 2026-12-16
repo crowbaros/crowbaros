@@ -332,6 +332,12 @@ class Changes(unittest.TestCase):
         needs = self.needs(base=self.first, head=head)
         self.assertIn('crowbar-ui', needs['interface_packages'].split())
 
+    def test_a_cursor_mask_checks_the_preview_and_the_renderer(self):
+        head = self.commit({'compositor/assets/cursors/arrow.mask': 'mask'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+
     def test_a_frame_mask_checks_both_the_renderer_and_the_icon_source(self):
         head = self.commit({'compositor/assets/icons/folder.alpha': 'mask'})
         needs = self.needs(base=self.first, head=head)
