@@ -1121,6 +1121,26 @@ fn an_agent_edit_can_be_reviewed_without_a_write_and_undone_while_keeping_person
 }
 
 #[gpui::test]
+fn compact_history_wraps_the_time_offset_and_agent_source(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = agent_edit(&root, true);
+    let saved = paths.theme_store().appearance_history().unwrap();
+    let time = saved[1].local_time.unwrap().format("%b %-d, %Y · %H:%M:%S %:z");
+    let cx = open(paths, backends, cx);
+    super::compact::resize(cx, 213., 300.);
+    let report = assert_window_tree(cx);
+    let meta = report
+        .controls
+        .iter()
+        .find(|c| c.name.contains("Agent · Appearance"))
+        .unwrap();
+    let bounds = meta.bounds.unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(bounds.y1 - bounds.y0 > 24. * scale, "{bounds:?}");
+    assert_eq!(meta.name, format!("{time} · Agent · Appearance"));
+}
+
+#[gpui::test]
 fn compact_agent_review_shows_both_choices_and_replaces_only_the_named_edit(cx: &mut TestAppContext) {
     use crowbar_theme::style::{Corners, Density, Style};
     let root = tempfile::tempdir().unwrap();

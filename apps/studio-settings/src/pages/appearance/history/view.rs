@@ -19,7 +19,7 @@ use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, 
 fn time(entry: &HistoryEntry) -> String {
     entry.local_time.map_or_else(
         || "Time unavailable".into(),
-        |date| date.format("%b %-d, %Y · %H:%M:%S").to_string(),
+        |date| date.format("%b %-d, %Y · %H:%M:%S %:z").to_string(),
     )
 }
 
@@ -271,31 +271,33 @@ fn card(
                         .child(format!("{side} · Revision {}", entry.revision)),
                 ),
         )
+        .child(status(
+            p,
+            meta_id,
+            format!("{} · {}", time(entry), source(entry)),
+            if entry.pinned { p.focus } else { p.muted },
+        ))
         .child(
-            status(
-                p,
-                meta_id,
-                format!("{} · {}", time(entry), source(entry)),
-                if entry.pinned { p.focus } else { p.muted },
-            )
-            .truncate(),
-        )
-        .child(
-            div().flex().justify_center().my_2().child(
-                crowbar_ui::styled_desktop_scene(
-                    card.artwork.clone(),
-                    desktop,
-                    width,
-                    desktop.surface_style(entry.after.visuals),
-                )
-                .id(if current { "current-sample" } else { "selected-sample" })
-                .role(Role::Image)
-                .aria_label(if card.artwork.is_some() {
-                    format!("{side} desktop with bundled artwork")
-                } else {
-                    format!("{side} desktop color sample")
-                }),
-            ),
+            div()
+                .flex()
+                .justify_center()
+                .my_2()
+                .when(super::super::short_window(window), gpui::Styled::my_1)
+                .child(
+                    crowbar_ui::styled_desktop_scene(
+                        card.artwork.clone(),
+                        desktop,
+                        width,
+                        desktop.surface_style(entry.after.visuals),
+                    )
+                    .id(if current { "current-sample" } else { "selected-sample" })
+                    .role(Role::Image)
+                    .aria_label(if card.artwork.is_some() {
+                        format!("{side} desktop with bundled artwork")
+                    } else {
+                        format!("{side} desktop color sample")
+                    }),
+                ),
         )
         .child(
             status(
