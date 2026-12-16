@@ -429,7 +429,8 @@ def exercise_project_starts(stub, terminal):
     plus = 'new-thread-in:' + project
     stub.write_opencode_cfg(include_spare=True, folder=repo)
     session.key('meta_l', 'spc')
-    session.wait('the drawer returns to the home thread', lambda: completed(session.agent_view()))
+    home_thread = session.wait('the drawer returns to the home thread',
+                               lambda: (v := session.agent_view()) and completed(v) and v['state']['thread'])
 
     def click(control):
         stub.click_control(control, click=session.click)
@@ -478,7 +479,8 @@ def exercise_project_starts(stub, terminal):
     click('new-thread-in:' + catalog[checkout][0])
     fresh = draft(checkout)
     session.check('the cloned project opens an empty draft without sending or creating a thread',
-                  len(fresh['state']['threads']) == 1 and len(first_messages(stub.stub_requests())) == 1)
+                  [t['thread'] for t in fresh['state']['threads']] == [home_thread]
+                  and len(first_messages(stub.stub_requests())) == 1)
     frame(session, '10a-checkout', previous=folded)
     listing()
     click(plus)

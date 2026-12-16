@@ -429,7 +429,8 @@ class FocusedDrawer(unittest.TestCase):
 
         listed = view('new-thread-in:repo', 'new-thread-in:clone', 'thread:0', 'new-thread', list_view=True)
         home = view('copy:md-1', thread='home', turns=[dict(state=dict(kind='done'))])
-        views = [home, listed, listed, view('draft-destination', cwd=checkout, models=[]),
+        fresh = view('draft-destination', cwd=checkout, models=[], threads=[dict(thread='home')])
+        views = [home, listed, listed, fresh,
                  listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
                  dict(view(pending_model='spare/spare-1', draft='/effort '), list=dict(items=['choice:high', 'choice:low'])),
