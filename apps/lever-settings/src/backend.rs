@@ -159,7 +159,10 @@ impl LiveLeverBackend {
     }
 
     fn request(&self, req: &ClientRequest) -> Result<Reply, BackendError> {
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        self.request_before(req, Instant::now() + REQUEST_TIMEOUT)
+    }
+
+    fn request_before(&self, req: &ClientRequest, deadline: Instant) -> Result<Reply, BackendError> {
         let mut stream = self.connect(deadline)?;
         stream
             .write_frame_before(req, deadline)
@@ -1071,6 +1074,7 @@ mod tests {
                 return;
             }
             if !closes {
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let _ = std::io::Read::read(&mut stream, &mut [0u8; 1]);
             }
         });
@@ -1204,16 +1208,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "waits out the whole of a request's time"]
     fn a_request_lever_never_answers_ends_when_its_time_is_up() {
-        let began = Instant::now();
+        let (backend, server, dir) = lever_sending("silent", vec![framed(AN_EVENT)], false);
+        let deadline = Instant::now() + Duration::from_millis(500);
         assert_eq!(
-            asked("silent", &[AN_EVENT], false),
+            backend.request_before(&ClientRequest::Instances, deadline),
             Err(BackendError::Disconnected(
                 "Lost connection to Lever: timed out waiting for peer".into()
             ))
         );
-        assert!(began.elapsed() >= REQUEST_TIMEOUT);
+        assert!(Instant::now() >= deadline);
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
