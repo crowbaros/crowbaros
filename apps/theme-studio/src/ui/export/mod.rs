@@ -100,7 +100,11 @@ pub(super) enum Outcome {
 
 impl Workspace {
     pub(super) fn new(draft: &Draft, w: &mut Window, cx: &mut Context<Studio>) -> Self {
-        let generated = draft.pictures().iter().filter(|art| art.recipe().is_some()).count();
+        let generated = draft
+            .pictures()
+            .iter()
+            .filter(|art| art.authored_recipe().is_some())
+            .count();
         let author = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder("Public credit")

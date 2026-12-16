@@ -246,7 +246,7 @@ impl View<'_> {
             );
         }
         let details = if self.draft.pictures().len() > page.generated {
-            "Pictures you added stay private. Choose a new folder name to review what will go in it."
+            "Imported pictures and copied artwork stay private. Choose a new folder name to review what will go in it."
         } else {
             "Choose a new folder name. You can review the contents before writing."
         };
@@ -323,7 +323,9 @@ impl View<'_> {
         let mut names = report.variants.first().into_iter().flat_map(|v| v.wallpapers.iter());
         if !report.included.is_empty() {
             for (index, picture) in self.draft.pictures().iter().enumerate() {
-                let Some(recipe) = picture.recipe() else { continue };
+                let Some(recipe) = picture.authored_recipe() else {
+                    continue;
+                };
                 let Some(id) = names.next() else { continue };
                 let description = format!("{} · {}", recipe.settings.generator.label(), recipe.settings.seed);
                 let label = if Some(id) == first {

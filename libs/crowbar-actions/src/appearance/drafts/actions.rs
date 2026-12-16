@@ -148,6 +148,10 @@ pub struct SavedTheme {
 }
 
 impl DraftSummary {
+    pub(in crate::appearance) fn generated_here(&self, index: usize) -> bool {
+        self.assets.get(index).is_some_and(|asset| asset.generated_here)
+    }
+
     pub(in crate::appearance) fn recipes(&self, paths: &AppearancePaths) -> Result<Vec<Option<Recipe>>, ActionError> {
         let dir = storage::directory(paths)?.join(&self.info.id);
         let recipes = self

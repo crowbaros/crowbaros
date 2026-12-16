@@ -5,6 +5,45 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn a_duplicate_cannot_publish_an_unlicensed_recipe_alongside_new_studies() {
+    use crate::appearance::drafts::{self, Draft, WallpaperStudy};
+    use crowbar_theme::artwork::{Generator, Recipe, Settings};
+
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(folder.path().join("config"), folder.path().join("installed"));
+    let mut original = Draft::blank();
+    original.name = "Breaker".into();
+    let art = |seed| {
+        let settings = Settings {
+            generator: Generator::Waves,
+            seed,
+            ..Settings::default()
+        };
+        WallpaperStudy::render(Recipe::new(settings, &Draft::blank().colors()), &|| false).unwrap()
+    };
+    let first = art(14);
+    original.use_wallpaper(&first, None).unwrap();
+    let saved = drafts::save_draft(&paths, &original).unwrap();
+    drafts::save_as_theme(&paths, &saved, "Tide").unwrap();
+    let copy = Draft::duplicate(&paths, "tide").unwrap();
+    drafts::save_draft(&paths, &copy).unwrap();
+    let mut copy = drafts::open_draft(&paths, "tide-copy").unwrap();
+    copy.use_wallpaper(&first, Some(0)).unwrap();
+    copy.use_wallpaper(&art(15), None).unwrap();
+    copy.select(0).unwrap();
+    drafts::save_draft(&paths, &copy).unwrap();
+    let target = folder.path().join("Art");
+    let args = json!({"source":{"draft":"tide-copy","expected_revision":2,"author":"Coast","license":"CC0-1.0","include_generated":true},"destination":target});
+    let preview = dispatch::run_json("theme", "export", args, &paths).unwrap().1;
+    assert_eq!(preview["included"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["included"][0]["id"], "waves-2");
+    assert_eq!(preview["excluded"][0]["item"], "waves-1");
+    assert!(preview["excluded"][0]["reason"].as_str().unwrap().contains("license"));
+    assert_eq!(preview["variants"][0]["default"], "waves-2");
+    assert!(!target.exists());
+}
+
+#[test]
 fn a_portable_family_carries_the_required_mit_notices_without_copying_unreviewed_files() {
     let folder = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(folder.path().join("settings"), folder.path().join("installed"));

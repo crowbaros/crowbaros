@@ -132,6 +132,13 @@ fn draft_copy(
             original = Some(id.clone());
         }
         if let Some(recipe) = recipe {
+            if !row.generated_here(i) {
+                excluded.push(Exclusion {
+                    item: id,
+                    reason: "Copied recipe without a license".into(),
+                });
+                continue;
+            }
             order.push(id.clone());
             wallpapers.insert(
                 id.clone(),
