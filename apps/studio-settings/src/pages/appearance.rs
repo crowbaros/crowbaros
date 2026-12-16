@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
+    accessibility::ContrastMode,
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
@@ -892,6 +893,9 @@ impl AppearanceState {
             return None;
         }
         match self.status.as_str() {
+            "" if self.has_unsaved_edits() && self.active_palette().contrast == ContrastMode::Adjusted => {
+                Some("Safer colors")
+            }
             "" => None,
             HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
             PREVIEW_ENDED => Some("Preview ended"),
@@ -1140,7 +1144,7 @@ impl AppearancePage {
             return (preview, preview);
         }
         let saved = state.live_theme.palette;
-        let high = crowbar_theme::accessibility::ContrastMode::High;
+        let high = ContrastMode::High;
         let frame = if preview.contrast == high || studio && saved.contrast != high {
             preview
         } else {

@@ -69,8 +69,13 @@ fn high_contrast_can_be_previewed_saved_and_released_without_losing_the_design(c
     assert_eq!(store.display_appearance().unwrap().preferences(), saved.preferences());
 }
 
-#[gpui::test]
-fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors(cx: &mut TestAppContext) {
+#[test]
+fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors() {
+    use gpui::{TestDispatcher, TextRun, font};
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    let cx = &mut app;
+    cx.update(crowbar_ui::load_fonts);
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let store = paths.theme_store();
@@ -100,6 +105,31 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors(c
         cx.run_until_parked();
         let report = assert_window_tree(cx);
         assert!(report.find(Role::Status, "Contrast adjusted").is_some(), "{width}");
+        if cx.update(|w, _| crate::layout::Layout::tight(w)) {
+            let bounds = |label| {
+                report
+                    .find(Role::Status, label)
+                    .unwrap_or_else(|| panic!("missing {label}"))
+                    .bounds
+                    .unwrap()
+            };
+            let scope = bounds("Settings preview");
+            let notice = bounds("Safer colors");
+            cx.update(|w, _| {
+                let scale = f64::from(w.scale_factor());
+                assert!(scope.y0 >= 0. && scope.y1 < notice.y0 && notice.y1 <= f64::from(height) * scale);
+                for (caption, area) in [("Local", scope), ("Safer colors", notice)] {
+                    let run = TextRun {
+                        font: font(crowbar_ui::FONT_UI),
+                        len: caption.len(),
+                        ..Default::default()
+                    };
+                    let line = w.text_system().shape_line(caption.into(), px(12.), &[run], None);
+                    let needed = f64::from(f32::from(line.width())) * scale;
+                    assert!(area.width() + 1. >= needed, "{caption} needs {needed}, has {area:?}");
+                }
+            });
+        }
         assert!(
             report
                 .controls
