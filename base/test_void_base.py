@@ -1092,6 +1092,23 @@ class Desktop(BuildFixture):
             self.assertEqual(command[command.index('--harness') + 1], '$kind')
         self.assertNotIn('several harnesses', ' '.join(wallpaper.lower().split()))
 
+    def test_installed_guides_keep_theme_download_review_and_install_separate(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        section = guide.read_text().split('## Installing themes\n', 1)[1].split('\n## ', 1)[0]
+        commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme [^`]+)`', section)]
+        download, check, install = commands
+        self.assertEqual(download[:4], ['crowbar', 'theme', 'download', '$repository'])
+        self.assertEqual(download[download.index('--revision') + 1], '$commit')
+        self.assertEqual(download[download.index('--sha256') + 1], '$sha256')
+        for command in (check, install):
+            self.assertEqual(command[:5], ['crowbar', 'theme', 'install', '--download', '$download'])
+            self.assertIn('--json', command)
+        self.assertIn('--review', check)
+        self.assertNotIn('--review', install)
+        self.assertEqual(install[install.index('--sha256') + 1], '$sha256')
+        self.assertIn('Apply separately', section)
+
     def test_the_image_step_has_a_mount_namespace_to_lend_the_lab_packages_dev(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build(lab_account=True)

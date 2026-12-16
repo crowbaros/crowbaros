@@ -6,6 +6,7 @@ pub mod export;
 mod favorites;
 mod ghostty;
 mod history;
+pub mod install;
 mod pictures;
 mod preferences;
 mod projection;
@@ -18,6 +19,10 @@ mod types;
 
 #[cfg(test)]
 mod tests;
+
+fn hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 pub use crowbar_protocol::launcher::{TRIAL_INVITATION_ENV, TrialCanceled, TrialInfo};
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};

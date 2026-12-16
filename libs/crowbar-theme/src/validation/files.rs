@@ -14,11 +14,16 @@ use crate::{
 use crowbar_fs::ReadError;
 use image::ImageFormat;
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
+
+enum Source<'a> {
+    Folder(&'a Path),
+    Package(&'a BTreeMap<String, Vec<u8>>),
+}
 
 pub(super) struct Bundle<'a> {
     pub(super) manifest: Value,
-    root: &'a Path,
+    source: Source<'a>,
 }
 
 impl<'a> Bundle<'a> {
@@ -49,8 +54,37 @@ impl<'a> Bundle<'a> {
         let bytes = read(root, name, MAX_JSON_BYTES).map_err(|e| ValidationError::read(prefix, e))?;
         Ok(Self {
             manifest: json::parse(&bytes, prefix)?,
-            root,
+            source: Source::Folder(root),
         })
+    }
+
+    pub(super) fn package(files: &'a BTreeMap<String, Vec<u8>>) -> Result<Self> {
+        let bytes = files
+            .get("theme.json")
+            .ok_or_else(|| ValidationError::invalid("theme.json", "missing manifest"))?;
+        if bytes.len() as u64 > MAX_JSON_BYTES {
+            return Err(ValidationError::invalid("theme.json", "manifest exceeds 256 KiB"));
+        }
+        Ok(Self {
+            manifest: json::parse(bytes, "")?,
+            source: Source::Package(files),
+        })
+    }
+
+    fn read(&self, name: &Path, limit: u64) -> std::result::Result<Vec<u8>, ReadError> {
+        match &self.source {
+            Source::Folder(root) => read(root, name, limit),
+            Source::Package(files) => {
+                let bytes = name
+                    .to_str()
+                    .and_then(|name| files.get(name))
+                    .ok_or_else(|| ReadError::NotFound(std::io::ErrorKind::NotFound.into()))?;
+                if bytes.len() as u64 > limit {
+                    return Err(ReadError::TooLarge { max_bytes: limit });
+                }
+                Ok(bytes.clone())
+            }
+        }
     }
 
     pub(super) fn variant(&self, file: &Field<'_>, path: &str) -> Result<Value> {
@@ -58,7 +92,8 @@ impl<'a> Bundle<'a> {
         if !name.ends_with(".json") {
             return Err(file.invalid("expected a .json file in variants"));
         }
-        let bytes = read(self.root, &Path::new("variants").join(name), MAX_JSON_BYTES)
+        let bytes = self
+            .read(&Path::new("variants").join(name), MAX_JSON_BYTES)
             .map_err(|e| ValidationError::read(&file.path, e))?;
         json::parse(&bytes, path)
     }
@@ -71,7 +106,8 @@ impl<'a> Bundle<'a> {
             error => ValidationError::read(&file.path, error),
         };
         if folder != "previews" && artwork::is_recipe(&local) {
-            let bytes = read(self.root, &local, limit.min(MAX_RECIPE_BYTES))
+            let bytes = self
+                .read(&local, limit.min(MAX_RECIPE_BYTES))
                 .map_err(|error| read_error(error, MAX_RECIPE_BYTES))?;
             Recipe::decode(&bytes).map_err(|error| file.invalid(error))?;
             return Ok(bytes);
@@ -86,9 +122,11 @@ impl<'a> Bundle<'a> {
             "tif" | "tiff" => ImageFormat::Tiff,
             _ => return Err(file.invalid("expected a PNG, JPEG, BMP, GIF, WebP or TIFF image")),
         };
-        let bytes = read(self.root, &local, limit)
+        let bytes = self
+            .read(&local, limit)
             .or_else(|error| {
-                if folder == "backgrounds"
+                if matches!(self.source, Source::Folder(_))
+                    && folder == "backgrounds"
                     && matches!(error, ReadError::NotFound(_))
                     && Wallpaper::ALL
                         .iter()

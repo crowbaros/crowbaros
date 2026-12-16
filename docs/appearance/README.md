@@ -44,6 +44,10 @@ in the same scenes or try a saved draft on the desktop for up to two
 minutes. Save a private draft, reopen it and add a copy to the library
 without changing the desktop. [Apply a draft](../../apps/theme-studio/README.md#apply-a-draft)
 to add it to the library and select it in one reversible desktop change.
+[Install a local folder](../../apps/theme-studio/README.md#install-a-theme)
+in Theme Studio or use the [command](../../libs/crowbar-actions/README.md#install-a-theme)
+for a tar, tar.gz or a release pinned to a GitHub commit and digest.
+Installation leaves the current desktop in place.
 The [shell](../../apps/shell/README.md) and
 [appearance actions](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
 can switch installed themes and cycle backgrounds. Use `crowbar theme list`

@@ -11,6 +11,8 @@ explicitly supplied standalone parent. The
 also resolves chains of local releases and flattens private v2 drafts.
 Use [`crowbar theme export`](../../libs/crowbar-actions/README.md#export-a-theme)
 to review and write a [portable folder](#portable-folders).
+Use [`crowbar theme install`](../../libs/crowbar-actions/README.md#install-a-theme)
+to add a [complete package](#installable-packages) to your library.
 Base installs [seven original and eight community families](collection.md#offline-installation)
 as v2 bundles. The catalog presents their variants through the same
 [theme type](../../libs/crowbar-theme/src/lib.rs) as v1 bundles such as
@@ -204,8 +206,8 @@ required. Reject duplicate or unknown keys and unsupported versions.
 
 - A reference is a plain filename inside a known folder. For example
   `{"file":"light.json"}` in a variant reads `variants/light.json`.
-  Collect art in `wallpapers/`, `icons/`, `cursors/` and `previews/`.
-  Application files under `applications/` may contain approved color roles.
+  The installer accepts wallpaper and preview data. Icon and cursor
+  packs and application color roles are planned separately.
   CrowbarOS renders the app's own format. Packages cannot supply raw config,
   shell commands, hooks, executable code, shader programs or network loads.
 - [Wallpaper recipes](#wallpaper-recipes) select only built-in generators.
@@ -217,8 +219,8 @@ required. Reject duplicate or unknown keys and unsupported versions.
   Enforce file count, compressed and expanded size, dimensions, decoded
   memory and nesting limits. Keep the current 256 KiB manifest limit and
   [image bounds](../../apps/theme-studio/README.md) unless a change supplies
-  a new budget and boundary tests. Set aggregate archive budgets before
-  enabling archive import. Validate the bytes installed, including after a
+  a new budget and boundary tests. Enforce the [package limits](#installable-packages).
+  Validate the bytes installed, including after a
   remote download, and stage privately before making a bundle discoverable.
 - `crowbar theme validate` should report field paths, asset errors, dependencies,
   compatibility, contrast warnings and export restrictions offline. A warning
@@ -233,13 +235,55 @@ required. Reject duplicate or unknown keys and unsupported versions.
   and show which assets must be omitted. A repository URL selects a reviewed
   revision for download. Verify contents against the pinned digest before
   installing. Local packages use the same validation.
-- An ID collision offers a new ID or a reviewed update from the same source.
-  Keep author releases immutable, personal adjustments separate and updates
-  opt-in. Show the differences, incompatible overrides and missing assets.
+- An ID collision requires a new ID. Reviewed updates from the same
+  source are planned separately. Keep author releases immutable,
+  personal adjustments separate and updates opt-in. Show the
+  differences, incompatible overrides and missing assets.
   Keep the previous release usable for Undo. A pinned release stays put.
   Flattening must resolve references and copy permitted assets without local
   paths, personal photos, private settings or history. Show excluded items
   before export and verify the result in an empty catalog.
+
+### Installable packages
+
+The [installer](../../libs/crowbar-actions/README.md#install-a-theme)
+accepts a complete local folder, its `theme.json`, or that package
+in a tar or tar.gz. A [portable export](#portable-folders) works as
+a local package. Include the files a release needs, leaving out source
+art, repository metadata, links, programs and installation steps.
+
+| Part | Accepted contents and limits |
+| --- | --- |
+| Root | One UTF-8 `theme.json`, up to 256 KiB. V1 includes its own `backgrounds/` files. V2 can reference `variants/`, `wallpapers/` and `previews/`. |
+| Files | Up to 64 regular files totaling at most 134 MiB, including notices. Use plain UTF-8 filenames of 1–255 bytes. No leading dot, `..`, slash, backslash, colon, control characters or nested directories inside those folders. Each data file needs a declaration. |
+| Variants | Up to 16 variants. Each file in `variants/` ends in `.json` and fits 256 KiB. A catalog ID must fit 64 ASCII characters and its display name must fit 128 UTF-8 bytes. |
+| Art | At most 16 declarations per artwork group. Use [built-in recipes](#wallpaper-recipes) of at most 1 KiB for wallpapers, or PNG, JPEG, WebP, GIF, BMP or TIFF with matching file type. Previews require raster images. Each image fits 64 MiB, 16,384 pixels on either edge, 40 million pixels and 192 MiB of decoded data. |
+| Inheritance | At most eight releases including this one, 96 variant and asset declarations, and 128 MiB of encoded art across the chain. Install each exact parent under its original ID first. An alias never stands in for another author's parent. |
+| Notices | Plain UTF-8 text up to 64 KiB each. Root names are `LICENSE`, `LICENSE.txt`, `LICENSE-*.txt`, `LICENSES.txt`, `MIT.txt`, `NOTICES`, `NOTICES.txt` and `README.md`. Additional `.txt` files go in `notices/`. |
+| Archive | One plain tar or one gzip member, at most 136 MiB each on disk and expanded. Use USTAR or GNU headers for regular files and directories, zero padding, two end blocks and at most 1 MiB of zero blocks after the first end block. |
+
+An archive may have one enclosing directory, declared first. A Git
+archive can start with a global `comment` record containing its full
+commit ID. Other extended records, including long-name overrides, are
+unsupported. Remote archives require the repository name followed by
+a hyphen and the pinned commit as their enclosing directory. If present,
+the Git comment must match that commit. Use the public codeload archive
+and [pin its exact bytes](../../libs/crowbar-actions/README.md#download-a-theme).
+Archive paths never become extraction instructions.
+
+For a folder, sort relative paths by UTF-8 bytes with `/` as separator.
+For each file, hash its path length, path, content length and contents in
+that order into a single SHA-256. Both lengths are unsigned 64-bit
+big-endian byte counts. Include any notices. Empty folders, file modes
+and times contribute no bytes. For an archive the reported SHA-256
+covers the original file. The [installed record](architecture.md#installed-releases)
+keeps the content digest too.
+
+Install rejects undeclared data, executable files, duplicate paths,
+hard or symbolic links, special files, malformed archives and invalid
+references. It never runs instructions from a package. Readability
+warnings leave the author's palette intact. Use `crowbar theme validate`
+for the individual contrast measurements on a local standalone bundle.
 
 ### Portable folders
 

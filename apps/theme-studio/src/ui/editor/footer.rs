@@ -39,7 +39,10 @@ impl Studio {
         let p = self.palette;
         let narrow = w.viewport_size().width < px(620.);
         let short = w.viewport_size().height < px(260.);
-        let apply = matches!(decision.back, Control::ApplyDraft | Control::CheckArtwork);
+        let apply = matches!(
+            decision.back,
+            Control::ApplyDraft | Control::CheckArtwork | Control::Install
+        );
         let title = decision.question.clone();
         let detail = decision.detail.clone();
         let label = decision.label;

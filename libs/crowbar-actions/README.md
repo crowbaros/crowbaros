@@ -50,6 +50,9 @@ conventions:
      - [`theme export`](#export-a-theme) (`mutates: true`,
        `needs_root: false`) reviews a portable design and writes a new
        folder on confirmation.
+     - [`theme download` and `theme install`](#install-a-theme)
+       (`mutates: true`, `needs_root: false`) save a pinned archive or
+       add a checked release to the catalog. Apply stays separate.
    - App actions:
      - `apps list` (`mutates: false`, `needs_root: false`) — lists startable
        desktop applications from `~/.local/share/applications` and
@@ -204,6 +207,7 @@ conventions:
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
      `appearance_history`, `appearance_pin`, `appearance_remove`, `appearance_restore`,
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
+     `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`, `git_clone`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
@@ -660,9 +664,9 @@ and no archive reader. Base installs the TOML files in
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **Dispatch reaches the engine through a port.** `DispatchContext` carries
-  `vendor_apps: &dyn VendorAppsPort` beside its `fulcrum` and `windows`
-  ports, and the six `vendor-apps` arms call it. The `crowbar` command hands
-  it `crowbar_vendor_apps::Engine`.
+  `vendor_apps: &dyn VendorAppsPort` for the six `vendor-apps` arms.
+  The command supplies `crowbar_vendor_apps::Engine` here and in the
+  separate `theme_packages` port for reading theme archives and downloads.
 - **`crowbar vendor-apps` is the one command at a terminal.** The person
   installs, lists, updates, and removes a vendor app at a terminal or over
   SSH with `crowbar vendor-apps install <name>`, `list`, `update [<name>...]`,
@@ -777,6 +781,103 @@ the full measurement. `export_restrictions` lists attribution
 and license information to check before sharing. Neither changes the exit
 status or any colors. A structural error names the field in the standard
 `invalid-input` response and exits with code 2.
+
+## Install a theme
+
+Installation adds an author's release to the catalog for this account.
+It keeps the current theme, wallpaper, drafts and appearance history.
+In [Theme Studio](../../apps/theme-studio/README.md#install-a-theme)
+choose a local `theme.json`. The command can also read a folder, tar,
+tar.gz or [pinned download](#download-a-theme).
+
+### Check the release
+
+From the repository root, review the [Harbor example](../crowbar-theme/tests/fixtures/theme-v2/valid/harbor/theme.json).
+
+```sh
+folder=libs/crowbar-theme/tests/fixtures/theme-v2/valid/harbor
+crowbar theme install "$folder" --review --json
+```
+
+Review writes nothing. It checks the whole package, resolves installed
+parents and checks the proposed catalog IDs. Read the name and version,
+the variant-to-ID map, the number of readability warnings and `sha256`.
+For a folder, the digest covers all included files, including notices.
+For an archive, it covers the original archive bytes. A local review
+identifies those bytes. Check their origin and permissions separately.
+
+### Install and apply
+
+Put the reviewed digest in `sha256`. Passing it makes a change to the
+source a conflict. For a local package you can also install directly
+without a prior review or digest. The same validation runs either way.
+
+```sh
+crowbar theme install "$folder" --sha256 "$sha256" --json
+crowbar theme list --json
+```
+
+The report has `installed: true` only after publication. The default
+variant gets the family ID. Other variants use `ID-VARIANT`. If any
+ID is taken, review and install with `--as` and a free ID such as
+`harbor-copy`. This keeps both designs. The original manifest, author
+and license notices stay with the copy. To change the desktop, choose a
+reported ID in the switcher or run a separate command.
+
+```sh
+crowbar theme apply harbor
+```
+
+[Undo](#history-and-undo) reverses that choice and keeps the release.
+For the accepted files, limits and digest calculation, see the
+[package rules](../../docs/appearance/theme-spec.md#installable-packages).
+
+### Download a theme
+
+Use a public GitHub repository containing one package at its root.
+Start with a trusted release record giving the full 40-character Git
+commit and the 64-character SHA-256 of the archive from
+`https://codeload.github.com/OWNER/REPO/tar.gz/COMMIT`, both in
+lowercase hex. A branch, tag, short commit or checksum of a checkout
+cannot identify those archive bytes. If GitHub regenerates the archive
+with different bytes, verify the new digest with the publisher.
+
+```sh
+crowbar theme download "$repository" --revision "$commit" --sha256 "$sha256" --json
+```
+
+Use a repository address like `https://github.com/example/harbor`.
+The download saves the verified archive privately and reports its
+`download` ID and byte count. A repeat checks and reuses the cached
+copy. It never unpacks or installs it. Copy the ID into `download`.
+The remaining steps work offline.
+
+```sh
+crowbar theme install --download "$download" --review --json
+crowbar theme install --download "$download" --sha256 "$sha256" --json
+```
+
+Each call checks the receipt and the archive against the original pin.
+If the saved copy has changed, the download stops and leaves it alone.
+Check the commit and digest with the publisher. To retry, move only
+`$XDG_CONFIG_HOME/crowbaros/theme-downloads/ID` aside and run the
+download again with the verified values.
+
+No call runs a setup script, checks out a repository or fetches parents.
+Ctrl+C before publication cancels the operation.
+After a hard stop a hidden staging directory can remain outside the
+catalog. A published release no longer needs its source or download.
+
+### Action inputs
+
+`theme download` takes `repository`, `revision` and `sha256`.
+`theme install` takes `source` and optional `alias`, `sha256` and
+`review` (default false). For `--input` use an absolute path or the
+download ID as `source`. Shell path arguments may be relative. Use
+`--as` for `alias` on the command line. The response includes `id`,
+`name`, `version` (null for v1), `variants`, `sha256`, `warnings` and
+`installed`. Both actions run as the person. The Agent can use
+`theme_download` and `theme_install` with the same inputs.
 
 ## Export a theme
 

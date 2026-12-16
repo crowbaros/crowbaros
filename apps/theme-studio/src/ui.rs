@@ -53,6 +53,7 @@ actions!(
         AddImage,
         MakeWallpaper,
         CheckArtwork,
+        InstallTheme,
         UseWallpaper,
         EditColors,
         CompareDrafts,
@@ -97,6 +98,7 @@ enum Action {
     KeepEditing,
     Discard,
     Refresh,
+    Install,
     Review,
     StepTheme(bool),
     Browse(Section),
@@ -135,6 +137,7 @@ enum StudioControl {
     Mode(Appearance),
     Study(Study),
     Refresh,
+    Install,
     Review,
     StepTheme(bool),
     DraftAction,
@@ -412,22 +415,33 @@ impl Studio {
         if extra && (self.design.is_none() || self.previews.len() >= PICTURE_LIMIT) {
             return;
         }
+        let (prompt, back) = if extra {
+            ("Add", StudioControl::AddBackground)
+        } else {
+            ("Choose", StudioControl::Extract)
+        };
+        self.pick_file(prompt, back, move |path| Job::Picture(path, kind), w, cx);
+    }
+
+    fn pick_file(
+        &mut self,
+        prompt: &'static str,
+        back: StudioControl,
+        selected: impl FnOnce(PathBuf) -> Job + 'static,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = true;
-        let answer = crowbar_ui::choose_file(if extra { "Add" } else { "Choose" }, cx);
+        let answer = crowbar_ui::choose_file(prompt, cx);
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
             let result = answer.await;
             let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
-                s.library.open = false;
-                let control = if extra {
-                    StudioControl::AddBackground
-                } else {
-                    StudioControl::Extract
-                };
-                s.controls.handle(control, cx).focus(w, cx);
+                s.library.open = back == StudioControl::Install;
+                s.controls.handle(back, cx).focus(w, cx);
                 match result {
-                    Ok(Some(path)) => s.run_job(Job::Picture(path, kind), w, cx),
+                    Ok(Some(path)) => s.run_job(selected(path), w, cx),
                     Ok(None) => (),
                     Err(reason) => {
                         reason.clone_into(&mut s.message);
@@ -449,6 +463,7 @@ impl Studio {
             || matches!(
                 job,
                 Job::Refresh
+                    | Job::Install(_)
                     | Job::Delete(_)
                     | Job::Save(_)
                     | Job::Create(_)
@@ -467,6 +482,8 @@ impl Studio {
         self.brief_notice = None;
         self.message = match job {
             Job::Picture(..) => "Reading picture…",
+            Job::ReviewInstall(_) => "Checking theme…",
+            Job::Install(_) => "Installing theme…",
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
             Job::Save(_) | Job::Create(_) => "Saving…",
             Job::Suggest(_) => "Preparing three warmer versions…",
@@ -567,6 +584,11 @@ impl Studio {
                 self.message = "Artwork discarded. Desktop unchanged.".into();
                 self.browse(Section::Drafts, w, cx);
             }
+            Outcome::Installed(id, name) => {
+                self.library.reveal(Section::Themes, Some(&id));
+                self.browse(Section::Themes, w, cx);
+                self.message = format!("Installed “{name}”. Desktop unchanged.");
+            }
             Outcome::Applied(id, message) => {
                 self.active.clone_from(&id);
                 self.library.reveal(Section::Themes, Some(&id));
@@ -620,6 +642,7 @@ impl Studio {
 
 impl Studio {
     fn ask(&mut self, decision: Decision, w: &mut Window, cx: &mut Context<Self>) {
+        self.message.clear();
         self.decision = Some(decision);
         self.decision_scroll = ScrollHandle::new();
         self.controls.handle(StudioControl::CancelDecision, cx).focus(w, cx);
@@ -1037,6 +1060,10 @@ impl Studio {
                 }
             }
             Action::Choose(kind) => self.choose(kind, w, cx),
+            Action::Install if !Self::single_row_only(w) => {
+                self.browse(Section::Themes, w, cx);
+                self.pick_file("Review", StudioControl::Install, Job::ReviewInstall, w, cx);
+            }
             Action::Browse(section) => self.browse(section, w, cx),
             Action::Back => self.focus_editor(w, cx),
             Action::Compare(command) => self.compare_command(command, w, cx),
@@ -1289,6 +1316,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("f11", FullScreen, Some("ThemeStudio")),
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-i", InstallTheme, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-i", CheckArtwork, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-g", MakeWallpaper, Some("ThemeStudio")),

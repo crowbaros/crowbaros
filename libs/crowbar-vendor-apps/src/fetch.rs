@@ -56,6 +56,37 @@ fn agent(url: &str, max_redirects: u32) -> Result<ureq::Agent, String> {
         .new_agent())
 }
 
+pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions::ActionError> {
+    use crowbar_actions::{ActionError, appearance::install::MAX_ARCHIVE_BYTES};
+    let unavailable = || {
+        ActionError::unavailable(
+            "Cannot download the pinned release. Check the public repository, commit and connection.",
+        )
+    };
+    let response = agent(url, 0)
+        .map_err(|_| unavailable())?
+        .get(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .header("Accept-Encoding", "identity")
+        .call()
+        .map_err(|_| unavailable())?;
+    if response.status().as_u16() != 200
+        || response
+            .headers()
+            .get_all("content-encoding")
+            .iter()
+            .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return Err(unavailable());
+    }
+    if response.body().content_length().is_some_and(|n| n > MAX_ARCHIVE_BYTES) {
+        return Err(ActionError::invalid_input("The theme archive exceeds 136 MiB."));
+    }
+    Ok(Box::new(response.into_body().into_reader()))
+}
+
 fn get(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     let redirects = if is_loopback(url) { 0 } else { MAX_REDIRECTS as u32 };
     agent(url, redirects)?
@@ -366,6 +397,56 @@ mod tests {
             let _ = stream.write_all(&body);
         });
         format!("http://127.0.0.1:{port}/file")
+    }
+
+    fn theme_response(response: &'static str) -> Result<Box<dyn Read>, crowbar_actions::ActionError> {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("Accept-Encoding: identity"))
+            );
+            let _ = write!(stream, "HTTP/1.1 {response}\r\nConnection: close\r\n\r\n");
+        });
+        let transfer = theme_archive(&format!("http://127.0.0.1:{port}/file"));
+        server.join().unwrap();
+        transfer
+    }
+
+    #[test]
+    fn a_theme_transfer_reads_bytes_without_redirects_content_coding_or_partial_success() {
+        for length in [true, false] {
+            let mut received = Vec::new();
+            theme_archive(&serve_once(b"archive".to_vec(), length))
+                .unwrap()
+                .read_to_end(&mut received)
+                .unwrap();
+            assert_eq!(received, b"archive");
+        }
+        let mut data = Vec::new();
+        let mut short = theme_response("200 OK\r\nContent-Length: 100").unwrap();
+        assert!(short.read_to_end(&mut data).is_err());
+        for response in [
+            "302 Found\r\nLocation: /another\r\nContent-Length: 0",
+            "206 Partial Content\r\nContent-Length: 0",
+            "200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0",
+            "200 OK\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\nContent-Length: 0",
+            "200 OK\r\nContent-Encoding: identity, gzip\r\nContent-Length: 0",
+            "200 OK\r\nContent-Length: 142606337",
+        ] {
+            assert!(theme_response(response).is_err(), "{response}");
+        }
+        let mut plain = theme_response("200 OK\r\nContent-Encoding: Identity\r\nContent-Length: 0").unwrap();
+        assert_eq!(plain.read_to_end(&mut data).unwrap(), 0);
     }
 
     #[test]

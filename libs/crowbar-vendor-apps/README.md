@@ -14,12 +14,20 @@ readers here are linked only by the programs that install.
 key, the format, origin, and checksum rules, and what happens to an install
 that is stopped partway.
 
+The command also supplies `Engine` for the separate
+[`ThemePackagesPort`](../crowbar-actions/src/appearance/install/mod.rs).
+It reads one pinned GitHub archive over HTTPS or passes bounded tar
+entries to the [theme installer](../crowbar-actions/README.md#install-a-theme).
+The theme action owns the digest, accepted paths, validation and
+publication. Theme packages supply no vendor recipe or program to run.
+
 ## What is here
 
 | Module | What it does |
 | --- | --- |
 | `origin/` | Finds the release to take: on GitHub, on a vendor's own site, in a vendor's apt repository, or from a vendor's release manifests |
 | `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
+| `theme.rs` | Reads one tar or tar.gz stream for the theme action with the [package limits](../../docs/appearance/theme-spec.md#installable-packages) |
 | `checksum/` | Finds the checksum the release publishes and compares it |
 | `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole |
 | `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running; runs the version command and the step before removal with a time limit |

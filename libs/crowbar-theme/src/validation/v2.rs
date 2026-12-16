@@ -172,14 +172,16 @@ fn resolve_parent(
     if visited.len() >= 8 {
         return Err(field.invalid("maximum theme depth is 8 releases"));
     }
-    let path = match parents {
-        Parents::Standalone(path) => *path,
-        Parents::Catalog(catalog) => catalog.get(&key).map(PathBuf::as_path),
-        Parents::Chain(paths) => paths.get(visited.len() - 1).map(PathBuf::as_path),
+    let prefix = root.child("parent");
+    let open = |path| Bundle::open(path, &prefix);
+    let source = match parents {
+        Parents::Standalone(path) => path.map(open),
+        Parents::Catalog(catalog) => catalog.get(&key).map(PathBuf::as_path).map(open),
+        Parents::Chain(paths) => paths.get(visited.len() - 1).map(PathBuf::as_path).map(open),
+        Parents::Packages(files) => files.get(visited.len() - 1).map(Bundle::package),
     }
     .ok_or_else(|| field.invalid(format!("supply the local parent {pin}")))?;
-    let prefix = root.child("parent");
-    let supplied = match Bundle::open(path, &prefix) {
+    let supplied = match source {
         Err(ValidationError::Read {
             source: ReadError::NotFound(_),
             ..
@@ -236,7 +238,7 @@ fn release(field: &Field<'_>) -> Result<String> {
     Ok(version.to_owned())
 }
 
-fn dependency(field: &Field<'_>) -> Result<Parent> {
+pub(super) fn dependency(field: &Field<'_>) -> Result<Parent> {
     field.only(&["id", "version", "variant"])?;
     Ok(Parent {
         id: field.require("id")?.slug()?.to_owned(),

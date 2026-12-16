@@ -124,8 +124,48 @@ pub fn validate_bundle(path: &Path, parent: Option<&Path>) -> Result<ValidationR
 }
 
 fn read_bundle(path: &Path, parents: Parents<'_>) -> Result<ResolvedBundle> {
+    resolve(&Bundle::open(path, "")?, parents)
+}
+
+pub type PackageFiles = BTreeMap<String, Vec<u8>>;
+
+/// Read only the exact dependency requested by a package.
+pub fn package_parent(files: &PackageFiles) -> Result<Option<Parent>> {
+    let bundle = Bundle::package(files)?;
+    Field::new("", &bundle.manifest)
+        .get("extends")
+        .map(|f| v2::dependency(&f))
+        .transpose()
+}
+
+/// Resolve in-memory package files before extraction. Parents are nearest first.
+pub fn resolve_package(files: &PackageFiles, parents: &[PackageFiles]) -> Result<ResolvedBundle> {
+    let bundle = Bundle::package(files)?;
+    let resolved = resolve(&bundle, Parents::Packages(parents))?;
+    if resolved.ancestors.len() != parents.len() {
+        return Err(ValidationError::invalid("parents", "unexpected dependency"));
+    }
+    let mut declared = 1;
+    if resolved.report.schema_version == LEGACY_BUNDLE_SCHEMA_VERSION {
+        declared += resolved.wallpapers.len();
+    } else {
+        for group in ["variants", "wallpapers", "previews"] {
+            if let Some(items) = bundle.manifest[group].as_object() {
+                declared += items.values().filter(|item| item.get("file").is_some()).count();
+            }
+        }
+    }
+    if files.len() != declared {
+        return Err(ValidationError::invalid(
+            "theme.json",
+            "the package has undeclared files",
+        ));
+    }
+    Ok(resolved)
+}
+
+fn resolve(bundle: &Bundle<'_>, parents: Parents<'_>) -> Result<ResolvedBundle> {
     let mut budget = Budget::new(&parents);
-    let bundle = Bundle::open(path, "")?;
     let root = Field::new("", &bundle.manifest);
     root.object()?;
     let version = match root.get("schema_version") {
@@ -134,12 +174,12 @@ fn read_bundle(path: &Path, parents: Parents<'_>) -> Result<ResolvedBundle> {
         None => None,
     };
     match version {
-        Some(v) if v == u64::from(BUNDLE_SCHEMA_VERSION) => v2::resolve(&bundle, &root, &parents, &mut budget),
+        Some(v) if v == u64::from(BUNDLE_SCHEMA_VERSION) => v2::resolve(bundle, &root, &parents, &mut budget),
         Some(v) if v == u64::from(LEGACY_BUNDLE_SCHEMA_VERSION) => {
             if matches!(parents, Parents::Standalone(Some(_))) {
                 return Err(ValidationError::invalid("parent", "v1 themes cannot extend a parent"));
             }
-            check_legacy(&bundle, &root, &mut budget)
+            check_legacy(bundle, &root, &mut budget)
         }
         _ => Err(ValidationError::invalid(
             "schema_version",
