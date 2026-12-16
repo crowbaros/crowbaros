@@ -30,6 +30,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
+pub(crate) fn link_fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite").join(script);
+    let program = dir.join(name);
+    std::os::unix::fs::symlink(source, &program).unwrap();
+    program
+}
+
 pub(crate) fn stub_bin() -> &'static str {
     static BUILT: OnceLock<String> = OnceLock::new();
     BUILT.get_or_init(|| built_example("crowbar-stub-harness"))
@@ -832,6 +839,17 @@ pub(crate) fn live_log_entries(path: &Path) -> Vec<Value> {
 
 pub(crate) fn required_log_entries(path: &Path) -> Vec<Value> {
     log_entries(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn separate_test_commands_share_one_executable() {
+    let first = TempDir::new();
+    let second = TempDir::new();
+    let command = |dir: &TempDir| link_fixture(&dir.0, "crowbar", "os_actions/large_catalog.py");
+    let left = command(&first);
+    let right = command(&second);
+    assert_ne!(left, right);
+    assert_eq!(left.canonicalize().unwrap(), right.canonicalize().unwrap());
 }
 
 #[test]
