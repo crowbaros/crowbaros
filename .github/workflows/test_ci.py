@@ -756,7 +756,7 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
-        self.assertIn("hashFiles('Cargo.toml')", key)
+        self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs')", key)
 
     def test_only_main_clears_fallback_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
