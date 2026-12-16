@@ -412,11 +412,17 @@ fn retargeting_keeps_the_composer_and_rejects_old_choices_and_delayed_replies() 
     assert!(start.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     let first = ctrl.state().catalog_scope();
     assert_eq!(first.cwd.as_deref(), Some("/work/Books"));
+    assert!(!has_command(&start, |c| matches!(
+        c,
+        AgentCommand::FetchModes { .. } | AgentCommand::FetchEfforts { .. }
+    )));
+    let opened = ctrl.handle_intent(AgentIntent::PickerOpened);
     assert!(has_command(
-        &start,
-        |c| matches!(c,AgentCommand::FetchModes{scope,..} if *scope==first)
+        &opened,
+        |c| matches!(c, AgentCommand::FetchModes{scope,..} if *scope == first)
     ));
     ctrl.handle_event(catalog(first.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::PickerClosed);
     ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
     ctrl.handle_intent(AgentIntent::AddQuote {
         preview: "excerpt".into(),
@@ -466,14 +472,17 @@ fn retargeting_keeps_the_composer_and_rejects_old_choices_and_delayed_replies() 
             .is_some_and(|e| e.contains("acme/large") && e.contains("folder"))
     );
     assert_eq!(ctrl.current_draft(), "Read this");
-    ctrl.handle_event(catalog(second.clone(), AgentEvent::Offer(sample_offer())));
+    let checked = ctrl.handle_event(catalog(second.clone(), AgentEvent::Offer(sample_offer())));
     let checking = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&checked);
     no_start(&checking);
+    assert!(ctrl.render_snapshot().checking_start);
     assert!(has_command(
-        &checking,
+        &checked,
         |c| matches!(c,AgentCommand::FetchEfforts{scope,model,..} if *scope==second && model=="acme/large")
     ));
     no_start(&ctrl.handle_event(catalog(second.clone(), effort("low"))));
+    assert!(!ctrl.render_snapshot().checking_start);
     assert!(ctrl.state().error().is_some_and(|e| e.contains("high")));
     ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("low".into())));
     let sent = ctrl.handle_intent(AgentIntent::Enter);
@@ -532,6 +541,80 @@ fn a_pending_first_send_never_sends_an_edit_a_retarget_or_anything_after_stop() 
             );
         }
     }
+}
+
+#[test]
+fn an_effort_check_failure_waits_for_a_retry_and_then_clears() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let first = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(first.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    ctrl.handle_event(catalog(first, effort("high")));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    retarget(&mut ctrl, Some("two"));
+    let second = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(second.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::PickerOpened);
+    let failed = ctrl.handle_event(catalog(
+        second.clone(),
+        AgentEvent::Error {
+            code: "project-error".into(),
+            message: "Could not check the folder.".into(),
+            request: None,
+        },
+    ));
+    assert!(!has_command(&failed, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchEfforts { .. }
+    )));
+    assert!(ctrl.state().modes_error().is_some());
+    ctrl.handle_intent(AgentIntent::PickerClosed);
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&retry);
+    assert!(has_command(&retry, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchEfforts { .. }
+    )));
+    let sent = ctrl.handle_event(catalog(second, effort("high")));
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { effort: Some(level), .. } if level == "high")
+    ));
+    assert!(ctrl.state().modes_error().is_none());
+    assert!(ctrl.state().error().is_none());
+}
+
+#[test]
+fn changed_harness_settings_cancel_a_check_and_let_the_same_draft_retry() {
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.render_snapshot().checking_start);
+    no_start(&ctrl.handle_event(AgentEvent::FreeModels {
+        instance: None,
+        enabled: !ctrl.state().free_hosted_models(),
+        models_chosen: Some(true),
+    }));
+    assert!(!ctrl.render_snapshot().checking_start);
+    let next = ctrl.state().catalog_scope();
+    assert_ne!(scope, next);
+    no_start(&ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer()))));
+    assert_eq!(ctrl.current_draft(), "Read this");
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("again")));
+    assert!(has_command(
+        &ctrl.handle_intent(AgentIntent::Enter),
+        |cmd| matches!(cmd, AgentCommand::FetchModes { scope, .. } if scope == &next)
+    ));
+    let sent = ctrl.handle_event(catalog(next, AgentEvent::Offer(sample_offer())));
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == "Read this")
+    ));
 }
 
 #[test]

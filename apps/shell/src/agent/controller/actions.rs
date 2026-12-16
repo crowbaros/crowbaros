@@ -87,7 +87,12 @@ impl AgentController {
                     None => None,
                 };
                 self.project.close();
+                let recheck =
+                    self.state.offer_known() || self.state.modes_loading() || self.state.new_thread_model().is_some();
                 self.state.choose_destination(project);
+                if recheck {
+                    self.fetches.recheck_destination(&mut self.state, effects);
+                }
                 self.composer.refresh_active_unsent_meta(&self.state);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
@@ -131,9 +136,7 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                if project.is_some()
-                    || self.drawer_up() && (!self.state.connected() || self.state.needs_first_run_card())
-                {
+                if project.is_some() || !self.state.connected() || self.state.needs_first_run_card() {
                     self.state.choose_destination(project);
                 }
                 self.set_composer_text("", effects);

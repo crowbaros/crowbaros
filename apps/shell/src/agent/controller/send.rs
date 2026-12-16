@@ -320,6 +320,10 @@ impl AgentController {
         }
     }
 
+    pub(super) fn checking_start(&self) -> bool {
+        self.fetches.checking_start()
+    }
+
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();

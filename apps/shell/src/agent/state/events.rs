@@ -926,6 +926,12 @@ impl AgentState {
                 efforts,
             } => {
                 let is_active = instance.is_none() || instance.as_deref() == self.active_instance();
+                if is_active && self.offer_known && self.shown_model().as_ref() == Some(&model) {
+                    if self.error == self.modes_error {
+                        self.error = None;
+                    }
+                    self.modes_error = None;
+                }
                 let key_instance = instance.or_else(|| self.active_instance().map(str::to_string));
                 let key = (key_instance, model);
                 let changed = self.efforts.get(&key) != Some(&efforts);

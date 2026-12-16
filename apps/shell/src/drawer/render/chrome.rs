@@ -1245,6 +1245,7 @@ impl AgentSurface {
         let review = state.task_parent().is_some();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send()
+            && !controller.checking_start
             && (!controller.draft.trim().is_empty()
                 || !controller.staged_quotes.is_empty()
                 || !controller.staged_images.is_empty()
@@ -1452,6 +1453,14 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(self.waits_strip(controller, p, cx), gpui::ParentElement::child)
+                .when(controller.checking_start, |area| {
+                    area.child(
+                        div()
+                            .text_color(rgb(p.muted))
+                            .text_size(px(style::SMALL))
+                            .child("Checking choices for this folder…"),
+                    )
+                })
                 .child(
                     div()
                         .w_full()

@@ -190,10 +190,29 @@ impl CatalogFetches {
         self.checking_start.take().as_ref() == Some(scope)
     }
 
+    pub(super) fn checking_start(&self) -> bool {
+        self.checking_start.is_some()
+    }
+
     pub(super) fn check_start(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) -> bool {
-        self.checking_start = Some(state.catalog_scope());
+        if state.modes_error().is_some()
+            && let Some(model) = state.shown_model()
+        {
+            self.asked_efforts
+                .remove(&(state.active_instance().map(str::to_owned), model));
+        }
+        let waiting = self.recheck_destination(state, effects);
+        self.checking_start = waiting.then(|| state.catalog_scope());
+        waiting
+    }
+
+    pub(super) fn recheck_destination(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) -> bool {
+        self.catalog_changed(state);
+        if !state.connected() || !state.configured() || state.no_harness() || !state.active_instance_enabled() {
+            return false;
+        }
         if !state.offer_known() {
-            if !state.modes_loading() && state.ask_offer() {
+            if (!self.asked_offer || !state.modes_loading()) && state.ask_offer() {
                 self.asked_offer = true;
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
                     scope: state.catalog_scope(),
@@ -217,16 +236,27 @@ impl CatalogFetches {
             }
             return true;
         }
-        self.cancel_start();
         false
     }
 
-    pub(super) fn failed_check(&mut self) {
-        self.cancel_start();
-        self.asked_efforts.clear();
+    pub(super) fn cancel_stale_start(&mut self, state: &AgentState) -> bool {
+        self.checking_start
+            .take_if(|scope| *scope != state.catalog_scope())
+            .is_some()
     }
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
+        if state.destination_chosen() {
+            if !state.is_busy()
+                && !state.list_view()
+                && state.offer_known()
+                && state.modes_error().is_none()
+                && state.draft_problem().is_none()
+            {
+                self.recheck_destination(state, effects);
+            }
+            return;
+        }
         if state.configured()
             && !self.asked_offer
             && state.connected()
