@@ -25,7 +25,7 @@ use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
     TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// A thread's record as it is to be read: what the store holds, with the
@@ -77,8 +77,8 @@ impl<'a> Recorded<'a> {
         self.store.reserved_project_folders()
     }
 
-    pub(super) fn check_project_choice(&self, thread: &str) -> Result<(), ProjectError> {
-        self.store.check_project_choice(thread)
+    pub(super) fn agent_project_folders(&self, thread: &str) -> Result<BTreeSet<String>, ProjectError> {
+        self.store.agent_project_folders(thread)
     }
 
     pub(super) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {

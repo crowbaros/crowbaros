@@ -109,6 +109,10 @@ impl History {
     }
 
     fn with_caller_in(folder: &str) -> Self {
+        Self::in_folders(folder, "Manual/Pictures")
+    }
+
+    fn in_folders(folder: &str, target_folder: &str) -> Self {
         let dir = TempDir::new();
         let nested = dir.0.join("Manual/Pictures");
         let alias = dir.0.join("Current");
@@ -125,7 +129,7 @@ impl History {
         let caller_dir = dir.0.join(folder);
         std::fs::create_dir_all(&caller_dir).unwrap();
         let caller = start(&caller_dir, "Caller");
-        let target = start(&nested, "Private draft");
+        let target = start(&dir.0.join(target_folder), "Private draft");
         let (auth, token) = mcp_credentials(&handle, &caller);
         let db = Connection::open(path).unwrap();
         handle.take_calls();
@@ -161,13 +165,15 @@ impl History {
         self.invoke(json!({"op":"mcp-call","auth":self.auth,"session":self.token,"tool":tool,"arguments":arguments}))
     }
 
-    fn make_project(&mut self, path: &str) -> Value {
+    fn start_make_project(&mut self, path: &str) -> Option<Value> {
         let folder = self.dir.0.join(path);
         let request = json!({"op":"mcp-call","auth":self.auth,"session":self.token,"tool":"make_project",
             "arguments":{"place":folder.parent().unwrap(),"name":folder.file_name().unwrap().to_str().unwrap()}});
-        self.svc
-            .handle_request(2, false, true, &request, &mut self.log)
-            .reply
+        self.svc.handle_request(2, false, true, &request, &mut self.log).reply
+    }
+
+    fn make_project(&mut self, path: &str) -> Value {
+        self.start_make_project(path)
             .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 2))
     }
 
@@ -360,12 +366,99 @@ fn make_project_leaves_existing_unregistered_folders_to_the_person() {
         let before = h.person(json!({"op":"list"}));
         let reply = h.make_project(path);
         assert_eq!(reply["ok"], false, "{caller} {path} {reply}");
+        assert!(reply["text"].as_str().unwrap().contains("open the folder"));
         assert_eq!(h.person(json!({"op":"projects"}))["projects"], json!([]));
         assert_eq!(h.person(json!({"op":"list"})), before);
         h.check_hidden();
         assert!(h.handle.take_calls().is_empty());
         h.svc.shutdown(&mut h.log).unwrap();
     }
+}
+
+#[test]
+fn make_project_cannot_recreate_another_threads_missing_folder() {
+    for archived in [false, true] {
+        let mut h = History::with_caller_in("Work");
+        if archived {
+            finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.target, 1);
+            assert_eq!(h.person(json!({"op":"archive","thread":h.target}))["reply"], "archived");
+        }
+        let folder = h.dir.0.join("Manual/Pictures");
+        std::fs::remove_dir(&folder).unwrap();
+        let reply = h.make_project("Manual/Pictures");
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(!folder.exists());
+        assert_eq!(h.person(json!({"op":"projects"}))["projects"], json!([]));
+        h.check_hidden();
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
+fn make_project_protects_missing_working_folders_through_aliases_and_missing_parents() {
+    for (saved, proposed) in [
+        ("Current", "Manual/Pictures"),
+        ("Manual/Pictures/../../Current", "Manual/Pictures"),
+        ("Manual/Pictures", "Guide/Pictures"),
+        ("Current", "Guide/Pictures/Print"),
+        ("Current", "Manual"),
+    ] {
+        let mut h = History::in_folders("Work", saved);
+        std::os::unix::fs::symlink("Manual", h.dir.0.join("Guide")).unwrap();
+        std::fs::remove_dir(h.dir.0.join("Manual/Pictures")).unwrap();
+        if proposed == "Manual" {
+            std::fs::remove_dir(h.dir.0.join("Manual")).unwrap();
+        }
+        let before = h.person(json!({"op":"list"}));
+        let reply = h.make_project(proposed);
+        assert_eq!(reply["ok"], false, "{saved} {proposed} {reply}");
+        assert!(!h.dir.0.join("Manual/Pictures").exists());
+        assert!(!h.dir.0.join(proposed).exists());
+        assert_eq!(h.person(json!({"op":"projects"}))["projects"], json!([]));
+        assert_eq!(h.person(json!({"op":"list"})), before);
+        h.check_hidden();
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
+fn make_project_can_create_a_similarly_named_sibling_of_a_missing_working_folder() {
+    for saved in ["Current", "Manual/Pictures/.."] {
+        let mut h = History::in_folders("Manual", saved);
+        std::fs::remove_dir(h.dir.0.join("Manual/Pictures")).unwrap();
+        let reply = h.make_project("Manual/Picturesque");
+        assert_eq!(reply["ok"], true, "{saved} {reply}");
+        assert!(h.dir.0.join("Manual/Picturesque").is_dir());
+        assert!(!h.dir.0.join("Manual/Pictures").exists());
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
+fn make_project_rechecks_saved_working_folders_before_registering_a_new_root() {
+    let mut h = History::with_caller_in("Work");
+    let alias = h.dir.0.join("Shortcut");
+    std::os::unix::fs::symlink("New", &alias).unwrap();
+    assert!(h.start_make_project("New").is_none());
+    h.db.execute(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('t-late','Private notes',?1,1,1)",
+        [alias.to_str().unwrap()],
+    )
+    .unwrap();
+    let before = h.person(json!({"op":"list"}));
+    let reply = project_reply(&mut h.svc, &mut h.log, 2);
+    assert_eq!(reply["ok"], false, "{reply}");
+    let message = reply["text"].as_str().unwrap();
+    assert!(message.contains("open the folder"), "{message}");
+    assert!(message.contains("left the thread in place"), "{message}");
+    assert!(h.dir.0.join("New").is_dir());
+    assert_eq!(h.person(json!({"op":"projects"}))["projects"], json!([]));
+    assert_eq!(h.person(json!({"op":"list"})), before);
+    h.check_hidden();
+    let opened = h.project(json!({"op":"open-project","path":alias}));
+    assert_eq!(h.person(json!({"op":"projects"}))["projects"][0]["id"], opened);
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
 }
 
 #[test]

@@ -4,7 +4,7 @@ use super::super::wire::{ThreadChange, store_failed, thread_updated};
 use super::{
     Broadcast, Log, ProjectCaller, ProjectTarget, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
-use crate::project::{PreparedProject, ProjectError, ProjectMaker};
+use crate::project::{PreparedProject, ProjectError};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::ErrorCode;
 
@@ -122,9 +122,6 @@ impl Service {
             Ok(meta) => meta,
             Err((code, message)) => return refused(bridge, code, &message),
         };
-        if bridge && let Err(error) = self.recorded().check_project_choice(&thread) {
-            return refused(bridge, error.code(), error.message());
-        }
         let reserved = match self.recorded().reserved_project_folders() {
             Ok(paths) => paths,
             Err(error) => return refused(bridge, error.code(), error.message()),
@@ -247,7 +244,7 @@ impl Service {
         }
         self.forget_thread_file_scopes(thread_id);
         broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
-        self.retire_session_for_move(thread_id, meta.latest_turn, destination.maker == ProjectMaker::Agent);
+        self.retire_session_for_move(thread_id, meta.latest_turn, destination.maker.is_agent());
 
         broadcasts.push(thread_updated(
             thread_id,

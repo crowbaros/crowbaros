@@ -405,7 +405,7 @@ impl Service {
             _ => None,
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
-        let pending = &mut self.instances.projects;
+        let pending = &self.instances.projects;
         let moving = match &check {
             ProjectCheck::Make(request) => Some(request.thread.clone()),
             _ => None,
@@ -439,7 +439,10 @@ impl Service {
         let target = match &check {
             ProjectCheck::Make(request) => {
                 let maker = if request.caller.is_some() {
-                    ProjectMaker::Agent
+                    match self.recorded().agent_project_folders(&request.thread) {
+                        Ok(working_folders) => ProjectMaker::Agent { working_folders },
+                        Err(error) => return error_outcome(error.code(), error.message()),
+                    }
                 } else {
                     ProjectMaker::Person
                 };
@@ -483,7 +486,7 @@ impl Service {
         {
             return failed();
         }
-        pending.push(PendingProject {
+        self.instances.projects.push(PendingProject {
             moving,
             evidence,
             request: Some((peer, check)),
@@ -617,7 +620,9 @@ mod tests {
         assert!(result.prepared.is_none());
         tx.send(ProjectResult {
             prepared: Some(Ok(PreparedProject {
-                maker: ProjectMaker::Agent,
+                maker: ProjectMaker::Agent {
+                    working_folders: Default::default(),
+                },
                 cwd: "/work/Book".into(),
                 created: false,
                 enclosing: Vec::new(),

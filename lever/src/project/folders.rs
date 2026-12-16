@@ -6,7 +6,7 @@ use crowbar_protocol::lever::{DirEntry, DirListing, ProjectCopy, ProjectCopyStat
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -31,10 +31,14 @@ fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
     Ok(())
 }
 
-fn check_location(path: &Path, reserved: &[Folder]) -> Result<bool, ProjectError> {
-    if reserved.is_empty() {
-        return Ok(false);
+fn check_location(path: &Path, reserved: &[Folder]) -> Result<(), ProjectError> {
+    if !reserved.is_empty() {
+        resolve_location(path, reserved)?;
     }
+    Ok(())
+}
+
+fn resolve_location(path: &Path, reserved: &[Folder]) -> Result<(PathBuf, bool), ProjectError> {
     let changed = || ProjectError::Filesystem("This project folder is missing or moved. Check its location.".into());
     let mut path = path.to_path_buf();
     'resolve: for _ in 0..=40 {
@@ -49,7 +53,7 @@ fn check_location(path: &Path, reserved: &[Folder]) -> Result<bool, ProjectError
                 return Err(changed());
             }
         }
-        let mut current = std::path::PathBuf::new();
+        let mut current = PathBuf::new();
         let mut parts = path.components();
         while let Some(part) = parts.next() {
             if part == Component::ParentDir {
@@ -65,13 +69,38 @@ fn check_location(path: &Path, reserved: &[Folder]) -> Result<bool, ProjectError
                     continue 'resolve;
                 }
                 Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(overlaps),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err(changed()),
             }
         }
-        return Ok(overlaps);
+        return Ok((destination, overlaps));
     }
     Err(changed())
+}
+
+fn check_creation(path: &Path, reserved: &[Folder], maker: &ProjectMaker) -> Result<Option<PathBuf>, ProjectError> {
+    let ProjectMaker::Agent { working_folders } = maker else {
+        check_location(path, reserved)?;
+        return Ok(None);
+    };
+    let (destination, overlaps) = resolve_location(path, reserved)?;
+    if overlaps {
+        return Err(ProjectError::needs_choice());
+    }
+    for cwd in working_folders {
+        let saved = Path::new(cwd);
+        if !saved.is_absolute() || saved.exists() {
+            continue;
+        }
+        if let Ok((working, _)) = resolve_location(saved, &[])
+            && (working.starts_with(&destination) || (destination.starts_with(&working) && !working.exists()))
+        {
+            return Err(ProjectError::Invalid(
+                "Ask the person to restore the folder or choose a new project location.".into(),
+            ));
+        }
+    }
+    Ok(Some(destination))
 }
 
 impl Folder {
@@ -251,16 +280,17 @@ impl ProjectTarget {
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
-        let created = match path.canonicalize() {
+        let (created, expected) = match path.canonicalize() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if check_location(&path, reserved)? && maker == ProjectMaker::Agent {
-                    return Err(ProjectError::needs_choice());
-                }
-                super::ensure_project_dir(&path)?
+                let expected = check_creation(&path, reserved, &maker)?;
+                (super::ensure_project_dir(&path)?, expected)
             }
-            _ => false,
+            _ => (false, None),
         };
         let folder = Folder::open(text, home, reserved)?;
+        if expected.is_some_and(|path| path != Path::new(&folder.path)) {
+            return Err(ProjectError::needs_choice());
+        }
         let enclosing = Path::new(&folder.path)
             .ancestors()
             .skip(1)

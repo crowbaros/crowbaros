@@ -1635,10 +1635,12 @@ work during a live turn and follow the calling thread's current project.
   same folder limits. Choosing a project leaves delegation restrictions
   on enclosing folders in force.
 - The Agent's `make_project` can create a new folder or reuse one
-  that belongs only to its current project. Only you can make an
-  existing folder a project, resolve an overlap, change an explicit
-  **No project** choice or move the thread into another saved project.
-  An inferred match stays open to rechecking.
+  that belongs only to its current project. If a saved thread's working
+  folder is missing, the Agent cannot recreate it or make an enclosing
+  folder a project. Only you can make an existing folder a project,
+  resolve an overlap, change an explicit **No project** choice or move
+  the thread into another saved project. An inferred match stays open
+  to rechecking.
 - Lever checks both ends before counting or paging the list and before
   returning a title, excerpt, message or activity. It checks again on
   each request, even with a saved ID, cursor or text offset. Archiving or

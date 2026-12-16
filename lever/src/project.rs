@@ -4,6 +4,7 @@ mod folders;
 pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget};
 
 use crowbar_protocol::lever::ErrorCode;
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -17,10 +18,15 @@ pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<System
 /// The default parent directory under the person's home for new projects.
 pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectMaker {
     Person,
-    Agent,
+    Agent { working_folders: BTreeSet<String> },
+}
+
+impl ProjectMaker {
+    pub(crate) fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent { .. })
+    }
 }
 
 /// Validation or filesystem failure while resolving or preparing a project

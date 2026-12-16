@@ -104,6 +104,12 @@ fn candidates<'a>(
     Ok(matches.into_iter().collect())
 }
 
+fn saved_working_folders(conn: &Connection) -> Result<BTreeSet<String>, ProjectError> {
+    let mut query = conn.prepare_cached("SELECT DISTINCT cwd FROM threads")?;
+    let paths = query.query_map([], |row| row.get(0))?;
+    Ok(paths.collect::<rusqlite::Result<_>>()?)
+}
+
 struct Membership {
     cwd: String,
     owner: Option<String>,
@@ -217,8 +223,9 @@ impl Store {
         projects(&self.conn)
     }
 
-    pub(crate) fn check_project_choice(&self, thread: &str) -> Result<(), ProjectError> {
-        Membership::read(&self.conn, thread)?.check_agent_choice()
+    pub(crate) fn agent_project_folders(&self, thread: &str) -> Result<BTreeSet<String>, ProjectError> {
+        Membership::read(&self.conn, thread)?.check_agent_choice()?;
+        saved_working_folders(&self.conn)
     }
 
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
@@ -245,9 +252,14 @@ impl Store {
         let current = Membership::read(&tx, thread)?;
         let registered = !candidates(&tx, [&destination.folder])?.is_empty();
         let owners = candidates(&tx, std::iter::once(&destination.folder).chain(&destination.enclosing))?;
-        let agent = destination.maker == ProjectMaker::Agent;
-        if agent {
+        let agent = destination.maker.is_agent();
+        if let ProjectMaker::Agent { working_folders } = &destination.maker {
             current.check_agent_choice()?;
+            if !registered && (!destination.created || !saved_working_folders(&tx)?.is_subset(working_folders)) {
+                return Err(ProjectError::Invalid(
+                    "Ask the person to open the folder as a project.".into(),
+                ));
+            }
             let allowed = match owners.as_slice() {
                 [] => destination.created && current.cwd != destination.cwd,
                 [one] => registered && current.owner.as_ref() == Some(one),
