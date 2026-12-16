@@ -17,9 +17,8 @@ pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AppearanceChanged, AttachmentInspected, AudioReply, BluetoothReply,
     BrightnessReply, Done, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES, MAX_APPEARANCE_REPLY_BYTES,
-    MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, OriginalArtwork, PickedFiles, Reply,
-    Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, ThemeApplied,
-    WallpaperData, WifiReply,
+    MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, PickedFiles, Reply, Request,
+    SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, ThemeApplied, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -312,15 +311,16 @@ impl LauncherClient {
             .map(person_entries)
     }
 
-    /// Reads the person's base64-encoded custom wallpaper payload for `revision`.
-    pub(crate) fn wallpaper_data(&self, revision: &str) -> Result<(String, Option<OriginalArtwork>)> {
-        let reply: WallpaperData<crowbar_theme::wallpaper::Info> = self.request_bounded(
-            &Request::WallpaperData {
+    pub(crate) fn wallpaper_pixels(&self, revision: &str) -> Result<UnixStream> {
+        let mut socket = UnixStream::connect(self.socket.as_deref().context("No launcher service")?)?;
+        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        write_json_line(
+            &mut socket,
+            &Request::WallpaperPixels {
                 revision: revision.to_owned(),
             },
-            crowbar_theme::wallpaper::MAX_DATA_REPLY_BYTES,
         )?;
-        Ok((reply.data.context("Missing wallpaper pixels")?, reply.original))
+        Ok(socket)
     }
 
     #[cfg(test)]
@@ -578,6 +578,7 @@ impl LauncherClient {
 mod tests {
     use super::*;
     use crate::theme::{Preferences, ThemeCatalog};
+    use crowbar_protocol::launcher::OriginalArtwork;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -785,9 +786,6 @@ mod tests {
         let expected_original = original.clone();
         let (info, _) = crowbar_theme::wallpaper::decode(&bytes).unwrap();
         let expected_info = info.clone();
-        let expected_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        let server_b64 = expected_b64.clone();
-
         let peer = std::thread::spawn(move || {
             let mut ops = Vec::new();
             for _ in 0..2 {
@@ -800,15 +798,18 @@ mod tests {
                 let op = req["op"].as_str().unwrap().to_string();
                 let reply = match op.as_str() {
                     "appearance" => snapshot(json!(Preferences::default()), json!(info)),
-                    "wallpaper_data" => {
+                    "wallpaper_pixels" => {
                         assert_eq!(req["revision"], info.revision);
-                        json!({"ok": true, "data": server_b64, "original": original})
+                        json!({"ok": true, "bytes": bytes.len(), "original": original})
                     }
                     other => panic!("unexpected op {other}"),
                 };
                 ops.push(op);
                 let mut raw = serde_json::to_vec(&reply).unwrap();
                 raw.push(b'\n');
+                if reply.get("bytes").is_some() {
+                    raw.extend_from_slice(&bytes);
+                }
                 (&stream).write_all(&raw).unwrap();
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -818,9 +819,12 @@ mod tests {
         let client = LauncherClient::with_socket(path);
         let got_info = client.appearance().unwrap().wallpaper.unwrap();
         assert_eq!(got_info, expected_info);
-        let got_data = client.wallpaper_data(&got_info.revision).unwrap();
-        assert_eq!(got_data, (expected_b64, Some(expected_original)));
-        assert_eq!(peer.join().unwrap(), ["appearance", "wallpaper_data"]);
+        let got = crate::wallpaper::load(|r| client.wallpaper_pixels(r), Some(&got_info), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.original, Some(expected_original));
+        assert_eq!(got.image.as_bytes(0).unwrap(), &[3, 2, 1, 255]);
+        assert_eq!(peer.join().unwrap(), ["appearance", "wallpaper_pixels"]);
     }
 
     #[test]
@@ -1380,11 +1384,11 @@ mod tests {
             header(json!({"revision": "ab", "width": 2})),
             header(json!(5)),
             header(json!({"revision": "ab", "width": 2, "height": 1, "depth": 8})),
-            line(json!({"ok": true, "wallpaper": info, "data": "AAAA"})),
-            line(json!({"ok": true, "data": ""})),
-            line(json!({"ok": true, "wallpaper": 5, "data": "AAAA"})),
-            line(json!({"ok": true, "wallpaper": info})),
-            line(json!({"ok": true, "wallpaper": info, "data": 5})),
+            line(json!({"ok": true, "data": "AAAA"})),
+            line(json!({"ok": true, "bytes": "4"})),
+            line(json!({"ok": true, "bytes": 0})),
+            line(json!({"ok": true, "bytes": 40})),
+            line(json!({"ok": true, "bytes": 16777249})),
             line(json!({"ok": false, "error": "No custom wallpaper is saved"})),
         ];
         let (client, asked) = answering(replies);
@@ -1483,31 +1487,12 @@ mod tests {
             }))
         );
 
-        let revision = "ab".repeat(16);
-        assert_eq!(
-            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
-            Ok("AAAA".to_string())
-        );
-        assert_eq!(
-            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
-            Ok(String::new())
-        );
-        assert_eq!(
-            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
-            Ok("AAAA".to_string())
-        );
-        assert_eq!(
-            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
-            Err("Missing wallpaper pixels".to_string())
-        );
-        assert_eq!(
-            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
-            Err("Missing wallpaper pixels".to_string())
-        );
-        assert_eq!(
-            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
-            Err("Launcher service: \"No custom wallpaper is saved\"".to_string())
-        );
+        let expected = serde_json::from_value(info).unwrap();
+        let read = || told(crate::wallpaper::load(|r| client.wallpaper_pixels(r), Some(&expected), None).map(|_| ()));
+        for _ in 0..5 {
+            assert!(read().is_err());
+        }
+        assert_eq!(read(), Err("Launcher service: \"No custom wallpaper is saved\"".into()));
         assert_eq!(asked.join().unwrap().len(), 29);
     }
 

@@ -335,6 +335,43 @@ fn a_connected_owner_or_the_shell_disconnecting_and_locking_clear_every_trial() 
 }
 
 #[test]
+fn binary_wallpaper_records_match_the_preview_and_save_and_refuse_stale_revisions() {
+    use std::io::Read;
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let receipt = d.command(preview(false));
+    let revision = d.snapshot()["wallpaper"]["revision"].as_str().unwrap().to_owned();
+    let read = || {
+        let mut stream = d.shell(Request::WallpaperPixels {
+            revision: revision.clone(),
+        });
+        let reply = next(&mut stream);
+        assert_eq!(reply["ok"], true);
+        assert!(reply.get("data").is_none());
+        let mut record = Vec::new();
+        stream.read_to_end(&mut record).unwrap();
+        assert_eq!(reply["bytes"], record.len());
+        assert_eq!(crowbar_theme::wallpaper::decode(&record).unwrap().0.revision, revision);
+        record
+    };
+    let record = read();
+    assert_eq!(
+        d.command(TrialCommand::Apply {
+            id: "harbor".into(),
+            background: None,
+            trial_id: Some(receipt["trial_id"].as_str().unwrap().to_owned()),
+        })["ok"],
+        true
+    );
+    assert_eq!(record, read());
+    let mut stale = d.shell(Request::WallpaperPixels {
+        revision: "not-current".into(),
+    });
+    assert_eq!(next(&mut stale)["ok"], false);
+    assert_eq!(stale.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     let d = Desktop::new();
     let _watch = d.watch();

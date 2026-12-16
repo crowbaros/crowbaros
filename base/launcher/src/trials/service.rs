@@ -21,7 +21,7 @@ use serde_json::Value;
 use std::{
     io,
     os::unix::net::{UnixDatagram, UnixStream},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::Instant,
 };
 
@@ -74,9 +74,35 @@ struct State {
     listeners: Vec<Weak<UnixDatagram>>,
 }
 
+#[derive(Default)]
+struct Staging {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+struct Slot<'a>(&'a Staging);
+
+impl Staging {
+    fn acquire(&self) -> Slot<'_> {
+        let mut active = self
+            .available
+            .wait_while(WriteLocks::lock(&self.active), |active| *active >= 2)
+            .unwrap_or_else(PoisonError::into_inner);
+        *active += 1;
+        Slot(self)
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *WriteLocks::lock(&self.0.active) -= 1;
+        self.0.available.notify_one();
+    }
+}
+
 pub(crate) struct Trials {
     state: Mutex<State>,
-    staging: Mutex<()>,
+    staging: Staging,
     pub(crate) observers: Arc<InFlight>,
 }
 
@@ -84,7 +110,7 @@ impl Default for Trials {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            staging: Mutex::default(),
+            staging: Staging::default(),
             observers: InFlight::new(MAX_OBSERVERS),
         }
     }
@@ -246,8 +272,12 @@ impl Trials {
             s.observe_reset(saved.last_reset());
             s.reserve(client, connected, now, token)
         })?;
-        let _staging = WriteLocks::lock(&self.staging);
+        let _slot = self.staging.acquire();
         if !self.with(|s, _| s.preparing(&ticket)) {
+            return Err(stale());
+        }
+        if disconnected(stream) {
+            self.with(|s, _| s.abort(&ticket));
             return Err(stale());
         }
         let result = prepare().and_then(|choice| {
@@ -450,6 +480,44 @@ impl Trials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replacement_starts_before_a_canceled_decode_finishes() {
+        use std::{sync::mpsc, time::Duration};
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let (first, socket) = UnixStream::pair().unwrap();
+        let (_second, replacement) = UnixStream::pair().unwrap();
+        let (started, ready) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let service = &service;
+            let paths = &paths;
+            let old = scope.spawn(move || {
+                service.stage(&socket, paths, &Client::Shell, true, || {
+                    started.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(4)).unwrap();
+                    Err(stale())
+                })
+            });
+            ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            drop(first);
+            let (entered, check) = mpsc::channel();
+            let new = scope.spawn(move || {
+                service.stage(&replacement, paths, &Client::Shell, true, || {
+                    entered.send(()).unwrap();
+                    Err(stale())
+                })
+            });
+            let result = check.recv_timeout(Duration::from_secs(2));
+            resume.send(()).unwrap();
+            result.unwrap();
+            assert!(old.join().unwrap().is_err());
+            assert!(new.join().unwrap().is_err());
+        });
+    }
 
     #[test]
     fn an_already_dismissed_request_cannot_displace_a_newer_pending_preview() {

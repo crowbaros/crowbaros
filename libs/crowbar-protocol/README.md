@@ -71,8 +71,10 @@ links none of what is here (`xtask` checks it,
   as Fulcrum reports the lock state. The shell reads `appearance` on a separate connection
   to get an `AppearanceSnapshot` with preferences, the `Themes` catalog
   and a picture header. These types and `WallpaperData` take the theme
-  library's types as parameters. An optional `OriginalArtwork` in
-  `WallpaperData` names the theme ID, family and file of a verified system
+  library's types as parameters. For `wallpaper_pixels`, a successful
+  `Reply<WallpaperPixels>` line gives the length of the binary wallpaper
+  record that follows. A refusal has no payload. An optional `OriginalArtwork`
+  in either picture reply names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
   catalog source. Readers can ignore both and use the same bounded pixels.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)

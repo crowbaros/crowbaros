@@ -181,9 +181,21 @@ fn person_file_with(
     Err("The saved file changed while being read".into())
 }
 
-pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Option<Overlay>) -> Result<Value, String> {
+pub(super) fn desktop_picture<T>(
+    home: &Path,
+    uid: u32,
+    revision: &str,
+    trial: Option<Overlay>,
+    send: impl FnOnce(&wallpaper::Info, Option<OriginalArtwork>, &[u8]) -> T,
+) -> Result<T, String> {
     let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo()) else {
-        return wallpaper_data(home, uid, revision);
+        return wallpaper_data_in(
+            home,
+            uid,
+            revision,
+            Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR),
+            send,
+        );
     };
     if uid != crate::sys::uid() {
         return Err("The saved appearance must belong to the person.".into());
@@ -197,14 +209,16 @@ pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Opti
         .filter(|info| info.revision == revision)
         .ok_or("The preview changed. Read the wallpaper again.")?;
     let bytes = choice.pixels().ok_or("No wallpaper in this preview.")?;
-    encode_wallpaper(&store, choice.active(false), info, bytes)
+    picture(&store, choice.active(false), info, bytes, send)
 }
 
-pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
-    wallpaper_data_in(home, uid, revision, Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR))
-}
-
-fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Result<Value, String> {
+fn wallpaper_data_in<T>(
+    home: &Path,
+    uid: u32,
+    revision: &str,
+    system: &Path,
+    send: impl FnOnce(&wallpaper::Info, Option<OriginalArtwork>, &[u8]) -> T,
+) -> Result<T, String> {
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
@@ -218,15 +232,16 @@ fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Re
         .wallpaper_bytes(&store)
         .map_err(|_| "The saved wallpaper is missing or damaged.")?
         .ok_or("No custom wallpaper is saved")?;
-    encode_wallpaper(&store, saved.active(&store), info, &bytes)
+    picture(&store, saved.active(&store), info, &bytes, send)
 }
 
-fn encode_wallpaper(
+fn picture<T>(
     store: &ThemeStore,
     active: ActiveTheme,
     info: &wallpaper::Info,
     bytes: &[u8],
-) -> Result<Value, String> {
+    send: impl FnOnce(&wallpaper::Info, Option<OriginalArtwork>, &[u8]) -> T,
+) -> Result<T, String> {
     let original = if info.origin == wallpaper::Origin::Bundled {
         let (_, rgba) = wallpaper::decode(bytes)?;
         store.original_family(&active, info, rgba).and_then(|family| {
@@ -239,12 +254,16 @@ fn encode_wallpaper(
     } else {
         None
     };
+    Ok(send(info, original, bytes))
+}
+
+pub(super) fn encode_wallpaper(info: &wallpaper::Info, original: Option<OriginalArtwork>, bytes: &[u8]) -> Value {
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(Reply::Accepted(WallpaperData {
+    Reply::Accepted(WallpaperData {
         original,
         ..WallpaperData::of(info.clone(), data)
     })
-    .to_value())
+    .to_value()
 }
 
 pub(crate) fn appearance_paths(person: &Account) -> AppearancePaths {
@@ -408,6 +427,10 @@ pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
+        desktop_picture(home, uid, revision, None, encode_wallpaper)
+    }
+
     use super::*;
     use crate::{INPUT_FILE_NAME, tests::Home};
     use crowbar_theme::store::WallpaperEdit;
@@ -519,8 +542,9 @@ mod tests {
         let active = apply_theme(&paths, "ember-daylight", None).unwrap();
         let uid = crate::sys::uid();
         let revision = active.background_revision.unwrap();
-        let original =
-            |revision: &str| wallpaper_data_in(home.path(), uid, revision, &system).unwrap()["original"].clone();
+        let original = |revision: &str| {
+            wallpaper_data_in(home.path(), uid, revision, &system, encode_wallpaper).unwrap()["original"].clone()
+        };
         assert_eq!(
             original(&revision),
             json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})

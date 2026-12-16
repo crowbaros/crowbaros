@@ -331,6 +331,8 @@ pub enum Request {
     ChangeSpelling { edit: SpellingEdit },
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
+    /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
+    WallpaperPixels { revision: String },
     /// The pixels of the person's own wallpaper, if it is still at this
     /// revision. Replies with [`WallpaperData`].
     WallpaperData {
@@ -700,6 +702,17 @@ pub struct OriginalArtwork {
     pub theme_id: String,
     pub file: String,
 }
+
+/// Byte count includes the wallpaper header. The connection closes after this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WallpaperPixels {
+    pub bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub original: Option<OriginalArtwork>,
+}
+
+/// Maximum size of the JSON line before the wallpaper record.
+pub const MAX_WALLPAPER_HEADER_BYTES: usize = 1024;
 
 /// The reply to [`Request::WallpaperData`].
 ///
@@ -1088,7 +1101,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 41;
+    const REQUEST_VARIANTS: usize = 42;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1097,6 +1110,7 @@ mod tests {
             Request::Appearance {} => 3,
             Request::WatchAppearance {} => 4,
             Request::WallpaperData { .. } => 5,
+            Request::WallpaperPixels { .. } => 41,
             Request::InputPreferences {} => 6,
             Request::PowerPreferences {} => 7,
             Request::DrawerPlace {} => 8,
@@ -1224,6 +1238,12 @@ mod tests {
                     revision: REVISION.into(),
                 },
                 json!({"op": "wallpaper_data", "revision": REVISION}),
+            ),
+            (
+                Request::WallpaperPixels {
+                    revision: REVISION.into(),
+                },
+                json!({"op": "wallpaper_pixels", "revision": REVISION}),
             ),
             (Request::InputPreferences {}, json!({"op": "input_preferences"})),
             (Request::PowerPreferences {}, json!({"op": "power_preferences"})),
@@ -2063,6 +2083,13 @@ mod tests {
                 json!({"ok": true, "preferences": null}),
             ),
             (
+                accepted(WallpaperPixels {
+                    bytes: 40,
+                    original: None,
+                }),
+                json!({"ok": true, "bytes": 40}),
+            ),
+            (
                 accepted(WallpaperData::of(header(), "Q0JXUA==".into())),
                 json!({
                     "ok": true,
@@ -2242,6 +2269,10 @@ mod tests {
             preferences: Some(json!({"layout": "gb"})),
         });
         back(SavedPreferences { preferences: None });
+        back(WallpaperPixels {
+            bytes: 40,
+            original: None,
+        });
         back(WallpaperData::of(header(), "Q0JXUA==".into()));
         back(WallpaperData {
             original: Some(OriginalArtwork {

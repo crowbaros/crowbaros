@@ -294,9 +294,14 @@ fn dispatch(
             writes.trials.current(),
         )?)
         .to_value()),
-        Request::WallpaperData { revision } => {
-            person_state::desktop_picture(&person.dir, person.uid, &revision, writes.trials.current())
-        }
+        Request::WallpaperPixels { .. } => Err("Wallpaper pixels need a connection".into()),
+        Request::WallpaperData { revision } => person_state::desktop_picture(
+            &person.dir,
+            person.uid,
+            &revision,
+            writes.trials.current(),
+            person_state::encode_wallpaper,
+        ),
         Request::InputPreferences {} => Ok(saved_preferences(person_state::preferences(
             &person.dir,
             person.uid,
@@ -623,6 +628,28 @@ impl ShellServer {
                 return;
             }
         };
+        if let Request::WallpaperPixels { revision } = parsed {
+            drop(reader);
+            let result = person_state::desktop_picture(
+                &self.person.dir,
+                self.person.uid,
+                &revision,
+                self.writes.trials.current(),
+                |_, original, bytes| {
+                    let header = crowbar_protocol::launcher::WallpaperPixels {
+                        bytes: bytes.len(),
+                        original,
+                    };
+                    if line::write_json_line(&mut connection, &Reply::Accepted(header)).is_ok() {
+                        let _ = connection.write_all(bytes);
+                    }
+                },
+            );
+            if let Err(error) = result {
+                let _ = line::write_json_line(&mut connection, &refusal(error));
+            }
+            return;
+        }
         if let Request::CloneRepository { args } = parsed {
             if !reader.buffer().is_empty() {
                 return;

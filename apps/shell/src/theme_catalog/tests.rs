@@ -7,7 +7,7 @@ use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, Reply, Request};
 use crowbar_theme::ThemeColors;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::json;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
 
@@ -82,6 +82,31 @@ fn choice(revision: u64, theme: Theme) -> Appearance {
         },
         wallpaper: None,
     }
+}
+
+fn assert_canceled(socket: &mut UnixStream) {
+    match socket.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+        other => panic!("Expected the shell to close the obsolete transfer, got {other:?}"),
+    }
+}
+
+fn picture_header(socket: &mut UnixStream, bytes: &[u8]) {
+    write_json_line(
+        socket,
+        &Reply::Accepted(crowbar_protocol::launcher::WallpaperPixels {
+            bytes: bytes.len(),
+            original: None,
+        }),
+    )
+    .unwrap();
+}
+
+fn picture(socket: &mut UnixStream, bytes: &[u8]) {
+    picture_header(socket, bytes);
+    socket.write_all(bytes).unwrap();
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
 }
 
 fn event(stream: &mut UnixStream, sequence: u64, revision: u64) {
@@ -283,8 +308,6 @@ fn retrying_the_compositor_does_not_repeat_catalog_events_or_launcher_reads() {
 
 #[test]
 fn changing_only_motion_keeps_the_picture_without_fetching_it_again() {
-    use base64::Engine;
-    use crowbar_protocol::launcher::WallpaperData;
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -294,17 +317,10 @@ fn changing_only_motion_keeps_the_picture_without_fetching_it_again() {
     selection.wallpaper = Some(info.clone());
     event(&mut stream, 1, 1);
     service.reply(&selection);
-    let mut download = service.request(Request::WallpaperData {
+    let mut download = service.request(Request::WallpaperPixels {
         revision: info.revision.clone(),
     });
-    write_json_line(
-        &mut download,
-        &Reply::Accepted(WallpaperData::of(
-            info,
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-        )),
-    )
-    .unwrap();
+    picture(&mut download, &bytes);
     frames.recv_timeout(TIMEOUT).unwrap();
     let first = take(&watcher).image.unwrap();
     selection.revision = 2;
@@ -336,7 +352,7 @@ fn an_unavailable_picture_does_not_block_the_palette_or_trigger_an_idle_snapshot
     event(&mut stream, 1, 1);
     service.reply(&selection);
     let refuse = || {
-        let mut download = service.request(Request::WallpaperData {
+        let mut download = service.request(Request::WallpaperPixels {
             revision: info.revision.clone(),
         });
         write_json_line(&mut download, &json!({"ok":false, "error":"Damaged wallpaper"})).unwrap();
@@ -388,9 +404,32 @@ fn the_shell_draws_changed_appearances_and_leaves_the_wallpaper_asleep_while_idl
 }
 
 #[test]
+fn a_duplicate_notice_during_transfer_does_not_publish_a_missing_picture() {
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let bytes = wallpaper::encode(1, 1, [8; 16], &[1, 2, 3, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    let mut selection = choice(7, Theme::Light);
+    selection.wallpaper = Some(info.clone());
+    let request = Request::WallpaperPixels {
+        revision: info.revision,
+    };
+    event(&mut stream, 1, 7);
+    service.reply(&selection);
+    let mut interrupted = service.request(request.clone());
+    event(&mut stream, 1, 7);
+    assert_canceled(&mut interrupted);
+    let mut retry = service.request(request);
+    assert!(frames.try_recv().is_err());
+    assert!(watcher.initial().is_none());
+    picture(&mut retry, &bytes);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), selection.catalog.active.colors);
+    assert!(take(&watcher).image.is_some());
+}
+
+#[test]
 fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use crowbar_protocol::launcher::WallpaperData;
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -400,24 +439,25 @@ fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
         let mut selected = choice(7, theme);
         selected.trial_sequence = Some(u64::from(sequence));
         selected.wallpaper = Some(info.clone());
-        let reply = Reply::Accepted(WallpaperData::of(info.clone(), STANDARD.encode(bytes)));
-        let request = Request::WallpaperData {
+        let request = Request::WallpaperPixels {
             revision: info.revision,
         };
-        (selected, request, reply)
+        (selected, request, bytes)
     };
     let (first, request, delayed) = trial(11, Theme::Light);
     event(&mut stream, 1, 7);
     service.reply(&first);
     let mut waiting = service.request(request);
+    picture_header(&mut waiting, &delayed);
+    waiting.write_all(&delayed[..delayed.len() - 1]).unwrap();
     event(&mut stream, 2, 7);
-    write_json_line(&mut waiting, &delayed).unwrap();
+    assert_canceled(&mut waiting);
     let (last, request, ready) = trial(12, Theme::Dark);
     service.reply(&last);
     let mut download = service.request(request);
     assert!(watcher.initial().is_none());
     assert!(frames.try_recv().is_err());
-    write_json_line(&mut download, &ready).unwrap();
+    picture(&mut download, &ready);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), last.catalog.active.colors);
     let update = take(&watcher);
     assert_eq!(update.saved, last);
@@ -429,8 +469,6 @@ fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
 
 #[test]
 fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
-    use base64::Engine;
-    use crowbar_protocol::launcher::WallpaperData;
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -441,18 +479,11 @@ fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
     trial.wallpaper = Some(info.clone());
     event(&mut stream, 1, 9);
     service.reply(&trial);
-    let mut download = service.request(Request::WallpaperData {
+    let mut download = service.request(Request::WallpaperPixels {
         revision: info.revision.clone(),
     });
     event(&mut stream, 2, 9);
-    write_json_line(
-        &mut download,
-        &Reply::Accepted(WallpaperData::of(
-            info,
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-        )),
-    )
-    .unwrap();
+    assert_canceled(&mut download);
     let committed = choice(9, Theme::Dark);
     service.reply(&committed);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), committed.catalog.active.colors);
@@ -654,11 +685,11 @@ fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial
     trial.wallpaper = Some(info.clone());
     event(&mut stream, 2, 5);
     service.reply(&trial);
-    let mut download = service.request(Request::WallpaperData {
+    let mut download = service.request(Request::WallpaperPixels {
         revision: info.revision,
     });
     event(&mut stream, 3, 4);
-    write_json_line(&mut download, &json!({"ok":false, "error":"Expired"})).unwrap();
+    assert_canceled(&mut download);
     assert!(frames.recv_timeout(Duration::from_millis(200)).is_err());
     event(&mut stream, 4, 6);
     let latest = choice(6, Theme::Dark);
@@ -689,8 +720,6 @@ fn refuse_reset_with(service: &Service, watcher: &Watch, stream: &UnixStream, er
 }
 
 fn queued_during_recovery(picture: bool) {
-    use base64::Engine;
-    use crowbar_protocol::launcher::WallpaperData;
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -707,28 +736,24 @@ fn queued_during_recovery(picture: bool) {
         let mut loading = initial.clone();
         loading.wallpaper = Some(info.clone());
         write_json_line(&mut blocked, &Reply::Accepted(loading)).unwrap();
-        blocked = service.request(Request::WallpaperData {
+        blocked = service.request(Request::WallpaperPixels {
             revision: info.revision.clone(),
         });
     }
+    if picture {
+        picture_header(&mut blocked, &bytes);
+    }
     event(&mut stream, 3, 6);
+    if picture {
+        assert_canceled(&mut blocked);
+        blocked = service.request(Request::Appearance {});
+    }
     refuse_reset(&service, &watcher, &stream);
     assert_eq!(
         frames.recv_timeout(TIMEOUT).unwrap(),
         crowbar_theme::ActiveTheme::fallback().colors
     );
-    if picture {
-        write_json_line(
-            &mut blocked,
-            &Reply::Accepted(WallpaperData::of(
-                info,
-                base64::engine::general_purpose::STANDARD.encode(bytes),
-            )),
-        )
-        .unwrap();
-    } else {
-        write_json_line(&mut blocked, &Reply::Accepted(&initial)).unwrap();
-    }
+    write_json_line(&mut blocked, &Reply::Accepted(&initial)).unwrap();
     event(&mut stream, 4, 6);
     service.reply(&choice(6, Theme::WarmPaper));
     assert!(frames.recv_timeout(Duration::from_millis(150)).is_err());
@@ -752,8 +777,6 @@ fn failed_recovery_retires_notices_queued_behind_a_picture() {
 
 #[test]
 fn failed_recovery_discards_the_newer_picture_already_in_flight() {
-    use base64::Engine;
-    use crowbar_protocol::launcher::WallpaperData;
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -767,18 +790,11 @@ fn failed_recovery_discards_the_newer_picture_already_in_flight() {
     incoming.wallpaper = Some(info.clone());
     event(&mut stream, 2, 5);
     service.reply(&incoming);
-    let mut download = service.request(Request::WallpaperData {
+    let mut download = service.request(Request::WallpaperPixels {
         revision: info.revision.clone(),
     });
     refuse_reset(&service, &watcher, &stream);
-    write_json_line(
-        &mut download,
-        &Reply::Accepted(WallpaperData::of(
-            info,
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-        )),
-    )
-    .unwrap();
+    picture(&mut download, &bytes);
     let safe = crowbar_theme::ActiveTheme::fallback().colors;
     while let Ok(painted) = frames.recv_timeout(Duration::from_millis(150)) {
         assert_eq!(painted, safe);
@@ -1084,9 +1100,7 @@ fn a_retired_trial_already_in_the_queue_cannot_reach_the_shell() {
 }
 
 #[test]
-fn a_retired_trial_finishing_its_download_cannot_set_the_frame_colors() {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use crowbar_protocol::launcher::WallpaperData;
+fn retiring_a_trial_interrupts_its_download_before_the_next_watch_event() {
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -1104,15 +1118,11 @@ fn a_retired_trial_finishing_its_download_cannot_set_the_frame_colors() {
     preview.recorder().record(10);
     event(&mut stream, 2, 3);
     service.reply(&trial);
-    let mut download = service.request(Request::WallpaperData {
+    let mut download = service.request(Request::WallpaperPixels {
         revision: info.revision.clone(),
     });
     drop(preview);
-    write_json_line(
-        &mut download,
-        &Reply::Accepted(WallpaperData::of(info, STANDARD.encode(bytes))),
-    )
-    .unwrap();
+    assert_canceled(&mut download);
     assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
     assert!(watcher.initial().is_none());
     let mut external = choice(3, Theme::WarmPaper);
