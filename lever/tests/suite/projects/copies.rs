@@ -778,3 +778,28 @@ fn upgrading_a_project_record_keeps_its_identity_and_allows_the_first_copy() {
     assert_eq!(fs::read(working(&copy).join("text")).unwrap(), b"draft");
     assert_eq!(listed(&mut peer, &project)[0]["copy"], copy);
 }
+
+#[test]
+fn current_work_never_silently_loses_ignore_rules_from_a_hard_link() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::write(source.join("draft"), "local").unwrap();
+    let rules = dir.0.join("ignore");
+    fs::write(&rules, "draft\n").unwrap();
+    fs::hard_link(&rules, source.join(".gitignore")).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let start = json!({"op":"create-project-copy","project":project,"key":"draft"});
+    let failed = ask_lever(&mut peer, start.clone());
+    assert_eq!(failed["code"], "project-error", "{failed}");
+    assert!(listed(&mut peer, &project).is_empty());
+    assert_eq!(fs::read_dir(lever.state.join("copies")).unwrap().count(), 0);
+    assert_eq!(fs::read(&rules).unwrap(), b"draft\n");
+    assert_eq!(fs::read(source.join("draft")).unwrap(), b"local");
+    fs::remove_file(rules).unwrap();
+    let copy = create(&mut peer, &start);
+    assert!(!working(&copy).join("draft").exists());
+    assert_eq!(excluded(&copy, "ignored"), 1);
+}

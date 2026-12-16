@@ -2835,8 +2835,10 @@ skips Git metadata, submodules, links, special files, other devices,
 common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
 paths such as `build`, `target` and `node_modules`. These name checks
 also apply to tracked files. Local `.gitignore` files and Git's
-`info/exclude` filter untracked work. Name checks cannot detect every
-secret. Use `exclude` for up to 32 additional relative paths totaling
+`info/exclude` filter untracked work. A hard-linked or separately
+mounted `.gitignore` blocks a current copy. Use a regular local file
+of up to 64 KiB. Name checks cannot detect every secret.
+Use `exclude` for up to 32 additional relative paths totaling
 4 KiB. Lever records these as `requested_exclusions`.
 
 List up to 16 copies, newest first. Each entry has `copy`,

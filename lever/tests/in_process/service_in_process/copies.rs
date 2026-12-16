@@ -43,6 +43,10 @@ fn a_copy_needs_an_identified_person_even_on_an_authorized_socket() {
                     pid: person().pid,
                     start_time: None,
                 }),
+                Some(PeerProcess {
+                    pid: person().pid,
+                    start_time: person().start_time.map(|time| time + 1),
+                }),
             ] {
                 let denied = svc.handle_request_from(4, is_person, false, peer, &op, &mut log);
                 assert_eq!(denied.reply.unwrap()["code"], "unauthorized");

@@ -38,12 +38,21 @@ fn read_ignores(progress: &mut Progress<'_>, dir: &File, root: &Path) -> Result<
         Err(Errno::NOENT) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink != 1 {
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Ok(());
     }
+    if stat.st_nlink != 1 || stat.st_dev != dir.metadata()?.dev() {
+        return Err(failure(
+            "Lever cannot read a hard-linked or separately mounted .gitignore safely. Use a local file or exclude the folder.",
+        ));
+    }
     let (file, meta) = open_entry(dir, OsStr::new(".gitignore"), READ_FILE, &stat)?;
+    if meta.len() > IGNORE_BYTES {
+        return Err(failure("Each .gitignore must fit in 64 KiB. Review it before copying."));
+    }
     let mut text = String::new();
-    let size = file.take(IGNORE_BYTES + 1).read_to_string(&mut text)?;
+    let size = (&file).take(IGNORE_BYTES + 1).read_to_string(&mut text)?;
+    unchanged(&file, &meta)?;
     if size as u64 != meta.len() {
         return Err(changed());
     }
@@ -106,7 +115,19 @@ pub(super) fn new_file(parent: &File, name: &OsStr, executable: bool) -> Result<
     .into())
 }
 
-fn copy_file(progress: &mut Progress<'_>, mut source: File, before: &Metadata, mut dest: File) -> Result<()> {
+fn copy_chunks(progress: &Progress<'_>, mut source: impl Read, mut dest: impl Write, mut left: u64) -> Result<()> {
+    let mut buffer = vec![0; left.min(CHUNK as u64) as usize];
+    while left > 0 {
+        progress.check()?;
+        let len = left.min(CHUNK as u64) as usize;
+        source.read_exact(&mut buffer[..len])?;
+        dest.write_all(&buffer[..len])?;
+        left -= len as u64;
+    }
+    Ok(())
+}
+
+fn copy_file(progress: &mut Progress<'_>, source: File, before: &Metadata, dest: File) -> Result<()> {
     progress.charge(before.len())?;
     if let Err(error) = ioctl_ficlone(&dest, &source) {
         if !matches!(
@@ -115,15 +136,7 @@ fn copy_file(progress: &mut Progress<'_>, mut source: File, before: &Metadata, m
         ) {
             return Err(error.into());
         }
-        let mut left = before.len();
-        let mut buffer = vec![0; CHUNK];
-        while left > 0 {
-            progress.check()?;
-            let len = left.min(CHUNK as u64) as usize;
-            source.read_exact(&mut buffer[..len])?;
-            dest.write_all(&buffer[..len])?;
-            left -= len as u64;
-        }
+        copy_chunks(progress, &source, &dest, before.len())?;
     }
     if dest.metadata()?.len() != before.len() {
         return Err(changed());
@@ -214,4 +227,68 @@ fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, prog
     unchanged(source, &before)?;
     dest.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CopyStart, CreateProjectCopy, ProjectError, TIME_LIMIT};
+    use super::*;
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    struct OneChunk<'a> {
+        written: usize,
+        cancel: Option<&'a AtomicBool>,
+    }
+
+    impl Write for OneChunk<'_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.written > 0 {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.written += data.len();
+            if let Some(cancel) = self.cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_byte_copy_checks_each_chunk_and_stops_on_a_short_source_full_disk_or_cancellation() {
+        let request = CreateProjectCopy {
+            project: "p-book".into(),
+            key: "draft".into(),
+            folder: None,
+            start: CopyStart::Current,
+            branch: None,
+            exclude: Vec::new(),
+        };
+        let cancel = AtomicBool::new(false);
+        let progress = Progress::new(&request, &cancel, Instant::now() + TIME_LIMIT);
+        let bytes = vec![5; 2 * CHUNK + 17];
+        let len = bytes.len() as u64;
+        let mut saved = Vec::new();
+        copy_chunks(&progress, &bytes[..], &mut saved, len).unwrap();
+        assert_eq!(saved, bytes);
+        assert!(copy_chunks(&progress, &bytes[..CHUNK], io::sink(), len).is_err());
+        for stop in [false, true] {
+            let mut dest = OneChunk {
+                written: 0,
+                cancel: stop.then_some(&cancel),
+            };
+            let error = copy_chunks(&progress, &bytes[..], &mut dest, len).unwrap_err();
+            assert_eq!(dest.written, CHUNK);
+            if stop {
+                assert_eq!(error, ProjectError::Cancelled);
+            } else {
+                assert_eq!(error, ProjectError::from(io::Error::from(io::ErrorKind::StorageFull)));
+            }
+        }
+    }
 }
