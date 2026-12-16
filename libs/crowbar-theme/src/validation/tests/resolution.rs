@@ -471,6 +471,46 @@ fn a_portable_copy_reopens_with_reviewed_pixels_credits_and_fallbacks() {
 }
 
 #[test]
+fn a_portable_list_without_a_default_starts_with_its_first_permitted_wallpaper() {
+    let root = tempfile::tempdir().unwrap();
+    let mut design = harbor();
+    design["author"] = json!("Bay");
+    design["license"] = json!("MIT");
+    design["variants"]["dark"]["wallpapers"] = json!(["unsafe", "sea", "bay"]);
+    design["wallpapers"] = json!({
+        "sea":{"file":"sea.png","author":"Sea","license":"MIT"},
+        "bay":{"file":"bay.png","author":"Bay","license":"CC0"},
+        "unsafe":{"file":"portrait.png"}
+    });
+    fs::create_dir(root.path().join("wallpapers")).unwrap();
+    for file in ["sea.png", "bay.png", "portrait.png"] {
+        png(&root.path().join("wallpapers").join(file));
+    }
+    write(root.path(), &design);
+    let copy = resolve_chain(root.path(), &[])
+        .unwrap()
+        .portable(&["bay", "sea"])
+        .unwrap();
+    assert_eq!(copy.choices[0].original, None);
+    assert_eq!(copy.choices[0].default.as_deref(), Some("sea"));
+    assert_eq!(copy.manifest["variants"]["dark"]["default_wallpaper"], "sea");
+    assert_eq!(copy.manifest["variants"]["dark"]["wallpapers"], json!(["sea", "bay"]));
+    let terms = &copy.notices["MIT.txt"];
+    assert!(terms.contains("Bay") && terms.contains("Sea") && terms.contains("Permission is hereby granted"));
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("wallpapers")).unwrap();
+    write(root.path(), &copy.manifest);
+    for (name, bytes) in &copy.wallpapers {
+        fs::write(root.path().join("wallpapers").join(name), bytes).unwrap();
+    }
+    let notice = root.path().join("MIT.txt");
+    fs::write(&notice, terms).unwrap();
+    copy.verify(root.path()).unwrap();
+    fs::write(notice, terms.replace("Sea", "Sun")).unwrap();
+    assert_eq!(copy.verify(root.path()).unwrap_err().path(), "MIT.txt");
+}
+
+#[test]
 fn a_portable_design_needs_public_credits_and_matching_terms_across_the_chain() {
     let root = tempfile::tempdir().unwrap();
     let mut base = harbor();

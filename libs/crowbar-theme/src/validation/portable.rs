@@ -179,7 +179,7 @@ impl ResolvedBundle {
         for (name, variant) in &mut self.variants {
             let original = variant.default_wallpaper.clone();
             variant.wallpapers.retain(|id| selected.contains(id));
-            if original.as_ref().is_some_and(|id| !variant.wallpapers.contains(id)) {
+            if original.as_ref().is_none_or(|id| !variant.wallpapers.contains(id)) {
                 variant.default_wallpaper = variant.wallpapers.first().cloned();
             }
             choices.push(WallpaperChoice {
