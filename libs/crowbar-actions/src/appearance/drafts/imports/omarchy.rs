@@ -2,7 +2,8 @@
 
 use super::{ActionError, MAX_PALETTE, Palette, backgrounds, invalid, local};
 use crowbar_theme::{
-    Appearance, color::Rgb, contrast_ratio, extract, mix, parse_hex, relative_luminance, validation::public_label_issue,
+    Appearance, ThemeColors, color::Rgb, contrast_ratio, extract, mix, parse_hex, relative_luminance,
+    validation::public_label_issue,
 };
 use std::path::Path;
 
@@ -94,6 +95,97 @@ fn alias(table: &mut toml::Table, key: &str, fallback: &str) {
     }
 }
 
+fn terminal(table: &mut toml::Table) -> Result<[Option<u32>; 16], ActionError> {
+    for (key, other) in [
+        ("background", "bg"),
+        ("foreground", "fg"),
+        ("dark_foreground", "dark_fg"),
+        ("lighter_background", "lighter_bg"),
+        ("bright_foreground", "bright_fg"),
+        ("magenta", "purple"),
+        ("bright_magenta", "bright_purple"),
+        ("selection", "selection_background"),
+    ] {
+        alias(table, key, other);
+    }
+    let mut ansi = [None; 16];
+    for (i, key) in ANSI.iter().enumerate() {
+        ansi[i] = match color(table, key)? {
+            Some(value) => Some(value),
+            None => color(table, &format!("color{i}"))?,
+        };
+    }
+    Ok(ansi)
+}
+
+fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appearance, ThemeColors), ActionError> {
+    let ansi = terminal(table)?;
+    let canvas = ansi[0].ok_or_else(malformed)?;
+    let text = ansi[7].ok_or_else(malformed)?;
+    let tone = match label(table, "mode")?.as_deref() {
+        Some("light") => Appearance::Light,
+        Some("dark") => Appearance::Dark,
+        None => {
+            inferred.push("Tone".to_owned());
+            if relative_luminance(canvas) < relative_luminance(text) {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            }
+        }
+        _ => return Err(malformed()),
+    };
+    let accent = if let Some(value) = color(table, "accent")? {
+        value
+    } else {
+        inferred.push("Accent".into());
+        ansi[4].ok_or_else(malformed)?
+    };
+    let mut colors = extract::palette_from_accent(accent, tone);
+    colors.canvas = canvas;
+    colors.text = text;
+    colors.accent = accent;
+    colors.on_accent = if contrast_ratio(accent, 0) > contrast_ratio(accent, 0xffffff) {
+        0
+    } else {
+        0xffffff
+    };
+    colors.focus = accent;
+    colors.surface = color(table, "lighter_background")?.unwrap_or_else(|| {
+        inferred.push("Surface".into());
+        mix(canvas, text, 0.06)
+    });
+    colors.surface_elevated = mix(colors.surface, text, 0.06);
+    colors.muted = color(table, "dark_foreground")?.unwrap_or_else(|| {
+        inferred.push("Muted".into());
+        mix(canvas, text, 0.68)
+    });
+    colors.line = ansi[8].unwrap_or_else(|| mix(canvas, text, 0.4));
+    colors.details.selection = color(table, "selection")?.map(Rgb::from_color);
+    for (i, entry) in ansi.into_iter().enumerate() {
+        if let Some(value) = entry {
+            colors.ansi[i] = value;
+        } else {
+            inferred.push(format!("ANSI {i}"));
+            colors.ansi[i] = match i {
+                8 => colors.muted,
+                9..=14 => mix(colors.ansi[i - 8], 0xffffff, 0.2),
+                15 => text,
+                _ => colors.ansi[i],
+            }
+        }
+    }
+    colors.danger = colors.ansi[1];
+    colors.success = colors.ansi[2];
+    colors.warning = colors.ansi[3];
+    inferred
+        .push("Elevated, On accent, Focus, Line, Danger, Warning, Success, Hover, Pressed and syntax colors".into());
+    if colors.details.selection.is_none() {
+        inferred.push("Selection".into());
+    }
+    Ok((tone, colors))
+}
+
 pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
     let path = local(path)?;
     let root = if path.is_dir() {
@@ -125,88 +217,8 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
     if credit.len() == 1 {
         credit.push("No credit supplied".into());
     }
-    for (key, other) in [
-        ("background", "bg"),
-        ("foreground", "fg"),
-        ("dark_foreground", "dark_fg"),
-        ("lighter_background", "lighter_bg"),
-        ("bright_foreground", "bright_fg"),
-        ("magenta", "purple"),
-        ("bright_magenta", "bright_purple"),
-        ("selection", "selection_background"),
-    ] {
-        alias(&mut table, key, other);
-    }
-    let mut ansi = [None; 16];
-    for (i, key) in ANSI.iter().enumerate() {
-        ansi[i] = color(&mut table, &format!("color{i}"))?;
-        if ansi[i].is_none() {
-            ansi[i] = color(&mut table, key)?;
-        }
-    }
-    let canvas = color(&mut table, "background")?.or(ansi[0]).ok_or_else(malformed)?;
-    let text = color(&mut table, "foreground")?.or(ansi[7]).ok_or_else(malformed)?;
     let mut inferred = Vec::new();
-    let tone = match label(&mut table, "mode")?.as_deref() {
-        Some("light") => Appearance::Light,
-        Some("dark") => Appearance::Dark,
-        None => {
-            inferred.push("Tone".to_owned());
-            if relative_luminance(canvas) < relative_luminance(text) {
-                Appearance::Dark
-            } else {
-                Appearance::Light
-            }
-        }
-        _ => return Err(malformed()),
-    };
-    let accent = if let Some(value) = color(&mut table, "accent")? {
-        value
-    } else {
-        inferred.push("Accent".into());
-        ansi[4].ok_or_else(malformed)?
-    };
-    let mut colors = extract::palette_from_accent(accent, tone);
-    colors.canvas = canvas;
-    colors.text = text;
-    colors.accent = accent;
-    colors.on_accent = if contrast_ratio(accent, 0) > contrast_ratio(accent, 0xffffff) {
-        0
-    } else {
-        0xffffff
-    };
-    colors.focus = accent;
-    colors.surface = color(&mut table, "lighter_background")?.unwrap_or_else(|| {
-        inferred.push("Surface".into());
-        mix(canvas, text, 0.06)
-    });
-    colors.surface_elevated = mix(colors.surface, text, 0.06);
-    colors.muted = color(&mut table, "dark_foreground")?.unwrap_or_else(|| {
-        inferred.push("Muted".into());
-        mix(canvas, text, 0.68)
-    });
-    colors.line = ansi[8].unwrap_or_else(|| mix(canvas, text, 0.4));
-    colors.details.selection = color(&mut table, "selection")?.map(Rgb::from_color);
-    for (i, entry) in ansi.into_iter().enumerate() {
-        if let Some(value) = entry {
-            colors.ansi[i] = value;
-        } else {
-            inferred.push(format!("ANSI {i}"));
-            colors.ansi[i] = match i {
-                8 => colors.muted,
-                9..=14 => mix(colors.ansi[i - 8], 0xffffff, 0.2),
-                15 => text,
-                _ => colors.ansi[i],
-            }
-        }
-    }
-    colors.danger = colors.ansi[1];
-    colors.success = colors.ansi[2];
-    colors.warning = colors.ansi[3];
-    inferred.push("Elevated, On accent, Focus, Line, status and syntax colors, Hover, Pressed".into());
-    if colors.details.selection.is_none() {
-        inferred.push("Selection".into());
-    }
+    let (tone, colors) = convert(&mut table, &mut inferred)?;
     let mut skipped = table.keys().cloned().collect::<Vec<_>>();
     skipped.sort();
     let mut palette = Palette {

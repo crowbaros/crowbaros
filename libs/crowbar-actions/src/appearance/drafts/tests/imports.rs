@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::appearance::{ThemeTrial, drafts::open_draft, tests::ONE_ORANGE_PIXEL_PNG};
-use std::os::unix::fs::PermissionsExt;
+use crate::appearance::{
+    ThemeTrial,
+    drafts::{ImportFormat, ImportSource, import_palette, open_draft, save_draft},
+    tests::ONE_ORANGE_PIXEL_PNG,
+};
+use std::{
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+};
 
 const CURRENT: &str = include_str!("omarchy/colors.toml");
 const LEGACY: &str = include_str!("omarchy/legacy.toml");
@@ -127,4 +134,196 @@ fn a_numbered_omarchy_palette_without_backgrounds_has_a_deterministic_light_draf
         reports.push((colors, report.clone()));
     }
     assert_eq!(reports[0], reports[1]);
+}
+
+fn omarchy(path: &Path) -> ImportSource {
+    ImportSource {
+        format: ImportFormat::Omarchy,
+        path: path.to_owned(),
+    }
+}
+
+#[test]
+fn named_omarchy_colors_take_precedence_over_numbered_fallbacks_and_accept_short_names() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    fs::write(&file, include_str!("omarchy/mixed.toml")).unwrap();
+    let draft = import_palette(&omarchy(&file)).unwrap();
+    let colors = draft.colors();
+    assert_eq!(
+        (colors.canvas, colors.text, colors.accent),
+        (0x101820, 0xf3f8fc, 0x4f8dcc)
+    );
+    assert_eq!(
+        (colors.ansi[0], colors.ansi[7], colors.ansi[4]),
+        (colors.canvas, colors.text, colors.accent)
+    );
+    assert_eq!((colors.surface, colors.muted), (0x19242e, 0xbbcdda));
+    assert_eq!(colors.ansi[1], 0xff9988);
+    assert_eq!(colors.ansi[5], 0xcbb9ed);
+    assert_eq!(colors.ansi[8], 0x62676b);
+    assert_eq!(colors.ansi[13], 0xfefaff);
+    assert_eq!(colors.ansi[15], 0xfefefe);
+    let report = serde_json::to_value(draft.import_report().unwrap()).unwrap();
+    let skipped = report["skipped"].as_str().unwrap();
+    for field in ["color0", "color1", "color4", "color7", "hook"] {
+        assert!(skipped.contains(field), "{skipped}");
+    }
+    assert!(!report.to_string().contains("unused"));
+    assert!(report["inferred"].as_str().unwrap().contains("ANSI 2"));
+}
+
+#[test]
+fn invalid_oversized_and_nested_palettes_create_no_draft_and_echo_no_values() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let file = home.path().join("colors.toml");
+    let refused = || {
+        let args = json!({"name":"Oar","import":{"format":"omarchy","path":file}});
+        let err = run_json("theme", "create", args, &paths).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(!err.to_string().contains("unused"));
+        assert!(!paths.config_dir().exists());
+    };
+    refused();
+    for input in [
+        String::new(),
+        include_str!("omarchy/invalid.toml").into(),
+        CURRENT.replace("#8EDCED", "unused"),
+        CURRENT.replace("\"#8EDCED\"", "false"),
+        CURRENT.replace("dark\"", "automatic\""),
+        CURRENT.replace("Harbor Studio", "unused/folder"),
+        CURRENT.replace("Harbor Studio", "unused@elsewhere"),
+        CURRENT.replace("Harbor Studio", "unused\\u001b"),
+        CURRENT.replace("Harbor Studio", &"a".repeat(129)),
+        format!("{CURRENT}accent = '#112244'"),
+        format!("{CURRENT}theme.app = 'unused'"),
+        format!("{CURRENT}app = {{ value = 'unused' }}"),
+        format!("{CURRENT}values = {}{}", "[".repeat(512), "]".repeat(512)),
+        format!("{CURRENT}{} = 3", "x".repeat(33)),
+        format!(
+            "{CURRENT}{}",
+            (0..129)
+                .map(|i| format!("entry{i}=true\n"))
+                .collect::<Vec<_>>()
+                .join("")
+        ),
+        format!("{CURRENT}#{}", "x".repeat(256 * 1024)),
+        format!("#!/bin/false\n{CURRENT}"),
+        format!("{CURRENT}#\0"),
+        "background='#000011'\nforeground='#eeeeee'".into(),
+    ] {
+        fs::write(&file, input).unwrap();
+        refused();
+    }
+    fs::write(&file, [0xff, 0xff]).unwrap();
+    refused();
+    let mut data = format!("{CURRENT}#");
+    data.push_str(&"x".repeat(256 * 1024 - data.len()));
+    fs::write(&file, &data).unwrap();
+    assert!(import_palette(&omarchy(&file)).is_ok());
+    fs::write(&file, format!("{data}x")).unwrap();
+    refused();
+}
+
+#[test]
+fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("theme");
+    let folder = root.join("backgrounds");
+    fs::create_dir_all(&folder).unwrap();
+    let source = omarchy(&root);
+    let file = root.join("colors.toml");
+    let picture = folder.join("view.png");
+    fs::write(&file, CURRENT).unwrap();
+    fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
+    let refused = || assert!(import_palette(&source).is_err());
+    let alias = home.path().join("alias");
+    symlink(&root, &alias).unwrap();
+    for path in [
+        alias.clone(),
+        alias.join("colors.toml"),
+        root.join("../theme"),
+        root.join("install.sh"),
+    ] {
+        assert!(import_palette(&omarchy(&path)).is_err());
+    }
+    fs::remove_file(&alias).unwrap();
+    for path in [&file, &picture] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        refused();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::hard_link(path, &alias).unwrap();
+        refused();
+        fs::remove_file(&alias).unwrap();
+    }
+    for path in [&file, &picture, &folder] {
+        fs::rename(path, &alias).unwrap();
+        symlink(&alias, path).unwrap();
+        refused();
+        fs::remove_file(path).unwrap();
+        fs::rename(&alias, path).unwrap();
+    }
+    for name in ["wrong.jpg", ".hidden.png", "bad:name.png", "bad\nname.png"] {
+        let bad = folder.join(name);
+        fs::rename(&picture, &bad).unwrap();
+        refused();
+        fs::rename(&bad, &picture).unwrap();
+    }
+    fs::write(&picture, &ONE_BLUE_PIXEL_PNG[..16]).unwrap();
+    refused();
+    fs::File::create(&picture)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    refused();
+    fs::remove_file(&picture).unwrap();
+    fs::create_dir(&picture).unwrap();
+    refused();
+}
+
+#[test]
+fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let folder = root.join("backgrounds");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/bad.png"), "unused").unwrap();
+    fs::write(root.join("colors.toml"), LEGACY).unwrap();
+    let source = omarchy(root);
+    for i in 0..16 {
+        fs::write(folder.join(format!("{i:02}.PNG")), ONE_BLUE_PIXEL_PNG).unwrap();
+    }
+    let extra = folder.join("another.png");
+    fs::write(&extra, ONE_BLUE_PIXEL_PNG).unwrap();
+    assert!(import_palette(&source).is_err());
+    fs::remove_file(&extra).unwrap();
+    for i in 0..47 {
+        fs::write(folder.join(format!("setting-{i}")), "unused").unwrap();
+    }
+    assert_eq!(import_palette(&source).unwrap().pictures().len(), 16);
+    fs::write(folder.join("one-more"), "unused").unwrap();
+    assert!(import_palette(&source).is_err());
+}
+
+#[test]
+fn a_changed_picture_cannot_replace_the_preview_during_save() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let folder = home.path().join("backgrounds");
+    fs::create_dir(&folder).unwrap();
+    fs::write(home.path().join("colors.toml"), CURRENT).unwrap();
+    let file = folder.join("dawn.png");
+    fs::write(&file, ONE_BLUE_PIXEL_PNG).unwrap();
+    let draft = import_palette(&omarchy(home.path())).unwrap();
+    assert!(draft.saved().is_none());
+    assert!(!paths.config_dir().exists());
+    fs::write(&file, ONE_ORANGE_PIXEL_PNG).unwrap();
+    assert_eq!(save_draft(&paths, &draft).unwrap_err().kind, ErrorKind::Conflict);
+    assert!(open_draft(&paths, "estuary").is_err());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+    fs::write(&file, ONE_BLUE_PIXEL_PNG).unwrap();
+    let saved = save_draft(&paths, &draft).unwrap();
+    assert!(saved.unchanged());
+    assert_eq!(saved.import_report(), draft.import_report());
 }
