@@ -173,6 +173,13 @@ impl AgentController {
         self.composer.ignored.entry(key).or_default().clone()
     }
 
+    pub(crate) fn can_open_desktop_target(&self) -> bool {
+        !self.state.is_busy()
+            && !self.project.saving
+            && !self.project.opening_folder
+            && !matches!(self.project.panel, ProjectPanel::Clone(_))
+    }
+
     pub(crate) fn can_open_project_panel(&self) -> bool {
         self.state.connected()
             && !self.state.is_busy()

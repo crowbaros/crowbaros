@@ -785,6 +785,31 @@ mod tests {
         })
     }
 
+    pub(super) fn start_clone(model: &Entity<Model>, cx: &mut gpui::TestAppContext) -> crate::agent::types::CloneJob {
+        use crate::agent::{
+            AgentIntent, ThreadAction,
+            controller::{CloneStep, ProjectPanel},
+        };
+
+        cx.update(|cx| crate::drawer::open_to_target(model, None, "Virtual-1".into(), 1280., cx));
+        model.update(cx, |m, _| {
+            for intent in [
+                AgentIntent::Action(ThreadAction::AddProject),
+                AgentIntent::Action(ThreadAction::CloneProject),
+                AgentIntent::ProjectRemoteChanged("/source/Book.git".into()),
+                AgentIntent::ProjectFolderChanged("/work/Book".into()),
+                AgentIntent::Action(ThreadAction::ReviewClone),
+                AgentIntent::Action(ThreadAction::ConfirmClone),
+            ] {
+                m.agent.handle_intent(intent);
+            }
+            let ProjectPanel::Clone(CloneStep::Running(job)) = &m.agent.project().panel else {
+                panic!("Expected a running clone");
+            };
+            job.clone()
+        })
+    }
+
     #[gpui::test]
     fn tick_advances_timer_without_launcher_io(cx: &mut gpui::TestAppContext) {
         let (_dir, socket) = TempSocketDir::new("tick-no-io");

@@ -96,7 +96,7 @@ impl GlobalQuotePopover {
             self.open_picker(window, cx);
             return;
         }
-        if open_drawer && (agent.state().is_busy() || agent.project().saving) {
+        if open_drawer && !agent.can_open_desktop_target() {
             self.notice = Some("The drawer is busy. Stage the quote or try opening it again.");
             cx.notify();
             return;

@@ -3,7 +3,7 @@ use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-fn opened(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
+fn with_draft(cx: &mut TestAppContext) -> Entity<Model> {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     cx.update(crowbar_ui::bind_text_input_keys);
@@ -29,6 +29,14 @@ fn opened(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
         m.agent
             .handle_intent(AgentIntent::DraftChanged("Keep these notes".into()));
     });
+    model
+}
+
+fn opened(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
+    open_quote(with_draft(cx), cx)
+}
+
+fn open_quote(model: Entity<Model>, cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
     let source = QuoteSource {
         app_id: Some("com.crowbaros.Editor".into()),
         file_path: Some("/work/Manuscript/chapter.txt".into()),
@@ -195,4 +203,35 @@ fn a_native_selection_never_guesses_a_source_window_after_focus_leaves_the_app()
             .as_deref(),
         Some("active")
     );
+}
+
+#[gpui::test]
+fn a_quote_can_be_staged_without_interrupting_a_running_clone(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    let job = crate::tests::start_clone(&model, cx);
+    let (model, mut win) = open_quote(model, cx);
+    win.simulate_keystrokes("ctrl-p");
+    win.simulate_input("new notes");
+    win.simulate_keystrokes("enter ctrl-enter");
+    win.run_until_parked();
+    assert!(!job.cancelled());
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(
+                Role::Status,
+                "The drawer is busy. Stage the quote or try opening it again."
+            )
+            .is_some()
+    );
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let target = model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.total_staged_quotes(), 1);
+        assert_eq!(m.agent.current_draft(), "Keep these notes");
+        m.agent.primary_quoted_target().unwrap()
+    });
+    cx.update(|cx| crate::drawer::open_to_target(&model, Some(target), "Virtual-1".into(), 1280., cx));
+    assert!(!job.cancelled());
+    model.read_with(cx, |m, _| assert_eq!(m.agent.state().cwd(), Some("/work/Manuscript")));
 }

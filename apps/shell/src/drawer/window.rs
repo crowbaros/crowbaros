@@ -398,7 +398,9 @@ pub(crate) fn open_to_target(
         let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
         let _ = apply_effects_from_app(model, effects, cx);
     }
-    if let Some(key) = target_key {
+    if let Some(key) = target_key
+        && model.read(cx).agent.can_open_desktop_target()
+    {
         let action = if key.starts_with("draft:") {
             Some(agent::ThreadAction::OpenDraft(key))
         } else {

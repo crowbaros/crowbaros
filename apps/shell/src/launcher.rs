@@ -303,7 +303,7 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
-                if !m.agent.can_open_project_panel() {
+                if !m.agent.can_open_project_panel() || !m.agent.can_open_desktop_target() {
                     self.error = Some("Projects are unavailable. Check the Agent drawer.".into());
                     cx.notify();
                     return;

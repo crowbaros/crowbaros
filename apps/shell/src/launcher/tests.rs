@@ -710,3 +710,37 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         ProjectPanel::Inspect("two".into())
     );
 }
+
+#[gpui::test]
+fn choosing_a_project_in_the_launcher_cannot_cancel_a_running_clone(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+
+    cx.update(crowbar_ui::bind_text_input_keys);
+    cx.update(crate::ui::bind_keys);
+    let model = test_model(Vec::new(), cx);
+    model.update(cx, |m, _| {
+        m.agent = crate::agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&json!({"event":"projects","projects":[
+                {"id":"notes","name":"Notes","primary":"/work/Notes"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    let job = crate::tests::start_clone(&model, cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    let mut win = gpui::VisualTestContext::from_window(*kept_handle(&model, cx), cx);
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    win.run_until_parked();
+    win.simulate_input("Notes");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(!job.cancelled());
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(gpui::Role::Alert, "Projects are unavailable. Check the Agent drawer.")
+            .is_some()
+    );
+}

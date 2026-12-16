@@ -1,7 +1,10 @@
 use super::*;
 use crate::agent::{controller::CloneStep, types::CloneJob};
 use crowbar_actions::{ActionError, git::ClonedRepository};
-use crowbar_protocol::lever::DirectoryIdentity;
+use crowbar_protocol::{
+    launcher::{FolderApp, FolderLaunch},
+    lever::DirectoryIdentity,
+};
 
 fn editing() -> AgentController {
     let mut ctrl = AgentController::new(true);
@@ -88,11 +91,32 @@ fn a_reviewed_clone_registers_once_and_lands_on_the_durable_project_before_first
     only_opens(&ctrl.handle_event(completed(&job)), "/home/person/Books");
     assert!(!has_command(&ctrl.handle_event(completed(&job)), |_| true));
     assert!(!has_command(&act(&mut ctrl, ThreadAction::OpenClone), |_| true));
-    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", &job.args.destination)], None));
+    let mut registered = saved("one", &job.args.destination);
+    registered
+        .folder_identities
+        .insert(job.args.destination.clone(), DirectoryIdentity("2:8:42".into()));
+    ctrl.handle_event(AgentEvent::Projects(vec![registered], None));
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
     assert_eq!(ctrl.project().panel, ProjectPanel::Inspect("one".into()));
     assert_eq!(ctrl.project().saved.len(), 1);
     assert_eq!(ctrl.project().get("one").unwrap().primary, "/home/person/Books");
+    let open = act(
+        &mut ctrl,
+        ThreadAction::OpenProjectFolder {
+            project: "one".into(),
+            index: 0,
+            path: job.args.destination.clone(),
+            app: FolderApp::Files,
+        },
+    );
+    assert!(open.contains(&AgentEffect::OpenFolder(
+        ctrl.project().folder_request,
+        FolderLaunch {
+            app: FolderApp::Files,
+            path: job.args.destination,
+            identity: DirectoryIdentity("2:8:42".into()),
+        },
+    )));
     assert!(!ctrl.state().harness_started());
     assert!(ctrl.state().threads().is_empty() && ctrl.state().turns().is_empty());
 }
