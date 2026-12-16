@@ -69,7 +69,8 @@ motion, timing data for speed and the full check for reboot persistence.
 lab/void/desktop_check.py --only drawer
 ```
 
-The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter.
+The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter
+and gives it a purple background to distinguish it from the drawer.
 After the first summon it configures OpenCode in the guest to use a local
 scripted Model. Lever and OpenCode run for real. No sign-in is needed.
 Open `drawer-*.png` in order in the printed run directory.
@@ -80,7 +81,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Type `please`, Shift+Enter, `show-markdown` | 03 | Both lines fit above the controls. Nothing has been sent. |
 | Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
 | Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
-| Ctrl+L, click the thread, click Close | 07 → 09 | The row identifies the thread. Its answer matches 06. Focus returns to the terminal. |
+| Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
 
 Pair the frames with `results.json`. The check reads the shell's controls,
 compares pixels on the right and verifies the message reached the stub.
@@ -102,7 +103,7 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |

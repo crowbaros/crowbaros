@@ -1,13 +1,9 @@
-from desktop_session import CANVAS, drawer_reached_lever_idle
+from desktop_session import AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
+import guest
 from scenarios.agent_threads import StubModelSession
 
 
 DRAFT = 'please\nshow-markdown'
-DRAWER = (853, 0, 427, 960)
-
-
-def changed(left, right):
-    return sum(abs(a - b) > 48 for a, b in zip(left, right, strict=True)) >= 1500
 
 
 def frame(session, stage, *, previous=None, terminal=None):
@@ -16,26 +12,30 @@ def frame(session, stage, *, previous=None, terminal=None):
 
     def painted():
         nonlocal candidate
-        pixels = session.region(name, *DRAWER)
-        canvas = pixels.count(bytes(CANVAS['dark'])) * 3 / len(pixels)
-        if terminal is not None:
-            return pixels if canvas < 0.50 else None
-        if not 0.50 < canvas < 0.99 or (previous is not None and not changed(previous, pixels)):
+        session.capture(name)
+        width, height, rows = guest.png_pixels(session.work / f'{name}.png')
+        if (width, height) != (1280, 960):
+            raise AssertionError(f'{name}.png expected 1280 × 960, got {width} × {height}')
+        right = [row[853 * 3:] for row in rows[24:]]
+        canvas = canvas_fraction(right, 'dark')
+        visible = 0.50 < canvas < 0.99 if terminal is None else canvas < 0.10
+        if not visible or (previous is not None and not frames_differ(previous, right, channels=1500)):
             candidate = None
             return None
-        settled = candidate is not None and not changed(candidate, pixels)
-        candidate = pixels
-        return pixels if settled else None
+        settled = candidate is not None and not frames_differ(candidate, right)
+        candidate = right
+        return right if settled else None
 
     pixels = session.wait(f'{name}.png shows the expected change on the right', painted, timeout=15)
     active = session.snapshot()['active']['address']
     view = session.agent_view()
+    detail = f"drawer_up={view['drawer_up']}, output={view.get('drawer_output')}, active={active}"
     if terminal is not None:
         session.check(f'{name}.png shows the drawer put away with focus back in the same terminal',
-                      not view['drawer_up'] and active == terminal)
+                      not view['drawer_up'] and active == terminal, f'{detail}, terminal={terminal}')
     else:
         session.check(f'{name}.png shows the drawer with the keyboard',
-                      view['drawer_up'] and view['drawer_output'] == 'Virtual-1' and not active)
+                      view['drawer_up'] and view['drawer_output'] == 'Virtual-1' and not active, detail)
     return pixels
 
 
@@ -58,6 +58,8 @@ def exercise(stub):
     session.key('meta_l', 'ret')
     terminal = session.wait('Super+Enter focuses foot',
                             lambda: (a := session.snapshot()['active']) and a['class'] == 'foot' and a['address'])
+    session.type(AGENT_TERMINAL_SETUP)
+    session.key('ret')
     session.key('meta_l', 'spc')
     first = session.wait('the first summon reaches idle Lever',
                          lambda: (v := session.agent_view()) and drawer_reached_lever_idle(v)
@@ -96,6 +98,8 @@ def exercise(stub):
     send_and_reopen(stub, draft)
     stub.click_control('close', click=session.click)
     put_away('09-closed')
+    session.check('reopening and closing the thread sends no further message',
+                  sum(r['has_tools'] for r in stub.stub_requests()) == 1)
 
 
 def send_and_reopen(stub, draft):
@@ -113,6 +117,11 @@ def send_and_reopen(stub, draft):
                   '```sh\nlab/void/desktop_check.py\n```' in turn['answer'] and 'MARKDOWN_OK' in turn['answer'])
     answer = frame(session, '06-answer', previous=draft)
 
+    session.key('ctrl', 'n')
+    session.wait('Ctrl+N leaves the answered thread for an empty composer',
+                 lambda: (v := session.agent_view()) and v['drawer_up'] and not v['state']['list_view']
+                 and v['state']['thread'] is None and not v['state']['turns'] and not v['draft']
+                 and stub.control(v, 'send'))
     session.key('ctrl', 'l')
     row = 'thread:' + thread
     session.wait('Ctrl+L lists the completed thread', lambda: (v := session.agent_view())
