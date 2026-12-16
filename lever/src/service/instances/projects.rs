@@ -2,6 +2,7 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
+use crate::project::{CheckedFolders, FolderJob, ProjectError, directory_identity};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -9,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub(in super::super) struct ReviewFolders {
     pub(in super::super) cwd: String,
@@ -18,6 +19,7 @@ pub(in super::super) struct ReviewFolders {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Folders(FolderJob),
     Evidence {
         child: String,
         task: String,
@@ -68,6 +70,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
+            Self::Folders(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
@@ -129,13 +132,6 @@ struct FolderCheck {
     folder: Option<ReviewFolder>,
 }
 
-fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
-    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
-        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
-        None => format!("{device}:{inode}"),
-    }
-}
-
 fn resolve(
     cwd: Option<PathBuf>,
     folders: Vec<PathBuf>,
@@ -187,6 +183,7 @@ fn resolve(
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
 }
@@ -210,6 +207,10 @@ pub(super) struct PendingProject {
 }
 
 impl PendingProject {
+    fn matching(&self) -> bool {
+        matches!(self.request, Some((_, ProjectCheck::Folders(FolderJob::Match(_)))))
+    }
+
     fn has_room(pending: &[Self], peer: Option<u64>, evidence: bool) -> bool {
         pending.len() < 8
             && (!evidence || pending.iter().filter(|job| job.evidence).count() < 3)
@@ -226,6 +227,19 @@ impl PendingProject {
 }
 
 impl Service {
+    pub(in super::super) fn schedule_project_matches(&mut self) {
+        self.instances.match_projects = true;
+    }
+
+    pub(in super::super) fn take_project_matches(&mut self) -> bool {
+        if self.instances.projects.iter().any(PendingProject::matching)
+            || !PendingProject::has_room(&self.instances.projects, None, false)
+        {
+            return false;
+        }
+        std::mem::take(&mut self.instances.match_projects)
+    }
+
     pub(in super::super) fn check_project_folders(&mut self, peer: u64, check: ProjectCheck) -> RequestOutcome {
         self.start_project_check(Some(peer), check)
     }
@@ -284,6 +298,10 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
+        let job = match &check {
+            ProjectCheck::Folders(job) => Some(job.clone()),
+            _ => None,
+        };
         let require_real = matches!(
             check,
             ProjectCheck::Assign { .. }
@@ -296,6 +314,7 @@ impl Service {
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
+                let folders_result = job.map(|job| job.run(Path::new(&super::super::wire::default_cwd())));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)
@@ -305,7 +324,11 @@ impl Service {
                 } else {
                     resolve(cwd, folders, require_real, process_cwd)
                 };
-                let _ = tx.send(ProjectResult { resolved, observation });
+                let _ = tx.send(ProjectResult {
+                    resolved,
+                    observation,
+                    folders: folders_result,
+                });
                 drop(signal);
             })
             .is_err()
@@ -334,7 +357,7 @@ impl Service {
         self.instances
             .projects
             .iter()
-            .filter(|p| p.request.is_some())
+            .filter(|p| p.request.is_some() && !p.matching())
             .map(|p| p.deadline.saturating_duration_since(Instant::now()))
             .min()
     }
@@ -345,13 +368,14 @@ impl Service {
         self.instances.projects.retain_mut(|job| {
             let result = job.result.try_recv();
             let pending = matches!(result, Err(TryRecvError::Empty));
-            if (!pending || now >= job.deadline)
+            let timed_out = now >= job.deadline && !job.matching();
+            if (!pending || timed_out)
                 && let Some((peer, check)) = job.request.take()
             {
-                let result = if now < job.deadline {
-                    result.unwrap_or_default()
-                } else {
+                let result = if timed_out {
                     ProjectResult::default()
+                } else {
+                    result.unwrap_or_default()
                 };
                 ready.push((peer, check, result));
             }
@@ -364,6 +388,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     #[test]
     fn a_recycled_directory_inode_with_a_new_creation_time_has_another_identity() {

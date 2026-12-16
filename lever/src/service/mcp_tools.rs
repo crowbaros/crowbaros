@@ -16,7 +16,7 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project;
 use crate::store::ThreadMeta;
 use crate::sys;
-use crowbar_protocol::lever::{DirEntry, DirListing, ErrorCode, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, Reply as WireReply};
 pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -227,53 +227,6 @@ impl Service {
                     subscribe: None,
                 });
             }
-        }
-    }
-
-    /// Handles `op: "list-dirs"` for the shell's inline project folder picker
-    /// (since `crowbaros-shell` runs under its own account and cannot read a
-    /// `0700` home directory on Base).
-    pub(super) fn handle_list_dirs(&self, path: Option<&str>) -> RequestOutcome {
-        let home_str = default_cwd();
-        let home = PathBuf::from(&home_str);
-        match project::list_subdirectories(path, &home) {
-            Ok(listing) => {
-                let Some(path_str) = listing.path.to_str() else {
-                    return error_outcome(
-                        ErrorCode::InvalidRequest,
-                        "Folder resolves to a path that is not valid UTF-8.",
-                    );
-                };
-                let parent = match listing.parent.as_deref() {
-                    Some(p) => p.to_str().map(str::to_string),
-                    None => None,
-                };
-                let path = path_str.to_string();
-                let entries: Vec<DirEntry> = listing
-                    .entries
-                    .into_iter()
-                    .filter_map(|(name, p)| {
-                        p.to_str().map(|ps| DirEntry {
-                            name,
-                            path: ps.to_string(),
-                        })
-                    })
-                    .collect();
-                RequestOutcome {
-                    reply: Some(
-                        WireReply::Dirs(DirListing {
-                            path,
-                            home: home_str,
-                            parent,
-                            entries,
-                        })
-                        .into(),
-                    ),
-                    subscribe: None,
-                    broadcasts: Vec::new(),
-                }
-            }
-            Err(err) => error_outcome(err.code(), err.message()),
         }
     }
 
@@ -934,6 +887,11 @@ impl Service {
         super::delegation::check_review_change(self.recorded(), thread_id, Some(meta))?;
         let created = project::ensure_project_dir(target).map_err(|e| (e.code(), e.message().to_string()))?;
         if target_str == meta.cwd {
+            self.record().promote_current_folder(thread_id).map_err(|err| {
+                store_failed(log, err.message());
+                (err.code(), err.message().to_owned())
+            })?;
+            self.schedule_project_matches();
             return Ok((target_str, created, Vec::new()));
         }
 
@@ -950,6 +908,8 @@ impl Service {
                 store_failed(log, &err);
                 (ErrorCode::StorageError, err)
             })?;
+
+        self.schedule_project_matches();
 
         // Drop old-project file watch scopes so file waits follow the new project folder.
         self.forget_thread_file_scopes(thread_id);

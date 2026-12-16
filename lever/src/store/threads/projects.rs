@@ -1,0 +1,210 @@
+use super::Store;
+use crate::project::{Folder, ProjectError};
+use crate::sys;
+use crowbar_protocol::lever::ProjectSummary;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+impl From<rusqlite::Error> for ProjectError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(format!("Could not save or read project details. {error}"))
+    }
+}
+
+fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
+    let mut query = conn.prepare(
+        "SELECT p.id,p.name,f.path,f.main FROM projects p JOIN project_folders f ON f.project=p.id
+         ORDER BY p.rowid,f.main DESC,f.rowid",
+    )?;
+    let mut rows = query.query([])?;
+    let mut list: Vec<ProjectSummary> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        if row.get::<_, bool>(3)? {
+            list.push(ProjectSummary {
+                id,
+                name: row.get(1)?,
+                primary: row.get(2)?,
+                folders: Vec::new(),
+            });
+        } else if let Some(project) = list.last_mut().filter(|p| p.id == id) {
+            project.folders.push(row.get(2)?);
+        } else {
+            return Err(ProjectError::Storage("Missing primary project folder.".into()));
+        }
+    }
+    Ok(list)
+}
+
+fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<String, ProjectError> {
+    let mut query = conn.prepare("SELECT project,identity,path FROM project_folders WHERE identity=?1 OR path=?2")?;
+    let mut rows = query.query(params![folder.identity, folder.path])?;
+    let mut owners = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? != folder.identity || row.get::<_, String>(2)? != folder.path {
+            return Err(ProjectError::Filesystem(
+                "This project folder moved or was replaced. Check its location.".into(),
+            ));
+        }
+        let id: String = row.get(0)?;
+        if add_to == Some(&id) {
+            return Ok(id);
+        }
+        owners.push(id);
+    }
+    let id = if let Some(id) = add_to {
+        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [id], |r| r.get(0))? {
+            return Err(ProjectError::Invalid("Choose an existing project.".into()));
+        }
+        id.to_owned()
+    } else {
+        match owners.len() {
+            1 => return Ok(owners.remove(0)),
+            0 => {}
+            _ => {
+                return Err(ProjectError::Invalid(
+                    "Several projects share this folder. Choose one in the list.".into(),
+                ));
+            }
+        }
+        let name = Path::new(&folder.path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&folder.path);
+        let id = format!("p-{}", sys::random_hex(12));
+        conn.execute("INSERT INTO projects (id,name) VALUES (?1,?2)", params![id, name])?;
+        id
+    };
+    conn.execute(
+        "INSERT INTO project_folders (project,path,identity,main) VALUES (?1,?2,?3,?4)",
+        params![id, folder.path, folder.identity, add_to.is_none()],
+    )?;
+    conn.execute(
+        "UPDATE threads SET project_state='pending' WHERE project_state='matched'",
+        [],
+    )?;
+    Ok(id)
+}
+
+fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, ProjectError> {
+    let mut matches = BTreeSet::new();
+    let mut query = conn.prepare_cached("SELECT project FROM project_folders WHERE identity=?1 AND path=?2")?;
+    for folder in folders {
+        let rows = query.query_map(params![folder.identity, folder.path], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            matches.insert(row?);
+        }
+    }
+    Ok(matches.into_iter().collect())
+}
+
+impl Store {
+    pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
+        projects(&self.conn)
+    }
+
+    pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let id = register(&tx, folder, project)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub(crate) fn promote_current_folder(&self, thread: &str) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "UPDATE threads SET project_state='opening' WHERE id=?1 AND project_id IS NULL AND project_choices IS NULL",
+            [thread],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn pending_project_folders(&self) -> Result<Vec<String>, ProjectError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT DISTINCT cwd FROM threads WHERE project_state IN ('opening','pending')
+             AND (project_state='opening' OR EXISTS(SELECT 1 FROM projects))
+             ORDER BY project_state LIMIT 64",
+        )?;
+        let rows = query.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(crate) fn match_projects(&self, paths: BTreeMap<String, Vec<Folder>>) -> Result<bool, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = false;
+        for (cwd, folders) in paths {
+            let opening = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE cwd=?1 AND project_state='opening')",
+                [&cwd],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if opening {
+                let project = match folders.first().map(|f| register(&tx, f, None)).transpose() {
+                    Ok(project) => project,
+                    Err(err @ ProjectError::Storage(_)) => return Err(err),
+                    Err(_) => None,
+                };
+                tx.execute(
+                    "UPDATE threads SET project_state=CASE WHEN ?1 IS NULL THEN 'pending' ELSE 'chosen' END,
+                     project_id=?1 WHERE cwd=?2 AND project_state='opening'",
+                    params![project, cwd],
+                )?;
+                changed |= project.is_some();
+            }
+            let matches = candidates(&tx, &folders)?;
+            let (project, choices) = match matches.as_slice() {
+                [] => (None, None),
+                [one] => (Some(one), None),
+                _ => (None, Some(matches.join(","))),
+            };
+            changed |= tx.execute(
+                "UPDATE threads SET project_id=?1,project_choices=?2,project_state='matched'
+                 WHERE cwd=?3 AND project_state='pending' AND (project_id IS NULL OR project_id=?1
+                 OR instr(',' || ?2 || ',', ',' || project_id || ',')>0)
+                 AND (project_choices IS NULL OR ?2 IS NOT NULL)
+                 AND (project_id IS NOT ?1 OR project_choices IS NOT ?2)",
+                params![project, choices, cwd],
+            )? != 0;
+            tx.execute(
+                "UPDATE threads SET project_state='matched' WHERE cwd=?1 AND project_state='pending'",
+                [&cwd],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub(crate) fn choose_project(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+        project: Option<&str>,
+    ) -> Result<(), ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let offered = tx.query_row(
+            "SELECT project_choices FROM threads WHERE id=?1 AND cwd=?2 AND project_state='matched' AND project_choices IS NOT NULL",
+            params![thread, cwd],
+            |r| r.get::<_, String>(0),
+        ).optional()?;
+        let Some(offered) = offered else {
+            return Err(ProjectError::Invalid(
+                "Check the thread's current project before choosing.".into(),
+            ));
+        };
+        if let Some(id) = project {
+            let current = candidates(&tx, folders)?;
+            if !current.iter().any(|item| item == id) || current.join(",") != offered {
+                return Err(ProjectError::Filesystem(
+                    "The folder or its projects changed. Check the choices again.".into(),
+                ));
+            }
+        }
+        tx.execute(
+            "UPDATE threads SET project_id=?1, project_choices=NULL, project_state='chosen' WHERE id=?2",
+            params![project, thread],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}

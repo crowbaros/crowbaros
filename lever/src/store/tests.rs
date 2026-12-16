@@ -1,3 +1,4 @@
+mod projects;
 mod promotion;
 
 use super::*;

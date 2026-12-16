@@ -35,6 +35,7 @@ pub(super) struct InstanceCoordinator {
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
     projects: Vec<projects::PendingProject>,
+    match_projects: bool,
     /// Most recent probe generation completed.
     completed_gen: u64,
     /// Latest probe generation requested.
@@ -115,6 +116,7 @@ impl InstanceCoordinator {
             probed,
             pending_checks: Vec::new(),
             projects: Vec::new(),
+            match_projects: true,
             completed_gen: 0,
             requested_gen,
             settings_probe_gen,

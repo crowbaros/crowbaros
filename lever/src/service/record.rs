@@ -12,6 +12,7 @@ use super::wire::{
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
+use crate::project::{Folder, ProjectError};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
     ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch,
@@ -54,6 +55,14 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
+        self.store.projects()
+    }
+
+    pub(super) fn pending_project_folders(&self) -> Result<Vec<String>, ProjectError> {
+        self.store.pending_project_folders()
+    }
+
     pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
         self.store.attached_children(thread, turn)
     }
@@ -606,6 +615,31 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
+        self.store.open_project(folder, project)
+    }
+
+    pub(super) fn promote_current_folder(&self, thread: &str) -> Result<(), ProjectError> {
+        self.store.promote_current_folder(thread)
+    }
+
+    pub(super) fn match_projects(
+        &self,
+        paths: std::collections::BTreeMap<String, Vec<Folder>>,
+    ) -> Result<bool, ProjectError> {
+        self.store.match_projects(paths)
+    }
+
+    pub(super) fn choose_project(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+        project: Option<&str>,
+    ) -> Result<(), ProjectError> {
+        self.store.choose_project(thread, cwd, folders, project)
+    }
+
     pub(super) fn new(store: &'a Store, journal: &'a mut WriteBehindJournal, turns: &'a mut TurnTracker) -> Self {
         Self { store, journal, turns }
     }

@@ -14396,6 +14396,32 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
 }
 
 #[test]
+fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let path = dir.0.join("private");
+    for request in [
+        json!({"op":"projects","watch":true}),
+        json!({"op":"open-project","path":path,"create":true}),
+        json!({"op":"make-project","thread":"t-book","path":path}),
+        json!({"op":"add-project-folder","project":"p-book","path":dir.0}),
+        json!({"op":"choose-project","project":null,"thread":"t-book"}),
+    ] {
+        let denied = svc.handle_request_from(1, true, false, Some(sender), &request, &mut log);
+        assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+        assert!(denied.broadcasts.is_empty() && denied.subscribe.is_none());
+    }
+    assert!(!path.exists());
+    let list = svc.handle_request(2, true, false, &json!({"op":"projects"}), &mut log);
+    assert_eq!(list.reply.unwrap()["projects"], json!([]));
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn a_thread_on_the_person_socket_cannot_change_delegation() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

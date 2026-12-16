@@ -9,6 +9,7 @@ use super::wire::{self, error_outcome, refusal_about};
 use super::{SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
+use crate::project::FolderJob;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode, TextName};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -180,6 +181,18 @@ impl Service {
         if from_thread
             && matches!(
                 request,
+                ClientRequest::Projects { .. }
+                    | ClientRequest::MakeProject { .. }
+                    | ClientRequest::OpenProject { .. }
+                    | ClientRequest::AddProjectFolder { .. }
+                    | ClientRequest::ChooseProject { .. }
+            )
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the person can manage projects.");
+        }
+        if from_thread
+            && matches!(
+                request,
                 ClientRequest::SetMode { .. }
                     | ClientRequest::SetDefaultMode { .. }
                     | ClientRequest::SetNewThread { .. }
@@ -268,7 +281,25 @@ impl Service {
                 place,
                 path,
             } => self.handle_make_project(&thread, name.as_deref(), place.as_deref(), path.as_deref(), log),
-            ClientRequest::ListDirs { path } => self.handle_list_dirs(path.as_deref()),
+            ClientRequest::Projects { watch } => self.handle_projects(watch),
+            ClientRequest::OpenProject { path, create } => self.check_folders(
+                peer_id,
+                FolderJob::Open {
+                    path,
+                    create,
+                    project: None,
+                },
+            ),
+            ClientRequest::AddProjectFolder { project, path } => self.check_folders(
+                peer_id,
+                FolderJob::Open {
+                    path,
+                    create: false,
+                    project: Some(project),
+                },
+            ),
+            ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
+            ClientRequest::ListDirs { path } => self.check_folders(peer_id, FolderJob::Browse(path)),
             ClientRequest::Send {
                 thread,
                 text,

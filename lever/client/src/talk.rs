@@ -330,6 +330,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         Event::Commands { thread, .. } => thread.as_deref(),
         Event::Wait { wait, .. } => Some(wait.thread.as_str()),
         Event::Activity { .. }
+        | Event::Projects { .. }
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }

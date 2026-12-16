@@ -25,9 +25,10 @@ covers the whole trip from opening a folder to returning after a restart.
 [Lever can start a thread in a directory](../../lever/README.md#send).
 The [terminal](../../lever/client/README.md) uses its working directory.
 The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
-starts in the person's home, lists threads by activity and offers
-**Make a project** on an existing thread. That operation changes the
-thread's working directory and prepares a [session handoff](../../lever/README.md#make-project).
+starts in the person's home. **Add project** opens or creates a folder
+before the first message. [Lever remembers the project](../../lever/README.md#projects-open-project-add-project-folder-choose-project)
+and recognizes work in its folders. **Make a project** can move an
+existing thread and prepare a [session handoff](../../lever/README.md#make-project).
 Choosing an existing project for a new draft must work before the first
 message. It must leave every other thread alone.
 

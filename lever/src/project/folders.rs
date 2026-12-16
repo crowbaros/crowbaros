@@ -1,0 +1,164 @@
+use super::{ProjectError, expand_tilde_candidate, list_subdirectories};
+use crowbar_protocol::lever::{DirEntry, DirListing};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::SystemTime;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Folder {
+    pub(crate) path: String,
+    pub(crate) identity: String,
+}
+
+pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
+    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
+        None => format!("{device}:{inode}"),
+    }
+}
+
+fn checked_text(path: &Path) -> Result<&str, ProjectError> {
+    path.to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or_else(|| ProjectError::Invalid("Choose a folder with a displayable path.".into()))
+}
+
+impl Folder {
+    fn inspect(path: &Path) -> Result<Self, ProjectError> {
+        let name = checked_text(path)?;
+        let metadata = path.symlink_metadata().map_err(|err| {
+            ProjectError::Filesystem(format!("Could not open {name}. Check the folder and try again. {err}"))
+        })?;
+        if !metadata.is_dir() {
+            return Err(ProjectError::Filesystem(format!("{name} is not a folder.")));
+        }
+        Ok(Self {
+            path: name.to_string(),
+            identity: directory_identity(metadata.dev(), metadata.ino(), metadata.created().ok()),
+        })
+    }
+
+    fn open(raw: &str, create: bool, home: &Path) -> Result<Self, ProjectError> {
+        let path = expand_tilde_candidate(raw, home, "Project folder")?;
+        if create {
+            fs::create_dir(&path)
+                .map_err(|err| ProjectError::Filesystem(format!("Could not create {}. {err}", path.display())))?;
+        }
+        let real = path.canonicalize().map_err(|err| {
+            ProjectError::Filesystem(format!(
+                "Could not open {}. Check the folder and try again. {err}",
+                path.display()
+            ))
+        })?;
+        let folder = Self::inspect(&real)?;
+        fs::read_dir(&real)
+            .map_err(|err| ProjectError::Filesystem(format!("Could not read {}. {err}", folder.path)))?;
+        Ok(folder)
+    }
+
+    pub(crate) fn ancestors(cwd: &str) -> Vec<Self> {
+        let path = Path::new(cwd);
+        if !path.is_absolute() {
+            return Vec::new();
+        }
+        let Ok(real) = path.canonicalize() else {
+            return Vec::new();
+        };
+        real.ancestors()
+            .map(Self::inspect)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default()
+    }
+}
+
+fn browse(path: Option<&str>, home: &Path) -> Result<DirListing, ProjectError> {
+    let listing = list_subdirectories(path, home)?;
+    let repository = listing.path.canonicalize().ok().and_then(|real| {
+        real.ancestors().find_map(|dir| {
+            let marker = dir.join(".git").symlink_metadata().ok()?;
+            if !marker.is_dir() && !marker.is_file() {
+                return None;
+            }
+            checked_text(dir).ok().map(str::to_owned)
+        })
+    });
+    Ok(DirListing {
+        path: checked_text(&listing.path)?.to_owned(),
+        home: checked_text(home)?.to_owned(),
+        parent: listing
+            .parent
+            .as_deref()
+            .map(checked_text)
+            .transpose()?
+            .map(str::to_owned),
+        repository,
+        entries: listing
+            .entries
+            .into_iter()
+            .filter_map(|(name, path)| {
+                Some(DirEntry {
+                    name,
+                    path: checked_text(&path).ok()?.to_owned(),
+                })
+            })
+            .collect(),
+    })
+}
+
+#[derive(Clone)]
+pub(crate) enum FolderJob {
+    Browse(Option<String>),
+    Open {
+        path: String,
+        create: bool,
+        project: Option<String>,
+    },
+    Choose {
+        thread: String,
+        cwd: String,
+        project: Option<String>,
+    },
+    Match(Vec<String>),
+}
+
+pub(crate) enum CheckedFolders {
+    Listing(DirListing),
+    Opened(Folder, Option<String>),
+    Choice {
+        thread: String,
+        cwd: String,
+        folders: Vec<Folder>,
+        project: Option<String>,
+    },
+    Matches(BTreeMap<String, Vec<Folder>>),
+}
+
+impl FolderJob {
+    pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
+        Ok(match self {
+            Self::Browse(path) => CheckedFolders::Listing(browse(path.as_deref(), home)?),
+            Self::Open { path, create, project } => CheckedFolders::Opened(Folder::open(&path, create, home)?, project),
+            Self::Choose { thread, cwd, project } => CheckedFolders::Choice {
+                thread,
+                folders: Folder::ancestors(&cwd),
+                cwd,
+                project,
+            },
+            Self::Match(paths) => CheckedFolders::Matches(
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let folders = if Path::new(&path) == home {
+                            Vec::new()
+                        } else {
+                            Folder::ancestors(&path)
+                        };
+                        (path, folders)
+                    })
+                    .collect(),
+            ),
+        })
+    }
+}

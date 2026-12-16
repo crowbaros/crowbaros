@@ -124,6 +124,7 @@ impl Service {
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
+                ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Assign {
                     request,
                     folders,
@@ -198,6 +199,7 @@ impl Service {
             }
             effects.broadcasts.extend(outcome.broadcasts);
         }
+        self.match_known_projects(log);
         effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.replies.extend(self.drain_peer_replies());
         effects.broadcasts.extend(expired_shares);

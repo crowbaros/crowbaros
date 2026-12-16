@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod projects;
 mod reviews;
 
 use super::Store;
@@ -565,7 +566,8 @@ impl Store {
             };
             self.conn
                 .execute(
-                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
+                    "UPDATE threads SET cwd = ?1, project_state='opening', project_id=NULL, project_choices=NULL, \
+                     harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
                      handoff_kind = ?3, handoff_from_harness = ?4, updated_at = ?5 WHERE id = ?6",
                     params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
                 )
@@ -2283,7 +2285,7 @@ impl Store {
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
                         t.harness_instance, t.harness_name, t.unread, \
-                        r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent \
+                        r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent, t.project_id, t.project_choices \
                  FROM threads t LEFT JOIN reviews r ON r.child_thread=t.id \
                  WHERE (?1 OR t.archived = 0) \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
@@ -2303,6 +2305,10 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    project: r.get("project_id")?,
+                    project_choices: r
+                        .get::<_, Option<String>>("project_choices")?
+                        .map_or_default(|ids| ids.split(',').map(str::to_string).collect()),
                     parent: r
                         .get::<_, Option<String>>("parent_thread")?
                         .map(|_| task_parent(r))

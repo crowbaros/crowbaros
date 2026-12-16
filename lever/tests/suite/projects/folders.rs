@@ -1,0 +1,264 @@
+use crate::common::*;
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+fn open(peer: &mut UnixStream, folder: &Path) -> Value {
+    let reply = ask_lever(peer, json!({"op":"open-project","path":folder}));
+    assert_eq!(reply["reply"], "project-saved", "{reply}");
+    assert!(reply["project"].is_string());
+    reply["project"].clone()
+}
+
+fn threads(peer: &mut UnixStream) -> Vec<Value> {
+    ask_lever(peer, json!({"op":"list","archived":true}))["threads"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let first = home.join("drafts/Book");
+    let second = home.join("published/Book");
+    let art = home.join("Images");
+    let sub = first.join("Chapters");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&art).unwrap();
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::write(first.join(".git"), "gitdir: elsewhere").unwrap();
+    fs::write(first.join("text"), "original").unwrap();
+    symlink(&first, home.join("alias")).unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let mut person = handshake(&lever.person);
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"projects","watch":true}))["projects"],
+        json!([])
+    );
+    let browse = ask_lever(&mut drawer, json!({"op":"list-dirs","path":"~/alias/Chapters"}));
+    assert_eq!(browse["repository"], first.to_str().unwrap());
+    assert!(!second.exists());
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"open-project","path":second}))["code"],
+        "project-error"
+    );
+    assert!(!second.exists());
+    let id = open(&mut person, &first);
+    let event = read_until(&mut drawer, |f| f["event"] == "projects");
+    assert_eq!(event["projects"][0]["id"], id);
+    assert_eq!(open(&mut drawer, &home.join("alias")), id);
+    for _ in 0..2 {
+        assert_eq!(
+            ask_lever(&mut drawer, json!({"op":"add-project-folder","project":id,"path":art}))["project"],
+            id
+        );
+    }
+    assert_eq!(open(&mut drawer, &art), id);
+    let created = ask_lever(&mut drawer, json!({"op":"open-project","path":second,"create":true}));
+    assert_eq!(created["reply"], "project-saved");
+    assert_ne!(id, created["project"]);
+    assert!(second.is_dir());
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"open-project","path":second,"create":true}))["code"],
+        "project-error"
+    );
+    assert!(threads(&mut person).is_empty());
+    assert_eq!(fs::read_to_string(first.join("text")).unwrap(), "original");
+    assert_eq!(fs::read_dir(&first).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&art).unwrap().count(), 0);
+    let saved = ask_lever(&mut person, json!({"op":"projects"}));
+    assert_eq!(
+        saved["projects"],
+        json!([
+            {"id":id,"name":"Book","primary":first,"folders":[art]},
+            {"id":created["project"],"name":"Book","primary":second}
+        ])
+    );
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&restarted.surface);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), saved);
+    fs::rename(&first, home.join("original")).unwrap();
+    fs::create_dir(&first).unwrap();
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"open-project","path":first}))["code"],
+        "project-error"
+    );
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), saved);
+    assert!(threads(&mut drawer).is_empty());
+}
+
+#[test]
+fn terminal_subfolders_are_recognized_and_ambiguous_history_needs_a_choice() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let root = home.join("Manual");
+    let nested = root.join("Pictures");
+    let inside = nested.join("Exports");
+    let other = home.join("Manuals");
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    symlink(&root, home.join("Alias")).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[{"match":"work","steps":[{"kind":"text","text":"saved"}]}]}),
+    );
+    let log = dir.0.join("harness.log");
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&log), None);
+    let mut client = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
+    let first = open(&mut drawer, &root);
+    assert!(live_log_entries(&log).is_empty());
+    assert!(threads(&mut drawer).is_empty());
+    let mut start = |cwd: &Path| {
+        let sent = ask_lever(&mut client, json!({"op":"send","cwd":cwd,"text":"work"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap();
+        assert_eq!(turn_events(&mut client, thread, 1).last().unwrap()["event"], "done");
+        thread.to_owned()
+    };
+    let tid = start(&home.join("Alias/Pictures/Exports"));
+    let unrelated = start(&other);
+    wait_until("the subfolder's project", || {
+        threads(&mut drawer)
+            .iter()
+            .any(|t| t["thread"] == tid && t["project"] == first)
+    });
+    let second = open(&mut drawer, &nested);
+    wait_until("both possible projects", || {
+        threads(&mut drawer).iter().any(|t| {
+            t["thread"] == tid
+                && t["project"].is_null()
+                && t["project_choices"]
+                    .as_array()
+                    .is_some_and(|choices| choices.len() == 2 && choices.contains(&first) && choices.contains(&second))
+        })
+    });
+    assert_eq!(
+        ask_lever(
+            &mut drawer,
+            json!({"op":"choose-project","thread":tid,"project":"other"})
+        )["reply"],
+        "error"
+    );
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"choose-project","thread":tid}))["reply"],
+        "error"
+    );
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"choose-project","thread":tid,"project":first}))["project"],
+        first
+    );
+    let left_out = start(&inside);
+    wait_until("the terminal's choices", || {
+        threads(&mut drawer)
+            .iter()
+            .any(|t| t["thread"] == left_out && t["project_choices"].is_array())
+    });
+    assert_eq!(
+        ask_lever(
+            &mut drawer,
+            json!({"op":"choose-project","thread":left_out,"project":null})
+        )["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"archive","thread":tid}))["reply"],
+        "archived"
+    );
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut client = handshake(&restarted.surface);
+    assert_eq!(
+        ask_lever(&mut client, json!({"op":"projects"}))["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let rows = threads(&mut client);
+    let row = |id: &str| rows.iter().find(|t| t["thread"] == id).unwrap();
+    assert_eq!(row(&tid)["project"], first);
+    assert_eq!(row(&tid)["archived"], true);
+    assert_eq!(row(&tid)["turns"], 1);
+    assert!(row(&unrelated)["project"].is_null());
+    assert!(row(&left_out)["project"].is_null());
+    assert!(row(&left_out)["project_choices"].is_null());
+}
+
+#[test]
+fn making_the_current_folder_a_project_preserves_the_session_and_its_history() {
+    let dir = TempDir::new();
+    let root = dir.0.join("lever-home").join("Manual");
+    fs::create_dir_all(&root).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[{"match":"work","steps":[{"kind":"text","text":"saved"}]}]}),
+    );
+    let log = dir.0.join("harness.log");
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&log), None);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","cwd":root,"text":"work once"}));
+    let thread = sent["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "done");
+    assert!(
+        ask_lever(&mut peer, json!({"op":"projects"}))["projects"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let made = ask_lever(&mut peer, json!({"op":"make-project","thread":thread,"path":root}));
+    assert_eq!(made["reply"], "project-made");
+    assert_eq!(made["created"], false);
+    wait_until("the current folder to be a project", || {
+        threads(&mut peer)
+            .iter()
+            .any(|t| t["thread"] == thread && t["project"].is_string())
+    });
+    let list = ask_lever(&mut peer, json!({"op":"projects"}));
+    assert_eq!(list["projects"][0]["primary"], root.to_str().unwrap());
+    assert_eq!(threads(&mut peer)[0]["project"], list["projects"][0]["id"]);
+    let sent = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"work twice"}));
+    assert_eq!(sent["reply"], "sent");
+    assert_eq!(turn_events(&mut peer, thread, 2).last().unwrap()["event"], "done");
+    let prompts = session_ids(&live_log_entries(&log), "session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0], prompts[1]);
+    assert_eq!(threads(&mut peer)[0]["turns"], 2);
+}
+
+#[test]
+fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("file"), "original").unwrap();
+    symlink(home.join("missing"), home.join("dangling")).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    for path in [
+        "",
+        "relative",
+        "~/file",
+        "~/dangling",
+        "~/missing/../Other",
+        "~/missing/Other",
+        "~/bad\nname",
+    ] {
+        for create in [false, true] {
+            let reply = ask_lever(&mut peer, json!({"op":"open-project","path":path,"create":create}));
+            assert_eq!(reply["reply"], "error", "{reply}");
+        }
+    }
+    assert!(!home.join("Other").exists());
+    assert!(!home.join("missing").exists());
+    assert_eq!(fs::read_to_string(home.join("file")).unwrap(), "original");
+    assert_eq!(ask_lever(&mut peer, json!({"op":"projects"}))["projects"], json!([]));
+}

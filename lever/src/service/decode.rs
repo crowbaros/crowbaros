@@ -175,6 +175,10 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
+        | ClientRequest::Projects { .. }
+        | ClientRequest::OpenProject { .. }
+        | ClientRequest::AddProjectFolder { .. }
+        | ClientRequest::ChooseProject { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::Review(_)
@@ -549,6 +553,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::ReadAttachment {
                 thread: thread.to_string(),
                 id: id.to_string(),
+            }
+        }
+        "projects" | "open-project" | "add-project-folder" | "choose-project" => {
+            if op == "choose-project" && value.get("project").is_none() {
+                return refused("Choose a project or explicitly choose No project.");
+            }
+            match serde_json::from_value(value.clone()) {
+                Ok(request) => request,
+                Err(_) => return refused("Check the project, folder and thread."),
             }
         }
         "make-project" => {
@@ -1209,6 +1222,28 @@ mod tests {
             ClientRequest::MarkUnread { thread: thread() },
             ClientRequest::Seen { thread: thread() },
             ClientRequest::Transcript { thread: thread() },
+            ClientRequest::Projects { watch: false },
+            ClientRequest::Projects { watch: true },
+            ClientRequest::OpenProject {
+                path: "~/book".into(),
+                create: true,
+            },
+            ClientRequest::OpenProject {
+                path: "~/book".into(),
+                create: false,
+            },
+            ClientRequest::AddProjectFolder {
+                project: "p-book".into(),
+                path: "~/art".into(),
+            },
+            ClientRequest::ChooseProject {
+                thread: thread(),
+                project: None,
+            },
+            ClientRequest::ChooseProject {
+                thread: thread(),
+                project: some("p-book"),
+            },
             ClientRequest::MakeProject {
                 thread: thread(),
                 name: some("project"),

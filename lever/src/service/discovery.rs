@@ -963,6 +963,7 @@ impl Service {
                         updated,
                     }) {
                         Ok(()) => {
+                            self.schedule_project_matches();
                             settled = true;
                             broadcasts.push(thread_updated(
                                 &tid,

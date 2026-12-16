@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Metadata subscription for the drawer's thread list.
 pub const THREAD_LIST_SUBSCRIPTION: &str = "@thread-list";
+pub(super) const PROJECTS_SUBSCRIPTION: &str = "@projects";
 
 /// The key peers that sent `watch` are subscribed under. No thread has it.
 pub(super) const ACTIVITY: &str = "*activity";
@@ -30,7 +31,13 @@ pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
 /// Whether a peer subscribed under `subscription` watches a thread, and
 /// not the thread list, activity, or waits.
 pub fn names_a_thread(subscription: &str) -> bool {
-    ![THREAD_LIST_SUBSCRIPTION, ACTIVITY, WAITS_SUBSCRIPTION].contains(&subscription)
+    ![
+        THREAD_LIST_SUBSCRIPTION,
+        ACTIVITY,
+        WAITS_SUBSCRIPTION,
+        PROJECTS_SUBSCRIPTION,
+    ]
+    .contains(&subscription)
 }
 
 /// Why a subagent the harness took up again after it restarted is shown as
@@ -377,6 +384,8 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
     wire::ThreadSummary {
+        project: t.project.clone(),
+        project_choices: t.project_choices.clone(),
         parent: t.parent.clone().map(Box::new),
         archived: t.archived,
         thread: t.id.clone(),
