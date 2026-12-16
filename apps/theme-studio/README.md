@@ -43,11 +43,16 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
    on the desktop. Editing the draft again leaves that copy alone.
 
 If a [name is in use](docs/assets/draft-collision.webp), type a different
-one and retry. You can [review the new theme](docs/assets/draft-created.webp)
-before applying it. If another window has saved the draft,
+one and retry. A renamed draft keeps its original ID, so its first name
+stays reserved. You can [review the new theme](docs/assets/draft-created.webp)
+before applying it.
+
+If another window saves the draft or its folder disappears,
 [**Edit a copy**](docs/assets/draft-conflict.webp) keeps your work under a
 new name, including wallpapers removed in the other window. You can
-[reopen either version](docs/assets/draft-copy.webp).
+[reopen either version](docs/assets/draft-copy.webp). To use the other
+window's version, open it from **Drafts** and confirm **Discard & open**.
+
 If a picture has changed, choose it again before saving. Canceling the
 picker or choosing an unreadable image leaves your work in place.
 

@@ -236,12 +236,9 @@ impl Studio {
 
     fn superseded(&self) -> bool {
         self.design.as_ref().is_some_and(|draft| {
-            draft.id().is_some_and(|id| {
-                self.library
-                    .drafts
-                    .iter()
-                    .any(|other| other.info.id == id && other.info.revision > draft.revision())
-            })
+            draft
+                .id()
+                .is_some_and(|id| self.library.needs_copy(id, draft.revision()))
         })
     }
 

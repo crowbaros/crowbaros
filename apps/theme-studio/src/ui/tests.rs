@@ -1057,3 +1057,41 @@ fn opening_a_newer_revision_refreshes_its_row_and_keeps_save_available(cx: &mut 
     assert_eq!(saved.name, "Gust");
     assert_eq!(saved.study, Study::Vivid);
 }
+
+#[gpui::test]
+fn a_missing_draft_can_be_saved_as_a_copy_with_its_open_picture(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{AppearancePaths, drafts::open_draft};
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let picture = dir.path().join("Sun.png");
+    image::RgbImage::from_pixel(16, 9, image::Rgb([235, 165, 26]))
+        .save(&picture)
+        .unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), Some(picture.clone()));
+    cx.simulate_keystrokes("b a y ctrl-s");
+    cx.run_until_parked();
+    let preview = open_draft(&paths, "bay").unwrap().pictures()[0].preview().clone();
+    std::fs::remove_file(picture).unwrap();
+    std::fs::remove_dir_all(dir.path().join("config/theme-drafts/bay")).unwrap();
+    cx.simulate_keystrokes("ctrl-l ctrl-s");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Edit a copy").is_some());
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty() && s.error);
+        assert!(s.controls.get(&super::StudioControl::EditCopy).unwrap().is_focused(w));
+    });
+    cx.simulate_keystrokes("enter g u l f ctrl-s");
+    cx.run_until_parked();
+    let copy = open_draft(&paths, "gulf").unwrap();
+    assert_eq!(copy.revision(), 1);
+    assert_eq!(copy.variant, super::Appearance::Light);
+    assert_eq!(copy.pictures()[0].preview(), &preview);
+    assert!(open_draft(&paths, "bay").is_err());
+    assert!(store.saved_appearance().unwrap().is_none());
+}

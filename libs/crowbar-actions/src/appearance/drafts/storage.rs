@@ -35,9 +35,11 @@ fn directory(paths: &AppearancePaths) -> Result<PathBuf, ActionError> {
 
 pub(super) fn name_id(name: &str) -> Result<String, ActionError> {
     let name = name.trim();
+    if name.contains("..") {
+        return Err(ActionError::invalid_input("Remove consecutive dots."));
+    }
     let slug = slugify(name);
     if name.len() > 80
-        || name.contains("..")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
         || validate_slug(&slug).is_err()
@@ -118,10 +120,19 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
     if draft.saved.as_ref().is_some_and(|info| slugify(&info.name) == slug) {
         return Ok(());
     }
-    let used =
-        |info: DraftInfo| Some(info.id.as_str()) != draft.id() && (info.id == slug || slugify(&info.name) == slug);
-    if paths.theme_store().get_theme(slug).is_some() || entries(root)?.any(|r| used(r.design)) {
+    if paths.theme_store().get_theme(slug).is_some() {
         return Err(ActionError::conflict("Name already used."));
+    }
+    for other in entries(root)?.map(|record| record.design) {
+        if Some(other.id.as_str()) == draft.id() {
+            continue;
+        }
+        if slugify(&other.name) == slug {
+            return Err(ActionError::conflict("Name already used."));
+        }
+        if other.id == slug {
+            return Err(ActionError::conflict(format!("Name reserved by “{}”.", other.name)));
+        }
     }
     Ok(())
 }

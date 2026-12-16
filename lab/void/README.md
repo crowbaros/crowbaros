@@ -145,6 +145,12 @@ Use `--no-build` only to iterate on the driver. It cannot show a source edit.
 These captures cover the default 1280 × 960 guest. Use a recording for
 motion, timing data for speed and the full check for reboot persistence.
 
+For a manual file drop check, put Files beside Theme Studio. Start a
+blank draft with Ctrl+N, type a name and drag a picture from Files
+without moving the pointer inside Theme Studio first. The picture should
+appear beside the name you typed. Press Tab and check that keyboard
+focus is visible. Close the draft and discard it.
+
 ### Review a drawer change
 
 ```sh

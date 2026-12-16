@@ -1059,8 +1059,8 @@ crowbar theme create "Sea Mist copy" --from sea-mist
   catalog design, or with `--image PATH` to study a picture. Use an
   unused name of up to 80 UTF-8 bytes including an ASCII letter or
   digit. No path separators, consecutive periods or control characters.
-  The initial ID stays fixed across renames. A new draft starts at
-  revision 1.
+  A rename keeps the initial ID, so another draft cannot use that ID
+  as its name. A new draft starts at revision 1.
 - `theme drafts` returns up to 128 summaries in `drafts`. Pass
   `--offset` with a non-null `next_offset` to continue. Each record
   includes the ID, revision, name, variant, study, source accent,

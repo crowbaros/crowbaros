@@ -298,3 +298,31 @@ fn deletion_requires_another_review_when_any_personal_wallpaper_changes() {
         assert!(store.get_theme("jetty").is_none());
     }
 }
+
+#[test]
+fn the_original_name_identifies_the_draft_that_still_owns_it() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut draft = Draft::blank();
+    draft.name = "Sail".into();
+    let mut saved = save_draft(&paths, &draft).unwrap();
+    saved.name = "Coast".into();
+    save_draft(&paths, &saved).unwrap();
+    let error = save_draft(&paths, &draft).unwrap_err();
+    assert_eq!(error.kind, crowbar_actions::ErrorKind::Conflict);
+    assert_eq!(error.message, "Name reserved by “Coast”.");
+    assert_eq!(open_draft(&paths, "sail").unwrap().name, "Coast");
+}
+
+#[test]
+fn a_draft_name_with_consecutive_dots_explains_what_to_remove() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut draft = Draft::blank();
+    draft.name = "Dusk... calm".into();
+    let error = save_draft(&paths, &draft).unwrap_err();
+    assert_eq!(error.kind, crowbar_actions::ErrorKind::InvalidInput);
+    assert_eq!(error.message, "Remove consecutive dots.");
+    draft.name = "Dusk. Calm".into();
+    assert_eq!(save_draft(&paths, &draft).unwrap().id(), Some("dusk-calm"));
+}

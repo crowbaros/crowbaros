@@ -7,6 +7,7 @@ use gpui::{Pixels, ScrollHandle};
 pub(super) struct Library {
     pub(super) themes: Vec<Theme>,
     pub(super) drafts: Vec<DraftSummary>,
+    drafts_available: bool,
     pub(super) section: Section,
     pub(super) scroll: ScrollHandle,
     pub(super) view: Option<(Pixels, bool)>,
@@ -20,6 +21,7 @@ impl Default for Library {
         Self {
             themes: Vec::new(),
             drafts: Vec::new(),
+            drafts_available: false,
             section: Section::Themes,
             scroll: ScrollHandle::new(),
             view: None,
@@ -33,6 +35,13 @@ impl Default for Library {
 impl Library {
     pub(super) fn standalone(&self) -> bool {
         self.open && !self.sidebar
+    }
+
+    pub(super) fn needs_copy(&self, id: &str, revision: u64) -> bool {
+        match self.drafts.iter().find(|row| row.info.id == id) {
+            Some(row) => row.info.revision > revision,
+            None => self.drafts_available,
+        }
     }
 
     pub(super) fn row_count(&self) -> usize {
@@ -78,6 +87,7 @@ impl Library {
         let previous = self.row_id(self.index).map(str::to_owned);
         let first = self.themes.is_empty();
         self.themes = themes;
+        self.drafts_available = drafts.is_ok();
         let warning = match drafts {
             Ok(list) => {
                 self.drafts = list;
