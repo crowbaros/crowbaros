@@ -908,6 +908,7 @@ impl AgentSurface {
 
     pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_lightbox_image(Some(window), cx);
+        self.take_comment(cx);
         self.quotes.reset();
     }
 
@@ -993,7 +994,7 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.quotes.popover = None;
+        self.take_comment(cx);
         self.quotes.copied = false;
         self.quotes.drag_origin = Some(start.position);
         self.quotes.selecting = true;
@@ -1205,7 +1206,7 @@ impl AgentSurface {
         self.quotes.drag_origin = None;
         self.quotes.copied = false;
         if self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none()) {
-            self.quotes.popover = None;
+            self.take_comment(cx);
         }
         if changed {
             cx.notify();
@@ -1263,7 +1264,9 @@ impl AgentSurface {
             code_language: extracted.code_language,
             anchor,
         });
-        self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+        self.quotes
+            .comment_input
+            .update(cx, |input, cx| input.begin_comment(String::new(), cx));
         window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
         cx.notify();
         true
@@ -1292,7 +1295,7 @@ impl AgentSurface {
         let comment = quote.comment.clone();
         self.quotes
             .comment_input
-            .update(cx, |input, cx| input.set_text(comment, cx));
+            .update(cx, |input, cx| input.begin_comment(comment, cx));
         let field = self.quotes.comment_input.focus_handle(cx);
         if self.quotes.comment_blur.is_none() {
             self.quotes.comment_blur = Some(cx.on_blur(&field, window, |this, window, cx| {
@@ -1314,8 +1317,7 @@ impl AgentSurface {
     pub(crate) fn settle_quote_tray(&mut self, staged: &[agent::StagedQuote], cx: &mut Context<Self>) {
         let ids: Vec<u64> = staged.iter().map(|quote| quote.id).collect();
         if !render::edit_stands(self.quote_editing_id(), &ids) {
-            self.quotes.popover = None;
-            self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+            self.take_comment(cx);
         }
         if staged.len() <= render::TRAY_ROWS {
             self.quotes.tray_unfolded = false;
@@ -1371,6 +1373,12 @@ impl AgentSurface {
         }));
     }
 
+    fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<(selection::QuotePopoverState, String)> {
+        let popover = self.quotes.popover.take()?;
+        let comment = self.quotes.comment_input.update(cx, Composer::take_comment);
+        Some((popover, comment))
+    }
+
     /// Confirms the Quote popover, staging or updating the quote card and returning focus.
     pub(crate) fn confirm_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_quote_popover(true, window, cx);
@@ -1379,11 +1387,9 @@ impl AgentSurface {
     /// Stages or updates the quote being written, moving the keys on from
     /// its comment unless the person has already put them elsewhere.
     fn finish_quote_popover(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popover) = self.quotes.popover.take() else {
+        let Some((popover, comment)) = self.take_comment(cx) else {
             return;
         };
-        let comment = self.quotes.comment_input.read(cx).text();
-        self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
         let was_editing = popover.editing_id.is_some();
         let intent = match popover.editing_id {
             Some(id) => AgentIntent::UpdateQuote { id, comment },
@@ -1412,10 +1418,9 @@ impl AgentSurface {
 
     /// Cancels the Quote popover without modifying staged quotes.
     pub(crate) fn cancel_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popover) = self.quotes.popover.take() else {
+        let Some((popover, _)) = self.take_comment(cx) else {
             return;
         };
-        self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
         if popover.editing_id.is_some() {
             window.focus(&self.input.focus_handle(cx), cx);
         } else {

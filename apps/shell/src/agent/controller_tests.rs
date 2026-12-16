@@ -26,7 +26,7 @@ fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
     }
 }
 
-fn connected_controller() -> AgentController {
+pub(crate) fn connected_controller() -> AgentController {
     let mut ctrl = AgentController::new(true);
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: status(true, true),

@@ -172,3 +172,107 @@ fn text_input_ime_range_methods_follow_shared_utf16_rules_and_masking_policy(cx:
         });
     });
 }
+
+#[gpui::test]
+fn spelling_is_absent_from_ordinary_disabled_and_ever_masked_fields(cx: &mut TestAppContext) {
+    let _updates = cx.update(|cx| {
+        crate::spelling::install_for_tests(
+            || panic!("ineligible field requested a dictionary"),
+            |_| panic!("unexpected save"),
+            cx,
+        )
+    });
+    cx.update(bind_text_input_keys);
+    let (input, win) = cx.add_window_view(|_, cx| TextInput::new("Search", 128, cx));
+    win.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+    for mode in ["plain", "disabled", "masked", "revealed"] {
+        input.update(win, |input, cx| {
+            input.set_disabled(mode == "disabled");
+            input.set_masked(mode == "masked", cx);
+            input.set_text("instalation", cx);
+            if mode != "plain" {
+                input.begin_writing(cx);
+            }
+        });
+        win.run_until_parked();
+        win.simulate_keystrokes("menu shift-f10");
+        input.read_with(win, |input, _| {
+            assert!(input.writing.is_none(), "{mode}");
+            assert!(!input.has_edit_menu());
+        });
+    }
+}
+
+#[gpui::test]
+fn spelling_in_a_scrolled_line_preserves_selection_and_tracks_dictionary_changes(cx: &mut TestAppContext) {
+    use crowbar_protocol::launcher::SpellingSnapshot;
+    use gpui::{MouseButton, point, size};
+    let updates = cx.update(|cx| {
+        crate::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation", "notes"]),
+            |_| Ok(()),
+            cx,
+        )
+    });
+    cx.update(bind_text_input_keys);
+    let original = "instalation notes notes notes notes 📚instalation";
+    let last = original.rfind("instalation").unwrap();
+    let (input, win) = cx.add_window_view(|_, cx| TextInput::new("Title", 128, cx));
+    win.simulate_resize(size(px(180.), px(175.)));
+    win.update(|window, cx| {
+        window.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| {
+            input.set_text_selected(original, 0..original.len(), cx);
+            input.begin_writing(cx);
+        });
+    });
+    win.run_until_parked();
+    let marks = |win: &mut VisualTestContext| {
+        win.run_until_parked();
+        input.read_with(win, |input, _| {
+            input.writing.as_ref().unwrap().marks().collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(marks(win), vec![0..11, last..original.len()]);
+    let pos = input.read_with(win, |input, _| {
+        let bounds = input.last_bounds.unwrap();
+        assert!(input.scroll_x > px(0.));
+        let x = input.last_layout.as_ref().unwrap().x_for_index(last + 3);
+        point(bounds.left() + x - input.scroll_x, bounds.center().y)
+    });
+    for key in ["escape", "enter"] {
+        win.simulate_mouse_down(pos, MouseButton::Right, Default::default());
+        win.simulate_mouse_up(pos, MouseButton::Right, Default::default());
+        win.run_until_parked();
+        assert!(input.read_with(win, |input, _| input.has_edit_menu()));
+        win.simulate_keystrokes(key);
+        if key == "enter" {
+            assert_eq!(
+                input.read_with(win, |input, _| input.text().to_owned()),
+                format!("{}installation", &original[..last])
+            );
+            win.simulate_keystrokes("ctrl-z");
+        }
+        input.read_with(win, |input, _| {
+            assert_eq!(input.text(), original);
+            assert_eq!(input.state.selected_range(), 0..original.len());
+        });
+    }
+    win.simulate_keystrokes("ctrl-shift-z shift-f10");
+    assert_eq!(marks(win).as_slice(), &[0..11]);
+    for (enabled, words, expected) in [
+        (true, vec!["instalation".into()], 0),
+        (false, vec![], 0),
+        (true, vec![], 1),
+    ] {
+        updates.try_send(Some(SpellingSnapshot { enabled, words })).unwrap();
+        assert_eq!(marks(win).len(), expected);
+        assert!(!input.read_with(win, |input, _| input.has_edit_menu()));
+    }
+    input.update(win, |input, cx| {
+        input.end_writing(cx);
+        input.begin_writing(cx);
+    });
+    win.simulate_keystrokes("ctrl-z");
+    assert_eq!(marks(win).len(), 1);
+}

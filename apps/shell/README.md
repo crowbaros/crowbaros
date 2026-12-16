@@ -562,16 +562,21 @@ historical behavior evidence, not a current Fedora workflow.
   dismisses it for that turn. Quotes, attachments, questions and menus
   take precedence. To skip predictions, open **Lever Settings → Harnesses
   → Models**, expand the suggestions row and turn off **Suggest next message**.
-- In messages and custom answers, a thin red wave marks an unfamiliar word
-  once you finish typing it or move away. Checking runs locally and skips
-  command syntax, files, code, attachments and unaccepted hints. You can
-  always send the text as written. To turn checking off, open
+- A thin red wave marks an unfamiliar word once you finish typing it or
+  move away. This works in messages, custom answers, thread titles while
+  renaming, and comments on quotes from the drawer or **Super+Q**. The
+  quoted text and images stay untouched. Checking runs locally and skips
+  command syntax, files, code, attachments and unaccepted hints. It stays
+  off in searches, filters, project names, paths, the launcher, Calculator
+  and password fields. You can always send the text as written.
+  To turn checking off, open
   **Studio Settings → Input → Check spelling as I type**.
 - Right-click a word or place the caret on it and press **Shift+F10** or
   **Menu**. Use ↑ and ↓ to choose a correction, then Enter to apply it.
   Escape closes the menu and keeps the selection. **Ctrl+Z** undoes a
   correction and **Ctrl+Shift+Z** redoes it. **Ignore** lasts for this draft
   or answer, including across thread switches and hiding the drawer.
+  In a title or comment it lasts until you finish or cancel that edit.
   **Add to Dictionary** saves the word across apps. On a learned word,
   **Remove from Dictionary** reverses that choice.
 - The message box holds many lines: Enter sends, Shift+Enter begins a new

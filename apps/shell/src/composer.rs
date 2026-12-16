@@ -230,6 +230,21 @@ impl Composer {
         );
     }
 
+    pub(crate) fn begin_comment(&mut self, text: String, cx: &mut Context<Self>) {
+        self.writing = Writing::default();
+        self.state.set_text(text);
+        self.scroll_y = px(0.);
+        self.writing
+            .enable(&self.state, |_| Some(Prose::Markdown), IgnoredWords::default(), cx);
+        self.after_edit(cx);
+    }
+
+    pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
+        self.writing = Writing::default();
+        cx.notify();
+        self.state.take_text()
+    }
+
     fn edited(&mut self, source: Input, cx: &mut Context<Self>) {
         self.writing.changed(&self.state, source, cx);
         self.after_edit(cx);

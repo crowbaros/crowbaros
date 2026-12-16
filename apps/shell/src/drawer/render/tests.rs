@@ -5124,3 +5124,5 @@ fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::
         );
     }
 }
+
+mod spelling;
