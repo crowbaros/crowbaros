@@ -1313,6 +1313,10 @@ wallpaper**, it warns that the action unpins your picture.
 Cancel returns to the latest saved desktop, including access preferences
 changed during the trial.
 
+| Trying a private theme at 300% | Releasing a pinned picture in high contrast |
+| --- | --- |
+| ![The Haze preview shows Safer colors beside Keep and Cancel at 300% scale.](docs/assets/quick-themes-safer.webp) | ![Follow theme wallpaper has keyboard focus in high contrast. The footer warns that it unpins your picture.](docs/assets/quick-themes-unpin.webp) |
+
 The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).
 Terminals and GTK apps wait for a save and may need reopening. A lock,
