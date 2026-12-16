@@ -44,7 +44,7 @@ fn replace_parent(book: &TempDir) {
     let original = parent.with_file_name("Original");
     std::fs::rename(parent, &original).unwrap();
     std::fs::create_dir(parent).unwrap();
-    std::fs::rename(original.join("Book"), &book.0).unwrap();
+    std::fs::rename(original.join(book.0.file_name().unwrap()), &book.0).unwrap();
 }
 
 fn assert_send_matches_launch(
@@ -186,6 +186,63 @@ fn a_launch_reuses_saved_models_and_efforts_only_with_the_same_folder_and_ancest
     assert_eq!(fresh["model"], "second", "{fresh}");
     assert_eq!(fresh["effort"], "high");
     assert_eq!(handle.spawns(), 1);
+}
+
+#[test]
+fn a_copy_launch_probes_models_and_lazy_efforts_in_the_copy_and_pins_its_ancestors() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &book);
+        read_catalog(
+            &mut svc,
+            &handle,
+            &mut log,
+            book.0.to_str().unwrap(),
+            "source-only",
+            "high",
+        );
+    }
+    let launch = json!({"op":"launch-thread","cwd":book.0,"instance":"fake","effort":"high",
+        "request_id":"once","workspace":{"type":"copy"}});
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let idle = svc.wait_poll_fds().len();
+    assert!(svc.handle_request(5, true, false, &launch, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::Initialized);
+    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+    finish_checks(&mut svc, &mut log, idle);
+    let calls = project_probes(&handle);
+    let [RecordedCall::ProbeModels { cwd }] = calls.as_slice() else {
+        panic!("expected one Model probe in the copy");
+    };
+    let copies = dir.0.join("copies");
+    assert_eq!(std::path::Path::new(cwd).parent(), Some(copies.as_path()));
+    let copy = TempDir(cwd.into());
+    handle.push_event(project_result_event(&copy, false, "org/neon-8"));
+    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+    wait_for_effort(&mut svc, &handle, &mut log, &copy);
+    handle.push_event(project_result_event(&copy, true, "high"));
+    let receipt = project_replies(&mut svc, &mut log, 1).remove(0).message;
+    assert_eq!(receipt["copy_path"], *cwd, "{receipt}");
+    assert_eq!(receipt["model"], "org/neon-8");
+    assert_eq!(receipt["effort"], "high");
+    assert_eq!(receipt["state"], "idle");
+    drop(svc);
+    replace_parent(&copy);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let mut retry = || {
+        assert!(svc.handle_request(5, true, false, &launch, &mut log).reply.is_none());
+        project_reply(&mut svc, &mut log, 5)
+    };
+    assert_eq!(retry()["reply"], "error");
+    let original = dir.0.join("Original");
+    std::fs::rename(&copy.0, original.join(copy.0.file_name().unwrap())).unwrap();
+    std::fs::remove_dir(&copies).unwrap();
+    std::fs::rename(original, copies).unwrap();
+    assert_eq!(retry(), receipt);
+    assert_eq!(handle.spawns(), 0);
 }
 
 #[test]
