@@ -762,6 +762,21 @@ mod tests {
             Some(vec![first; DAMAGE_LOG])
         );
         assert_eq!(tracker.damage(&state, &scene, 1), [Rect::new(0, 0, 200, 100)]);
+
+        let drawn = state.live_surface(id).commits;
+        commit(&mut state, vec![first]);
+        state
+            .apply(
+                id,
+                Pending {
+                    destination: Some(Some((180, 90))),
+                    ..Pending::default()
+                },
+            )
+            .unwrap();
+        commit(&mut state, vec![last]);
+        assert_eq!(state.live_surface(id).buffer_damage_since(drawn), None);
+        assert_eq!(tracker.damage(&state, &scene, 1), [Rect::new(0, 0, 200, 100)]);
     }
 
     #[test]
