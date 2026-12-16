@@ -658,26 +658,28 @@ fn export_reviews_before_writing_and_stdin_cannot_change_the_approved_copy() {
     };
     let target = home.root.join("New release");
     run(&["theme", "create", "Bluff", "--json"]);
-    run(&[
-        "theme",
-        "edit",
-        "bluff",
-        "--expected-revision",
-        "1",
-        "--generate",
-        "waves",
-        "--seed",
-        "47",
-        "--json",
-    ]);
-    let source = json!({"draft":"bluff","expected_revision":2,"author":"The coast","license":"CC-BY-4.0","include_generated":true});
+    for (revision, style) in [("1", "waves"), ("2", "grain")] {
+        run(&[
+            "theme",
+            "edit",
+            "bluff",
+            "--expected-revision",
+            revision,
+            "--generate",
+            style,
+            "--seed",
+            "47",
+            "--json",
+        ]);
+    }
+    let source = json!({"draft":"bluff","expected_revision":3,"author":"The coast","license":"CC-BY-4.0","include_generated":true});
     let mut args = json!({"source":source,"destination":target});
     let flags = [
         "theme",
         "export",
         "--draft",
         "bluff",
-        "--expected-revision=2",
+        "--expected-revision=3",
         "--author",
         "The coast",
         "--license",
@@ -690,6 +692,11 @@ fn export_reviews_before_writing_and_stdin_cannot_change_the_approved_copy() {
     assert!(page.status.success(), "{}", String::from_utf8_lossy(&page.stderr));
     let text = String::from_utf8(page.stdout).unwrap();
     assert!(text.contains("Nothing written") && text.contains("Include waves-1.cbart"));
+    assert_eq!(
+        text.matches("default grain-2 · order waves-1, grain-2").count(),
+        3,
+        "{text}"
+    );
     let preview = run(&[&flags[..], &["--json"]].concat());
     assert!(text.contains(preview["review"].as_str().unwrap()));
     assert_eq!(
@@ -710,7 +717,7 @@ fn export_reviews_before_writing_and_stdin_cannot_change_the_approved_copy() {
     }
     args["confirm"] = preview["review"].clone();
     for (key, bad) in [
-        ("source", json!(["bluff", 2, "The coast", "CC-BY-4.0", true])),
+        ("source", json!(["bluff", 3, "The coast", "CC-BY-4.0", true])),
         ("confirm", Value::Null),
         ("destination", json!("relative")),
         ("overwrite", json!(true)),
@@ -755,6 +762,7 @@ fn export_reviews_before_writing_and_stdin_cannot_change_the_approved_copy() {
         "export",
         "--bundle",
         target.to_str().unwrap(),
+        "--include=grain-2",
         "--include=waves-1",
         "--to",
         copy.to_str().unwrap(),

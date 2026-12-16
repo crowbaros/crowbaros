@@ -891,7 +891,12 @@ fn export_summary(report: &crate::appearance::export::ExportReport) -> String {
             Some(id) if choice.original != choice.default => format!("replace {id} with {default}"),
             _ => format!("default {default}"),
         };
-        lines.push(format!("{} · {label}", choice.variant));
+        let mut line = format!("{} · {label}", choice.variant);
+        if choice.wallpapers.len() > 1 {
+            line.push_str(" · order ");
+            line.push_str(&choice.wallpapers.join(", "));
+        }
+        lines.push(line);
     }
     if !report.written {
         lines.push(format!(
