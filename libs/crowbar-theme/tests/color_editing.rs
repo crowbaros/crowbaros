@@ -71,3 +71,90 @@ fn ramps_and_vision_simulations_are_display_only_and_use_linear_light() {
         assert_eq!(mode.show(0xffffff), 0xffffff);
     }
 }
+
+#[test]
+fn authored_interaction_and_syntax_inks_survive_publication_and_follow_when_omitted() {
+    use crowbar_theme::{
+        ThemeColors, builtin,
+        color::selection_background,
+        review::{self, Syntax},
+    };
+    let source = builtin::nullkeel_dark().colors;
+    let mut record = serde_json::to_value(&source).unwrap();
+    assert!(record.get("details").is_none());
+    record["details"] = serde_json::json!({
+        "hover":"#99eedd", "pressed":"#fffccc", "selection":"#101208",
+        "keyword":"#facade", "comment":"#ffffff", "string":"#d8ee88",
+        "number":"#eeeeb0", "punctuation":"#e5e5e5"
+    });
+    let c: ThemeColors = serde_json::from_value(record.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&c).unwrap(), record);
+    assert_eq!(
+        review::selection(&c, c.surface),
+        selection_background(c.surface, 0x101208)
+    );
+    for (role, expected) in [
+        (Syntax::Keyword, 0xfacade),
+        (Syntax::Comment, 0xffffff),
+        (Syntax::Literal, 0xd8ee88),
+        (Syntax::Number, 0xeeeeb0),
+        (Syntax::Punctuation, 0xe5e5e5),
+    ] {
+        assert_eq!(role.ink(&c).1, expected);
+    }
+    assert_eq!(Syntax::Keyword.ink(&source).1, source.focus);
+    assert_eq!(
+        review::selection(&source, source.surface),
+        selection_background(source.surface, source.focus)
+    );
+    record["details"]["hover"] = serde_json::json!("#12345678");
+    assert!(serde_json::from_value::<ThemeColors>(record).is_err());
+}
+
+#[test]
+fn private_experiments_never_make_native_states_or_editor_inks_unreadable() {
+    use crowbar_theme::{
+        accessibility::ContrastMode, builtin, color::Rgb, contrast_ratio, preferences::AppearancePreferences, review,
+    };
+    for theme in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+        let mut design = theme.colors;
+        let invisible = Some(Rgb::from_color(design.canvas));
+        design.details.keyword = invisible;
+        design.details.comment = invisible;
+        design.details.string = invisible;
+        design.details.number = invisible;
+        design.details.punctuation = invisible;
+        design.details.hover = Some(Rgb::from_color(design.on_accent));
+        design.details.pressed = invisible;
+        design.details.selection = Some(Rgb::from_color(design.text));
+        let original = design.clone();
+        let prefs = AppearancePreferences::default();
+        let shown = prefs.display_colors(theme.appearance, &design, Default::default());
+        assert_eq!(shown.contrast, ContrastMode::Adjusted);
+        let c = &shown.colors;
+        let inks = c.inks();
+        for fill in [inks.hover, inks.pressed] {
+            assert!(contrast_ratio(c.on_accent, fill) >= 4.5);
+            for bg in [c.canvas, c.surface, c.surface_elevated] {
+                assert!(contrast_ratio(fill, bg) >= 3.);
+                assert!(contrast_ratio(c.muted, review::selection(c, bg)) >= 4.5);
+                assert!(contrast_ratio(c.focus, review::selection(c, bg)) >= 3.);
+            }
+        }
+        for color in [inks.keyword, inks.comment, inks.string, inks.number, inks.punctuation] {
+            for ground in [c.canvas, c.surface] {
+                assert!(contrast_ratio(color, ground) >= 4.5);
+            }
+        }
+        let high = AppearancePreferences {
+            high_contrast: true,
+            ..prefs
+        };
+        assert_eq!(
+            high.display_colors(theme.appearance, &design, Default::default())
+                .colors,
+            crowbar_theme::ThemeColors::high_contrast(theme.appearance, false)
+        );
+        assert_eq!(design, original);
+    }
+}

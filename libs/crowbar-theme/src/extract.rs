@@ -130,6 +130,7 @@ fn palette(accent: u32, appearance: Appearance, study: Study) -> ThemeColors {
     let magenta = ink(0xc66cd5);
     let black = ensure_contrast(surface, canvas, 4.5);
     ThemeColors {
+        details: crate::details::Details::LINKED,
         canvas,
         surface,
         surface_elevated,

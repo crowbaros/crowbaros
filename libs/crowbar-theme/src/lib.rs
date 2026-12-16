@@ -8,6 +8,7 @@ pub mod accessibility;
 pub mod builtin;
 pub mod color;
 pub mod cursor;
+pub mod details;
 pub mod editing;
 pub mod extract;
 pub mod generators;
@@ -114,6 +115,8 @@ pub struct ThemeColors {
     pub success: u32,
     #[serde(with = "color::hex_ansi")]
     pub ansi: [u32; 16],
+    #[serde(default, skip_serializing_if = "details::Details::is_empty")]
+    pub details: details::Details,
 }
 
 impl ThemeColors {

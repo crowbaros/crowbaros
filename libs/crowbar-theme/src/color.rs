@@ -1,7 +1,40 @@
 // SPDX-License-Identifier: MIT
 //! Color conversion, hex serialization, and WCAG 2.1 contrast utilities.
 
-use serde::{Deserialize, Deserializer, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+/// A 24-bit sRGB color serialized as a six-digit hex color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Rgb(#[serde(with = "hex_rgb")] u32);
+
+impl std::str::FromStr for Rgb {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        crate::parse_hex(text).map(Self)
+    }
+}
+
+impl std::fmt::Display for Rgb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::hex(self.0))
+    }
+}
+
+impl Rgb {
+    pub const fn from_color(rgb: u32) -> Self {
+        Self(mask_rgb(rgb))
+    }
+
+    pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self(crate::from_rgb(red, green, blue))
+    }
+
+    pub const fn rgb(self) -> u32 {
+        self.0
+    }
+}
 
 /// Mask a color to 24-bit RGB (`0xRRGGBB`).
 #[inline]

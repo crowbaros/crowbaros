@@ -57,8 +57,14 @@ fn published_schema_and_complete_palette_have_the_same_version_roles_and_limits(
     assert_eq!(required, &json!(palette::ROLES));
     let names = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
     let palette = serde_json::to_value(builtin::nord().colors).unwrap();
-    assert_eq!(names(colors), names(&palette));
-    assert_eq!(names(colors), names(&harbor()["variants"]["dark"]["colors"]));
+    assert_eq!(names(&palette), names(&harbor()["variants"]["dark"]["colors"]));
+    let mut all = names(&palette);
+    all.insert("details".to_owned());
+    assert_eq!(names(colors), all);
+    assert_eq!(
+        names(&colors["details"]["properties"]),
+        palette::DETAILS.iter().map(ToString::to_string).collect()
+    );
     assert_eq!(colors["ansi"]["minItems"], 16);
     assert_eq!(colors["ansi"]["maxItems"], 16);
 }
@@ -528,4 +534,38 @@ fn validation_reports_a_muted_label_that_fails_only_on_the_composited_selection(
         report.warnings
     );
     assert!(report.warnings.iter().all(|w| w.against.ends_with(" (selection)")));
+}
+
+#[test]
+fn optional_interaction_and_syntax_fields_are_bounded_and_report_contrast_in_both_bundle_formats() {
+    let mut standalone = builtin::nullkeel_dark();
+    standalone.backgrounds.clear();
+    for (mut theme, path) in [
+        (serde_json::to_value(standalone).unwrap(), "colors"),
+        (harbor(), "variants.dark.colors"),
+    ] {
+        let settings = |theme: &mut Value, value: Value| {
+            let key = format!("/{}", path.replace('.', "/"));
+            theme.pointer_mut(&key).unwrap()["details"] = value;
+        };
+        settings(
+            &mut theme,
+            json!({"hover":"#ffffff","selection":"#552299","keyword":"#111111"}),
+        );
+        let report = check(&theme).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.path == format!("{path}.details.keyword") && (w.minimum - 4.5).abs() < f64::EPSILON)
+        );
+        for (field, value) in [
+            ("image", json!("#00ff00")),
+            ("string", json!(42)),
+            ("pressed", json!("#0000")),
+        ] {
+            settings(&mut theme, json!({field:value}));
+            rejected(check(&theme), &format!("{path}.details.{field}"));
+        }
+    }
 }

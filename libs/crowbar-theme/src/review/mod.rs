@@ -64,11 +64,14 @@ impl Syntax {
     pub fn ink(self, c: &ThemeColors) -> (&'static str, u32) {
         match self {
             Self::Plain => ("Code", c.text),
-            Self::Comment => ("Comment", c.muted),
-            Self::Keyword => ("Keyword", c.focus),
-            Self::Literal => ("String", c.success),
-            Self::Number => ("Number", c.warning),
-            Self::Punctuation => ("Punctuation", c.muted),
+            Self::Comment => ("Comment", c.details.comment.map_or(c.muted, crate::color::Rgb::rgb)),
+            Self::Keyword => ("Keyword", c.details.keyword.map_or(c.focus, crate::color::Rgb::rgb)),
+            Self::Literal => ("String", c.details.string.map_or(c.success, crate::color::Rgb::rgb)),
+            Self::Number => ("Number", c.details.number.map_or(c.warning, crate::color::Rgb::rgb)),
+            Self::Punctuation => (
+                "Punctuation",
+                c.details.punctuation.map_or(c.muted, crate::color::Rgb::rgb),
+            ),
         }
     }
 }
@@ -127,7 +130,7 @@ impl std::fmt::Display for Contrast {
 
 /// The focus tint used by native list selections, composited onto the row's actual ground.
 pub fn selection(c: &ThemeColors, ground: u32) -> u32 {
-    crate::color::selection_background(ground, c.focus)
+    crate::color::selection_background(ground, c.selection_tint())
 }
 
 pub fn ansi(c: &ThemeColors) -> [Contrast; 16] {

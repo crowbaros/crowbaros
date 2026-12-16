@@ -92,6 +92,20 @@
         "danger": { "$ref": "#/$defs/color" },
         "warning": { "$ref": "#/$defs/color" },
         "success": { "$ref": "#/$defs/color" },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hover": { "$ref": "#/$defs/color" },
+            "pressed": { "$ref": "#/$defs/color" },
+            "selection": { "$ref": "#/$defs/color" },
+            "keyword": { "$ref": "#/$defs/color" },
+            "comment": { "$ref": "#/$defs/color" },
+            "string": { "$ref": "#/$defs/color" },
+            "number": { "$ref": "#/$defs/color" },
+            "punctuation": { "$ref": "#/$defs/color" }
+          }
+        },
         "ansi": {
           "type": "array",
           "minItems": 16,

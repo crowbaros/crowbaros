@@ -2,7 +2,7 @@
 
 use crate::{
     Appearance, ThemeColors, builtin,
-    color::selection_background,
+    color::{Rgb, selection_background},
     contrast_ratio, ensure_contrast, mix,
     personalization::{Accent, Field, Resolved, Source},
     style::{StyleSettings, SurfaceStyle},
@@ -125,10 +125,11 @@ fn ink(initial: u32, surfaces: &[u32], minimum: f64) -> Option<u32> {
         .then_some(candidate)
 }
 
-fn focus_ink(initial: u32, surfaces: &[u32]) -> Option<u32> {
+fn focus_ink(initial: u32, surfaces: &[u32], tint: Option<Rgb>) -> Option<u32> {
     let readable = |focus| {
         surfaces.iter().all(|&ground| {
-            contrast_ratio(focus, ground) >= 4.5 && contrast_ratio(focus, selection_background(ground, focus)) >= 4.5
+            contrast_ratio(focus, ground) >= 4.5
+                && contrast_ratio(focus, selection_background(ground, tint.map_or(focus, Rgb::rgb))) >= 4.5
         })
     };
     if readable(initial) {
@@ -144,14 +145,29 @@ fn repair(mut colors: ThemeColors) -> Option<ThemeColors> {
     colors.line = ink(colors.line, &surfaces, 3.)?;
     colors.accent = ink(colors.accent, &surfaces, 4.5)?;
     colors.on_accent = ensure_contrast(colors.on_accent, colors.accent, 4.5);
-    colors.focus = focus_ink(colors.focus, &surfaces)?;
-    let rows = surfaces.map(|ground| [ground, selection_background(ground, colors.focus)]);
+    colors.focus = focus_ink(colors.focus, &surfaces, colors.details.selection)?;
+    let rows = surfaces.map(|ground| [ground, selection_background(ground, colors.selection_tint())]);
     let rows = rows.as_flattened();
     colors.text = ink(colors.text, rows, 4.5)?;
     colors.muted = ink(colors.muted, rows, 4.5)?;
     colors.danger = ink(colors.danger, rows, 4.5)?;
     colors.warning = ink(colors.warning, rows, 4.5)?;
     colors.success = ink(colors.success, rows, 4.5)?;
+    colors.details.hover = colors.details.hover.filter(|fill| colors.readable_fill(fill.rgb()));
+    colors.details.pressed = colors.details.pressed.filter(|fill| colors.readable_fill(fill.rgb()));
+    let details = &mut colors.details;
+    for choice in [
+        &mut details.keyword,
+        &mut details.comment,
+        &mut details.string,
+        &mut details.number,
+        &mut details.punctuation,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *choice = Rgb::from_color(ink(choice.rgb(), &surfaces[..2], 4.5)?);
+    }
     for entry in &mut colors.ansi {
         *entry = ensure_contrast(*entry, colors.canvas, 4.5);
     }
