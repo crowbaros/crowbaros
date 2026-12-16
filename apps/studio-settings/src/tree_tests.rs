@@ -924,6 +924,10 @@ pub(crate) mod tests {
         keypress(cx, "ctrl-i");
         let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
         let report = assert_window_tree(cx);
+        let top = |name| report.find(Role::Button, name).unwrap().bounds.unwrap().y0;
+        assert_eq!(top("Style…"), top("Icons & cursors…"));
+        assert_eq!(top("Typography…"), top("Icons & cursors…"));
+        assert_eq!(top("Reset theme"), top("Theme Studio"));
         assert_eq!(scroll.max_offset().y, px(0.));
         let tiles = report
             .controls

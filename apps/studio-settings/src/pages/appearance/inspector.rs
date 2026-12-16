@@ -440,64 +440,61 @@ impl AppearancePage {
             .aria_description(
                 "Reset this theme's accent, fonts, icons, cursor and wallpaper. Keep locks and global settings. Alt R",
             );
-        let links = div().flex().flex_wrap().items_center().gap_1();
+        let studio = tools
+            .link(
+                "open-theme-studio",
+                &inspector.studio,
+                if inspector.opening {
+                    "Opening…"
+                } else {
+                    "Theme Studio"
+                },
+                !inspector.opening,
+                |this, _, cx| this.pages.appearance.open_studio(cx),
+            )
+            .aria_description("Open Theme Studio in another window. Ctrl Shift E")
+            .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()));
+        let row = || div().flex().flex_wrap().items_center().gap_1();
         let (heading, links) = if super::content_width(window) < 568. {
-            (heading, links.child(reset))
+            (heading, row().child(reset).child(studio))
         } else {
-            (
-                heading.child(crate::layout::small(p, reset).bg(gpui::transparent_black())),
-                links,
-            )
+            let actions = row()
+                .child(crate::layout::small(p, reset).bg(gpui::transparent_black()))
+                .child(studio);
+            (heading.child(actions), row())
         };
-        let links = links
-            .child(
+        let links = links.children(
+            [
+                (
+                    Section::Style,
+                    "show-style",
+                    "Style…",
+                    "Choose a desktop style and density across themes. Ctrl Shift I",
+                ),
+                (
+                    Section::Typography,
+                    "show-typography",
+                    "Typography…",
+                    "Choose a font pair or lock each font across themes. Ctrl Shift T",
+                ),
+                (
+                    Section::Icons,
+                    "show-icons",
+                    "Icons & cursors…",
+                    "Choose icons and folder color with Ctrl Shift O or cursor family and size with Ctrl Shift P.",
+                ),
+            ]
+            .into_iter()
+            .map(|(section, id, label, description)| {
                 tools
-                    .link(
-                        "open-theme-studio",
-                        &inspector.studio,
-                        if inspector.opening {
-                            "Opening…"
-                        } else {
-                            "Theme Studio"
-                        },
-                        !inspector.opening,
-                        |this, _, cx| this.pages.appearance.open_studio(cx),
-                    )
-                    .aria_description("Open Theme Studio in another window. Ctrl Shift E")
-                    .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black())),
-            )
-            .children(
-                [
-                    (
-                        Section::Style,
-                        "show-style",
-                        "Style…",
-                        "Choose a desktop style and density across themes. Ctrl Shift I",
-                    ),
-                    (
-                        Section::Typography,
-                        "show-typography",
-                        "Typography…",
-                        "Choose a font pair or lock each font across themes. Ctrl Shift T",
-                    ),
-                    (
-                        Section::Icons,
-                        "show-icons",
-                        "Icons & cursors…",
-                        "Choose icons and folder color with Ctrl Shift O or cursor family and size with Ctrl Shift P.",
-                    ),
-                ]
-                .into_iter()
-                .map(|(section, id, label, description)| {
-                    tools
-                        .link(id, inspector.link(section), label, true, move |this, w, cx| {
-                            this.pages.appearance.focus_section(section, w, cx);
-                            this.navigation.reveal = true;
-                        })
-                        .aria_description(description)
-                        .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()))
-                }),
-            );
+                    .link(id, inspector.link(section), label, true, move |this, w, cx| {
+                        this.pages.appearance.focus_section(section, w, cx);
+                        this.navigation.reveal = true;
+                    })
+                    .aria_description(description)
+                    .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()))
+            }),
+        );
         (heading, links)
     }
 
