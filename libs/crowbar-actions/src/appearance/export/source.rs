@@ -118,7 +118,7 @@ fn credit(author: &str, license: &str) -> Result<Attribution, ActionError> {
 fn draft_copy(
     paths: &AppearancePaths,
     row: &DraftSummary,
-    attribution: Attribution,
+    mut attribution: Attribution,
     include: bool,
 ) -> Result<PortableBundle, ActionError> {
     let mut order = Vec::new();
@@ -174,6 +174,7 @@ fn draft_copy(
             )
         })
         .collect();
+    attribution.credits = row.palette_credit().map(str::to_owned);
     let family = ResolvedBundle {
         report: ValidationReport {
             schema_version: BUNDLE_SCHEMA_VERSION,

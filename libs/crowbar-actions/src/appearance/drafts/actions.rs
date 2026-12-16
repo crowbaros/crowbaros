@@ -148,6 +148,10 @@ pub struct SavedTheme {
 }
 
 impl DraftSummary {
+    pub(in crate::appearance) fn palette_credit(&self) -> Option<&str> {
+        self.original.as_ref().and_then(|origin| origin.credit.as_deref())
+    }
+
     pub(in crate::appearance) fn generated_here(&self, index: usize) -> bool {
         self.assets.get(index).is_some_and(|asset| asset.generated_here)
     }

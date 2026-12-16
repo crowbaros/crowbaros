@@ -5,6 +5,38 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn a_duplicate_keeps_the_shipped_palette_credit_after_the_catalog_is_gone() {
+    use crate::appearance::drafts::{self, Draft};
+
+    let folder = tempfile::tempdir().unwrap();
+    let installed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+    let config = folder.path().join("config");
+    let paths = AppearancePaths::in_dir(config.clone(), installed.clone());
+    let work = Draft::duplicate(&paths, "one-light").unwrap();
+    let saved = drafts::save_draft(&paths, &work).unwrap();
+    let isolated = AppearancePaths::in_dir(config, folder.path().join("empty"));
+    assert!(isolated.theme_store().get_theme("one-light").is_none());
+    let target = folder.path().join("Art");
+    let mut args = json!({"source":{"draft":saved.id(),"expected_revision":1,"author":"Tide","license":"CC-BY-4.0"},"destination":target});
+    let export = |args| dispatch::run_json("theme", "export", args, &isolated).unwrap().1;
+    let preview = export(args.clone());
+    let credit = preview["attribution"]["credits"].as_str().unwrap_or_default();
+    assert!(credit.contains("one-light") && credit.contains("simurai and Atom contributors") && credit.contains("MIT"));
+    assert_eq!(preview["attribution"]["author"], "Tide");
+    assert_eq!(preview["notices"], json!(["LICENSES.txt"]));
+    assert!(preview["included"].as_array().unwrap().is_empty());
+    args["confirm"] = preview["review"].clone();
+    assert_eq!(export(args)["written"], true);
+    assert_eq!(
+        fs::read(target.join("LICENSES.txt")).unwrap(),
+        fs::read(installed.join("collection/one-dark/LICENSES.txt")).unwrap()
+    );
+    let copy = export(json!({"source":{"bundle":target},"destination":folder.path().join("again")}));
+    assert_eq!(copy["notices"], preview["notices"]);
+    assert_eq!(copy["attribution"], preview["attribution"]);
+}
+
+#[test]
 fn a_duplicate_cannot_publish_an_unlicensed_recipe_alongside_new_studies() {
     use crate::appearance::drafts::{self, Draft, WallpaperStudy};
     use crowbar_theme::artwork::{Generator, Recipe, Settings};

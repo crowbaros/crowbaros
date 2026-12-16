@@ -319,6 +319,12 @@ impl View<'_> {
                     .child(div().flex_1().min_w_0().truncate().child(folder.into_owned()))
                     .tooltip(move |w, cx| Tooltip::new(location.clone()).build(w, cx)),
             );
+        if let Some(source) = &report.attribution.credits {
+            content = content.child(self.status("export-source", format!("Palette · {source}")));
+        }
+        if !report.notices.is_empty() {
+            content = content.child(self.note(format!("License files · {}", report.notices.join(", "))));
+        }
         let first = report.variants.first().and_then(|v| v.default.as_ref());
         let mut names = report.variants.first().into_iter().flat_map(|v| v.wallpapers.iter());
         if !report.included.is_empty() {
