@@ -7,6 +7,7 @@ publish = false
 description = "CrowbarOS native theming model, palette tokens, WCAG contrast helpers, theme store, and per-app config renderers"
 
 [dependencies]
+chrono = { workspace = true, features = ["serde"] }
 libc = { workspace = true }
 nix = { version = "0.31", default-features = false, features = ["user"] }
 crowbar-fs = { path = "../crowbar-fs" }

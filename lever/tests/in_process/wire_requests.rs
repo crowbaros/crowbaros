@@ -161,6 +161,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             offset: 0,
         },
         ClientRequest::Send {
+            project: None,
             thread: Some(thread()),
             text: "hello".into(),
             cwd: None,
@@ -293,6 +294,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             instance: None,
         },
         ClientRequest::Efforts {
+            cwd: None,
             instance: None,
             model: "a/model".into(),
         },

@@ -493,9 +493,12 @@ expires. Pinning and removal update the active reference without changing
 the selection. A removed entry's link to its predecessor stays in the
 reference until the entry leaves the recent window. Settings draws the
 [comparison](../apps/studio-settings/README.md#appearance-history) from
-saved colors and sample windows. Restore and selective Undo publish
-through the usual writer.
-A decision about overlapping fields applies only to the revision reviewed.
+saved colors and sample windows. A [dated search](appearance/architecture.md#action-contracts)
+counts the entire retained set under one committed reference. Search
+and Undo review can run while the appearance writer is busy. Settings,
+the CLI and the Agent use the same Undo planner. Restore and selective
+Undo publish through the usual writer. A decision about overlapping
+fields applies only to the source edit and desktop revision reviewed.
 
 Clients subscribe before reading the initial choice. On the person's
 account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
@@ -853,8 +856,12 @@ today from the deliveries that establish these guarantees.
 - **One operation serves each entry point.** Use the existing Lever ports
   and typed contracts in `crowbar-protocol` for the drawer, terminal,
   Lever Settings and bridge. Check caller authority separately from who
-  requested the work. Resolve available Models and modes for the chosen
-  directory. Commit the destination and first turn together before launch.
+  requested the work. A drawer start sends the chosen project ID and
+  primary folder together. A terminal start sends its exact working
+  directory for Lever to match. Keep Model, mode and effort lookups with
+  the draft or thread's working directory. Discard late answers after
+  the destination or harness changes. Commit the verified destination
+  and first turn together before launch.
   Reconcile retries by request identity. Publish changes to authorized clients.
   Opening a draft, project or saved record starts no harness session.
 - **The local record serves navigation.** Persist independent drafts and

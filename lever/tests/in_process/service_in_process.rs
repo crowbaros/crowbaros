@@ -13,8 +13,8 @@ use common::TempDir;
 use common::fake_harness::{FakeHarnessHandle, FakeSessionDiscoverer, RecordedCall};
 use crowbar_lever::discovery::SessionDiscoverer;
 use crowbar_lever::harness::{
-    EffortOption, EffortSelector, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent,
-    ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
+    EffortOption, EffortSelector, EffortTarget, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig,
+    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
 };
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
@@ -681,7 +681,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     );
     assert!(eff_req.reply.is_none());
     handle.push_event(HarnessEvent::EffortsProbed {
-        model: "acme/deep".into(),
+        target: EffortTarget::new(common::home_dir(), "acme/deep"),
         result: Ok(vec![
             EffortOption {
                 id: "low".into(),
@@ -812,6 +812,44 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
 }
 
 #[test]
+fn a_stop_or_disconnect_during_the_first_folder_check_leaves_no_turn_to_run() {
+    for stop in [true, false] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let folder = dir.0.join("Book");
+        std::fs::create_dir(&folder).unwrap();
+        let open = json!({"op":"open-project","path":folder});
+        assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
+        let project = project_reply(&mut svc, &mut log, 1)["project"].clone();
+        assert!(project.is_string());
+        let before = svc.wait_poll_fds().len();
+        let start = json!({"op":"send","text":"read","cwd":folder,"project":project});
+        assert!(svc.handle_request(1, false, false, &start, &mut log).reply.is_none());
+        assert!(svc.wait_poll_fds().len() > before);
+        if stop {
+            let all = svc.handle_request(2, false, false, &json!({"op":"stop-all"}), &mut log);
+            assert_eq!(all.reply.unwrap()["reply"], "ok");
+            let replies = svc.take_peer_replies();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].peer_id, 1);
+            assert_eq!(replies[0].message["code"], "refused");
+        } else {
+            svc.on_peer_gone(1);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while svc.wait_poll_fds().len() > before {
+            let effects = svc.on_wake(&mut log);
+            assert!(effects.replies.is_empty());
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let list = svc.handle_request(2, true, false, &json!({"op":"list"}), &mut log);
+        assert_eq!(list.reply.unwrap()["threads"], json!([]));
+        assert_eq!(handle.spawns(), 0);
+    }
+}
+
+#[test]
 fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
@@ -830,7 +868,8 @@ fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
         &json!({"op":"send","text":"keep","cwd":dir.0}),
         &mut log,
     );
-    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    let reply = sent.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let tid = reply["thread"].as_str().unwrap().to_owned();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-original", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     handle.take_calls();
@@ -11281,7 +11320,7 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         1,
         false,
         false,
-        &json!({ "op": "send", "text": "inspect window", "project": project.to_string_lossy() }),
+        &json!({ "op": "send", "text": "inspect window", "cwd": project.to_string_lossy() }),
         &mut log,
     );
     let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
@@ -11840,7 +11879,7 @@ fn volatile_share_image_write_failure_drops_capture_baseline() {
             1,
             false,
             false,
-            &json!({ "op": "send", "text": "hello", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "hello", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -11912,7 +11951,7 @@ fn prompt_completion_cancels_parked_in_turn_wait() {
             1,
             false,
             false,
-            &json!({ "op": "send", "text": "wait for process", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "wait for process", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -12058,7 +12097,7 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
             surface_peer,
             false,
             false,
-            &json!({ "op": "send", "text": "draw wait", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "draw wait", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -12188,7 +12227,7 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
             surface_peer,
             false,
             false,
-            &json!({ "op": "send", "text": "mixed waits", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "mixed waits", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -12345,7 +12384,7 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         &json!({
             "op": "send",
             "text": "wait on alias",
-            "project": project.to_string_lossy(),
+            "cwd": project.to_string_lossy(),
             "shares": [{ "kind": "use_window", "scope": "allowance", "target": "0x1", "share_thread": "pending:alias-gen" }]
         }),
         &mut log,
@@ -12906,6 +12945,7 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
             .begin_turn(
                 "t-0123456789ab",
                 Some(crowbar_lever::store::NewThread {
+                    project: None,
                     title: "Archived",
                     cwd: "/tmp",
                     harness_instance: None,
@@ -13202,6 +13242,7 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
             .begin_turn(
                 "t-0123456789ad",
                 Some(crowbar_lever::store::NewThread {
+                    project: None,
                     title: "Stopped",
                     cwd: "/tmp",
                     harness_instance: None,
@@ -14504,6 +14545,7 @@ fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
         json!({"op":"project-copies","project":"p-book"}),
         json!({"op":"cancel-project-copy","project":"p-book","key":"draft"}),
         json!({"op":"open-project","path":path,"create":true}),
+        json!({"op":"send","text":"start","project":"p-book","cwd":path}),
         json!({"op":"make-project","thread":"t-book","path":path}),
         json!({"op":"add-project-folder","project":"p-book","path":dir.0}),
         json!({"op":"choose-project","project":null,"thread":"t-book"}),
@@ -14554,7 +14596,7 @@ fn project_result(
     loop {
         let effects = svc.on_wake(log);
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
-            assert!(reply.subscribe.is_none());
+            assert_eq!(reply.subscribe.is_some(), reply.message["reply"] == "sent");
             return (reply.message, effects.broadcasts);
         }
         assert!(std::time::Instant::now() < deadline, "missing project reply");
@@ -14841,7 +14883,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
     let first = svc.handle_request(1, true, false, &query, &mut log).reply.unwrap();
     assert_eq!(first["targets"][0]["models"], json!([{"id":"local"}]));
     handle.push_event(HarnessEvent::EffortsProbed {
-        model: "local".into(),
+        target: EffortTarget::new(project, "local"),
         result: Ok(vec![EffortOption {
             id: "high".into(),
             name: "High".into(),
@@ -14896,6 +14938,66 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
         ask(json!({"op":"review-targets","thread":thread,"instance":""}))["code"],
         "invalid-request"
     );
+}
+
+#[test]
+fn effort_probes_and_first_turns_use_the_models_own_directory() {
+    let dir = TempDir::new();
+    let project = dir.0.to_str().unwrap();
+    let home = common::home_dir();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let ask = |cwd: &str| json!({"op":"efforts","model":"shared","cwd":cwd});
+    for (peer, cwd) in [(1, project), (2, &home)] {
+        assert!(
+            svc.handle_request(peer, true, false, &ask(cwd), &mut log)
+                .reply
+                .is_none()
+        );
+    }
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let calls = handle.take_calls();
+    for folder in [project, &home] {
+        assert!(calls.iter().any(|call| matches!(call,
+            RecordedCall::ProbeEfforts{cwd,model} if cwd == folder && model == "shared"
+        )));
+    }
+    for (peer, cwd, level) in [(2, home.as_str(), "low"), (1, project, "high")] {
+        handle.push_event(HarnessEvent::EffortsProbed {
+            target: EffortTarget::new(cwd, "shared"),
+            result: Ok(vec![EffortOption {
+                id: level.into(),
+                name: level.into(),
+            }]),
+        });
+        let replies = svc.on_harness_readable(&mut log).replies;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].peer_id, peer);
+        assert_eq!(replies[0].message["efforts"][0]["id"], level);
+        let cached = svc
+            .handle_request(peer, true, false, &ask(cwd), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(cached["efforts"][0]["id"], level);
+    }
+    for (cwd, invalid) in [(project, "low"), (home.as_str(), "high")] {
+        let send = json!({"op":"send","text":"hello","cwd":cwd,"model":"shared","effort":invalid});
+        let rejected = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(rejected["code"], "invalid-effort", "{rejected}");
+    }
+    assert!(handle.take_calls().is_empty());
+    let pick = json!({"op":"set-last-pick","last_pick":{"instance":"fake","model":"shared","effort":"low"}});
+    let picked = svc.handle_request(1, true, false, &pick, &mut log).reply.unwrap();
+    assert_eq!(picked["reply"], "last-pick", "{picked}");
+    for (cwd, expected) in [(project, json!(null)), (home.as_str(), json!("low"))] {
+        let send = json!({"op":"send","text":"hello","cwd":cwd,"model":"shared","instance":"fake"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let resume = json!({"op":"resume","thread":sent["thread"]});
+        let record = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+        assert_eq!(record["thread"], sent["thread"]);
+        assert_eq!(record["effort"], expected);
+    }
 }
 
 #[test]

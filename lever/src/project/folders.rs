@@ -104,6 +104,23 @@ fn check_creation(path: &Path, reserved: &[Folder], maker: &ProjectMaker) -> Res
 }
 
 impl Folder {
+    pub(crate) fn for_start(cwd: &str, home: &Path, reserved: &[Folder]) -> Result<Vec<Self>, ProjectError> {
+        check_location(Path::new(cwd), reserved)?;
+        let folders = Self::ancestors(cwd);
+        let Some(folder) = folders.first() else {
+            return Err(ProjectError::Filesystem(
+                "The working folder is unavailable. Check its location and try again.".into(),
+            ));
+        };
+        let path = Path::new(&folder.path);
+        if check_root(path, home).is_err() {
+            return Ok(Vec::new());
+        }
+        fs::read_dir(path)
+            .map_err(|err| ProjectError::Filesystem(format!("Could not read the folder {cwd}. {err}")))?;
+        Ok(folders)
+    }
+
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
         let metadata = path.symlink_metadata().map_err(|err| {

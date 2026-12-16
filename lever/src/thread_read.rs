@@ -1155,6 +1155,7 @@ mod tests {
 
     fn seed_turn(store: &Store, thread_id: &str, title: &str, msg: &str, ans: &str, now: i64) -> u64 {
         let new_thread = store.thread_meta(thread_id).unwrap().is_none().then_some(NewThread {
+            project: None,
             title,
             cwd: "/home/person/Projects/demo",
             harness_instance: Some("opencode"),
@@ -1562,6 +1563,7 @@ mod tests {
             .begin_turn_with_attachments(
                 "t-err",
                 Some(NewThread {
+                    project: None,
                     title: "Error thread",
                     cwd: "/home/person",
                     harness_instance: Some("opencode"),
@@ -1661,6 +1663,7 @@ mod tests {
             .begin_turn_with_attachments(
                 "t-work",
                 Some(NewThread {
+                    project: None,
                     title: "Working",
                     cwd: "/home/person",
                     harness_instance: Some("opencode"),

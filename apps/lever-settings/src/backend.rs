@@ -513,6 +513,7 @@ impl LeverBackend for LiveLeverBackend {
 
     fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
         match self.request(&ClientRequest::Efforts {
+            cwd: None,
             instance: Some(instance.to_string()),
             model: model.to_string(),
         })? {

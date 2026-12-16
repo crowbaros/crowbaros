@@ -369,7 +369,7 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
     );
     assert_eq!(
         undo.output_schema["properties"]["status"]["enum"],
-        json!(["applied", "unchanged", "needs-decision"])
+        json!(["applied", "unchanged", "needs-decision", "review"])
     );
 }
 

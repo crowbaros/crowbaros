@@ -140,6 +140,9 @@ impl fmt::Display for FontChange {
                 (before, after)
             }
         };
+        if before == after {
+            return f.write_str(" · already restored");
+        }
         let locked = matches!(self, Self::Lock { .. });
         if before.interface != after.interface {
             write!(

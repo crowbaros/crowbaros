@@ -75,6 +75,7 @@ impl AgentController {
                     }
                     if !known && self.fetches.ask_efforts_once(Some(instance.clone()), model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                            scope: self.state.catalog_scope(),
                             instance: Some(instance),
                             model: model.clone(),
                         }));
@@ -121,6 +122,7 @@ impl AgentController {
                     let active_inst = self.state.active_instance().map(str::to_string);
                     if !known && self.fetches.ask_efforts_once(active_inst.clone(), model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                            scope: self.state.catalog_scope(),
                             instance: active_inst,
                             model: model.clone(),
                         }));
@@ -157,6 +159,7 @@ impl AgentController {
                         }));
                     }
                 }
+                self.composer.refresh_active_unsent_meta(&self.state);
             }
             Run::PickMode(mode) => {
                 let pick = self.state.pick_mode(&mode);
@@ -177,6 +180,7 @@ impl AgentController {
                 {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetMode { thread, mode }));
                 }
+                self.composer.refresh_active_unsent_meta(&self.state);
             }
             Run::PickDefaultMode(mode) => {
                 if typed {
@@ -316,6 +320,10 @@ impl AgentController {
         }
     }
 
+    pub(super) fn checking_start(&self) -> bool {
+        self.fetches.checking_start()
+    }
+
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
@@ -335,6 +343,26 @@ impl AgentController {
         if self.state.needs_first_run_card() {
             return;
         }
+        if self.state.draft_project().is_some() && (self.project().browse_loading || self.project().saving) {
+            self.refuse("Wait for the folder check to finish, then send again.".into(), effects);
+            return;
+        }
+        if let Some(project) = self.state.draft_project()
+            && self
+                .project()
+                .get(&project.id)
+                .is_none_or(|p| p.primary != project.primary)
+        {
+            self.refuse(
+                "The selected project folder changed. Choose the destination again.".into(),
+                effects,
+            );
+            return;
+        }
+        if let Some(problem) = self.state.draft_problem() {
+            self.refuse(problem, effects);
+            return;
+        }
         if self.state.no_models_available() {
             self.state.report_no_models_available();
             effects.push(AgentEffect::SyncAgentView);
@@ -342,6 +370,11 @@ impl AgentController {
             return;
         }
         if !self.state.can_send() || !self.state.configured() {
+            return;
+        }
+        if self.state.destination_chosen() && self.fetches.check_start(&mut self.state, effects) {
+            self.state.clear_error();
+            effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
         }
         if self.state.shown_mode().as_deref() == Some(crowbar_protocol::lever::CHOOSE_ACCESS)
@@ -473,6 +506,7 @@ impl AgentController {
             AgentCommand::Recheck { thread, task, text }
         } else {
             AgentCommand::Send {
+                project: self.state.draft_project().cloned().map(Box::new),
                 thread,
                 instance,
                 text,

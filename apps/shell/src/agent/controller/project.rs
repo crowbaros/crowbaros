@@ -9,6 +9,9 @@ use std::sync::Arc;
 pub(crate) enum ProjectPanel {
     #[default]
     Closed,
+    Destination {
+        new_thread: bool,
+    },
     Add,
     Inspect(String),
     Choose {
@@ -48,6 +51,10 @@ impl ProjectFormState {
 
     pub(crate) fn is_open(&self) -> bool {
         self.panel != ProjectPanel::Closed
+    }
+
+    pub(crate) fn picking_destination(&self) -> bool {
+        matches!(self.panel, ProjectPanel::Destination { .. })
     }
 
     pub(crate) fn making(&self) -> bool {

@@ -559,6 +559,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     let store = Store::open(&dir.join("lever.db"), 10).unwrap();
 
     let new_thread = NewThread {
+        project: None,
         title: "Move me",
         cwd: "/home/p",
         harness_instance: Some("stub-1"),
@@ -594,6 +595,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     );
 
     let other_thread = NewThread {
+        project: None,
         title: "Other",
         cwd: "/home/p",
         harness_instance: Some("stub-1"),
@@ -843,6 +845,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         .begin_turn(
             tid,
             Some(NewThread {
+                project: None,
                 title: "notes",
                 cwd: "/tmp",
                 harness_instance: Some("opencode"),
@@ -1073,6 +1076,7 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
     assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-q"));
 
     let second = NewThread {
+        project: None,
         title: "Work chat",
         cwd: "/tmp",
         harness_instance: Some("work-acp"),
@@ -1138,6 +1142,7 @@ fn requests_table_persists_structured_questions() {
         .begin_turn(
             "t-q",
             Some(NewThread {
+                project: None,
                 title: "Question test",
                 cwd: "/tmp",
                 harness_instance: Some("claude-code"),
@@ -1225,6 +1230,7 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
         .begin_turn(
             id,
             Some(NewThread {
+                project: None,
                 title,
                 cwd: "/tmp",
                 harness_instance: Some("claude-code"),
@@ -1761,6 +1767,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
         .create_thread(
             "t-zero",
             &NewThread {
+                project: None,
                 title: "Draft",
                 cwd: "/tmp",
                 harness_instance: Some("opencode"),
@@ -1833,6 +1840,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
         .begin_turn_with_attachments(
             "t-pm",
             Some(NewThread {
+                project: None,
                 title: "Pending move",
                 cwd: "/tmp/proj",
                 harness_instance: Some("claude-code"),
@@ -1981,6 +1989,7 @@ fn atomic_commit_thread_move_handles_shared_non_shared_composed_handoff_and_fail
         .begin_turn_with_attachments(
             "t-cm",
             Some(NewThread {
+                project: None,
                 title: "Commit move",
                 cwd: "/tmp/a",
                 harness_instance: Some("claude-a"),
@@ -2184,6 +2193,7 @@ fn peer_group_discovery_and_ignored_sessions_survive_source_instance_removal() {
         .begin_turn_with_attachments(
             "t-a1",
             Some(NewThread {
+                project: None,
                 title: "Peer thread",
                 cwd: "/tmp",
                 harness_instance: Some("claude-a"),
@@ -2306,6 +2316,7 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
         .begin_turn_with_attachments(
             "t-multi",
             Some(NewThread {
+                project: None,
                 title: "Multi move",
                 cwd: "/tmp",
                 harness_instance: Some("inst-a"),
@@ -2414,6 +2425,7 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
         .begin_turn_with_attachments(
             "t-unrelated",
             Some(NewThread {
+                project: None,
                 title: "Unrelated",
                 cwd: "/tmp",
                 harness_instance: Some("inst-d"),
@@ -2441,6 +2453,7 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
         .begin_turn_with_attachments(
             "t-sibling",
             Some(NewThread {
+                project: None,
                 title: "Sibling",
                 cwd: "/tmp",
                 harness_instance: Some("inst-a2"),
@@ -2531,6 +2544,7 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
             .begin_turn(
                 id,
                 Some(NewThread {
+                    project: None,
                     title: &format!("Thread {idx}"),
                     cwd: "/tmp",
                     harness_instance: Some("opencode"),
@@ -2904,6 +2918,7 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
         .begin_turn(
             "parent",
             Some(NewThread {
+                project: None,
                 title: "Parent",
                 cwd: "/tmp",
                 harness_instance: Some("codex"),

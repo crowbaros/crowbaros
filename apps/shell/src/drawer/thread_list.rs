@@ -5,6 +5,7 @@
 //! say is worked out in `rows`.
 
 use gpui::{prelude::FluentBuilder as _, *};
+use std::collections::{HashMap, HashSet};
 
 use super::{
     AgentSurface,
@@ -16,6 +17,46 @@ use crate::{
     theme::Palette,
     ui::{SendMessage, icon},
 };
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    pub(super) sidebar: ScrollHandle,
+    pub(super) focus_first: bool,
+    expanded: HashSet<String>,
+    rows: Vec<ListControl>,
+    pub(super) in_thread_area: bool,
+}
+
+struct ListControl {
+    id: String,
+    focus: FocusHandle,
+    project: Option<String>,
+    heading: bool,
+}
+
+impl Navigation {
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.rows.iter().position(|row| row.focus.is_focused(window))
+    }
+}
+
+struct Controls {
+    previous: HashMap<String, FocusHandle>,
+    visible: Vec<ListControl>,
+}
+
+impl Controls {
+    fn push(&mut self, id: &str, project: Option<&str>, heading: bool, cx: &mut Context<AgentSurface>) -> FocusHandle {
+        let focus = self.previous.remove(id).unwrap_or_else(|| cx.focus_handle());
+        self.visible.push(ListControl {
+            id: id.into(),
+            focus: focus.clone(),
+            project: project.map(str::to_owned),
+            heading,
+        });
+        focus
+    }
+}
 
 /// The menu's width, and the width of the menu Copy opens.
 const MENU_WIDTH: f32 = 216.;
@@ -585,9 +626,242 @@ impl AgentSurface {
             }))
     }
 
+    fn expand_project(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
+        if expanded {
+            self.navigation_mut().expanded.insert(id.to_string());
+        } else {
+            self.navigation_mut().expanded.remove(id);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn focus_list_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.navigation_mut().focus_first)
+            && let Some(first) = self.navigation().rows.first()
+        {
+            self.list_scroll().set_offset(Point::default());
+            window.focus(&first.focus, cx);
+        }
+    }
+
+    fn focus_list_row(&self, row: &ListControl, w: &mut Window, cx: &mut Context<Self>) {
+        let scroll = self.list_scroll();
+        let area = scroll.bounds();
+        if let Some((_, bounds, _)) = self.frame.borrow().controls.iter().find(|(key, _, _)| *key == row.id) {
+            let delta = if bounds.top() < area.top() {
+                area.top() - bounds.top()
+            } else {
+                (area.bottom() - bounds.bottom()).min(px(0.))
+            };
+            let mut offset = scroll.offset();
+            offset.y += delta;
+            scroll.set_offset(offset);
+        }
+        w.focus(&row.focus, cx);
+    }
+
+    pub(super) fn list_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let key = event.keystroke.key.as_str();
+        let modifiers = &event.keystroke.modifiers;
+        let focused = self.navigation().focused(w);
+        if modifiers.control && !modifiers.alt && !modifiers.platform && matches!(key, "l" | "n") {
+            if event.is_held {
+                return true;
+            }
+            let action = if key == "l" {
+                self.navigation_mut().focus_first = true;
+                ThreadAction::List
+            } else if modifiers.shift {
+                let state = self.model.read(cx).agent.state();
+                let project = if let Some(index) = focused {
+                    self.navigation().rows[index].project.clone()
+                } else {
+                    state.draft_project().map(|p| p.id.clone()).or_else(|| {
+                        state
+                            .threads()
+                            .iter()
+                            .find(|t| Some(t.thread.as_str()) == state.thread())
+                            .and_then(|t| t.project.clone())
+                    })
+                };
+                project.map_or(
+                    ThreadAction::FindDestination { new_thread: true },
+                    ThreadAction::NewInProject,
+                )
+            } else {
+                ThreadAction::New
+            };
+            self.action(action, w, cx);
+            return true;
+        }
+        let Some(index) = focused else { return false };
+        let row = &self.navigation().rows[index];
+        if modifiers.modified() {
+            return false;
+        }
+        match key {
+            "up" | "down" => {
+                let next = if key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(self.navigation().rows.len() - 1)
+                };
+                self.focus_list_row(&self.navigation().rows[next], w, cx);
+            }
+            "left" | "right" if row.heading => {
+                if let Some(id) = row.project.clone() {
+                    if let Some(first) = self
+                        .navigation()
+                        .rows
+                        .iter()
+                        .find(|r| r.heading && r.project.as_ref() == Some(&id))
+                    {
+                        self.focus_list_row(first, w, cx);
+                    }
+                    self.expand_project(&id, key == "right", cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn project_heading(
+        &self,
+        project: &crowbar_protocol::lever::ProjectSummary,
+        controller: &AgentRenderSnapshot,
+        controls: &mut Controls,
+        in_thread_area: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = &project.id;
+        let expanded = self.navigation().expanded.contains(id);
+        let ready = !controller.state.is_busy() && !controller.project.saving;
+        let name = rows::project_name(project, &controller.project.saved);
+        let heading = format!("project-heading:{id}");
+        let add = format!("new-thread-in:{id}");
+        let label = format!("New thread in {}", project.name);
+        let click = id.clone();
+        let key = id.clone();
+        let title = div()
+            .id(SharedString::from(heading.clone()))
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .aria_description(project.primary.clone())
+            .aria_expanded(expanded)
+            .track_focus(&controls.push(&heading, Some(id), true, cx))
+            .tab_index(0)
+            .relative()
+            .min_w_0()
+            .flex_1()
+            .h(px(style::CONTROL))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, p.muted, 12.).flex_none())
+            .child(icon("folder", p.muted, 14.).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(style::UI))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .child(tracked(&self.frame, heading, in_thread_area))
+            .on_click(cx.listener(move |this, _, _, cx| this.expand_project(&click, !expanded, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                this.expand_project(&key, !expanded, cx);
+            }));
+        let start = ThreadAction::NewInProject(id.clone());
+        let enter = start.clone();
+        let plus = style::icon_button(SharedString::from(add.clone()), "plus", label, ready, p)
+            .track_focus(&controls.push(&add, Some(id), true, cx))
+            .aria_description(project.primary.clone())
+            .aria_keyshortcuts("Control+Shift+N")
+            .aria_disabled(!ready)
+            .child(tracked(&self.frame, add, in_thread_area))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if ready {
+                    this.action(start.clone(), w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if ready {
+                    this.action(enter.clone(), w, cx);
+                }
+            }));
+        let mut group = div().w_full().flex_none().flex().flex_col().child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(title)
+                .child(plus),
+        );
+        if expanded {
+            let detail = format!("project-details:{id}");
+            let path = display_folder_path(&project.primary, controller.project.browse_home.as_deref());
+            let action = ThreadAction::InspectProject(id.clone());
+            let enter = action.clone();
+            let enabled = ready && controller.state.connected();
+            group = group.child(
+                div()
+                    .id(SharedString::from(detail.clone()))
+                    .role(Role::Button)
+                    .aria_label(format!("Inspect project {}, {}", project.name, project.primary))
+                    .aria_disabled(!enabled)
+                    .track_focus(&controls.push(&detail, Some(id), true, cx))
+                    .tab_index(0)
+                    .relative()
+                    .ml(px(22.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_color(rgb(p.muted))
+                    .text_size(px(style::SMALL))
+                    .when(enabled, |r| {
+                        r.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    })
+                    .child(div().min_w_0().flex_1().text_ellipsis().child(path))
+                    .child(icon("chevron-right", p.muted, 12.).flex_none())
+                    .child(tracked(&self.frame, detail, in_thread_area))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if enabled {
+                            this.action(action.clone(), w, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        if enabled {
+                            this.action(enter.clone(), w, cx);
+                        }
+                    })),
+            );
+        }
+        group
+    }
+
     /// The threads, newest first, or a line that says why there are none.
     pub(super) fn thread_rows(
-        &self,
+        &mut self,
         controller: &AgentRenderSnapshot,
         in_thread_area: bool,
         p: Palette,
@@ -598,17 +872,37 @@ impl AgentSurface {
         let home = controller.project.browse_home.as_deref();
         let now = agent::unix_now();
         let query = self.filter_input.read(cx).text().trim().to_string();
+        self.navigation_mut().in_thread_area = in_thread_area;
+        let mut controls = Controls {
+            previous: std::mem::take(&mut self.navigation_mut().rows)
+                .into_iter()
+                .map(|r| (r.id, r.focus))
+                .collect(),
+            visible: Vec::new(),
+        };
+        let projects: Vec<_> = controller
+            .project
+            .saved
+            .iter()
+            .filter(|project| style::thread_matches(&project.name, &project.primary, &query))
+            .collect();
         let unsent: Vec<_> = controller
             .unsent_threads
             .iter()
-            .filter(|draft| style::thread_matches(&draft.title(), "No project", &query))
+            .filter(|draft| {
+                style::thread_matches(
+                    &draft.title(),
+                    draft.project.as_ref().map_or("No project", |p| &p.primary),
+                    &query,
+                )
+            })
             .collect();
         let listed: Vec<_> = state
             .listed(!query.is_empty())
             .map(|thread| (thread, display_folder_path(&thread.cwd, home)))
             .filter(|(thread, folder)| style::thread_matches(&thread.title, folder, &query))
             .collect();
-        if unsent.is_empty() && listed.is_empty() {
+        if projects.is_empty() && unsent.is_empty() && listed.is_empty() {
             let says = if !query.is_empty() {
                 format!("No thread has “{query}” in its title or folder.")
             } else if state.connected() {
@@ -636,6 +930,12 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
+        for project in projects {
+            list = list.child(self.project_heading(project, controller, &mut controls, in_thread_area, p, cx));
+        }
+        if !controls.visible.is_empty() && (!unsent.is_empty() || !listed.is_empty()) {
+            list = list.child(div().mx(px(8.)).my(px(6.)).h(px(1.)).flex_none().bg(rgb(p.line)));
+        }
         for draft in unsent {
             let current = state.thread().is_none()
                 && !state.list_view()
@@ -647,11 +947,12 @@ impl AgentSurface {
             let row = rows::draft_row(draft, state.instances(), model_name);
             let place = RowPlace {
                 current,
-                enabled: free,
+                enabled: !state.is_busy() && !controller.project.saving,
                 in_thread_area,
                 folder: String::new(),
             };
-            list = list.child(self.draft_thread_row(draft, row, place, p, cx));
+            let focus = controls.push(&draft.id, draft.project.as_ref().map(|p| p.id.as_str()), false, cx);
+            list = list.child(self.draft_thread_row(draft, row, place, p, cx).track_focus(&focus));
         }
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
         for (thread, folder) in listed {
@@ -680,10 +981,21 @@ impl AgentSurface {
                 in_thread_area,
                 folder,
             };
-            list = list.child(self.thread_row(thread, row, place, p, cx).when(parent, |item| {
-                item.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            }));
+            let focus = controls.push(
+                &format!("thread:{}", thread.thread),
+                thread.project.as_deref(),
+                false,
+                cx,
+            );
+            list = list.child(
+                self.thread_row(thread, row, place, p, cx)
+                    .track_focus(&focus)
+                    .when(parent, |item| {
+                        item.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    }),
+            );
         }
+        self.navigation_mut().rows = controls.visible;
         list.into_any_element()
     }
 

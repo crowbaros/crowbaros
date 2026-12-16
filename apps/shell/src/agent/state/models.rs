@@ -89,9 +89,12 @@ impl AgentState {
     pub(crate) fn new_thread_effort(&self) -> Option<String> {
         self.pending_effort.clone().or_else(|| {
             let model = self.new_thread_model()?;
-            (self.last_model.as_deref() == Some(model.as_str()))
-                .then(|| self.last_effort.clone())
-                .flatten()
+            self.last_effort.clone().filter(|effort| {
+                self.last_model.as_deref() == Some(model.as_str())
+                    && self
+                        .efforts_for(&model)
+                        .is_none_or(|levels| levels.iter().any(|level| level.id == *effort))
+            })
         })
     }
 
@@ -199,12 +202,13 @@ impl AgentState {
         self.thread_commands.as_deref().unwrap_or(&self.commands)
     }
 
-    pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool) {
+    pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool, keep_mode: bool) {
         if let Some(offer) = self.instance_offers.get(instance).cloned() {
             self.offer_instance = Some(instance.to_string());
             self.models = offer.models;
             self.modes = offer.modes;
-            if model.is_some()
+            if !keep_mode
+                && model.is_some()
                 && !self.modes.is_empty()
                 && self
                     .pending_mode
@@ -278,6 +282,7 @@ impl AgentState {
                 value: effort.to_string(),
             },
             None => {
+                self.pending_model = self.shown_model();
                 self.pending_effort = Some(effort.to_string());
                 SettingPick::Pending
             }
@@ -438,6 +443,23 @@ impl AgentState {
                     .map(str::to_string)
             })
             .or_else(|| self.enabled_instance_ids.first().cloned());
+    }
+
+    pub(super) fn forget_folder_catalog(&mut self) {
+        self.instance_offers.clear();
+        self.offer_instance = None;
+        self.offer_known = false;
+        self.offer_unsupported = false;
+        self.models.clear();
+        self.default_model = None;
+        self.modes.clear();
+        self.modes_loading = false;
+        self.modes_error = None;
+        self.efforts.clear();
+        self.commands.clear();
+        self.thread_commands = None;
+        self.steering = false;
+        self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
     }
 
     pub(super) fn refresh_instance_catalog(&mut self, next: &str, switched: bool) {

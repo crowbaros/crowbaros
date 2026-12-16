@@ -1,3 +1,5 @@
+import shlex
+
 from desktop_session import AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
 import guest
 from scenarios.agent_threads import StubModelSession
@@ -215,7 +217,7 @@ def exercise(stub):
                   first['state'].get('models_chosen') is False and not stub.control(first, 'send'))
     card = exercise_projects(stub, frame(session, '01-first'))
 
-    stub.write_opencode_cfg(include_spare=False)
+    stub.write_opencode_cfg(include_spare=False, allow_spare=True)
     stub.refresh_lever_models()
     session.wait('only the local stub Model is available to send to',
                  lambda: (v := session.agent_view()) and v['drawer_up'] and stub.control(v, 'send')
@@ -247,6 +249,7 @@ def exercise(stub):
     put_away('09-closed')
     session.check('reopening and closing the thread sends no further message',
                   sum(r['has_tools'] for r in stub.stub_requests()) == 1)
+    exercise_project_starts(stub, terminal)
 
 
 def send_and_reopen(stub, draft):
@@ -284,3 +287,175 @@ def send_and_reopen(stub, draft):
                   opened['state']['thread'] == thread and opened['state']['turns'][0]['message'] == DRAFT
                   and opened['state']['turns'][0]['answer'] == turn['answer'])
     frame(session, '08-reopened', previous=listing)
+
+
+def first_messages(requests):
+    return [request for request in requests if request.get('has_tools') and request.get('tool_output') is None]
+
+
+def separate_starts(requests, messages):
+    starts = [r for r in first_messages(requests) if any(m in r['prompt'] for m in messages)]
+    return (len(starts) == len(messages)
+            and all(sum(m in r['prompt'] for m in messages) == 1 for r in starts)
+            and all(sum(m in r['prompt'] for r in starts) == 1 for m in messages))
+
+
+def project_turn(view, message, folder, project):
+    state = view['state']
+    turns = state['turns']
+    return (len(turns) == 1 and turns[0]['message'] == message and not view['draft']
+            and turns[0]['state']['kind'] == 'done' and f'PROJECT_PWD={folder}' in turns[0]['answer'].splitlines()
+            and any(t['thread'] == state['thread'] and t.get('cwd') == folder and t.get('project') == project
+                    for t in state['threads']))
+
+
+def exercise_project_starts(stub, terminal):
+    session = stub.session
+    root = stub.tmp + '/Folders'
+    repo = root + '/CrowbarOS'
+    book = root + '/Manuscript'
+    other = root + '/other/Manuscript'
+    catalog = saved_projects(stub.lever_surface({'op': 'projects'})['projects'])
+    project = catalog[repo][0]
+    plus = 'new-thread-in:' + project
+    stub.write_opencode_cfg(include_spare=True, folder=repo)
+    session.key('meta_l', 'spc')
+    session.wait('the drawer returns to the home thread', lambda: completed(session.agent_view()))
+
+    def click(control):
+        stub.click_control(control, click=session.click)
+
+    def listing():
+        session.key('ctrl', 'l')
+        return session.wait('the folded repository has its own New thread button',
+                            lambda: (v := session.agent_view()) and v['state']['list_view']
+                            and stub.control(v, plus) and not stub.control(v, 'project-details:' + project) and v)
+
+    def draft(folder, text='', models=()):
+        return session.wait('the draft keeps its message and shows the destination and its Models',
+                            lambda: (v := session.agent_view()) and stub.control(v, 'draft-destination')
+                            and v['state'].get('cwd') == folder and v['draft'] == text and not v['state']['turns']
+                            and not v['state'].get('thread') and not v['state']['list_view']
+                            and (not models or {m['id'] for m in v['state']['models']} == set(models)) and v,
+                            timeout=45)
+
+    def select(path, query, models=()):
+        session.key('ctrl', 'shift', 'p')
+        item = 'destination:' + catalog[path][0]
+        session.wait('the destination picker opens', lambda: stub.control(session.agent_view(), item))
+        session.type(query)
+        session.wait('the search singles out the destination',
+                     lambda: [c['id'] for c in session.agent_view()['controls']
+                              if c['id'].startswith('destination:')] == [item])
+        session.key('ret')
+        draft(path, anchor, models)
+
+    def send(message):
+        session.key('ret')
+        return session.wait('the first turn contains just its own message',
+                            lambda: (v := session.agent_view()) and not v['draft'] and len(v['state']['turns']) == 1
+                            and v['state']['turns'][0]['message'] == message and v['state']['thread'], timeout=45)
+
+    def finish(tid, message):
+        view = stub.finish_pwd_turn(tid, repo, message, first=True, click=session.click)
+        session.check('the first harness turn ran in the repository and kept its own history',
+                      project_turn(view, message, repo, project))
+        return view
+
+    offers = ('stub/stub-1', 'spare/spare-1')
+    listing()
+    folded = frame(session, '10-folded')
+    click(plus)
+    draft(repo)
+    session.type('/model spare')
+    session.wait('only the repository offers Spare One',
+                 lambda: stub.listed(session.agent_view()).get('items') == ['choice:spare/spare-1'])
+    session.key('ret')
+    session.wait('the repository offers effort levels for the chosen Model',
+                 lambda: (v := session.agent_view()) and v['draft'] == '/effort '
+                 and v['state']['pending_model'] == 'spare/spare-1'
+                 and 'choice:high' in stub.listed(v).get('items', []))
+    session.type('high')
+    session.wait('only High matches', lambda: stub.listed(session.agent_view()).get('items') == ['choice:high'])
+    session.key('ret')
+    session.wait('the draft uses the explicit Model and effort',
+                 lambda: (v := session.agent_view()) and not v['draft'] and v['state']['pending_effort'] == 'high'
+                 and v['state']['pending_model'] == 'spare/spare-1')
+    anchor = 'project-hold original'
+    session.type(anchor)
+    draft(repo, anchor, offers)
+    ready = frame(session, '11-project', previous=folded)
+    select(book, 'folders/manuscript', ('stub/stub-1',))
+    session.key('ret')
+    session.wait('the incompatible Model is named before sending',
+                 lambda: 'spare/spare-1' in (session.agent_view()['state'].get('error') or ''))
+    draft(book, anchor)
+    incompatible = frame(session, '12-model', previous=ready)
+    session.run(f'mv {other} {other}.away')
+    try:
+        select(other, 'other/manuscript')
+        session.key('ret')
+        session.wait('the missing project folder prevents sending',
+                     lambda: 'folder' in (session.agent_view()['state'].get('error') or '').lower())
+        draft(other, anchor)
+        frame(session, '13-unavailable', previous=incompatible)
+    finally:
+        session.run(f'mv {other}.away {other}')
+    session.check('neither refusal starts a thread or sends the draft elsewhere',
+                  len(first_messages(stub.stub_requests())) == 1 and len(session.agent_view()['state']['threads']) == 1)
+    select(repo, 'folders/crowbaros', offers)
+    original = send(anchor)
+    session.wait('the repository Model holds the original turn open',
+                 lambda: any(anchor in r['prompt'] and r['model'] == 'spare-1' and r.get('effort') == 'high'
+                             and r['decision'] == 'tool_call' for r in first_messages(stub.stub_requests())), timeout=45)
+    frame(session, '14-working')
+    messages = {original: anchor}
+    try:
+        for index in range(3):
+            view = listing()
+            if index == 0:
+                position = next(i for i, p in enumerate(view['projects']) if p['id'] == project)
+                for _ in range(2 * position + 1):
+                    session.key('down')
+                session.key('ret')
+            else:
+                click(plus)
+            message = f'project-pwd-check child-{index}'
+            session.type(message)
+            draft(repo, message)
+            tid = send(message)
+            done = finish(tid, message)
+            session.check('the original is still working as a separate thread finishes',
+                          tid not in messages and any(t['thread'] == original and t.get('working')
+                                                      for t in done['state']['threads']))
+            messages[tid] = message
+        listing()
+        frame(session, '15-concurrent', min_canvas=0.30)
+        click('thread:' + original)
+        session.wait('the original turn is still active',
+                     lambda: (v := session.agent_view()) and v['state']['thread'] == original and stub.control(v, 'stop'))
+    finally:
+        session.run(f'touch {stub.tmp}/project-release')
+    finish(original, anchor)
+    session.check('all four starts reached the Model once each with separate messages',
+                  separate_starts(stub.stub_requests(), messages.values()))
+    frame(session, '16-complete')
+    listing()
+    click('new-thread')
+    draft(None, models=('stub/stub-1',))
+    frame(session, '17-no-project')
+    click('close')
+    session.wait('the terminal has the keyboard', lambda: not session.agent_view()['drawer_up']
+                 and session.snapshot()['active']['address'] == terminal)
+    for label, folder, membership in [('home', stub.home, None), ('subfolder', repo + '/src/ui', project)]:
+        prompt = 'terminal-' + label
+        out = stub.tmp + '/' + prompt
+        before = {t['thread'] for t in session.agent_view()['state']['threads']}
+        session.as_app('sh -c ' + shlex.quote(f'cd {folder} && crowbar-agent {prompt}'), out)
+        session.wait('the terminal gets its own scripted reply',
+                     lambda: (text := session.guest.ssh(f'cat {out}', check=False).stdout)
+                     and 'Stub (' in text and prompt in text, timeout=45)
+        session.wait('the terminal start keeps its exact directory and matching project',
+                     lambda: any(t['thread'] not in before and t.get('cwd') == folder and t.get('project') == membership
+                                 and not t.get('project_choices') for t in session.agent_view()['state']['threads']))
+    frame(session, '18-closed', terminal=terminal)
