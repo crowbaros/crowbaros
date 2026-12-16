@@ -520,4 +520,35 @@ mod tests {
         assert!(pages[2].1.is_ok());
         assert!(doc.page_text(2).unwrap().contains("Hello Viewer"));
     }
+
+    #[gpui::test]
+    fn viewer_quotes_only_selected_page_text_or_the_path_of_the_displayed_document(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::quote::QuoteRequest;
+
+        let file = fixture_with_sizes(&[300, 310]);
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("pagedown");
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-t ctrl-home shift-right shift-right shift-right shift-right shift-right");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            let QuoteRequest::Submit { text, images, metadata } = viewer.quote(cx).unwrap();
+            assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Viewer"));
+            assert_eq!(metadata.page, Some(2));
+            assert_eq!(metadata.file_path.as_deref(), file.path().to_str());
+            assert_eq!(text.as_deref(), Some("Hello"));
+            assert!(metadata.line_start.is_none() && images.is_empty());
+        });
+        win.simulate_keystrokes("ctrl-t");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let QuoteRequest::Submit { text, metadata, .. } = view.read(cx).quote(cx).unwrap();
+            assert_eq!(text.as_deref(), file.path().to_str());
+            assert_eq!(metadata.page, Some(2));
+        });
+    }
 }

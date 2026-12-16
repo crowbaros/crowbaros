@@ -2,7 +2,9 @@
 use super::composer::{
     draft_key, reconcile_quotes_on_sent, reconcile_staged_documents_on_sent, reconcile_staged_images_on_sent,
 };
-use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, RootOp, ThreadAction, reconcile_draft_on_sent};
+use super::{
+    AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, reconcile_draft_on_sent,
+};
 use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, RequestState};
 
 impl AgentController {
@@ -278,7 +280,7 @@ impl AgentController {
         if is_sent {
             self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
-            let submitted_quotes = self.composer.submitted_quotes.take();
+            let submitted_quotes = self.take_sent_quotes(&new_key);
             let submitted_images = self.composer.submitted_images.take();
             let submitted_documents = self.composer.submitted_documents.take();
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
@@ -781,6 +783,11 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::AddGlobalQuote(input) => {
+                if let QuoteTarget::NewInProject(project) = &input.target
+                    && self.project.get(&project.id) != Some(project.as_ref())
+                {
+                    return effects;
+                }
                 if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
                     return effects;
                 }
@@ -937,6 +944,12 @@ impl AgentController {
             }
             AgentIntent::FolderLaunchResult(request, result) => {
                 if self.project.folder_opened(request, result) {
+                    if self.project.error.is_some() {
+                        effects.push(AgentEffect::AgentKeyboard(true));
+                    } else {
+                        self.project.close();
+                        effects.push(AgentEffect::SyncAgentView);
+                    }
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -957,6 +970,7 @@ impl AgentController {
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.in_hand.forget_place(thread);
+        self.forget_quote_window(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
         self.composer.ignored.remove(thread);

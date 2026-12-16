@@ -18,6 +18,7 @@ mod fulcrum;
 mod handle;
 mod project;
 mod questions;
+mod quote_targets;
 mod reconcile;
 pub(crate) mod review;
 mod send;
@@ -254,25 +255,6 @@ impl AgentController {
         self.composer.staged_quotes_for_key(key)
     }
 
-    /// Display title for a thread ID or unsent draft ID.
-    pub(crate) fn target_label(&self, key: &str) -> String {
-        if let Some(draft) = self.composer.unsent_threads.iter().find(|d| d.id == key) {
-            return draft.title();
-        }
-        if let Some(thread) = self.state.threads().iter().find(|t| t.thread == key)
-            && !thread.title.trim().is_empty()
-        {
-            return thread.title.clone();
-        }
-        if self.state.thread() == Some(key)
-            && let Some(title) = self.state.title()
-            && !title.trim().is_empty()
-        {
-            return title.to_string();
-        }
-        "New thread".to_string()
-    }
-
     /// Default target `(QuoteTarget, display_label)` when opening the global Quote popover.
     pub(crate) fn default_global_quote_target(&self) -> (QuoteTarget, String) {
         if let Some(sticky) = self.composer.sticky_quote_target.as_deref() {
@@ -291,48 +273,45 @@ impl AgentController {
         {
             return (QuoteTarget::Draft(did.to_string()), self.target_label(did));
         }
+        if let Some(project) = self.state.draft_project()
+            && self.project.get(&project.id) == Some(project)
+        {
+            return (
+                QuoteTarget::NewInProject(Box::new(project.clone())),
+                format!("New thread in {}", project.name),
+            );
+        }
         (QuoteTarget::NewThread, "New thread".to_string())
     }
 
     pub(crate) fn accepts_image_quote(&self, target: &QuoteTarget) -> bool {
         match target {
             QuoteTarget::Thread(thread) => self.state.accepts_attachments(thread),
-            QuoteTarget::Draft(_) | QuoteTarget::NewThread => true,
+            QuoteTarget::Draft(_) | QuoteTarget::NewThread | QuoteTarget::NewInProject(_) => true,
         }
     }
 
-    /// Ordered destination choices for the global Quote popover header selector.
-    pub(crate) fn quote_target_options(&self) -> Vec<(QuoteTarget, String)> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let (default_target, default_label) = self.default_global_quote_target();
-        match &default_target {
-            QuoteTarget::Thread(id) | QuoteTarget::Draft(id) => {
-                seen.insert(id.clone());
-                out.push((default_target, default_label));
-            }
-            QuoteTarget::NewThread => {}
+    fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
+        &self.composer.unsent_threads
+    }
+
+    /// Display title for a thread ID or unsent draft ID.
+    pub(crate) fn target_label(&self, key: &str) -> String {
+        if let Some(draft) = self.composer.unsent_threads.iter().find(|d| d.id == key) {
+            return draft.title();
         }
-        for draft in &self.composer.unsent_threads {
-            if seen.insert(draft.id.clone()) {
-                out.push((
-                    QuoteTarget::Draft(draft.id.clone()),
-                    format!("{} (Draft)", draft.title()),
-                ));
-            }
+        if let Some(thread) = self.state.threads().iter().find(|t| t.thread == key)
+            && !thread.title.trim().is_empty()
+        {
+            return thread.title.clone();
         }
-        for thread in self.state.threads().iter().take(8) {
-            if seen.insert(thread.thread.clone()) {
-                let title = if thread.title.trim().is_empty() {
-                    "Untitled thread".to_string()
-                } else {
-                    thread.title.clone()
-                };
-                out.push((QuoteTarget::Thread(thread.thread.clone()), title));
-            }
+        if self.state.thread() == Some(key)
+            && let Some(title) = self.state.title()
+            && !title.trim().is_empty()
+        {
+            return title.to_string();
         }
-        out.push((QuoteTarget::NewThread, "+ New thread".to_string()));
-        out
+        "New thread".to_string()
     }
 
     pub(crate) fn active_use_allowances(&self) -> Vec<VisualShareTarget> {

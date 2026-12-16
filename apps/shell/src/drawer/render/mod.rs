@@ -938,6 +938,32 @@ impl Render for AgentSurface {
                     )
                 };
                 if !form_open
+                    && !list_view
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                    && modifiers.control
+                    && modifiers.shift
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !event.is_held
+                    && matches!(key, "j" | "w")
+                {
+                    let agent = &this.model.read(cx).agent;
+                    if key == "j"
+                        && let Some(source) = agent.quote_window()
+                    {
+                        let address = source.id.clone();
+                        cx.stop_propagation();
+                        this.return_to_source(&address, w, cx);
+                    } else if key == "w"
+                        && let Some(thread) = agent.state().thread()
+                    {
+                        this.return_to_workspace(thread, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if !form_open
                     && key == "p"
                     && modifiers.control
                     && !modifiers.platform

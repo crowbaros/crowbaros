@@ -17,11 +17,17 @@ navigation, independently rendered thumbnails, text search, and a selectable
 text panel. Search moves through individual occurrences, including several
 on the same page, and shows the current result with surrounding text.
 
+Use **Ask Agent** to quote selected text from the current PDF page.
+Without a visible selection Viewer offers the file path and, for PDFs,
+the current page number. Images stay local. Check **To** in the
+[quote window](../shell/README.md#ask-agent) before staging.
+
 ![Caldera fitted to a compact Viewer window](docs/assets/fit.webp)
 
 | Keys | Action |
 | --- | --- |
 | Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |
+| Ctrl+Shift+A | Ask Agent about a selection or file |
 | Ctrl+= / Ctrl+- | Zoom in / out |
 | Ctrl+0 / Ctrl+1 | Fit / actual size |
 | Ctrl+R | Rotate an image clockwise |

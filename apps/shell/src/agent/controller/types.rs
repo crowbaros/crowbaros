@@ -100,6 +100,7 @@ pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
 /// One live non-Agent window available for visual sharing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ShareableWindow {
+    pub(crate) personal: bool,
     pub(crate) id: String,
     pub(crate) app_id: String,
     pub(crate) title: String,
@@ -300,6 +301,17 @@ pub(crate) struct QuoteSource {
 }
 
 impl QuoteSource {
+    pub(crate) fn is_native_document(&self) -> bool {
+        self.app_id.as_deref().is_some_and(Self::is_document_app)
+    }
+
+    pub(crate) fn is_document_app(app: &str) -> bool {
+        matches!(
+            app,
+            "com.crowbaros.Files" | "com.crowbaros.Editor" | "com.crowbaros.Viewer"
+        )
+    }
+
     fn app_label(&self) -> Option<String> {
         let raw = sanitize_single_line(self.app_id.as_deref()?);
         if raw.is_empty() {
@@ -516,6 +528,15 @@ pub(crate) enum QuoteTarget {
     Thread(String),
     Draft(String),
     NewThread,
+    NewInProject(Box<crowbar_protocol::lever::ProjectSummary>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuoteChoice {
+    pub(crate) target: QuoteTarget,
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(super) project: Option<String>,
 }
 
 /// Payload for staging a global quote (with optional external source and images).
@@ -545,7 +566,7 @@ pub(crate) struct StagedQuote {
 }
 
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UnsentThreadDraft {
     pub(crate) destination_chosen: bool,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,

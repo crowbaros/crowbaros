@@ -139,6 +139,7 @@ impl ProjectFormState {
         self.error = None;
         self.opening_folder = true;
         self.folder_request += 1;
+        effects.push(AgentEffect::AgentKeyboard(false));
         effects.push(AgentEffect::OpenFolder(
             self.folder_request,
             crowbar_protocol::launcher::FolderLaunch { app, path, identity },

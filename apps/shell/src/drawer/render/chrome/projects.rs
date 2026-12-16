@@ -318,6 +318,16 @@ impl AgentSurface {
                     .child(label),
             );
         }
+        if let Some(source) = self.model.read(cx).agent.quote_window() {
+            let address = source.id.clone();
+            let label = format!("Return to {}", source.short_label());
+            bar = bar.child(
+                style::icon_button("quote-window", "reply", label, true, p)
+                    .aria_keyshortcuts("Control+Shift+J")
+                    .child(tracked(&self.frame, "quote-window".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| this.return_to_source(&address, w, cx))),
+            );
+        }
         bar.child(div().flex_1()).child(
             self.button("add-project", "", ThreadAction::AddProject, enabled, p, cx)
                 .flex_none()

@@ -1346,3 +1346,37 @@ fn the_theme_job_uses_the_launcher_and_reports_a_refusal_without_changing_the_se
     assert_eq!(ctrl.error.as_deref(), Some("Could not open Theme Studio."));
     assert_eq!(ctrl.pane().single_selection(), Some(&selected));
 }
+
+#[test]
+fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
+    use crowbar_ui::quote::QuoteRequest;
+
+    let dir = temp_dir();
+    let first = dir.path().join("chapter.txt");
+    let second = dir.path().join("notes.txt");
+    fs::write(&first, "Private chapter").unwrap();
+    fs::write(&second, "Private notes").unwrap();
+    let launcher = MockLauncher::ok();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        dir.path().to_owned(),
+        launcher.clone(),
+    );
+    assert!(ctrl.quote().is_err());
+    assert!(ctrl.apply_initial_open(init.run()).0);
+    let entry = ctrl.pane().entries[1].clone();
+    ctrl.open_context_menu_for(0, 1, entry);
+    let QuoteRequest::Submit { text, images, metadata } = ctrl.quote().unwrap();
+    assert_eq!(text.as_deref(), second.to_str());
+    assert_eq!(metadata.file_path, text);
+    assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Files"));
+    assert!(images.is_empty());
+    ctrl.dismiss_overlay();
+    ctrl.pane_mut().select(0, false, false);
+    ctrl.pane_mut().select(1, false, true);
+    let QuoteRequest::Submit { text, metadata, .. } = ctrl.quote().unwrap();
+    assert_eq!(text.unwrap(), format!("{}\n{}", first.display(), second.display()));
+    assert_eq!(metadata.file_path, None);
+    assert!(launcher.calls().is_empty() && ctrl.clipboard.is_empty());
+}

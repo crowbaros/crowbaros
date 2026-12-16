@@ -634,6 +634,38 @@ impl AgentSurface {
         }));
     }
 
+    fn return_to_source(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let Some(source) = m.agent.quote_window().filter(|source| source.id == address) else {
+            return;
+        };
+        if !m.snapshot.connected
+            || m.snapshot.locked
+            || !m
+                .snapshot
+                .clients
+                .iter()
+                .any(|client| client.address == address && client.class == source.app_id && client.thread.is_none())
+        {
+            return;
+        }
+        let compositor = m.compositor.clone();
+        self.put_away(window, cx);
+        compositor.focus_window(address.into());
+    }
+
+    fn return_to_workspace(&self, thread: &str, cx: &App) {
+        let m = self.model.read(cx);
+        if !m.snapshot.locked
+            && !m.agent.state().list_view()
+            && m.agent.state().thread() == Some(thread)
+            && crate::agent_workspaces::thread_has_windows(&m.snapshot, thread)
+        {
+            log::info!("SHELL agent workspace show thread={thread}");
+            m.compositor.show_agent_workspace(thread.into());
+        }
+    }
+
     pub(crate) fn near_bottom(&self) -> bool {
         self.scroll.active.near_bottom()
     }

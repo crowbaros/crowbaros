@@ -5,6 +5,12 @@ It reads folders on demand and follows the desktop theme, Studio Mode
 and [high contrast](../studio-settings/README.md#high-contrast-and-reduced-motion)
 while open.
 
+Choose **Ask Agent** from a file or folder's context menu or press
+Ctrl+Shift+A. Check the selected paths and choose a project, draft or
+thread in the [quote window](../shell/README.md#ask-agent). With nothing
+selected the shortcut uses the current folder. Files supplies paths only.
+This action is unavailable in Trash and when picking files for another app.
+
 ## Picking files
 
 The desktop portal opens Files in picker mode for requests such as Attach
@@ -186,6 +192,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+Alt+N, Tab | Split pane, switch active pane |
 | Alt+Enter | Context menu |
 | Ctrl+Shift+T | Open terminal here |
+| Ctrl+Shift+A | Ask Agent about the selected paths or current folder |
 | ? | Shortcuts help |
 | Escape | Dismiss overlay, prompt, or search |
 | Ctrl+Q | Quit |

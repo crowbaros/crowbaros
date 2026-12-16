@@ -26,6 +26,7 @@ actions!(
         Open,
         Save,
         SaveAs,
+        AskAgent,
         Close,
         Quit,
         NextTab,
@@ -155,6 +156,22 @@ impl Editor {
     fn tab(&self) -> &Tab {
         &self.tabs[self.active]
     }
+    fn quote(&self, cx: &App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
+        let tab = self.tab();
+        let input = tab.buffer.read(cx);
+        let selection = (!tab.preview).then(|| (input.text(), input.selected_range()));
+        crowbar_ui::quote::document("com.crowbaros.Editor", tab.path(), selection, None)
+    }
+
+    fn ask_agent(&mut self, _: &AskAgent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.working.is_some() {
+            return;
+        }
+        let quote = self.quote(cx);
+        self.focus_buffer(window, cx);
+        crowbar_ui::quote::open(quote, cx, |editor, error| editor.message = error);
+    }
+
     fn focus_buffer(&self, w: &mut Window, cx: &mut Context<Self>) {
         if self.tab().preview {
             self.focus.focus(w, cx);
@@ -310,9 +327,11 @@ impl Editor {
     }
 }
 
-fn control(label: &'static str, action: impl Action, p: UiPalette) -> impl IntoElement {
+fn control(label: &'static str, action: impl Action, p: UiPalette) -> gpui::Stateful<gpui::Div> {
     div()
         .id(label)
+        .role(gpui::Role::Button)
+        .aria_label(label)
         .px_3()
         .py_1()
         .rounded_md()
@@ -342,6 +361,7 @@ impl Render for Editor {
             } else {
                 "Editor"
             })
+            .on_action(cx.listener(Self::ask_agent))
             .on_action(cx.listener(|s, _: &New, w, cx| s.add(None, String::new(), w, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose_open(w, cx)))
             .on_action(cx.listener(|s, _: &SaveAs, w, cx| s.choose_save(w, cx)))
@@ -432,6 +452,7 @@ impl Render for Editor {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .flex_wrap()
                     .px_2()
                     .py_1()
                     .bg(rgb(p.surface))
@@ -441,6 +462,7 @@ impl Render for Editor {
                     .child(control("Save", Save, p))
                     .child(control("Save as", SaveAs, p))
                     .child(control(if self.tab().preview { "Edit" } else { "Preview" }, Preview, p))
+                    .child(control("Ask Agent", AskAgent, p).aria_keyshortcuts("Control+Shift+A"))
                     .when(self.working.is_some(), |d| {
                         d.opacity(0.5).child(div().absolute().inset_0().occlude())
                     }),
@@ -522,6 +544,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("menu", spelling::OpenCorrections, Some("WritingDocument > Input")),
         KeyBinding::new("ctrl-n", New, Some("Editor")),
         KeyBinding::new("ctrl-o", Open, Some("Editor")),
+        KeyBinding::new("ctrl-shift-a", AskAgent, Some("Editor")),
         KeyBinding::new("ctrl-s", Save, Some("Editor")),
         KeyBinding::new("ctrl-shift-s", SaveAs, Some("Editor")),
         KeyBinding::new("ctrl-w", Close, Some("Editor")),
@@ -830,5 +853,63 @@ mod tests {
         cx.update(|_, cx| assert_eq!(editor.read(cx).tab().buffer.read(cx).value().as_str(), "n"));
         cx.simulate_keystrokes("ctrl-w ctrl-enter");
         cx.update(|_, cx| assert_eq!(editor.read(cx).tabs.len(), 1));
+    }
+
+    #[gpui::test]
+    fn a_quote_from_an_edited_tab_leaves_the_buffer_selection_and_saved_file_intact(cx: &mut TestAppContext) {
+        use crowbar_ui::quote::QuoteRequest;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Book.txt");
+        let original = "Private line\nSecond\nMore notes";
+        std::fs::write(&path, original).unwrap();
+        cx.update(init);
+        let mut handle = None;
+        let (_, win) = cx.add_window_view(|w, cx| {
+            let editor = cx.new(|cx| Editor::new(vec![path.clone()], w, cx));
+            handle = Some(editor.clone());
+            Root::new(editor, w, cx)
+        });
+        let editor = handle.unwrap();
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-home down home shift-end");
+        win.simulate_input("Revised words");
+        win.simulate_keystrokes("shift-home");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let editor = editor.read(cx);
+            let QuoteRequest::Submit { text, images, metadata } = editor.quote(cx).unwrap();
+            assert_eq!(text.as_deref(), Some("Revised words"));
+            assert_eq!(metadata.file_path.as_deref(), path.to_str());
+            assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Editor"));
+            assert_eq!((metadata.line_start, metadata.line_end), (Some(2), Some(2)));
+            assert!(images.is_empty() && editor.tab().dirty(cx));
+            assert_eq!(editor.tab().buffer.read(cx).selected_range(), 13..26);
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        win.simulate_keystrokes("ctrl-n");
+        win.run_until_parked();
+        win.simulate_input("An unsaved line");
+        win.update(|_, cx| assert_eq!(editor.read(cx).tab().buffer.read(cx).value(), "An unsaved line"));
+        win.simulate_keystrokes("ctrl-shift-a");
+        win.run_until_parked();
+        win.update(|_, cx| assert!(editor.read(cx).message.contains("Select text")));
+        let scale = win.update(|w, _| w.scale_factor());
+        let at = crowbar_ui::assert_window_tree(win)
+            .find(gpui::Role::Button, "Ask Agent")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        editor.update(win, |editor, _| editor.message.clear());
+        win.simulate_click(at, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| assert!(editor.read(cx).message.contains("Select text")));
+        win.update(|w, cx| assert!(editor.read(cx).tab().buffer.focus_handle(cx).is_focused(w)));
+        win.simulate_keystrokes("ctrl-a");
+        win.update(|_, cx| {
+            let QuoteRequest::Submit { text, metadata, .. } = editor.read(cx).quote(cx).unwrap();
+            assert_eq!(text.as_deref(), Some("An unsaved line"));
+            assert!(metadata.file_path.is_none());
+        });
     }
 }

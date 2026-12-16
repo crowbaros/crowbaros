@@ -37,6 +37,12 @@ The drawer opens the completed checkout as an ordinary project.
 and recognizes work in its folders. **Make a project** can move an
 existing thread and prepare a [session handoff](../../lever/README.md#make-project).
 
+Find a saved project in the launcher by name or folder. Open its
+primary or additional folders in Files or a terminal. From Files,
+Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)
+stages a path or selection in the project, draft or thread you choose.
+The drawer can return to the source window or the thread's Agent workspace.
+
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
 without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
 cover current work, clean local Git revisions, exclusions and failed

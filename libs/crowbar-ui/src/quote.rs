@@ -1,0 +1,168 @@
+pub use crowbar_protocol::quote::QuoteRequest;
+use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteMetadata, QuoteSubmitError};
+use gpui::Context;
+use std::path::Path;
+
+fn full_path(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .filter(|s| path.is_absolute() && s.chars().count() <= MAX_PATH_CHARS && !s.chars().any(char::is_control))
+        .ok_or_else(|| "Choose a file or folder with a displayable full path.".into())
+}
+
+fn request(text: String, metadata: QuoteMetadata) -> Result<QuoteRequest, String> {
+    let request = QuoteRequest::Submit {
+        text: Some(text),
+        images: Vec::new(),
+        metadata,
+    };
+    quote::validate_request(&request)?;
+    Ok(request)
+}
+
+pub fn paths<'a>(app: &str, paths: impl IntoIterator<Item = &'a Path>) -> Result<QuoteRequest, String> {
+    let mut text = String::new();
+    for path in paths {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(full_path(path)?);
+        if text.len() > MAX_TEXT_BYTES {
+            return Err("Select fewer files or folders to quote.".into());
+        }
+    }
+    if text.is_empty() {
+        return Err("Choose a file or folder to quote.".into());
+    }
+    let file_path = (!text.contains('\n')).then(|| text.clone());
+    request(
+        text,
+        QuoteMetadata {
+            app: Some(app.into()),
+            file_path,
+            ..Default::default()
+        },
+    )
+}
+
+#[cfg(feature = "gpui-component")]
+pub fn document(
+    app: &str,
+    path: Option<&Path>,
+    selection: Option<(&gpui_component::Rope, std::ops::Range<usize>)>,
+    page: Option<u32>,
+) -> Result<QuoteRequest, String> {
+    use gpui_component::RopeExt;
+
+    let mut metadata = QuoteMetadata {
+        app: Some(app.into()),
+        file_path: path.map(full_path).transpose()?.map(str::to_owned),
+        page,
+        ..Default::default()
+    };
+    if let Some((buffer, range)) = &selection
+        && (range.start > range.end
+            || range.end > buffer.len()
+            || !buffer.is_char_boundary(range.start)
+            || !buffer.is_char_boundary(range.end))
+    {
+        return Err("Select the text again before quoting it.".into());
+    }
+    let text = if let Some((buffer, range)) = selection.filter(|(_, range)| !range.is_empty()) {
+        if range.len() > MAX_TEXT_BYTES {
+            return Err(format!("Select up to {} KiB of text to quote.", MAX_TEXT_BYTES / 1024));
+        }
+        let text = buffer.slice(range.clone()).to_string();
+        if page.is_none() && path.is_some() {
+            let start = buffer.offset_to_position(range.start).line + 1;
+            let lines = text.lines().count().max(1);
+            metadata.line_start = Some(start);
+            metadata.line_end = Some(start + u32::try_from(lines - 1).unwrap_or_default());
+        }
+        text
+    } else {
+        metadata
+            .file_path
+            .clone()
+            .ok_or("Select text or save the file before quoting it.")?
+    };
+    request(text, metadata)
+}
+
+pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>, failed: fn(&mut V, String)) {
+    let task = cx.background_executor().spawn(async move {
+        let request = quote?;
+        quote::submit_to(&quote::socket_path(), &request, quote::DEFAULT_TIMEOUT).map_err(|error| match error {
+            QuoteSubmitError::Transport(_) => "Could not reach the Agent drawer. Try again.".into(),
+            QuoteSubmitError::Validation(message) | QuoteSubmitError::Rejected { message, .. } => message,
+        })
+    });
+    cx.spawn(async move |this, cx| {
+        if let Err(error) = task.await {
+            let _ = this.update(cx, |view, cx| {
+                failed(view, error);
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_quote_names_only_and_never_turn_a_single_name_into_several() {
+        let path = Path::new("/work/Book & notes");
+        let QuoteRequest::Submit { text, images, metadata } = paths("Files", [path]).unwrap();
+        assert_eq!(text.as_deref(), Some("/work/Book & notes"));
+        assert_eq!(metadata.file_path, text);
+        assert!(images.is_empty());
+        let QuoteRequest::Submit { text, metadata, .. } = paths("Files", [path, Path::new("/work/Two")]).unwrap();
+        assert_eq!(text.as_deref(), Some("/work/Book & notes\n/work/Two"));
+        assert!(metadata.file_path.is_none());
+        for invalid in ["relative", "/work/one\ntwo"] {
+            assert!(paths("Files", [Path::new(invalid)]).is_err());
+        }
+        assert!(paths("Files", std::iter::empty()).is_err());
+        assert!(paths("Files", std::iter::repeat_n(path, MAX_TEXT_BYTES)).is_err());
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[test]
+    fn document_quotes_preserve_exact_text_and_use_one_based_file_lines_or_pdf_page() {
+        use gpui_component::Rope;
+
+        let path = Some(Path::new("/work/Notes"));
+        let before = "Not selected\n";
+        let selected = " café\n📚 word\n";
+        let text = Rope::from(format!("{before}{selected}Private").as_str());
+        let span = before.len()..before.len() + selected.len();
+        for (app, page) in [("Editor", None), ("Viewer", Some(6))] {
+            let QuoteRequest::Submit { text, images, metadata } =
+                document(app, path, Some((&text, span.clone())), page).unwrap();
+            assert_eq!(text.as_deref(), Some(selected));
+            assert!(images.is_empty());
+            assert_eq!(metadata.file_path.as_deref(), Some("/work/Notes"));
+            assert_eq!(metadata.line_start, page.is_none().then_some(2));
+            assert_eq!(metadata.line_end, page.is_none().then_some(3));
+            assert_eq!(metadata.page, page);
+        }
+        let QuoteRequest::Submit {
+            text: excerpt,
+            metadata,
+            ..
+        } = document("Editor", None, Some((&text, span)), None).unwrap();
+        assert_eq!(excerpt.as_deref(), Some(selected));
+        assert!(metadata.file_path.is_none() && metadata.line_start.is_none());
+        assert!(document("Editor", None, None, None).is_err());
+        let mid_character = before.len() + " caf".len() + 1;
+        for range in [0..mid_character, mid_character..text.len(), 0..text.len() + 1] {
+            assert!(document("Editor", path, Some((&text, range)), None).is_err());
+        }
+        let QuoteRequest::Submit { text: reference, .. } = document("Editor", path, Some((&text, 0..0)), None).unwrap();
+        assert_eq!(reference.as_deref(), Some("/work/Notes"));
+        let large = Rope::from("x".repeat(MAX_TEXT_BYTES + 1).as_str());
+        assert!(document("Editor", path, Some((&large, 0..large.len())), None).is_err());
+    }
+}

@@ -31,6 +31,7 @@ actions!(
     viewer,
     [
         Open,
+        AskAgent,
         Quit,
         ZoomIn,
         ZoomOut,
@@ -58,6 +59,7 @@ actions!(
 fn init(cx: &mut gpui::App) {
     bootstrap_component_app(cx);
     cx.bind_keys([
+        KeyBinding::new("ctrl-shift-a", AskAgent, Some("Viewer")),
         KeyBinding::new("ctrl-o", Open, Some("Viewer")),
         KeyBinding::new("ctrl-q", Quit, Some("Viewer")),
         KeyBinding::new("ctrl-=", ZoomIn, Some("Viewer")),

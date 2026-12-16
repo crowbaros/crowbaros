@@ -1179,6 +1179,33 @@ The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-1
 covers the desktop as it was on that date. Accessibility and input methods are
 not established yet.
 
+## Ask Agent
+
+In [Files](../files/README.md), [Editor](../editor/README.md) or
+[Viewer](../viewer/README.md), choose **Ask Agent** or press Ctrl+Shift+A.
+**From** names the source. Files supplies the selected paths. Editor
+and Viewer supply the selected words or a file path. A quote grants no
+window or clipboard access.
+
+Check **To** before staging. Click it or press Ctrl+P to search by
+project, folder or thread title. Click a row or use Up, Down and Enter.
+Choose **New thread in** a project for a fresh draft in its primary
+folder. You can also choose **New thread** with **No project**, an
+unsent draft or an existing thread. The active app's folder does not
+decide where the quote goes.
+
+Add an optional comment. **Stage** (Enter) saves the quote at that
+destination. **Open draft** or **Open thread** (Ctrl+Enter) also brings
+it up in the drawer. Check the destination and wording there, then
+choose **Send**. Other drafts stay where you left them.
+
+In a thread, click its project or press Ctrl+Shift+P to open its folder
+actions. Ask the Agent to open a folder or move a window. Sharing what
+is inside a personal window is a separate decision. Use the workspace
+button (Ctrl+Shift+W) to visit that thread's Agent windows. After sending
+a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
+its source while the window and shell session are still open.
+
 ## Following the saved appearance
 
 The [appearance worker](src/theme_catalog.rs) opens `watch_appearance`

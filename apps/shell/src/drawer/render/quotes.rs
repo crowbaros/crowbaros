@@ -797,6 +797,7 @@ impl AgentSurface {
         };
         div()
             .id(SharedString::from(format!("staged-quote-{q_id}")))
+            .child(self.control(format!("staged-quote:{q_id}"), false))
             .map(tray_row_frame)
             .p(px(4.))
             .rounded(px(style::RADIUS_M))

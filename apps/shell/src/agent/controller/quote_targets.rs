@@ -1,0 +1,88 @@
+use super::{AgentController, QuoteChoice, QuoteTarget, display_folder_path};
+use std::collections::HashMap;
+
+impl AgentController {
+    pub(crate) fn quote_target_options(&self) -> Vec<QuoteChoice> {
+        let home = self.project().browse_home.as_deref();
+        let mut choices = vec![QuoteChoice {
+            target: QuoteTarget::NewThread,
+            title: "New thread".into(),
+            detail: "No project · Home".into(),
+            project: None,
+        }];
+        choices.extend(self.project().saved.iter().map(|project| QuoteChoice {
+            target: QuoteTarget::NewInProject(Box::new(project.clone())),
+            title: format!("New thread in {}", project.name),
+            detail: display_folder_path(&project.primary, home),
+            project: Some(project.id.clone()),
+        }));
+        for draft in self.unsent_drafts() {
+            let detail = match &draft.project {
+                Some(project)
+                    if self
+                        .project()
+                        .get(&project.id)
+                        .is_some_and(|p| p.primary == project.primary) =>
+                {
+                    format!("{} · {}", project.name, display_folder_path(&project.primary, home))
+                }
+                Some(_) => continue,
+                None => "No project".into(),
+            };
+            choices.push(QuoteChoice {
+                target: QuoteTarget::Draft(draft.id.clone()),
+                title: format!("Draft · {}", draft.title()),
+                detail,
+                project: draft.project.as_ref().map(|p| p.id.clone()),
+            });
+        }
+        for thread in self
+            .state()
+            .threads()
+            .iter()
+            .filter(|thread| !thread.archived && thread.parent.as_ref().is_none_or(|link| link.independent))
+        {
+            let name = match thread.project.as_deref() {
+                Some(id) => {
+                    let Some(project) = self.project().get(id) else {
+                        continue;
+                    };
+                    &project.name
+                }
+                None if !thread.project_choices.is_empty() => "Project undecided",
+                None => "No project",
+            };
+            let detail = if thread.cwd.is_empty() {
+                name.into()
+            } else {
+                format!("{name} · {}", display_folder_path(&thread.cwd, home))
+            };
+            choices.push(QuoteChoice {
+                target: QuoteTarget::Thread(thread.thread.clone()),
+                title: if thread.title.trim().is_empty() {
+                    "Untitled thread".into()
+                } else {
+                    thread.title.clone()
+                },
+                detail,
+                project: thread.project.clone(),
+            });
+        }
+        let mut counts = HashMap::new();
+        for choice in &choices {
+            *counts.entry((choice.title.clone(), choice.detail.clone())).or_insert(0) += 1;
+        }
+        for choice in &mut choices {
+            if let QuoteTarget::Thread(id) | QuoteTarget::Draft(id) = &choice.target
+                && counts[&(choice.title.clone(), choice.detail.clone())] > 1
+            {
+                choice.detail = format!("{id} · {}", choice.detail);
+            }
+        }
+        let default = self.default_global_quote_target().0;
+        if let Some(index) = choices.iter().position(|choice| choice.target == default) {
+            choices[..=index].rotate_right(1);
+        }
+        choices
+    }
+}

@@ -849,6 +849,13 @@ today from the deliveries that establish these guarantees.
   launcher. A thread's own starts stay on its Wayland socket and in its
   control group. Neither opening a folder nor arranging its windows
   authorizes reading the person's window contents.
+- **The shell owns a quote's destination.** Files, Editor and Viewer
+  provide selected paths or text over the quote intake socket. The shell
+  shows the source and a separate choice of project, draft or thread.
+  It checks that choice against the current list before staging. Only
+  Send delivers it. A link back to the source is local to the shell
+  session and follows a successful send to that thread. It needs a
+  matching personal window ID and app and grants no access to contents.
 - **Lever prepares its own [managed copies](../lever/README.md#create-project-copy-project-copies-cancel-project-copy).**
   The person chooses one registered folder. A bounded worker verifies
   its identity and builds a private directory in Lever's state. Ordinary
