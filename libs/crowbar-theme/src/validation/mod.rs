@@ -4,13 +4,17 @@ mod files;
 mod flatten;
 mod json;
 mod palette;
+mod portable;
 mod resolution;
 #[cfg(test)]
 mod tests;
 mod v2;
 
 pub use flatten::FlattenedBundle;
-pub use resolution::{Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle};
+pub use portable::{Exclusion, PortableBundle, WallpaperChoice};
+pub use resolution::{
+    Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle, resolve_chain,
+};
 use resolution::{Budget, Parents};
 
 use crate::Appearance;
@@ -214,6 +218,7 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         variants: BTreeMap::from([(tone, variant)]),
         wallpapers,
         attribution: Attribution::from_field(root)?,
+        previews: Vec::new(),
         ancestors: Vec::new(),
     })
 }

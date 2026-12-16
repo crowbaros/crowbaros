@@ -80,7 +80,13 @@ impl ResolvedBundle {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             if !details.is_empty() {
-                credits.push(format!("{pin} — {}", details.join(", ")));
+                credits.push(format!(
+                    "{} {} ({}) — {}",
+                    pin.id,
+                    pin.version,
+                    pin.variant,
+                    details.join(", ")
+                ));
             }
         }
         if !credits.is_empty() {
@@ -98,7 +104,7 @@ impl ResolvedBundle {
 }
 
 impl Attribution {
-    fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         self.license.is_some() && (self.author.is_some() || self.credits.is_some())
     }
 }

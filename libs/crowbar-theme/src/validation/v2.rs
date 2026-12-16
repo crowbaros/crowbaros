@@ -60,6 +60,7 @@ fn check(
 
     visited.insert((id.clone(), version.clone()));
     let mut ancestors = Vec::new();
+    let mut previews = Vec::new();
     let mut export_restrictions = Vec::new();
     let mut wallpapers = BTreeMap::new();
     let mut base = root
@@ -79,6 +80,7 @@ fn check(
         );
         export_restrictions = parent.report.export_restrictions;
         wallpapers = parent.wallpapers;
+        previews = parent.previews;
         ancestors = parent.ancestors;
         ancestors.push((pin.clone(), parent.attribution));
     } else if root.path.is_empty() && matches!(parents, Parents::Standalone(Some(_))) {
@@ -87,7 +89,11 @@ fn check(
 
     let attribution = rights(root, &mut export_restrictions)?;
     wallpapers.extend(artwork(bundle, root, "wallpapers", &mut export_restrictions, budget)?);
-    artwork(bundle, root, "previews", &mut export_restrictions, budget)?;
+    previews.extend(
+        artwork(bundle, root, "previews", &mut export_restrictions, budget)?
+            .into_keys()
+            .map(|name| format!("{id}@{version} preview {name}")),
+    );
     if let Some(defaults) = root.get("defaults") {
         defaults.only(VARIANT_FIELDS)?;
         if let Some(tone) = defaults.get("appearance") {
@@ -145,6 +151,7 @@ fn check(
         name: name.text()?.to_owned(),
         attribution,
         ancestors,
+        previews,
         variants,
         wallpapers,
     })
@@ -168,6 +175,7 @@ fn resolve_parent(
     let path = match parents {
         Parents::Standalone(path) => *path,
         Parents::Catalog(catalog) => catalog.get(&key).map(PathBuf::as_path),
+        Parents::Chain(paths) => paths.get(visited.len() - 1).map(PathBuf::as_path),
     }
     .ok_or_else(|| field.invalid(format!("supply the local parent {pin}")))?;
     let prefix = root.child("parent");
