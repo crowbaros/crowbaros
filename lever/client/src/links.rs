@@ -157,16 +157,16 @@ impl AnswerLinks {
     }
 }
 
-pub(crate) fn display(answer: &str) -> String {
-    let mut links = AnswerLinks::default();
-    let mut shown = links.push(answer);
-    shown.push_str(&links.finish());
-    shown
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn display(answer: &str) -> String {
+        let mut links = AnswerLinks::default();
+        let mut shown = links.push(answer);
+        shown.push_str(&links.finish());
+        shown
+    }
 
     #[test]
     fn thread_links_render_once_across_any_chunk_boundary() {

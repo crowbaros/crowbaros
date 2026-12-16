@@ -432,14 +432,14 @@ fn watch(
             typing
         };
         let msg = match lever.next(now).inspect_err(|_| {
-            let _ = answer.end();
+            let _ = activity.leave(&mut answer);
             if asking.is_some() {
                 eprintln!();
             }
         })? {
             Happening::Server(msg) => *msg,
             Happening::Interrupt if stopping => {
-                answer.end()?;
+                activity.leave(&mut answer)?;
                 return Ok(Some(Ended::Stopped));
             }
             Happening::Interrupt => {
@@ -454,7 +454,7 @@ fn watch(
                     let stopped = asked_turn.or(running);
                     if let Some(stopped) = stopped {
                         lever.stop(thread, stopped).inspect_err(|_| {
-                            let _ = answer.end();
+                            let _ = activity.leave(&mut answer);
                         })?;
                     }
                     for (_, request) in queued.drain(..).filter(|(req_turn, _)| Some(*req_turn) != stopped) {
@@ -484,7 +484,7 @@ fn watch(
                     }
                 };
                 sent.inspect_err(|_| {
-                    let _ = answer.end();
+                    let _ = activity.leave(&mut answer);
                 })?;
                 continue;
             }
@@ -492,7 +492,7 @@ fn watch(
                 if asking.take().is_some() {
                     eprintln!();
                 }
-                answer.end()?;
+                activity.leave(&mut answer)?;
                 return Ok(None);
             }
             Happening::Line(line) => {
@@ -1056,14 +1056,14 @@ pub(crate) fn repl(
         let mut streaming = None;
         let line = loop {
             match lever.next(Typing::Wanted).inspect_err(|_| {
-                let _ = answer.end();
+                let _ = activity.leave(&mut answer);
             })? {
                 Happening::Line(line) => {
                     answer.end()?;
                     break line;
                 }
                 Happening::EndOfInput | Happening::Interrupt => {
-                    answer.end()?;
+                    activity.leave(&mut answer)?;
                     if prompted {
                         eprintln!();
                     }

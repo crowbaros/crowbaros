@@ -482,6 +482,61 @@ fn thread_links_in_a_resumed_subagent_keep_the_open_fence_and_the_partial_label(
 }
 
 #[test]
+fn thread_links_in_steered_subagents_match_at_every_resume_boundary() {
+    let messages = [
+        json!({"role":"answer","text":"~~~md\n"}),
+        json!({"role":"prompt","text":"Go on"}),
+        json!({"role":"answer","text":"[Example](crowbar-thread://t-123)\n~~~"}),
+        json!({"role":"prompt","text":"Continue"}),
+        json!({"role":"answer","text":"[Live](crowbar-thread://t-abc)"}),
+    ];
+    for split in 0..=messages.len() {
+        let lab = Lab::empty();
+        let state = if split == messages.len() { "done" } else { "working" };
+        let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
+            {"subagent":"s-1","title":"Reader","state":state,"messages":&messages[..split]}
+        ]}]);
+        let (mut client, mut stream) = resume_for_links(&lab, turns);
+        if state == "working" {
+            for msg in &messages[split..] {
+                write_framed(
+                    &mut stream,
+                    &json!({"event":"subagent-text","thread":"t-1","turn":1,"subagent":"s-1",
+                    "role":msg["role"], "text":msg["text"]}),
+                );
+            }
+            write_framed(
+                &mut stream,
+                &json!({"event":"subagent","thread":"t-1","turn":1,"subagent":"s-1","state":"done"}),
+            );
+        }
+        client.wait_for_err("(done)");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let output = client.err.lock().unwrap();
+        assert_eq!(
+            output.matches("[Example](crowbar-thread://t-123)").count(),
+            1,
+            "{split}: {output}"
+        );
+        assert_eq!(output.matches("Live (t-abc)").count(), 1, "{split}: {output}");
+    }
+}
+
+#[test]
+fn thread_links_flush_a_subagents_partial_answer_when_leaving_early() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
+        {"subagent":"s-1","title":"Reader","state":"working","messages":[{"role":"answer","text":"See [unfinished"}]}
+    ]}]);
+    let (mut client, _stream) = resume_for_links(&lab, turns);
+    client.wait_for_err("[subagent: Reader] See");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    assert!(client.err.lock().unwrap().contains("[unfinished"));
+}
+
+#[test]
 fn thread_links_flush_unfinished_text_on_a_second_interrupt() {
     let lab = Lab::empty();
     let turns = json!([{"turn":1,"state":"working","message":"Check","answer":"See [unfinished"}]);

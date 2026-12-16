@@ -4,7 +4,7 @@
 //! requests, and errors go to standard error with control characters neutralized.
 
 use crate::connection::plain;
-use crate::links::{self, AnswerLinks};
+use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
     SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnOrigin,
@@ -221,19 +221,39 @@ impl ThreadActivity {
     }
 
     pub(crate) fn resume_subagent_answers(&mut self, answer: &mut Answer, sub: &SubagentWire) -> Result<()> {
-        let title = plain(&sub.title);
-        for (index, msg) in sub.messages.iter().enumerate() {
-            if msg.role != "answer" {
-                continue;
+        let id = plain(&sub.id);
+        for msg in &sub.messages {
+            self.subagent_text(answer, &id, &msg.role, &msg.text)?;
+        }
+        if sub.state == SubagentState::Working && !id.is_empty() {
+            if let Some(saved) = self.answers.get_mut(id.as_ref()) {
+                show_subagent_answer(answer, self.titles.get(id.as_ref()).map(String::as_str), &saved.body)?;
+                saved.body.clear();
             }
-            let text = plain(&msg.text);
-            let shown = if sub.state == SubagentState::Working && index + 1 == sub.messages.len() {
-                let id = plain(&sub.id).into_owned();
-                self.answers.entry(id).or_default().links.push(&text)
-            } else {
-                links::display(&text)
-            };
-            show_subagent_answer(answer, Some(&title), &shown)?;
+            Ok(())
+        } else {
+            self.finish_subagent_answer(answer, &id)
+        }
+    }
+
+    fn subagent_text(&mut self, answer: &mut Answer, id: &str, role: &str, text: &str) -> Result<()> {
+        if role == "prompt" {
+            if let Some(saved) = self.answers.get_mut(id) {
+                saved.body.push_str(&saved.links.interrupt());
+                show_subagent_answer(answer, self.titles.get(id).map(String::as_str), &saved.body)?;
+                saved.body.clear();
+            }
+        } else if role == "answer" {
+            let saved = self.answers.entry(id.to_string()).or_default();
+            saved.body.push_str(&saved.links.push(&plain(text)));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self, answer: &mut Answer) -> Result<()> {
+        answer.end()?;
+        for id in self.answers.keys().cloned().collect::<Vec<_>>() {
+            self.finish_subagent_answer(answer, &id)?;
         }
         Ok(())
     }
@@ -288,13 +308,7 @@ impl ThreadActivity {
             Event::SubagentText {
                 subagent, role, text, ..
             } => {
-                let id = plain(subagent);
-                if role == "prompt" {
-                    self.finish_subagent_answer(answer, &id)?;
-                } else {
-                    let saved = self.answers.entry(id.into_owned()).or_default();
-                    saved.body.push_str(&saved.links.push(&plain(text)));
-                }
+                self.subagent_text(answer, &plain(subagent), role, text)?;
                 Ok(true)
             }
             Event::SubagentAct { subagent, act, .. } => {
