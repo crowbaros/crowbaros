@@ -184,7 +184,9 @@ The [session](src/trials/mod.rs) starts locked. The shell sends
 Fulcrum reports an unlocked desktop. A lock or a lost shell connection
 clears both the displayed and pending selection. The launcher reserves a
 sequence before decoding. Stale results cannot replace a newer choice.
-One staging worker at a time can prepare a picture. Expiry uses a
+Up to two workers can prepare pictures so a replacement can start while
+a discarded decode finishes. Waiting requests wake when their choice is superseded and check for
+disconnection while both workers are busy. Expiry uses a
 monotonic deadline. A restart forgets every trial.
 
 The shell has its own identity. On the person's socket the launcher
@@ -269,7 +271,7 @@ choices unmarked.
 
 The `wallpaper` field gives the picture revision, dimensions and origin
 when recorded. It is null for built-in artwork. The shell uses
-`wallpaper_data` to fetch pixels for that revision.
+`wallpaper_pixels` to fetch pixels for that revision.
 Viewer, Files, Settings and the command mark personal pictures. Catalog
 artwork is marked as bundled. An unmarked picture has no `origin` in
 either reply and stays pinned until released.
@@ -280,9 +282,12 @@ and the exact length before reading pixels. A wallpaper is at most 4096 pixels
 on either side and 4,194,304 pixels total. The shared format is in
 [`crowbar-theme`](../../libs/crowbar-theme/src/wallpaper.rs). For a committed picture the
 launcher verifies the stored digest. For a trial it matches the requested
-revision to the staged pixels held in memory. It returns base64 on one
-JSON line. The
-shell never opens or decodes a source image. No request can supply a path.
+revision to the staged pixels held in memory. The launcher writes a JSON
+line of at most 1024 bytes with the byte count and optional original artwork.
+It follows a successful reply with the 32-byte wallpaper header and straight
+RGBA pixels, then closes the connection. A refusal ends at the newline.
+The shell checks the header against the snapshot before allocating pixels.
+It never opens or decodes a source image. No request can supply a path.
 
 On a bundled data transfer, the launcher checks the active revision and
 the selected file in the installed original collection. Only a matching

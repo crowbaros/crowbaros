@@ -227,7 +227,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert!(!snapshot.to_string().contains(id));
     assert!(!snapshot.to_string().contains(d.home.path().to_str().unwrap()));
     let revision = snapshot["wallpaper"]["revision"].as_str().unwrap().to_owned();
-    let image = next(&mut d.shell(Request::WallpaperData {
+    let image = next(&mut d.shell(Request::WallpaperPixels {
         revision: revision.clone(),
     }));
     assert_eq!(image["ok"], true);
@@ -299,7 +299,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(after["preferences"]["high_contrast"], true);
     assert_eq!(after["active"]["contrast"], "high");
     assert_eq!(after["active"]["colors"]["canvas"], "#000000");
-    assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
+    assert_eq!(next(&mut d.shell(Request::WallpaperPixels { revision }))["ok"], false);
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
     assert_eq!(appearance::get(&d.paths()).unwrap(), saved);
 }
@@ -335,6 +335,43 @@ fn a_connected_owner_or_the_shell_disconnecting_and_locking_clear_every_trial() 
 }
 
 #[test]
+fn binary_wallpaper_records_match_the_preview_and_save_and_refuse_stale_revisions() {
+    use std::io::Read;
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let receipt = d.command(preview(false));
+    let revision = d.snapshot()["wallpaper"]["revision"].as_str().unwrap().to_owned();
+    let read = || {
+        let mut stream = d.shell(Request::WallpaperPixels {
+            revision: revision.clone(),
+        });
+        let reply = next(&mut stream);
+        assert_eq!(reply["ok"], true);
+        assert!(reply.get("data").is_none());
+        let mut record = Vec::new();
+        stream.read_to_end(&mut record).unwrap();
+        assert_eq!(reply["bytes"], record.len());
+        assert_eq!(crowbar_theme::wallpaper::decode(&record).unwrap().0.revision, revision);
+        record
+    };
+    let record = read();
+    assert_eq!(
+        d.command(TrialCommand::Apply {
+            id: "harbor".into(),
+            background: None,
+            trial_id: Some(receipt["trial_id"].as_str().unwrap().to_owned()),
+        })["ok"],
+        true
+    );
+    assert_eq!(record, read());
+    let mut stale = d.shell(Request::WallpaperPixels {
+        revision: "not-current".into(),
+    });
+    assert_eq!(next(&mut stale)["ok"], false);
+    assert_eq!(stale.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     let d = Desktop::new();
     let _watch = d.watch();
@@ -342,7 +379,7 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     let id = receipt["trial_id"].as_str().unwrap().to_owned();
     let snapshot = d.snapshot();
     let revision = snapshot["wallpaper"]["revision"].as_str().unwrap().to_owned();
-    let before = next(&mut d.shell(Request::WallpaperData {
+    let before = next(&mut d.shell(Request::WallpaperPixels {
         revision: revision.clone(),
     }));
     let apply = TrialCommand::Apply {
@@ -362,7 +399,7 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     assert!(d.snapshot()["trial_sequence"].is_null());
     assert_eq!(d.command(apply)["ok"], false);
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
-    assert_eq!(next(&mut d.shell(Request::WallpaperData { revision })), before);
+    assert_eq!(next(&mut d.shell(Request::WallpaperPixels { revision })), before);
     assert!(d.home.folder().join("ghostty.conf").is_file());
 }
 
@@ -1042,7 +1079,7 @@ fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
         assert!(snapshot.get("trial_sequence").is_none());
         assert_eq!(snapshot["active"]["theme_id"], "nullkeel-dark");
         assert!(snapshot["wallpaper"].is_null());
-        assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
+        assert_eq!(next(&mut d.shell(Request::WallpaperPixels { revision }))["ok"], false);
         assert_eq!(
             d.command(TrialCommand::Apply {
                 id: "harbor".into(),
@@ -1160,7 +1197,7 @@ fn a_private_trial_can_be_canceled_but_never_kept_as_a_same_named_theme() {
     assert!(!snapshot["active"].to_string().contains("seabird"));
     let revision = snapshot["wallpaper"]["revision"].as_str().unwrap().to_owned();
     assert_eq!(
-        next(&mut desktop.shell(Request::WallpaperData {
+        next(&mut desktop.shell(Request::WallpaperPixels {
             revision: revision.clone()
         }))["ok"],
         true
@@ -1193,7 +1230,7 @@ fn a_private_trial_can_be_canceled_but_never_kept_as_a_same_named_theme() {
     assert!(next(&mut native)["active"].is_null());
     assert_eq!(desktop.snapshot()["active"]["theme_id"], before.theme_id);
     assert_eq!(
-        next(&mut desktop.shell(Request::WallpaperData { revision }))["ok"],
+        next(&mut desktop.shell(Request::WallpaperPixels { revision }))["ok"],
         false
     );
     assert_eq!(appearance::get(&paths).unwrap(), saved);

@@ -319,8 +319,11 @@ fits in 128 bytes. The sequence advances on catalog edits even at the
 same appearance revision. On subscription, a change, a gap or reconnect,
 the shell asks for one path-free `appearance` snapshot within 512 KiB.
 A separate transfer carries the bounded pixels for the observed picture
-revision. Duplicate notices and older revisions cannot redraw a newer
-choice. The [launcher contract](../../base/launcher/README.md#what-it-serves-the-shell)
+revision. The shell watches for changes while reading the binary record
+and closes an obsolete transfer before reading the next snapshot.
+Dismissing a preview also closes its transfer without waiting for a notice.
+Duplicate notices and older revisions cannot redraw a newer choice.
+The [launcher contract](../../base/launcher/README.md#what-it-serves-the-shell)
 describes the limits and the behavior on damage. During a trial the
 snapshot gives the committed revision alongside the temporary sequence,
 effective palette and picture. A native app subscribes separately to
@@ -389,8 +392,9 @@ ready and holds the decoded outgoing image for its duration.
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves
 a sequence before decoding, and holds the [selected design and pixels](../../libs/crowbar-actions/src/appearance/themes/trial.rs)
-in memory with their base revision. Only the newest pending choice can
-replace the displayed one. If staging fails, the last good preview stays
+in memory with their base revision. Two choices can be prepared at once
+so a new selection can overtake a canceled decode. Only the newest pending
+choice can replace the displayed one. If staging fails, the last good preview stays
 until canceled or expired. A person can interrupt an unattended trial.
 A different client cannot take over a personal trial.
 

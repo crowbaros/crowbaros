@@ -9,7 +9,7 @@ pub(crate) use previews::Preview;
 pub(crate) use recovery::fallback;
 pub(crate) use recovery::{Recovery, reset};
 
-use crate::launcher_client::watch::{Wake, poll_sockets};
+use crate::launcher_client::watch::{PictureReader, Wake, poll_sockets};
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
 use crate::wallpaper::{self, RenderedWallpaper};
@@ -101,6 +101,30 @@ struct Subscription {
 }
 
 impl Subscription {
+    fn picture<'a>(
+        &'a self,
+        launcher: &LauncherClient,
+        stop: &'a UnixStream,
+        recovery: &Recovery,
+        saved: &Appearance,
+        revision: &str,
+    ) -> anyhow::Result<PictureReader<'a>> {
+        anyhow::ensure!(
+            matches!(wait(stop, Some(self), Some(Duration::ZERO))?, Wake::Retry),
+            "Wallpaper request superseded"
+        );
+        anyhow::ensure!(recovery.accepts_snapshot(saved), "Preview ended");
+        let socket = Arc::new(launcher.wallpaper_pixels(revision)?);
+        if let Some(sequence) = saved.trial_sequence {
+            anyhow::ensure!(recovery.track_picture(sequence, &socket), "Preview ended");
+        }
+        Ok(PictureReader {
+            socket,
+            stop,
+            changes: &self.socket,
+        })
+    }
+
     fn buffered(&self) -> bool {
         self.reader.lock().unwrap_or_else(PoisonError::into_inner).buffered()
     }
@@ -204,11 +228,14 @@ impl Delivery {
             if !self.recovery.published(&saved) {
                 return Ok(());
             }
-            let image = wallpaper::load(
-                launcher,
-                saved.wallpaper.as_ref(),
-                self.sent.as_ref().and_then(|last| last.image.as_ref()),
-            );
+            let load = || {
+                wallpaper::load(
+                    |revision| stream.picture(launcher, stop, &self.recovery, &saved, revision),
+                    saved.wallpaper.as_ref(),
+                    self.sent.as_ref().and_then(|last| last.image.as_ref()),
+                )
+            };
+            let mut image = load();
             loop {
                 match wait(stop, Some(stream), Some(Duration::ZERO))? {
                     Wake::Stopped => return Ok(()),
@@ -216,16 +243,18 @@ impl Delivery {
                     Wake::Changed => {
                         let Some(next) = stream.next(stop)? else { return Ok(()) };
                         event = next;
-                        if event.sequence <= *sequence {
-                            continue;
+                        if event.sequence > *sequence {
+                            if event.revision.is_none_or(|n| n == 0 || n >= saved.revision) {
+                                continue 'read;
+                            }
+                            *sequence = event.sequence;
+                            if saved.trial_sequence.is_some() {
+                                self.clear_trial();
+                                return Ok(());
+                            }
                         }
-                        if event.revision.is_none_or(|n| n == 0 || n >= saved.revision) {
-                            continue 'read;
-                        }
-                        *sequence = event.sequence;
-                        if saved.trial_sequence.is_some() {
-                            self.clear_trial();
-                            return Ok(());
+                        if image.is_err() && self.recovery.accepts_snapshot(&saved) {
+                            image = load();
                         }
                     }
                 }
@@ -298,13 +327,24 @@ impl Delivery {
         if std::mem::take(&mut self.retry_picture)
             && let Some(last) = &self.sent
             && self.recovery.accepts_snapshot(&last.saved)
-            && let Ok(Some(image)) = wallpaper::load(launcher, last.saved.wallpaper.as_ref(), None)
-            && matches!(wait(stop, Some(stream), Some(Duration::ZERO))?, Wake::Retry)
         {
-            self.send(Update {
-                saved: last.saved.clone(),
-                image: Some(image),
-            })?;
+            let result = wallpaper::load(
+                |revision| stream.picture(launcher, stop, &self.recovery, &last.saved, revision),
+                last.saved.wallpaper.as_ref(),
+                None,
+            );
+            match wait(stop, Some(stream), Some(Duration::ZERO))? {
+                Wake::Changed => self.retry_picture = true,
+                Wake::Stopped => {}
+                Wake::Retry => {
+                    if let Ok(Some(image)) = result {
+                        self.send(Update {
+                            saved: last.saved.clone(),
+                            image: Some(image),
+                        })?;
+                    }
+                }
+            }
         }
         Ok(())
     }
