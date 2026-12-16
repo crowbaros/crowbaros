@@ -263,6 +263,7 @@ impl Editor<'_> {
     }
 
     pub(super) fn focus_color(&mut self, w: &mut Window, cx: &mut Context<Studio>) {
+        self.colors.session.browsing = false;
         if self.colors.correcting() {
             self.color_focus(Command::Back, w, cx);
         } else if self.colors.sampling() {

@@ -9,6 +9,10 @@ use crowbar_ui::{ButtonLabel, Icon, bind_activate, compact, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
+fn small_entry(w: &Window) -> bool {
+    !Workspace::wide(w) && (w.viewport_size().width < px(300.) || w.viewport_size().height < px(240.))
+}
+
 impl super::Editor<'_> {
     pub(in crate::ui) fn color_toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
         let compact = w.viewport_size().width < px(560.);
@@ -209,9 +213,8 @@ impl super::Editor<'_> {
         row
     }
 
-    fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
+    fn color_formats(&mut self, narrow: bool, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
-        let narrow = width < if p.interface.px(12.) > px(12.) { 266. } else { 232. };
         let mut formats = div().w_full().grid().grid_cols(if narrow { 2 } else { 4 }).gap_1();
         for (i, format) in ColorFormat::ALL.into_iter().enumerate() {
             let active = self.colors.format == format;
@@ -228,6 +231,60 @@ impl super::Editor<'_> {
                     .tooltip(move |w, cx| Tooltip::new(format!("{} · Ctrl+{}", format.hint(), i + 1)).build(w, cx)),
             );
         }
+        formats
+    }
+
+    fn small_entry_heading(&mut self, color: u32, w: &Window, cx: &mut Context<Studio>) -> Div {
+        let p = self.palette;
+        let role = self.colors.role;
+        let label = role
+            .ansi_index()
+            .map_or_else(|| role.label().to_owned(), |i| format!("ANSI {i}"));
+        let format = self.colors.format;
+        let next = match format {
+            ColorFormat::Hex => ColorFormat::Rgb,
+            ColorFormat::Rgb => ColorFormat::Hsl,
+            ColorFormat::Hsl => ColorFormat::Oklch,
+            ColorFormat::Oklch => ColorFormat::Hex,
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                compact::color_sample(p, color)
+                    .size(px(16.))
+                    .rounded(px(4.))
+                    .flex_none(),
+            )
+            .child(
+                self.color_button(Command::Browse, label, w, cx)
+                    .aria_label("Choose role")
+                    .aria_value(role.label())
+                    .text_size(p.interface.px(12.))
+                    .h(px(26.))
+                    .px_0()
+                    .gap_1()
+                    .child(p.icon(Icon::ChevronDown, p.text, 12.))
+                    .tooltip(|w, cx| Tooltip::new("Choose role · Ctrl+G").build(w, cx)),
+            )
+            .child(div().flex_1())
+            .child(
+                self.color_button(Command::Format(next), format.label(), w, cx)
+                    .aria_description(format!("Switch to {} · Ctrl+1–4 selects a format", next.label()))
+                    .text_size(p.interface.px(12.))
+                    .h(px(26.))
+                    .px_0()
+                    .gap_1()
+                    .child(p.icon(Icon::ChevronRight, p.text, 12.))
+                    .tooltip(move |w, cx| Tooltip::new(format!("Switch to {} · Ctrl+1–4", next.label())).build(w, cx)),
+            )
+    }
+
+    fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
+        let p = self.palette;
+        let tight = small_entry(w);
+        let narrow = width < if p.interface.px(12.) > px(12.) { 266. } else { 232. };
         let pending = self.colors.pending(cx);
         let focused = self.colors.field.read(cx).focus_handle(cx).is_focused(w);
         let input = crowbar_ui::component_input(&self.colors.field, w, cx);
@@ -253,37 +310,48 @@ impl super::Editor<'_> {
                     .tooltip(|w, cx| Tooltip::new("Set this color · Enter").build(w, cx)),
             );
         let message = match self.colors.input(cx) {
-            Err(error) => Some((error, p.danger)),
-            Ok(swatch) if swatch.gamut_mapped || self.colors.session.mapped => {
-                Some(("Chroma reduced to fit sRGB.", p.muted))
+            Err(error) => {
+                let example = match self.colors.format {
+                    ColorFormat::Hex => "Try #49d7e8",
+                    ColorFormat::Rgb => "Try 73 215 232",
+                    ColorFormat::Hsl => "Try 186 78% 60%",
+                    ColorFormat::Oklch => "Try 78% 0.13 186",
+                };
+                Some((error, example, p.danger))
             }
-            Ok(_) if pending => Some(("Enter to set · Esc to cancel", p.muted)),
+            Ok(swatch) if swatch.gamut_mapped || self.colors.session.mapped => {
+                Some(("Chroma reduced to fit sRGB.", "Chroma reduced for sRGB", p.muted))
+            }
+            Ok(_) if pending => Some(("Enter to set · Esc to cancel", "Enter sets · Esc cancels", p.muted)),
             _ => None,
         };
+        let entry = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(tight, |d| d.child(self.small_entry_heading(rgb_value, w, cx)))
+            .child(field)
+            .when_some(message, |d, (text, brief, color)| {
+                d.child(
+                    div()
+                        .id("color-input-notice")
+                        .role(Role::Status)
+                        .aria_label(text)
+                        .text_color(rgb(color))
+                        .text_size(p.interface.px(if tight { 11. } else { 12. }))
+                        .when(tight, |d| {
+                            d.line_height(px(17.))
+                                .tooltip(move |w, cx| Tooltip::new(text).build(w, cx))
+                        })
+                        .child(if tight { brief } else { text }),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(formats)
-            .child(scroll::target(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(field)
-                    .when_some(message, |d, (text, color)| {
-                        d.child(
-                            div()
-                                .id("color-input-notice")
-                                .role(Role::Status)
-                                .aria_label(text)
-                                .text_color(rgb(color))
-                                .text_size(p.interface.px(12.))
-                                .child(text),
-                        )
-                    }),
-                focused,
-            ))
+            .when(!tight, |d| d.child(self.color_formats(narrow, w, cx)))
+            .child(scroll::target(entry, focused))
             .child(self.color_ramp(rgb_value, w, cx))
     }
 
@@ -294,6 +362,7 @@ impl super::Editor<'_> {
         let link = draft.plan.link(draft.variant, role);
         let locked = link == Link::Locked;
         let compact = width < 360.;
+        let tight = small_entry(w) && !locked;
         let heading = div()
             .flex()
             .items_center()
@@ -325,7 +394,7 @@ impl super::Editor<'_> {
                             .child(hex(color)),
                     ),
             )
-            .when(!Workspace::wide(w), |d| {
+            .when(!Workspace::wide(w) && !tight, |d| {
                 d.child(
                     self.color_button(
                         Command::Browse,
@@ -371,7 +440,8 @@ impl super::Editor<'_> {
             .flex_col()
             .w(px(width))
             .gap_2()
-            .child(heading)
+            .when(!tight, |d| d.child(heading))
+            .when(tight, |d| d.child(self.color_entry(color, width, w, cx)))
             .child(
                 div()
                     .id("color-usage")
@@ -381,7 +451,7 @@ impl super::Editor<'_> {
                     .child(role.usage()),
             )
             .child(states)
-            .when(!locked, |d| d.child(self.color_entry(color, width, w, cx)))
+            .when(!locked && !tight, |d| d.child(self.color_entry(color, width, w, cx)))
             .when(locked, |d| {
                 d.child(
                     div()

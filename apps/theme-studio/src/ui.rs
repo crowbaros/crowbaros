@@ -535,6 +535,7 @@ impl Studio {
             if command == ColorCommand::Open && self.design.is_some() {
                 self.library.open = false;
             }
+            self.browsing = false;
             self.with_colors(|e| e.color_command(command, w, cx));
             return;
         }

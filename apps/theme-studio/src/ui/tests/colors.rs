@@ -378,3 +378,94 @@ fn previewing_a_correction_keeps_the_original_until_accepted_and_is_one_undo_ste
     assert_eq!(draft(cx).plan, after.plan);
     assert!(!store.active_path().exists());
 }
+
+fn compact_colors(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    use crowbar_theme::typography::{Size, Weight};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("f11");
+    cx.simulate_resize(gpui::size(px(213.), px(133.)));
+    cx.simulate_keystrokes("ctrl-n r e e f ctrl-e");
+    cx.run_until_parked();
+    cx
+}
+
+#[gpui::test]
+fn compact_color_entry_keeps_role_format_value_and_feedback_together(cx: &mut TestAppContext) {
+    let cx = compact_colors(cx);
+    let check = |cx: &mut VisualTestContext, role: Ink, format: ColorFormat, message: Option<&str>| {
+        cx.run_until_parked();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let tree = assert_window_tree(cx);
+        let field = tree.find(Role::TextInput, "Color value").unwrap().bounds.unwrap();
+        let choose = tree.find(Role::Button, "Choose role").unwrap();
+        assert_eq!(choose.value.as_deref(), Some(role.label()));
+        let format = tree.find(Role::Button, format.label()).unwrap();
+        for control in [choose, format] {
+            let bounds = control.bounds.unwrap();
+            assert!(
+                bounds.y0 >= 30. * scale && bounds.height() >= 24. * scale && bounds.y1 <= field.y0 + 1.,
+                "{} {bounds:?} above {field:?}",
+                role.label()
+            );
+            assert!(bounds.x0 >= 0. && bounds.x1 <= 213. * scale);
+        }
+        assert!(field.height() >= 18. * scale && field.y1 <= 133. * scale, "{field:?}");
+        if let Some(message) = message {
+            let bounds = tree.find(Role::Status, message).unwrap().bounds.unwrap();
+            assert!(
+                bounds.y0 >= field.y1 - 1. && bounds.y1 <= 133. * scale && bounds.height() >= 12. * scale,
+                "{message} {bounds:?} under {field:?}"
+            );
+        }
+    };
+    check(cx, Ink::Accent, ColorFormat::Hex, None);
+    for (i, format) in ColorFormat::ALL.into_iter().enumerate() {
+        cx.simulate_keystrokes(&format!("ctrl-{} ctrl-a", i + 1));
+        cx.simulate_input("?");
+        cx.simulate_keystrokes("enter");
+        check(cx, Ink::Accent, format, Some(format.hint()));
+        cx.simulate_keystrokes("escape");
+    }
+    cx.simulate_keystrokes("ctrl-g end enter ctrl-4 ctrl-a");
+    cx.simulate_input("78% 0.29 188");
+    check(cx, Ink::Ansi15, ColorFormat::Oklch, Some("Chroma reduced to fit sRGB."));
+    cx.simulate_keystrokes("enter");
+    check(cx, Ink::Ansi15, ColorFormat::Oklch, None);
+    click(cx, "OKLCH");
+    check(cx, Ink::Ansi15, ColorFormat::Hex, None);
+}
+
+#[gpui::test]
+fn keeping_a_color_edit_after_paging_reveals_the_field_again(cx: &mut TestAppContext) {
+    let cx = compact_colors(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("#789abc");
+    for _ in 0..7 {
+        cx.simulate_keystrokes("shift-pagedown");
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("ctrl-q");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep editing").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    let field = tree.find(Role::TextInput, "Color value").unwrap();
+    let bounds = field.bounds.unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        bounds.y0 >= 30. * scale && bounds.height() >= 18. * scale && bounds.y1 <= 133. * scale,
+        "{bounds:?}"
+    );
+    assert_eq!(field.value.as_deref(), Some("#789abc"));
+}
