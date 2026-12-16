@@ -19,10 +19,13 @@ impl Service {
         if let Err(error) = copies::validate(&request) {
             return error_outcome(error.code(), error.message());
         }
-        if self.pending_copy_key(&request.project).is_some() {
-            return error_outcome(ErrorCode::Working, "This project already has a copy in progress.");
+        let pending = self.pending_copy_key(&request.project);
+        let busy = || error_outcome(ErrorCode::Working, "This project already has a copy in progress.");
+        if pending == Some(request.key.as_str()) {
+            return busy();
         }
         match self.recorded().copy_plan(&request) {
+            Ok(CopyPlan::New { .. }) if pending.is_some() => busy(),
             Ok(CopyPlan::New { source, state }) => self.start_copy(peer, request, source, state),
             Ok(CopyPlan::Existing(copy)) => self.check_folders(peer, FolderJob::ReopenCopy(copy)),
             Err(error) => error_outcome(error.code(), error.message()),

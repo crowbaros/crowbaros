@@ -2813,7 +2813,9 @@ Its `git` field records the new `branch`, `source_branch` when known,
 If exclusions change its tree, the copy starts at a new filtered commit
 and both revisions are reported. Before the first commit the revisions
 are null. No source hooks, remotes, filters or shared object store are
-installed.
+installed. A clean start writes the bytes in the commit. Choose current
+work to keep local line endings, working-tree encodings or other
+checkout conversions.
 
 ```json
 {
@@ -2835,8 +2837,8 @@ skips Git metadata, submodules, links, special files, other devices,
 common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
 paths such as `build`, `target` and `node_modules`. These name checks
 also apply to tracked files. Local `.gitignore` files and Git's
-`info/exclude` filter untracked work. A hard-linked or separately
-mounted `.gitignore` blocks a current copy. Use a regular local file
+`info/exclude` filter untracked work. A symbolic link, hard link or separate
+mount at `.gitignore` blocks a current copy. Use a regular local file
 of up to 64 KiB. Name checks cannot detect every secret.
 Use `exclude` for up to 32 additional relative paths totaling
 4 KiB. Lever records these as `requested_exclusions`.
@@ -2869,7 +2871,8 @@ Check the list or retry the original request to learn the outcome.
 Published copies are never replaced or automatically deleted.
 
 Lever prepares at most two copies at a time and one per project.
-Another creation can return `working`. The worker checks a two-minute
+Another creation can return `working`. A retry of a completed request
+still returns its saved copy. The worker checks a two-minute
 deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce

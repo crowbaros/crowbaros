@@ -134,14 +134,20 @@ fn listing_a_project_during_a_copy_returns_the_previously_published_work() {
     assert!(request(&mut svc, &mut log, 1, &start("first")).is_none());
     let first = project_reply(&mut svc, &mut log, 1)["copy"].clone();
     assert!(request(&mut svc, &mut log, 1, &start("second")).is_none());
+    assert_eq!(
+        request(&mut svc, &mut log, 5, &start("second")).unwrap()["code"],
+        "working"
+    );
+    assert!(request(&mut svc, &mut log, 3, &start("first")).is_none());
     assert!(request(&mut svc, &mut log, 2, &list).is_none());
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut replies = Vec::new();
-    while replies.len() < 2 {
+    while replies.len() < 3 {
         replies.extend(svc.on_wake(&mut log).replies);
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(replies.iter().find(|r| r.peer_id == 3).unwrap().message["copy"], first);
     let page = &replies.iter().find(|r| r.peer_id == 2).unwrap().message;
     assert_eq!(
         page["copies"],
