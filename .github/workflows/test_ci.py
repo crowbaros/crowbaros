@@ -733,11 +733,13 @@ class Changes(unittest.TestCase):
                 self.assertIn('crowbar-lever', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_the_desktop_key_selects_the_boot_that_uses_it(self):
-        head = self.commit({'.github/workflows/desktop_key.py': 'print("build")\n'})
-        needs = self.needs(before=self.first, after=head)
-        self.assertEqual(needs['lab_scripts'], 'true')
-        self.assertEqual(needs['boot'], 'true')
+    def test_the_base_cache_scripts_select_the_boot_that_uses_them(self):
+        for name in ('desktop_key.py', 'void_cache.py'):
+            before = self.git('rev-parse', 'HEAD')
+            head = self.commit({f'.github/workflows/{name}': 'print("build")\n'})
+            needs = self.needs(before=before, after=head)
+            self.assertEqual(needs['lab_scripts'], 'true')
+            self.assertEqual(needs['boot'], 'true')
 
     def test_guardrail_config_and_manifest_changes_trigger_expected_jobs(self):
         for path in ('rustfmt.toml', 'clippy.toml'):
@@ -960,14 +962,14 @@ class Changes(unittest.TestCase):
         self.assertTrue(named['root'].endswith(f'-{named["week"]}'))
         with chdir(REPO_ROOT):
             self.assertEqual(named['desktop'], desktop_key('HEAD'))
-        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-installed-${{ hashFiles('base/config.json') }}\n",
-                      text)
+        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-"
+                      "${{ hashFiles('base/config.json', '.github/workflows/void_cache.py') }}\n", text)
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
         self.assertEqual(text.count('base-packages-'), 3)
 
-    def test_the_void_package_cache_keeps_installed_tools_and_standalone_downloads(self):
+    def test_the_void_cache_keeps_build_and_lab_packages_and_standalone_downloads(self):
         job = WORKFLOW.read_text().split('  boot:\n', 1)[1].split('  prune:\n', 1)[0]
-        step = 'Set aside download archives for installed tools'
+        step = 'Prepare the Void package cache'
         self.assertLess(job.index('Build, boot, and check Base'), job.index(step))
         self.assertLess(job.index(step), job.index('Save the Void packages'))
         self.assertIn(f"- name: {step}\n        if: steps.packages.outputs.cache-hit != 'true'\n", job)
@@ -981,17 +983,39 @@ class Changes(unittest.TestCase):
         def download(tool):
             return config[tool + '_sha256'] + '-' + config[tool + '_url'].rsplit('/', 1)[1]
 
+        query = f'xbps-static-{config["xbps_static_sha256"]}/usr/bin/xbps-query.static'
         archives = {download(tool) for tool in ('rust', 'opencode', 'xbps_static')}
+        archives.update({'packages/kernel-1_1.x86_64.xbps', 'packages/kernel-1_1.x86_64.xbps.sig2',
+                         'packages/icons-3_1.noarch.xbps'})
         kept = {download('appimage_runtime'), download('opencode_license'), 'pin-en_US.dic', 'unrelated.tar.xz',
-                'packages/test.xbps', 'rust-pin-toolchain/bin/rustc', 'opencode-pin/opencode',
-                'xbps-static-pin/usr/bin/xbps-install.static'}
+                'packages/kernel-1_2.x86_64.xbps', 'packages/shared-1_1.x86_64.xbps', 'packages/shared-1_1.x86_64.xbps.sig2',
+                'packages/lab-9_1.noarch.xbps', 'packages/gcc-2_1.x86_64.xbps', 'rust-pin-toolchain/bin/rustc',
+                'opencode-pin/opencode', query}
         for name in archives | kept:
             (cache / name).parent.mkdir(parents=True, exist_ok=True)
             (cache / name).touch()
-        for _ in range(2):
-            subprocess.run(['bash', '-e', '-c', step_script(step)], cwd=REPO_ROOT, check=True,
-                           env=dict(self.env, RUNNER_TEMP=str(staging)))
-            self.assertEqual({p.name for p in staging.iterdir()}, archives)
+        tool = cache / query
+        tool.chmod(0o755)
+
+        def prepare(builder, *, check=True):
+            tool.write_text('#!/bin/sh\n'
+                            'case "$*" in\n'
+                            '  "-r "*/rootfs" -l") printf "ii kernel-1_1 K\\nii shared-1_1 S\\nii icons-3_1 I\\n" ;;\n'
+                            f'  "-r "*/buildroot" -l") {builder} ;;\n'
+                            '  *) exit 1 ;;\n'
+                            'esac\n')
+            return subprocess.run(['bash', '-e', '-c', step_script(step)], cwd=REPO_ROOT, check=check,
+                                  env=dict(self.env, RUNNER_TEMP=str(staging)), text=True, capture_output=True)
+
+        for failure in ('exit 0', 'exit 1'):
+            self.assertNotEqual(prepare(failure, check=False).returncode, 0)
+            self.assertFalse(list(staging.iterdir()))
+            self.assertEqual({str(p.relative_to(cache)) for p in cache.rglob('*') if p.is_file()}, archives | kept)
+        (cache / 'packages/kernel-1_1.x86_64.xbps').write_bytes(b'kernel')
+        for size in (6, 0):
+            result = prepare('printf "ii gcc-2_1 G\\nii shared-1_1 S\\n"')
+            self.assertIn(f'({size} bytes)', result.stdout)
+            self.assertEqual({p.name for p in staging.iterdir()}, {Path(p).name for p in archives})
             self.assertEqual({str(p.relative_to(cache)) for p in cache.rglob('*') if p.is_file()}, kept)
 
     def run_prune(self, caches, env):
