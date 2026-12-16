@@ -79,6 +79,13 @@ impl Render for Overlay {
         let p = self.model.read(cx).palette();
         let size = window_size(w);
         let showing_sheet = self.sheet.is_some();
+        let editing = match &self.screen {
+            Screen::Edit(editor) if !showing_sheet && !self.busy => editor
+                .label
+                .as_ref()
+                .and_then(|label| crowbar_ui::TextInput::editing_overlay(&label.input, w, cx)),
+            _ => None,
+        };
         let content = match &self.screen {
             Screen::Pick(picker, frozen) => self.picker(picker, frozen, p, size, cx),
             Screen::Edit(editor) => self.editor(editor, p, size, cx),
@@ -112,6 +119,7 @@ impl Render for Overlay {
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
             .child(content)
+            .children(editing)
             .when_some(
                 if self.busy {
                     Some("Preparing screenshot…")

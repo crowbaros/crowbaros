@@ -80,6 +80,7 @@ impl Tool {
 
 pub(super) struct Label {
     pub input: Entity<TextInput>,
+    pub _changes: gpui::Subscription,
     pub point: Point,
     pub index: Option<usize>,
     pub width: f32,
