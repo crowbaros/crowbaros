@@ -48,8 +48,17 @@ impl Decision {
             primary.backgrounds.len(),
             review.warnings()
         );
+        let name = review.name();
+        let (question, detail) = if let Some(id) = review.collision() {
+            (
+                format!("Install “{name}” as “{}”?", primary.id),
+                format!("{id} is taken. Keep both themes. {detail}"),
+            )
+        } else {
+            (format!("Install “{name}”?"), detail)
+        };
         Self {
-            question: format!("Install “{}”?", primary.name),
+            question,
             detail,
             label: "Install",
             proceed: Proceed::Run(Job::Install(Box::new(review))),

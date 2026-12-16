@@ -21,7 +21,7 @@ use publish::Staging;
 pub use review::{LocalReview, install_reviewed, review_local};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -73,26 +73,40 @@ impl InstallReport {
     }
 }
 
-fn check_ids(store: &ThemeStore, release: &Release) -> Result<(), ActionError> {
-    let catalog = store.list_themes();
-    for theme in release.variants.values() {
-        let id = &theme.id;
-        if catalog.iter().any(|t| t.id == *id)
+fn taken(store: &ThemeStore) -> impl Fn(&str) -> bool {
+    let ids: BTreeSet<_> = store.list_themes().into_iter().map(|theme| theme.id).collect();
+    let roots = [
+        store.user_themes_dir(),
+        store.releases_dir(),
+        store.system_dir().to_owned(),
+    ];
+    move |id| {
+        ids.contains(id)
             || store.release_source(id).is_some()
-            || [
-                store.user_themes_dir(),
-                store.releases_dir(),
-                store.system_dir().to_owned(),
-            ]
-            .iter()
-            .any(|dir| !matches!(dir.join(id).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
-        {
-            return Err(ActionError::conflict(format!(
-                "The ID {id} is taken. Choose another ID with --as."
-            )));
-        }
+            || roots.iter().any(
+                |dir| !matches!(dir.join(id).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            )
+    }
+}
+
+fn check_ids(store: &ThemeStore, release: &Release) -> Result<(), ActionError> {
+    let in_use = taken(store);
+    if let Some(id) = release.variants.values().map(|t| &t.id).find(|id| in_use(id)) {
+        return Err(ActionError::conflict(format!(
+            "The ID {id} is taken. Choose another ID with --as."
+        )));
     }
     Ok(())
+}
+
+fn display_name(name: &str, key: &str, default: &str, alternative: Option<&str>) -> String {
+    let suffix = match alternative {
+        Some(id) => id,
+        None if key != default => key,
+        None => return name.to_owned(),
+    };
+    let end = name.floor_char_boundary(128usize.saturating_sub(" · ".len() + suffix.len()));
+    format!("{} · {suffix}", name[..end].trim_end())
 }
 
 fn verify_digest(expected: Option<&str>, digest: &str) -> Result<(), ActionError> {
@@ -171,11 +185,12 @@ fn prepare(
     let mut variants = BTreeMap::new();
     for (key, variant) in resolved.variants {
         let choice = choice_id(&id, &key, &report.default_variant);
-        let name = if key == report.default_variant {
-            resolved.name.clone()
-        } else {
-            format!("{} · {key}", resolved.name)
-        };
+        let name = display_name(
+            &resolved.name,
+            &key,
+            &report.default_variant,
+            (id != report.id).then_some(&choice),
+        );
         let mut backgrounds = variant
             .wallpapers
             .iter()

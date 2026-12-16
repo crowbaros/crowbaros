@@ -76,3 +76,45 @@ fn reviewing_a_local_theme_keeps_the_draft_and_installation_leaves_apply_to_the_
     click(cx, "Apply");
     assert_eq!(store.saved_appearance().unwrap().unwrap().theme_id(), "harbor");
 }
+
+#[gpui::test]
+fn compact_review_offers_a_distinct_id_and_never_silently_accepts_a_change(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = package(&dir);
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    keys(cx, "ctrl-shift-b");
+    click(cx, "Install theme…");
+    choose(cx, &file);
+    keys(cx, "end");
+    click(cx, "Install");
+    let installed = store.get_theme("harbor").unwrap();
+    keys(cx, "ctrl-i");
+    choose(cx, &file);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Group, "Install “Harbor” as “harbor-2”?").is_some());
+    assert!(
+        tree.controls
+            .iter()
+            .any(|n| n.role == Role::Status && n.name.contains("harbor is taken"))
+    );
+    keys(cx, "escape");
+    assert!(store.get_theme("harbor-2").is_none());
+    keys(cx, "ctrl-i");
+    choose(cx, &file);
+    fs::write(file.parent().unwrap().join("LICENSE"), "Check attribution").unwrap();
+    keys(cx, "tab enter");
+    cx.update(|_, cx| assert!(studio.read(cx).error));
+    assert!(store.get_theme("harbor-2").is_none());
+    keys(cx, "ctrl-i");
+    choose(cx, &file);
+    keys(cx, "end tab enter");
+    assert_eq!(store.get_theme("harbor").unwrap(), installed);
+    assert_eq!(store.get_theme("harbor-2").unwrap().name, "Harbor · harbor-2");
+    assert!(store.saved_appearance().unwrap().is_none());
+    let tree = assert_window_tree(cx);
+    assert_eq!(
+        tree.find(Role::Button, "Select Harbor · harbor-2").unwrap().toggled,
+        Some(Toggled::True)
+    );
+}
