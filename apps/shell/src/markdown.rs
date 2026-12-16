@@ -98,6 +98,33 @@ pub(crate) fn line(source: &str) -> Line {
     out
 }
 
+fn label_end(source: &str) -> Option<usize> {
+    let mut code = 0;
+    let mut bytes = source.bytes().enumerate().skip(1).peekable();
+    while let Some((index, ch)) = bytes.next() {
+        match ch {
+            b'\\' if code == 0 => {
+                bytes.next();
+            }
+            b'`' => {
+                let mut run = 1;
+                while bytes.next_if(|&(_, ch)| ch == b'`').is_some() {
+                    run += 1;
+                }
+                if code == 0 {
+                    code = run;
+                } else if code == run {
+                    code = 0;
+                }
+            }
+            b'\n' | b'[' => return None,
+            b']' => return (code == 0 && source[index..].starts_with("](")).then_some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn inline(source: &str, look: &Look, out: &mut Line) {
     let bytes = source.as_bytes();
     let mut at = 0;
@@ -174,7 +201,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                 }
             }
             b'[' => {
-                let link = rest.find("](").and_then(|mid| {
+                let link = label_end(rest).and_then(|mid| {
                     let label = &rest[1..mid];
                     let end = rest[mid + 2..].find(')')?;
                     let destination = &rest[mid + 2..mid + 2 + end];
@@ -182,9 +209,6 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     let target = if thread { destination } else { destination.trim() };
                     (!label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
-                        && !label.contains('\n')
-                        && !label.contains('[')
-                        && !label.contains(']')
                         && !target.is_empty()
                         && !target.trim().contains(' '))
                     .then_some((label, target, thread, mid + 2 + end + 1))
@@ -299,9 +323,14 @@ fn heading(line: &str) -> Option<(u8, &str)> {
 
 /// Reads an answer into its blocks.
 pub(crate) fn blocks(source: &str) -> Vec<Block> {
+    answer_part(source, &mut None)
+}
+
+pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
-    let mut lines = source.lines().peekable();
+    let opening = continuation.take();
+    let mut lines = opening.as_deref().into_iter().chain(source.lines()).peekable();
 
     fn end_paragraph(paragraph: &mut Vec<&str>, out: &mut Vec<Block>) {
         if !paragraph.is_empty() {
@@ -315,8 +344,10 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
         if let Some((mark, info)) = fence(raw) {
             end_paragraph(&mut paragraph, &mut out);
             let mut text = String::new();
+            let mut closed = false;
             for inner in lines.by_ref() {
                 if fence(inner).is_some_and(|(close, rest)| close.starts_with(mark) && rest.is_empty()) {
+                    closed = true;
                     break;
                 }
                 if !text.is_empty() {
@@ -324,8 +355,13 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
                 }
                 text.push_str(inner);
             }
-            let language = info.split_whitespace().next().map(str::to_string);
-            out.push(Block::Code { language, text });
+            if !closed {
+                *continuation = Some(raw.to_owned());
+            }
+            if !text.is_empty() || (closed && opening.is_none()) {
+                let language = info.split_whitespace().next().map(str::to_string);
+                out.push(Block::Code { language, text });
+            }
         } else if trimmed.is_empty() {
             end_paragraph(&mut paragraph, &mut out);
         } else if let Some((level, text)) = heading(trimmed) {
@@ -566,6 +602,19 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn an_inline_code_or_escaped_bracket_cannot_finish_a_thread_link() {
+        for raw in [
+            "See [note: `foo](crowbar-thread://t-abc)`",
+            r"[Title\](crowbar-thread://t-abc)",
+        ] {
+            assert!(line(raw).spans.iter().all(|span| span.look.link.is_none()), "{raw}");
+        }
+        let parsed = line("[`Code`](crowbar-thread://t-abc)");
+        assert_eq!(parsed.text, "Code");
+        assert_eq!(parsed.spans[0].look.link.as_deref(), Some("crowbar-thread://t-abc"));
     }
 
     #[test]

@@ -222,6 +222,15 @@ fn unavailable_links_do_nothing_and_the_end_of_a_wrapped_link_opens_its_thread(c
         };
         let wrapped = rects(2);
         assert!(wrapped.len() > 1);
+        let tracked = v
+            .frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "thread-link:t-abc")
+            .unwrap()
+            .1;
+        assert!(wrapped[0].contains(&tracked.center()));
         [
             rects(0)[0].center(),
             rects(1)[0].center(),
@@ -313,6 +322,22 @@ fn parent_and_review_links_use_the_same_visible_rows_and_preserve_both_drafts(cx
     win.simulate_resize(size(px(940.), px(900.)));
     win.run_until_parked();
     check_links(win, &["Open thread Tables, Failed"; 3]);
+    let (start, end) = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.scope_segments("parent-md-1-0")[0];
+        let bounds = crate::drawer::selection::selection_rects(&segment.layout, 0..segment.display_text.len())[0];
+        (bounds.center(), gpui::point(bounds.right() - px(2.), bounds.center().y))
+    });
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let pill = v.selection_pill_snapshot().unwrap();
+        let parent = v.frame.borrow().parent_area.unwrap();
+        assert_eq!(pill.thread_area, Some(parent));
+        assert!(parent.contains(&pill.anchor.center()));
+    });
     click_drawer_control(&view, win, "thread-link:t-abc");
     view.read_with(win, |v, cx| {
         let agent = &v.model.read(cx).agent;
@@ -320,6 +345,40 @@ fn parent_and_review_links_use_the_same_visible_rows_and_preserve_both_drafts(cx
         let drafts = agent.render_snapshot().draft_threads;
         assert!(drafts.contains("child") && drafts.contains("parent"));
     });
+}
+
+#[gpui::test]
+fn steering_inside_a_fence_keeps_the_example_literal_in_both_panes(cx: &mut TestAppContext) {
+    let start = "```md\n";
+    let answer = format!("{start}[Example](crowbar-thread://t-123)\n```\n[Live](crowbar-thread://t-abc)");
+    let turn = json!({"turn":1,"message":"Review","state":"done","answer":answer,
+        "steered":[{"text":"More","at":start.len()}]});
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        let parent = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+        for event in [
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Parent"},
+                {"thread":"child","title":"Review","parent":parent},
+                {"thread":"t-abc","title":"Live","state":"done"},
+                {"thread":"t-123","title":"Example","state":"done"}
+            ]}),
+            json!({"reply":"resumed","thread":"child","parent":parent,"turns":[turn]}),
+            json!({"reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":[turn]}}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 940., false, cx));
+    win.simulate_resize(size(px(940.), px(900.)));
+    win.run_until_parked();
+    check_links(win, &["Open thread Live, Done"; 2]);
+    assert_eq!(
+        shown(&view, win).matches("[Example](crowbar-thread://t-123)").count(),
+        2
+    );
 }
 
 #[gpui::test]
@@ -402,6 +461,14 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
             assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(title));
             assert!(v.copy_text_selection(true, cx));
             assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(source));
+            v.quotes.selection.as_mut().unwrap().head.offset = "Report](https://example.org)".len();
+            assert!(v.copy_text_selection(true, cx));
+            let partial = cx.read_from_clipboard().unwrap().text().unwrap();
+            let parsed = crate::markdown::line(&partial);
+            assert_eq!(parsed.spans.len(), 1, "{partial}");
+            assert_eq!(parsed.spans[0].look.link.as_deref(), Some("crowbar-thread://t-abc"));
+            assert_eq!(parsed.text, "Report](https://example.org)");
+            v.quotes.selection.as_mut().unwrap().head.offset = segment.display_text.len();
             assert!(v.open_quote_popover_from_selection(w, cx));
             assert_eq!(v.quote_popover_snapshot().unwrap().markdown, source);
             assert_eq!(v.model.read(cx).agent.state().turns()[0].answer, source);

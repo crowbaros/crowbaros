@@ -1088,12 +1088,12 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
 
 pub(super) fn answer_blocks(
     prefix: &str,
-    text: &str,
+    blocks: Vec<markdown::Block>,
     p: Palette,
     code: &CodeView,
     sel: &SelectionRenderCtx<'_>,
 ) -> Div {
-    answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE, code, sel)
+    answer_blocks_at(prefix, blocks, p, style::BODY, style::BODY_LINE, code, sel)
 }
 
 /// What the Agent said between its acts, on the way to its answer: smaller
@@ -1101,7 +1101,16 @@ pub(super) fn answer_blocks(
 pub(super) fn said_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView, sel: &SelectionRenderCtx<'_>) -> Div {
     let mut quiet = p;
     quiet.text = p.muted;
-    answer_blocks_at(prefix, text, quiet, style::SMALL, SAID_LINE, code, sel).py(px(2.))
+    answer_blocks_at(
+        prefix,
+        markdown::blocks(text),
+        quiet,
+        style::SMALL,
+        SAID_LINE,
+        code,
+        sel,
+    )
+    .py(px(2.))
 }
 
 /// The line height of what the Agent said between its acts.
@@ -1109,7 +1118,7 @@ const SAID_LINE: f32 = 18.;
 
 pub(super) fn answer_blocks_at(
     prefix: &str,
-    text: &str,
+    blocks: Vec<markdown::Block>,
     p: Palette,
     size: f32,
     line: f32,
@@ -1124,7 +1133,7 @@ pub(super) fn answer_blocks_at(
         .text_size(px(size))
         .line_height(px(line))
         .text_color(rgb(p.text));
-    for (block_ix, block) in markdown::blocks(text).into_iter().enumerate() {
+    for (block_ix, block) in blocks.into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
         let join = if block_ix == 0 { "" } else { "\n\n" };
         out = out.child(match block {

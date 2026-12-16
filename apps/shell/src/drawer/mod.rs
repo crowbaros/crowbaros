@@ -1013,7 +1013,12 @@ impl AgentSurface {
         Some(selection::SelectionPillSnapshot {
             extracted,
             anchor,
-            thread_area: frame.thread_area,
+            thread_area: self
+                .frame
+                .borrow()
+                .parent_area
+                .filter(|area| anchor.left() < area.right())
+                .or(frame.thread_area),
             copied: self.quotes.copied,
         })
     }

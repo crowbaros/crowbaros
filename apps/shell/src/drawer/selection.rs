@@ -727,10 +727,8 @@ impl SelectableText {
         let mut controls = Vec::new();
         for (index, (range, target)) in self.links.iter().enumerate() {
             let Link::Thread { id, name } = target else { continue };
-            let Some(area) = selection_rects(self.text.layout(), range.clone())
-                .into_iter()
-                .reduce(|area, rect| area.union(&rect))
-            else {
+            let rects = selection_rects(self.text.layout(), range.clone());
+            let Some(area) = rects.iter().copied().reduce(|area, rect| area.union(&rect)) else {
                 continue;
             };
             let key = format!("thread-link-{}-{}-{index}-{id}", self.scope, self.segment_ix);
@@ -744,18 +742,29 @@ impl SelectableText {
                 let _ = view.update(cx, |this, cx| this.open_thread_link(thread.clone(), w, cx));
             };
             let click = open.clone();
-            let mut button = div()
-                .id(SharedString::from(key))
+            let (button, state) = super::focus::track_picker_focus(div().id(SharedString::from(key)), window, cx);
+            let mut button = button
                 .role(Role::Link)
                 .aria_label(name.clone())
-                .map(|button| super::focus::reveal_on_focus(button, &[&self.scroll], window, cx))
+                .when(state.reveal, |d| {
+                    d.child(super::focus::reveal_picker_row(&[&self.scroll]))
+                })
                 .w(area.size.width)
                 .h(area.size.height)
-                .border_1()
-                .border_color(transparent_black())
-                .rounded(px(super::style::RADIUS_S))
-                .focus(move |s| s.border_color(focus))
-                .child(super::tracked(&self.controls, format!("thread-link:{id}"), true))
+                .children(rects.into_iter().enumerate().map(|(line, rect)| {
+                    div()
+                        .absolute()
+                        .left(rect.left() - area.left())
+                        .top(rect.top() - area.top())
+                        .w(rect.size.width)
+                        .h(rect.size.height)
+                        .when(state.focused, |d| {
+                            d.border_1().border_color(focus).rounded(px(super::style::RADIUS_S))
+                        })
+                        .when(line == 0, |d| {
+                            d.child(super::tracked(&self.controls, format!("thread-link:{id}"), true))
+                        })
+                }))
                 .on_action(move |_: &SendMessage, w, cx| {
                     cx.stop_propagation();
                     open(w, cx);
@@ -1179,7 +1188,14 @@ pub(crate) fn reconstruct_inline_markdown(
                 });
             } else {
                 let inner = if look.thread_label.is_some() {
-                    label.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]")
+                    let mut escaped = String::new();
+                    for ch in label.chars() {
+                        if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '~' | '`') {
+                            escaped.push('\\');
+                        }
+                        escaped.push(ch);
+                    }
+                    escaped
                 } else if look.code {
                     wrap_inline_code(label)
                 } else {

@@ -101,11 +101,12 @@ impl AgentSurface {
             if let Some((label, tone)) = activity {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
             }
+            let mut fence = None;
             for (index, part) in turn.answer_parts().into_iter().enumerate() {
                 record = record.child(match part {
                     agent::AnswerPart::Text(text) => markdown_view::answer_blocks(
                         &format!("parent-md-{}-{index}", turn.turn),
-                        text,
+                        markdown::answer_part(text, &mut fence),
                         p,
                         &self.code_view(cx),
                         &sel,

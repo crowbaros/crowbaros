@@ -16,6 +16,8 @@ struct Code {
     run: Option<(char, usize, bool)>,
     indent: usize,
     body: bool,
+    list: bool,
+    marker: bool,
     closing: bool,
 }
 
@@ -45,14 +47,29 @@ impl Code {
             }
             if !self.body {
                 self.inline = 0;
+                self.list = false;
             }
+            self.marker = false;
             self.body = false;
             self.indent = 0;
         } else if matches!(c, ' ' | '\t') {
             if !self.body {
                 self.indent += if c == '\t' { 4 } else { 1 };
+            } else if self.marker {
+                self.list = true;
+                self.indent = 0;
+                self.marker = false;
             }
         } else {
+            if !self.body {
+                self.marker = self.fence.is_none()
+                    && self.inline == 0
+                    && (self.indent < 4 || self.list)
+                    && matches!(c, '-' | '+' | '*');
+                self.list = false;
+            } else {
+                self.marker = false;
+            }
             self.closing = false;
             if matches!(c, '`' | '~') && (!escaped || self.inline != 0 || self.fence.is_some()) {
                 self.run = Some((c, 1, !self.body && self.indent < 4));
@@ -68,13 +85,14 @@ impl AnswerLinks {
         let mut out = String::with_capacity(piece.len());
         for c in piece.chars() {
             let literal = self.code.literal(c, self.escaped);
-            let starts = c == '[' && !self.escaped && !self.image && !literal;
+            let escaped = self.escaped;
+            let starts = c == '[' && !escaped && !self.image && !literal;
             self.image = c == '!' && !self.escaped;
             self.escaped = c == '\\' && !self.escaped;
             if !self.pending.is_empty()
                 && (c == '\n'
                     || c == '['
-                    || (literal && c == ']')
+                    || ((literal || escaped) && c == ']')
                     || self.pending.len() >= 4096
                     || (self.pending.ends_with(']') && c != '('))
             {
@@ -178,6 +196,28 @@ mod tests {
             output.push_str(&links.push(&raw[split..]));
             output.push_str(&links.finish());
             assert_eq!(output, expected, "{split}");
+        }
+    }
+
+    #[test]
+    fn an_indented_list_continuation_preserves_links_and_an_indented_code_block_does_not() {
+        let link = "[Check](crowbar-thread://t-abc)";
+        let raw = format!("- Parent\n    - {link}\n        * {link}\n\n    - {link}\n");
+        assert_eq!(
+            display(&raw),
+            format!("- Parent\n    - Check (t-abc)\n        * Check (t-abc)\n\n    - {link}\n")
+        );
+    }
+
+    #[test]
+    fn escaped_closing_brackets_stay_literal_on_every_chunk_boundary() {
+        let source = r"[Title\](crowbar-thread://t-abc)";
+        for (split, _) in source.char_indices() {
+            let mut links = AnswerLinks::default();
+            let mut output = links.push(&source[..split]);
+            output.push_str(&links.push(&source[split..]));
+            output.push_str(&links.finish());
+            assert_eq!(output, source, "{split}");
         }
     }
 
