@@ -85,6 +85,11 @@ fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart()
     let mut drawer = handshake(&restarted.surface);
     assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), saved);
     fs::rename(&first, home.join("original")).unwrap();
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"open-project","path":first,"create":true}))["code"],
+        "project-error"
+    );
+    assert!(!first.exists());
     fs::create_dir(&first).unwrap();
     assert_eq!(
         ask_lever(&mut drawer, json!({"op":"open-project","path":first}))["code"],
@@ -241,6 +246,9 @@ fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("file"), "original").unwrap();
     symlink(home.join("missing"), home.join("dangling")).unwrap();
+    let unreadable = home.join("bad\nparent");
+    fs::create_dir(&unreadable).unwrap();
+    symlink(&unreadable, home.join("alias")).unwrap();
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     for path in [
@@ -250,6 +258,7 @@ fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
         "~/dangling",
         "~/missing/../Other",
         "~/missing/Other",
+        "~/alias/Other",
         "~/bad\nname",
     ] {
         for create in [false, true] {
@@ -259,6 +268,7 @@ fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
     }
     assert!(!home.join("Other").exists());
     assert!(!home.join("missing").exists());
+    assert!(!unreadable.join("Other").exists());
     assert_eq!(fs::read_to_string(home.join("file")).unwrap(), "original");
     assert_eq!(ask_lever(&mut peer, json!({"op":"projects"}))["projects"], json!([]));
 }

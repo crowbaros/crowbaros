@@ -282,19 +282,11 @@ impl Service {
                 path,
             } => self.handle_make_project(&thread, name.as_deref(), place.as_deref(), path.as_deref(), log),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
-            ClientRequest::OpenProject { path, create } => self.check_folders(
-                peer_id,
-                FolderJob::Open {
-                    path,
-                    create,
-                    project: None,
-                },
-            ),
+            ClientRequest::OpenProject { path, create } => self.handle_open_project(peer_id, path, create),
             ClientRequest::AddProjectFolder { project, path } => self.check_folders(
                 peer_id,
                 FolderJob::Open {
                     path,
-                    create: false,
                     project: Some(project),
                 },
             ),

@@ -24,6 +24,21 @@ impl Service {
         }
     }
 
+    pub(super) fn handle_open_project(&mut self, peer: u64, path: String, create: bool) -> RequestOutcome {
+        if !create {
+            return self.check_folders(peer, FolderJob::Open { path, project: None });
+        }
+        let projects = match self.recorded().projects() {
+            Ok(projects) => projects,
+            Err(error) => return error_outcome(error.code(), error.message()),
+        };
+        let reserved = projects
+            .into_iter()
+            .flat_map(|project| std::iter::once(project.primary).chain(project.folders))
+            .collect();
+        self.check_folders(peer, FolderJob::Create { path, reserved })
+    }
+
     pub(super) fn handle_project_choice(
         &mut self,
         peer: u64,

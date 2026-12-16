@@ -40,12 +40,30 @@ impl Folder {
         })
     }
 
-    fn open(raw: &str, create: bool, home: &Path) -> Result<Self, ProjectError> {
+    fn create(raw: &str, home: &Path, reserved: &[String]) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
-        if create {
-            fs::create_dir(&path)
-                .map_err(|err| ProjectError::Filesystem(format!("Could not create {}. {err}", path.display())))?;
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
+        };
+        let parent = parent.canonicalize().map_err(|err| {
+            ProjectError::Filesystem(format!(
+                "Could not open {}. Check the parent folder. {err}",
+                parent.display()
+            ))
+        })?;
+        let target = parent.join(name);
+        let path = checked_text(&target)?;
+        if reserved.iter().any(|saved| saved == path) {
+            return Err(ProjectError::Filesystem(
+                "A project already uses this folder. Check its location before creating another.".into(),
+            ));
         }
+        fs::create_dir(&target).map_err(|err| ProjectError::Filesystem(format!("Could not create {path}. {err}")))?;
+        Self::inspect(&target)
+    }
+
+    fn open(raw: &str, home: &Path) -> Result<Self, ProjectError> {
+        let path = expand_tilde_candidate(raw, home, "Project folder")?;
         let real = path.canonicalize().map_err(|err| {
             ProjectError::Filesystem(format!(
                 "Could not open {}. Check the folder and try again. {err}",
@@ -110,9 +128,12 @@ fn browse(path: Option<&str>, home: &Path) -> Result<DirListing, ProjectError> {
 #[derive(Clone)]
 pub(crate) enum FolderJob {
     Browse(Option<String>),
+    Create {
+        path: String,
+        reserved: Vec<String>,
+    },
     Open {
         path: String,
-        create: bool,
         project: Option<String>,
     },
     Choose {
@@ -139,7 +160,8 @@ impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
             Self::Browse(path) => CheckedFolders::Listing(browse(path.as_deref(), home)?),
-            Self::Open { path, create, project } => CheckedFolders::Opened(Folder::open(&path, create, home)?, project),
+            Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
+            Self::Open { path, project } => CheckedFolders::Opened(Folder::open(&path, home)?, project),
             Self::Choose { thread, cwd, project } => CheckedFolders::Choice {
                 thread,
                 folders: Folder::ancestors(&cwd),
