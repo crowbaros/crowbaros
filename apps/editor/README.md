@@ -54,7 +54,11 @@ cargo test --locked
 ../../target/release/crowbaros-editor README.md Cargo.toml
 ```
 
-From the repository root, `lab/void/desktop_check.py` builds Editor in Base’s
+From the repository root, run `lab/void/desktop_check.py --only editor`
+to [review seven captures](../../lab/void/README.md#review-an-editor-change)
+of a Markdown edit, a cancelled close, preview, Save and reopen.
+
+The full `lab/void/desktop_check.py` builds Editor in Base’s
 Void build root, boots the image, and exercises file association, keyboard
 editing, saving, and closing on Fulcrum. The run directory contains the Dark
 and Light captures, `desktop.log`, and `results.json`.

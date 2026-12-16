@@ -17,19 +17,20 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Nine `drawer-*.png` frames, keyboard focus, draft and thread checks |
+| [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
 | Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
-| [Drawer requests and recovery, Editor, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
+| [Drawer requests and recovery, plain text, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
 
 Headless tests can check a control while leaving shell focus, window
 placement and the displayed frame untested. The full desktop run reaches
 many of these paths late, so an unrelated failure can leave no capture.
 The full check visits nine system pages before trying Light. The focused
-check goes straight to Appearance. A new interaction outside
+Appearance check opens the gallery directly. A new interaction outside
 the scripted path still needs a step in the relevant [scenario](scenarios/)
 and a capture of its result.
 
@@ -89,6 +90,27 @@ Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
 Use the full desktop check for requests, locking, two displays and recovery.
 
+### Review an Editor change
+
+```sh
+lab/void/desktop_check.py --only editor
+```
+
+The [scenario](scenarios/documents.py) opens a temporary Markdown note
+through its desktop file association. Inspect `editor-*.png` in order in
+the printed run directory on the default 1280 × 960 Dark desktop.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Open `notes.md`, Ctrl+H, type `draft`, Enter, type `ready` | 01 → 02 | The note has a heading and two bullets. The replacement field has focus and the note still says `draft`. |
+| Enter, Ctrl+W | 03 → 04 | Line 3 says `ready`. The tab has an unsaved dot. The close prompt names the file and offers Cancel and Discard. |
+| Esc, Ctrl+Shift+P | 05 | The draft survives. Preview shows a heading, bold status and both bullets without Markdown punctuation. |
+| Ctrl+Shift+P, Ctrl+S, Ctrl+W, reopen | 06 → 07 | The dot clears, Save confirms the file name and the edited source returns with line numbers. |
+
+Check `results.json` for focus, unchanged bytes before Save and the exact
+saved note. Ctrl+A and Ctrl+C read the reopened buffer through the desktop
+clipboard. The full desktop check covers plain text in both themes.
+
 ## Lab tools
 
 Through the substrate vision this lab also ran
@@ -103,7 +125,7 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
