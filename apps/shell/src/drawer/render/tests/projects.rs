@@ -145,7 +145,7 @@ fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a
     });
     win.simulate_keystrokes("ctrl-l");
     assert!(has(win, Role::Button, "New thread in Books"));
-    win.simulate_keystrokes("ctrl-n");
+    win.simulate_keystrokes("ctrl-shift-n");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     win.simulate_input("Notes");
     win.simulate_keystrokes("enter");
@@ -495,7 +495,7 @@ fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestApp
         assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
         assert_eq!(m.agent.current_draft(), "c");
     });
-    win.simulate_keystrokes("ctrl-n");
+    win.simulate_keystrokes("ctrl-l ctrl-n");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.state().cwd(), None);

@@ -671,7 +671,7 @@ impl AgentSurface {
             let action = if key == "l" {
                 self.navigation_mut().focus_first = true;
                 ThreadAction::List
-            } else if modifiers.shift || focused.is_some_and(|i| self.navigation().rows[i].heading) {
+            } else if modifiers.shift {
                 let state = self.model.read(cx).agent.state();
                 let project = if let Some(index) = focused {
                     self.navigation().rows[index].project.clone()
