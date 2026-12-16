@@ -195,6 +195,7 @@ fn an_install_waiting_for_the_writer_must_still_have_its_reviewed_parent() {
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
+#[cfg(test)]
 fn reviewed_update(dir: &Path, paths: &AppearancePaths) -> ThemeUpdateArgs {
     let parent = family(dir);
     install(paths, &parent, None, &|| false).unwrap();

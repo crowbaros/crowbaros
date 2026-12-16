@@ -102,6 +102,15 @@ impl Candidate {
 }
 
 impl ThemeUpdateArgs {
+    /// Review a manifest chosen from the local file picker.
+    pub fn local(id: String, path: &Path) -> Result<Self, ActionError> {
+        Ok(Self {
+            id,
+            proposal: Some(super::review::local_source(path)?),
+            accept: None,
+        })
+    }
+
     fn operation(&self) -> Result<Operation, ActionError> {
         if validate_slug(&self.id).is_err() || self.accept.as_ref().is_some_and(|s| !hex(s, 64)) {
             return Err(ActionError::invalid_input(

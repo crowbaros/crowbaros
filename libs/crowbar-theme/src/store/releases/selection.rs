@@ -91,6 +91,17 @@ impl Selection {
 }
 
 impl ThemeStore {
+    /// The installed family ID for a visible variant, including aliases.
+    pub fn release_id<'a>(&self, theme: &'a crate::Theme) -> Option<&'a str> {
+        if !theme.builtin {
+            return None;
+        }
+        let root = theme.root_dir.as_ref()?.strip_prefix(self.releases_dir()).ok()?;
+        let id = root.iter().next()?.to_str()?;
+        validate_slug(id).ok()?;
+        Some(id)
+    }
+
     /// Read the selected release, or the original edition before the first catalog change.
     pub fn installation(&self, id: &str) -> Option<Installation> {
         validate_slug(id).ok()?;

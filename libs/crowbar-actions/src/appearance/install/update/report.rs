@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edition {
     pub family: String,
+    pub name: String,
+    pub author: String,
+    pub swatches: [u32; 6],
     pub version: Option<String>,
     pub source: String,
     pub revision: Option<String>,
@@ -20,7 +23,12 @@ pub struct Edition {
 
 impl From<&Release> for Edition {
     fn from(release: &Release) -> Self {
+        let primary = &release.variants[&release.default_variant];
+        let c = &primary.colors;
         Self {
+            name: primary.name.clone(),
+            author: primary.author.clone(),
+            swatches: [c.canvas, c.surface, c.text, c.accent, c.danger, c.success],
             family: release.family.clone(),
             version: release.version.clone(),
             source: release

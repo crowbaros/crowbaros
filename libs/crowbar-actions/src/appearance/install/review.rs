@@ -31,16 +31,20 @@ impl LocalReview {
     }
 }
 
-/// Check a local manifest and keep the reviewed identity without retaining image data.
-pub fn review_local(paths: &AppearancePaths, manifest: &Path) -> Result<LocalReview, ActionError> {
+pub(super) fn local_source(manifest: &Path) -> Result<String, ActionError> {
     if !manifest.is_absolute() || !manifest.ends_with("theme.json") || !manifest.is_file() {
         return Err(ActionError::invalid_input("Choose theme.json inside a theme folder."));
     }
+    manifest
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| ActionError::invalid_input("Choose a UTF-8 path."))
+}
+
+/// Check a local manifest and keep the reviewed identity without retaining image data.
+pub fn review_local(paths: &AppearancePaths, manifest: &Path) -> Result<LocalReview, ActionError> {
     let mut args = ThemeInstallArgs {
-        source: manifest
-            .to_str()
-            .ok_or_else(|| ActionError::invalid_input("Choose a UTF-8 path."))?
-            .to_owned(),
+        source: local_source(manifest)?,
         alias: None,
         sha256: None,
         review: true,

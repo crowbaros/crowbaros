@@ -52,6 +52,12 @@ impl Studio {
 
     fn tab(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !Self::single_row_only(w)
+            && let Some(page) = &self.versions
+        {
+            page.tab(backwards, &mut self.controls, w, cx);
+            return;
+        }
+        if !Self::single_row_only(w)
             && let Some(export) = &self.export
         {
             self.browsing = false;
@@ -866,7 +872,7 @@ impl Render for Studio {
         }
         let editing_colors = self.colors.open();
         let generating = self.art.open();
-        let workspace = editing_colors || generating || comparing || self.export.is_some();
+        let workspace = editing_colors || generating || comparing || self.export.is_some() || self.versions.is_some();
         let minimal = (short || workspace) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
         let button = |icon, name: &'static str| {
@@ -930,6 +936,8 @@ impl Render for Studio {
         }
         let page = if single || minimal {
             None
+        } else if self.versions.is_some() {
+            Some(("Theme versions", super::versions::panel(self, w, cx)))
         } else if self.export.is_some() {
             Some(("Export theme", super::export::panel(self, w, cx)))
         } else if let Some(view) = &self.comparison {
@@ -1047,6 +1055,9 @@ impl Render for Studio {
             }))
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &super::InstallTheme, w, cx| s.execute(Action::Install, w, cx)))
+            .on_action(cx.listener(|s, _: &super::ThemeVersions, w, cx| {
+                s.execute(Action::Version(super::versions::Command::Open), w, cx);
+            }))
             .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Study), w, cx)))
             .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Add), w, cx)))
             .on_action(cx.listener(|s, _: &SaveDraft, w, cx| s.execute(Action::Save, w, cx)))
@@ -1083,6 +1094,8 @@ impl Render for Studio {
                     s.execute(Action::CancelTheme, w, cx);
                 } else if s.decision.is_some() {
                     s.execute(Action::CancelDecision, w, cx);
+                } else if s.versions.is_some() {
+                    s.execute(Action::Version(super::versions::Command::Back), w, cx);
                 } else if s.export.is_some() {
                     s.execute(Action::Export(ExportCommand::Back), w, cx);
                 } else if s.art.open() {
@@ -1099,7 +1112,7 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
-                if s.decision.is_some() && !Self::single_row_only(w) {
+                if (s.decision.is_some() || s.versions.is_some()) && !Self::single_row_only(w) {
                     if scroll::read(&s.decision_scroll, event) {
                         cx.stop_propagation();
                         cx.notify();

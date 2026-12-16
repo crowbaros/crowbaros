@@ -8,6 +8,7 @@ mod library;
 mod review;
 #[cfg(test)]
 mod tests;
+mod versions;
 mod wallpapers;
 mod work;
 
@@ -54,6 +55,7 @@ actions!(
         MakeWallpaper,
         CheckArtwork,
         InstallTheme,
+        ThemeVersions,
         UseWallpaper,
         EditColors,
         CompareDrafts,
@@ -99,6 +101,7 @@ enum Action {
     Discard,
     Refresh,
     Install,
+    Version(versions::Command),
     Review,
     StepTheme(bool),
     Browse(Section),
@@ -138,6 +141,7 @@ enum StudioControl {
     Study(Study),
     Refresh,
     Install,
+    Version(versions::Command),
     Review,
     StepTheme(bool),
     DraftAction,
@@ -233,6 +237,8 @@ struct Studio {
     paths: AppearancePaths,
     library: Library,
     active: String,
+    applied_release: Option<crowbar_theme::Theme>,
+    versions: Option<versions::Workspace>,
     samples: Samples,
     accent_read: Option<Task<()>>,
     artwork_scroll: ScrollHandle,
@@ -308,6 +314,8 @@ impl Studio {
             paths,
             library: Library::default(),
             active: active.theme_id,
+            applied_release: None,
+            versions: None,
             samples: Samples {
                 studio: active.studio,
                 locked: None,
@@ -373,15 +381,19 @@ impl Studio {
 
     fn refresh_accent(&mut self, cx: &mut Context<Self>) {
         let paths = self.paths.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { crowbar_actions::appearance::get(&paths) });
+        let task = cx.background_executor().spawn(async move {
+            (
+                crowbar_actions::appearance::get(&paths),
+                crowbar_actions::appearance::applied_release(&paths),
+            )
+        });
         self.accent_read = Some(cx.spawn(async move |this, cx| {
-            let Ok(desktop) = task.await else { return };
+            let (Ok(desktop), applied) = task.await else { return };
             let accent = desktop.accent;
             let locked = (accent.choice_source == Source::Locked).then_some(accent.choice);
             let _ = this.update(cx, |s, cx| {
-                if s.samples.locked != locked {
+                if s.samples.locked != locked || s.applied_release != applied {
+                    s.applied_release = applied;
                     s.samples.locked = locked;
                     cx.notify();
                 }
@@ -438,7 +450,7 @@ impl Studio {
             let result = answer.await;
             let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
-                s.library.open = back == StudioControl::Install;
+                s.library.open = matches!(back, StudioControl::Install | StudioControl::Version(_));
                 s.controls.handle(back, cx).focus(w, cx);
                 match result {
                     Ok(Some(path)) => s.run_job(selected(path), w, cx),
@@ -457,9 +469,11 @@ impl Studio {
     pub(super) fn run_job(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
         let paths = self.paths.clone();
         let saving_draft = matches!(job, Job::Save(_));
+        let applying = matches!(job, Job::Apply(_));
         let initial = self.library.themes.is_empty();
         let landing = initial && matches!(job, Job::Refresh);
         let refresh = initial
+            || matches!(&job,Job::Versions(args) if args.accept.is_some())
             || matches!(
                 job,
                 Job::Refresh
@@ -484,6 +498,7 @@ impl Studio {
             Job::Picture(..) => "Reading picture…",
             Job::ReviewInstall(_) => "Checking theme…",
             Job::Install(_) => "Installing theme…",
+            Job::Versions(_) | Job::ReviewUpdate(..) => "Checking release…",
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
             Job::Save(_) | Job::Create(_) => "Saving…",
             Job::Suggest(_) => "Preparing three warmer versions…",
@@ -540,6 +555,9 @@ impl Studio {
                 }
                 match result {
                     Ok(outcome) => {
+                        if applying {
+                            s.refresh_accent(cx);
+                        }
                         s.complete(outcome, w, cx);
                         if let Some(reason) = warning {
                             s.message = format!("{} Could not refresh drafts. {reason}", s.message);
@@ -547,6 +565,13 @@ impl Studio {
                         }
                     }
                     Err(error) => {
+                        if let Some(page) = &mut s.versions {
+                            page.failed();
+                            s.decision_scroll = ScrollHandle::new();
+                            s.controls
+                                .handle(StudioControl::Version(versions::Command::Back), cx)
+                                .focus(w, cx);
+                        }
                         s.message = error.message;
                         s.error = true;
                         s.brief_notice = error.brief.map(|brief| (s.message.clone(), brief));
@@ -584,6 +609,7 @@ impl Studio {
                 self.message = "Artwork discarded. Desktop unchanged.".into();
                 self.browse(Section::Drafts, w, cx);
             }
+            Outcome::Versions(page) => self.show_versions(*page, w, cx),
             Outcome::Installed(id, name) => {
                 self.library.reveal(Section::Themes, Some(&id));
                 self.browse(Section::Themes, w, cx);
@@ -801,6 +827,7 @@ impl Studio {
         self.art.remember_focus(w, cx);
         self.pending = pending;
         self.review = None;
+        self.versions = None;
         self.decision = None;
         self.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
         cx.notify();
@@ -1005,6 +1032,12 @@ impl Studio {
         {
             return;
         }
+        if self.versions.is_some() {
+            if let Action::Version(command) = action {
+                self.version_command(command, w, cx);
+            }
+            return;
+        }
         if self.export.is_some() {
             if let Action::Export(command) = action {
                 self.export_command(command, w, cx);
@@ -1060,6 +1093,7 @@ impl Studio {
                 }
             }
             Action::Choose(kind) => self.choose(kind, w, cx),
+            Action::Version(versions::Command::Open) if !Self::single_row_only(w) => self.open_versions(w, cx),
             Action::Install if !Self::single_row_only(w) => {
                 self.browse(Section::Themes, w, cx);
                 self.pick_file("Review", StudioControl::Install, Job::ReviewInstall, w, cx);
@@ -1090,7 +1124,11 @@ impl Studio {
                     self.run_job(Job::Suggest(theme.id.clone()), w, cx);
                 }
             }
-            Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
+            Action::Apply(id) => {
+                if let Some(theme) = self.library.themes.iter().find(|t| t.id == id) {
+                    self.run_job(Job::Apply(Box::new(theme.clone())), w, cx);
+                }
+            }
             Action::Delete(id) => self.run_job(Job::ReviewDelete(id), w, cx),
             Action::ReviewDraft => self.review_apply(w, cx),
             Action::Dismiss => self.review_dismiss(w, cx),
@@ -1317,6 +1355,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-i", InstallTheme, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-u", ThemeVersions, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-i", CheckArtwork, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-g", MakeWallpaper, Some("ThemeStudio")),

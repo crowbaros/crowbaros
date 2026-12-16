@@ -71,8 +71,9 @@ pub(super) fn update(id: ActionId) -> ActionDescriptor {
     let notes = json!({"type":"array","items":text});
     let sha = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     let mut edition = json!({
-        "type":"object","additionalProperties":false,"required":["family","source","revision","version","sha256"],
-        "properties":{"family":text,"source":text,"revision":optional,"version":optional,"sha256":sha}
+        "type":"object","additionalProperties":false,"required":["family","name","author","swatches","source","revision","version","sha256"],
+        "properties":{"family":text,"name":text,"author":text,"source":text,"revision":optional,"version":optional,"sha256":sha,
+            "swatches":{"type":"array","minItems":6,"maxItems":6,"items":{"type":"integer","minimum":0,"maximum":16777215}}}
     });
     let current = edition.clone();
     edition["type"] = json!(["object", "null"]);

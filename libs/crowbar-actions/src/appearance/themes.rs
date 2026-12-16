@@ -72,6 +72,37 @@ pub fn apply_theme(
     applied(apply_theme_result(paths, id, background)?)
 }
 
+/// Apply exactly the catalog entry shown to the person, including its edition.
+pub fn apply_listed_theme(paths: &AppearancePaths, shown: &Theme) -> Result<ActiveTheme, AppearanceError> {
+    let prepared = PreparedTheme::stage(paths, Some(&shown.id), None)?;
+    if prepared.theme != *shown {
+        return Err(ActionError::conflict("This theme changed. Refresh the library and review it again.").into());
+    }
+    applied(prepared.commit(paths)?)
+}
+
+/// Match a selected author release against the saved design and displayed pixels.
+pub fn applied_release(paths: &AppearancePaths) -> Option<Theme> {
+    let store = paths.theme_store();
+    let saved = store.saved_appearance().ok()??;
+    let theme = store.get_theme(saved.theme_id())?;
+    store.release_id(&theme)?;
+    if !saved.matches_theme(&theme) {
+        return None;
+    }
+    if saved.wallpaper_pinned() {
+        return Some(theme);
+    }
+    let Some(name) = saved.background() else {
+        return theme.backgrounds.is_empty().then_some(theme);
+    };
+    let stored = saved.wallpaper_bytes(&store).ok()??;
+    let shown = Background::stage(&store, &theme, name.to_owned()).ok()?;
+    let (a, old) = wallpaper::decode(&stored).ok()?;
+    let (b, new) = wallpaper::decode(&shown.pixels).ok()?;
+    (a.width == b.width && a.height == b.height && old == new).then_some(theme)
+}
+
 /// Advance from the starting background and refuse to overwrite a concurrent choice.
 pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
     applied(cycle_background_result(paths)?)
