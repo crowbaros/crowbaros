@@ -941,6 +941,22 @@ today from the deliveries that establish these guarantees.
   then recheck the caller, folder and offers before returning results.
   Validate explicit choices in the destination folder.
   The catalog grants no access and cannot establish review eligibility.
+- **Starting choices belong to the project.** Lever stores the person's
+  optional [preferences](../lever/README.md#set-project-start) against
+  the project ID in its local database. The person socket accepts a
+  change against the choices the editor read. The drawer and Lever
+  Settings watch the project list. The terminal uses the single project
+  matching its working folder, if there is one. First messages and
+  [independent launches](../lever/README.md#launch-thread) read the same
+  choices from the project record. Resolve an explicit pick first, then
+  a compatible project preference, then the person's defaults. Verify
+  saved catalogs and the destination before choosing an implicit harness.
+  Keep the choices read by the client separate from explicit picks and
+  check them again before starting. A project preference can narrow
+  access. When an idle launch inherits a mode, keep the folder's access
+  at launch with its receipt for the live check at the first message.
+  Preferences grant no authority and cannot change existing threads or
+  the limits on assignments.
 - **The local record serves navigation.** The shell writes independent
   drafts and staged material atomically in its private state directory.
   Save explicit choices separately from inherited defaults. Keep live

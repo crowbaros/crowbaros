@@ -20,7 +20,9 @@ use crate::store::{
     SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
     ThreadSummary, TitleBy, WaitRecord,
 };
-use crowbar_protocol::lever::{CreateProjectCopy, ProjectCopies, ProjectCopy};
+use crowbar_protocol::lever::{
+    CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+};
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink, RequestState,
     ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
@@ -84,6 +86,10 @@ impl<'a> Recorded<'a> {
         self.store.change_target(thread, turn)
     }
 
+    pub(super) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {
+        self.store.project_start(id)
+    }
+
     pub(super) fn starting_project(
         &self,
         requested: Option<&str>,
@@ -112,7 +118,7 @@ impl<'a> Recorded<'a> {
         &self,
         project: Option<&str>,
         path: Option<&str>,
-    ) -> Result<crate::store::ProjectStart, ProjectError> {
+    ) -> Result<crate::store::LaunchProject, ProjectError> {
         self.store.launch_project(project, path)
     }
 
@@ -877,6 +883,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn begin_launch(&self, launch: crate::store::LaunchRecord<'_>) -> Result<(), String> {
         self.store.begin_launch(launch, unix_now())
+    }
+
+    pub(super) fn save_project_start(&self, change: &SetProjectStart) -> Result<Vec<ProjectSummary>, ProjectError> {
+        self.store.save_project_start(change)
     }
 
     pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {

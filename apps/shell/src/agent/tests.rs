@@ -4339,6 +4339,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     sender.dispatch(AgentCommand::Send {
         draft_key: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
+            start: Default::default(),
             id: "book".into(),
             name: "Book".into(),
             primary: "/work/Book".into(),
@@ -4365,7 +4366,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
             serde_json::json!({ "op": "set-effort", "thread": "t-1", "effort": "high" }),
             serde_json::json!({ "op": "set-effort", "thread": "t-1", "effort": null }),
             serde_json::json!({
-                "op": "send", "thread": null, "text": "hello", "cwd":"/work/Book", "project":"book",
+                "op": "send", "thread": null, "text": "hello", "cwd":"/work/Book", "project":"book", "expected_start":{},
                 "mode": "plan", "model": "acme/large", "effort": "high"
             }),
         ]
@@ -7545,7 +7546,7 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
     for model in [Some("one"), None] {
         assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
         assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
-        state.restore_new_thread_pick(Some("work"), model, None, None);
+        state.restore_new_thread_pick(Some("work"), false, model, None, None);
         assert!(state.modes().is_empty());
         assert_eq!(state.picker_modes(), ["ask-first"]);
         assert_eq!(state.pending_mode(), None);
@@ -7941,7 +7942,7 @@ fn a_draft_without_a_saved_instance_drops_its_effort_when_picking_the_last_model
     let instance = state.active_instance().unwrap().to_owned();
     state.pick_model("b");
     state.select_thread(None);
-    state.restore_new_thread_pick(None, Some("a"), None, Some("high".into()));
+    state.restore_new_thread_pick(None, false, Some("a"), None, Some("high".into()));
     assert_eq!(state.last_model(), Some("b"));
     assert_eq!(state.shown_effort().as_deref(), Some("high"));
     state.pick_instance_model(&instance, "b");

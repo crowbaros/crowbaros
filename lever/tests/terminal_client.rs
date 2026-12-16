@@ -1053,6 +1053,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "project-copies"
                     | "cancel-project-copy"
                     | "read-changes"
+                    | "set-project-start"
             )
         })
         .collect();
@@ -1813,6 +1814,100 @@ fn terminal_starts_use_home_or_the_exact_folder_inside_a_project() {
     let result = Ran::of(run(command, ""));
     assert_eq!(result.status, 0, "{result:?}");
     assert!(result.out.contains("high"));
+}
+
+#[test]
+fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitly_chosen() {
+    let mut lab = Lab::empty();
+    let book = lab.directory.join("home/Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"reader",
+            "turns":[{"steps":[{"kind":"text","text":"{cwd} {model} {effort}"}]}]
+        })),
+    );
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    write_framed(&mut person, &json!({"op":"open-project","path":book}));
+    let project = read_framed(&mut person)["project"].clone();
+    for request in [
+        json!({"op":"models","cwd":book}),
+        json!({"op":"efforts","cwd":book,"model":"writer"}),
+        json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"opencode","model":"writer","effort":"high"}}),
+    ] {
+        write_framed(&mut person, &request);
+        let reply = read_framed(&mut person);
+        assert_ne!(reply["reply"], "error", "{reply}");
+    }
+    for (args, input) in [(&["Read"][..], ""), (&[][..], "Read\n")] {
+        let mut command = lab.agent(args);
+        command.current_dir(&chapter);
+        let result = Ran::of(run(command, input));
+        assert_eq!(result.status, 0, "{result:?}");
+        assert_eq!(result.out, format!("{} writer high\n", chapter.display()));
+    }
+    let mut command = lab.agent(&["--model", "reader", "Explicit"]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, ""));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert!(
+        result.out.starts_with(&format!("{} reader ", chapter.display())),
+        "{result:?}"
+    );
+    assert!(!result.out.contains("high"), "{result:?}");
+}
+
+#[test]
+fn a_terminal_lists_the_project_source_and_never_marks_a_blocked_mode_as_the_default() {
+    let lab = Lab::with_script(json!({
+        "modes":true,
+        "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer"}],
+        "default_model":"reader"
+    }));
+    let book = lab.directory.join("home/Book");
+    fs::create_dir_all(&book).unwrap();
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    let mut request = |message: Value| {
+        write_framed(&mut person, &message);
+        let reply = read_framed(&mut person);
+        assert_ne!(reply["reply"], "error", "{reply}");
+        reply
+    };
+    let project = request(json!({"op":"open-project","path":book}))["project"].clone();
+    request(json!({"op":"models","cwd":book}));
+    request(json!({"op":"set-default-mode","mode":"full-access"}));
+    request(
+        json!({"op":"set-project-start","project":project,"expected":{},"start":{"model":"writer","mode":"full-access"}}),
+    );
+    let list = |name: &str| {
+        let mut command = lab.agent(&[name]);
+        command.current_dir(&book);
+        Ran::of(run(command, ""))
+    };
+    let allowed = list("modes");
+    assert_eq!(allowed.status, 0, "{allowed:?}");
+    assert!(allowed.out.contains("Full access (default)"), "{allowed:?}");
+    request(json!({"op":"set-default-mode","mode":"ask-first"}));
+    let blocked = list("modes");
+    assert!(!blocked.out.contains("(default)"), "{blocked:?}");
+    assert!(
+        blocked.err.contains("project") && blocked.err.contains("Lever Settings"),
+        "{blocked:?}"
+    );
+    assert!(allowed.out.contains("This project"), "{allowed:?}");
+    let models = list("models");
+    assert!(
+        models.out.contains("Writer  (default)") && models.out.contains("This project"),
+        "{models:?}"
+    );
+    assert!(!lab.rpc_messages().contains("session/prompt"));
 }
 
 #[test]

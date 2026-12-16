@@ -104,7 +104,7 @@ impl AgentController {
                 let recheck =
                     self.state.offer_known() || self.state.modes_loading() || self.state.new_thread_model().is_some();
                 self.state.choose_destination(project);
-                if recheck {
+                if recheck || self.state.new_thread_model().is_some() || self.state.new_thread_effort().is_some() {
                     self.fetches.recheck_destination(&mut self.state, effects);
                 }
                 self.composer.refresh_active_unsent_meta(&self.state);
@@ -163,6 +163,7 @@ impl AgentController {
                 if let Some(blank) = blank {
                     self.state.restore_new_thread_pick(
                         blank.instance.as_deref(),
+                        blank.inherited_instance,
                         blank.model.as_deref(),
                         blank.mode,
                         blank.effort,

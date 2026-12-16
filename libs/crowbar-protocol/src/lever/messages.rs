@@ -12,6 +12,7 @@ use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
     deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
+use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
     ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire,
     PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument,
@@ -183,6 +184,8 @@ pub enum ClientRequest {
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_start: Option<Box<ProjectStart>>,
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
@@ -265,6 +268,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "is_false")]
         watch: bool,
     },
+    SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
     CancelProjectCopy(CancelProjectCopy),
@@ -567,7 +571,12 @@ pub enum Reply {
         required_access: String,
         targets: Vec<ReviewTarget>,
     },
-    Models(Offer),
+    Models {
+        #[serde(flatten)]
+        offer: Offer,
+        #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
+        project_start: ProjectStart,
+    },
     FreeModels {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,

@@ -1,9 +1,9 @@
 mod copies;
 
-use super::{HistoryAccess, ProjectStart, Store, ThreadSummary};
+use super::{HistoryAccess, LaunchProject, Store, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
 use crate::sys;
-use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
+use crowbar_protocol::lever::{DirectoryIdentity, ProjectStart, ProjectSummary, SetProjectStart};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -14,9 +14,29 @@ impl From<rusqlite::Error> for ProjectError {
     }
 }
 
+fn read_start(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectStart> {
+    Ok(ProjectStart {
+        instance: row.get("default_instance")?,
+        model: row.get("default_model")?,
+        effort: row.get("default_effort")?,
+        mode: row.get("default_mode")?,
+    })
+}
+
+fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), ProjectError> {
+    conn.prepare_cached(
+        "SELECT f.path,p.default_instance,p.default_model,p.default_effort,p.default_mode FROM project_folders f
+         JOIN projects p ON p.id=f.project WHERE f.project=?1 AND f.main=1",
+    )?
+    .query_row([id], |row| Ok((row.get(0)?, read_start(row)?)))
+    .optional()?
+    .ok_or_else(|| ProjectError::Invalid("Choose an existing project.".into()))
+}
+
 fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
-        "SELECT p.id,p.name,f.path,f.main,f.identity FROM projects p JOIN project_folders f ON f.project=p.id
+        "SELECT p.id,p.name,f.path,f.main,f.identity,p.default_instance,p.default_model,p.default_effort,p.default_mode
+         FROM projects p JOIN project_folders f ON f.project=p.id
          ORDER BY p.rowid,f.main DESC,f.rowid",
     )?;
     let mut rows = query.query([])?;
@@ -27,6 +47,7 @@ fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
         let identity = DirectoryIdentity(row.get(4)?);
         if row.get::<_, bool>(3)? {
             list.push(ProjectSummary {
+                start: read_start(row)?,
                 id,
                 name: row.get(1)?,
                 primary: path.clone(),
@@ -210,6 +231,28 @@ impl Store {
         Ok((page, total as usize))
     }
 
+    pub(crate) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {
+        project_start(&self.conn, id)
+    }
+
+    pub(crate) fn save_project_start(&self, change: &SetProjectStart) -> Result<Vec<ProjectSummary>, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let (_, current) = project_start(&tx, &change.project)?;
+        if current != change.expected {
+            return Err(ProjectError::Invalid(
+                "The starting choices changed. Check them and try again.".into(),
+            ));
+        }
+        let start = &change.start;
+        tx.execute(
+            "UPDATE projects SET default_instance=?2,default_model=?3,default_effort=?4,default_mode=?5 WHERE id=?1",
+            params![change.project, start.instance, start.model, start.effort, start.mode],
+        )?;
+        let saved = projects(&tx)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
     pub(crate) fn starting_project(
         &self,
         requested: Option<&str>,
@@ -299,7 +342,7 @@ impl Store {
         &self,
         project: Option<&str>,
         path: Option<&str>,
-    ) -> Result<ProjectStart, ProjectError> {
+    ) -> Result<LaunchProject, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT p.id,p.name,f.path,f.identity,p.default_instance,p.default_model,p.default_effort,
                     p.default_mode,p.default_workspace
@@ -313,19 +356,14 @@ impl Store {
                 "Choose an existing project or one of its registered folders.".into(),
             ));
         };
-        let start = ProjectStart {
+        let start = LaunchProject {
             id: row.get(0)?,
             name: row.get(1)?,
             folder: Folder {
                 path: row.get(2)?,
                 identity: row.get(3)?,
             },
-            defaults: crowbar_protocol::lever::NewThreadStart {
-                instance: row.get(4)?,
-                model: row.get(5)?,
-                effort: row.get(6)?,
-                mode: row.get(7)?,
-            },
+            defaults: read_start(row)?,
             workspace: row.get(8)?,
         };
         if rows.next()?.is_some() {

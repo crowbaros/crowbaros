@@ -298,6 +298,7 @@ fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_
         "replace-source",
         "replace-subfolder",
         "settings",
+        "preferences",
     ] {
         let dir = TempDir::new();
         let root = dir.0.join("Book");
@@ -359,6 +360,13 @@ fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_
             "stop" => {
                 let result = call(&mut person, json!({"op":"stop","thread":parent}));
                 assert_eq!(result["reply"], "ok", "{result}");
+            }
+            "preferences" => {
+                let mut settings = handshake(&lever.person);
+                let change =
+                    json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"fixture"}});
+                let saved = call(&mut settings, change);
+                assert_eq!(saved["reply"], "project-saved", "{saved}");
             }
             "settings" => {
                 let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
@@ -589,6 +597,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     fs::create_dir(&book).unwrap();
     fs::create_dir(&desk).unwrap();
     fs::write(desk.join("second-model"), "").unwrap();
+    fs::write(desk.join("full"), "").unwrap();
     let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &book);
     let project = open(&mut peer, &book);
     wait_for_project(&mut peer, &parent, &project);
@@ -602,7 +611,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
         &dir.0,
         &mut peer,
         &parent,
-        json!([launch(start.clone()), launch(explicit)]),
+        json!([launch(start.clone()), launch(explicit.clone())]),
     );
     let result = tool_results(&mut peer, &parent, n);
     let choices = &result["replies"];
@@ -614,8 +623,26 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     assert_eq!(choices[1]["model"], "fixture");
     assert_eq!(choices[1]["effort"], "high");
     assert_eq!(choices[1]["mode"], "unrestricted");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute("UPDATE projects SET default_instance='desk',default_model='fixture',default_effort='high',default_mode='workspace-write' WHERE id=?1", [&project]).unwrap();
+    let choices = json!({"instance":"desk","model":"fixture","effort":"high","mode":"workspace-write"});
+    let change = json!({"op":"set-project-start","project":project,"expected":{},"start":choices});
+    let refused = call(&mut peer, change.clone());
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    let wider = json!({"instance":"desk","model":"basic","mode":"unrestricted"});
+    let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":wider}));
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let saved = call(&mut peer, change);
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([launch(start.clone()), launch(explicit.clone())]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    for field in ["instance", "model", "effort", "mode"] {
+        assert_eq!(result["replies"][0][field], choices[field], "{result}");
+        assert_eq!(result["replies"][1][field], explicit[field], "{result}");
+    }
     let selected = call(&mut peer, request(start.clone()));
     assert_eq!(selected["model"], "fixture", "{selected}");
     assert_eq!(selected["effort"], "high");
@@ -627,6 +654,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     assert_eq!(ambiguous["reply"], "error", "{ambiguous}");
     let why = ambiguous["message"].as_str().unwrap();
     assert!(why.contains("desk") && why.contains("fixture"), "{ambiguous}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
         .unwrap();
     assert_eq!(call(&mut peer, request(start.clone()))["reply"], "error");
@@ -635,6 +663,24 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
         request(json!({"project":project,"workspace":{"type":"root"}})),
     );
     assert_eq!(root["reply"], "thread-launched", "{root}");
+    let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":prefs}));
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let refused = call(
+        &mut peer,
+        request(json!({"project":project,"workspace":{"type":"root"}})),
+    );
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    let refused = call(
+        &mut peer,
+        json!({"op":"send","project":project,"cwd":book,"text":"Check access"}),
+    );
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    let chosen = call(
+        &mut peer,
+        request(json!({"project":project,"workspace":{"type":"root"},"mode":"read-only"})),
+    );
+    assert_eq!(chosen["model"], "fixture", "{chosen}");
+    assert_eq!(chosen["mode"], "read-only");
     db.execute(
         "UPDATE projects SET default_workspace='root',default_instance='gone' WHERE id=?1",
         [&project],
@@ -1155,13 +1201,22 @@ fn an_agent_can_recover_the_original_receipt_across_turns_and_service_restart() 
 
 #[test]
 fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() {
-    for action in ["open", "idle", "prompt", "explicit"] {
+    for action in [
+        "open",
+        "idle",
+        "prompt",
+        "explicit",
+        "project-open",
+        "project-idle",
+        "project-prompt",
+        "project-explicit",
+    ] {
         let dir = TempDir::new();
         let book = dir.0.join("Book");
         fs::create_dir(&book).unwrap();
         fs::write(dir.0.join("full"), "").unwrap();
         fs::write(dir.0.join("record-parent"), "").unwrap();
-        let change = if action == "prompt" {
+        let change = if action.ends_with("prompt") {
             "tighten-before-prompt"
         } else {
             "tighten-at-open"
@@ -1170,17 +1225,27 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
         let mut lever = start(&dir.0);
         let mut peer = handshake(&lever.person);
         let project = open(&mut peer, &book);
+        if action.starts_with("project-") {
+            let catalog = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+            assert_eq!(catalog["modes"][0]["id"], "unrestricted", "{catalog}");
+            let start = json!({"instance":"fixture","mode":"unrestricted"});
+            let saved = call(
+                &mut peer,
+                json!({"op":"set-project-start","project":project,"expected":{},"start":start}),
+            );
+            assert_eq!(saved["reply"], "project-saved", "{saved}");
+        }
         let mut work = request(json!({"project":project,"instance":"fixture","request_id":"first"}));
-        if action != "idle" {
+        if !action.ends_with("idle") {
             work["message"] = json!("Check first");
         }
-        if action == "explicit" {
+        if action.ends_with("explicit") {
             work["mode"] = json!("unrestricted");
         }
         let receipt = call(&mut peer, work.clone());
         assert_eq!(receipt["mode"], "unrestricted", "{action}: {receipt}");
         let id = receipt["thread_id"].as_str().unwrap();
-        if action == "idle" {
+        if action.ends_with("idle") {
             lever.kill_and_wait();
             lever = start(&dir.0);
             peer = handshake(&lever.person);
@@ -1191,7 +1256,7 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
             resume(&mut peer, id)["turns"][0]["state"] != "working"
         });
         let turn = &resume(&mut peer, id)["turns"][0];
-        if action == "explicit" {
+        if action.ends_with("explicit") {
             assert_eq!(turn["state"], "done", "{turn}");
             assert_eq!(turn["mode"], "unrestricted");
             assert!(dir.0.join("parent-prompts").exists());

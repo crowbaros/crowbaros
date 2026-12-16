@@ -605,6 +605,8 @@ pub(crate) struct UnsentThreadDraft {
     pub(crate) id: String,
     pub(crate) text: String,
     pub(crate) fallback_title: Option<String>,
+    #[serde(default)]
+    pub(crate) inherited_instance: bool,
     pub(crate) instance: Option<String>,
     pub(crate) model: Option<String>,
 }

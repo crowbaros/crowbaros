@@ -384,7 +384,7 @@ fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_protocol::lever:
         | ServerMessage::Event(Event::Threads { threads, .. } | Event::ThreadChanges { threads, .. }) => {
             assert_eq!(threads.len(), array_len(raw, "threads"), "dropped thread in {raw}");
         }
-        ServerMessage::Reply(Reply::Models(offer)) | ServerMessage::Event(Event::Models(offer)) => {
+        ServerMessage::Reply(Reply::Models { offer, .. }) | ServerMessage::Event(Event::Models(offer)) => {
             assert_offer(raw, offer);
         }
         ServerMessage::Reply(Reply::Resumed(resumed)) => {

@@ -138,6 +138,7 @@ impl Composer {
         state.choose_destination(draft.project.clone());
         state.restore_new_thread_pick(
             draft.instance.as_deref(),
+            draft.inherited_instance,
             draft.model.as_deref(),
             draft.mode.clone(),
             draft.effort.clone(),

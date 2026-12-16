@@ -55,6 +55,7 @@ pub(super) struct SendRequest {
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
     pub(super) draft_key: Option<String>,
+    pub(super) expected_start: Option<Box<crowbar_protocol::lever::ProjectStart>>,
     pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
     pub(super) recheck: Option<String>,
@@ -80,6 +81,7 @@ impl SendRequest {
         let frame = to_wire(&ClientRequest::Send {
             draft_key: None,
             thread: None,
+            expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
             cwd: Some(launch.cwd.clone()),
@@ -101,6 +103,7 @@ impl SendRequest {
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
             draft_key: None,
+            expected_start: None,
             project: None,
             thread: Some(thread.to_string()),
             text: text.to_string(),
@@ -132,6 +135,7 @@ impl SendRequest {
             catalog_folder: None,
             retry_folders: None,
             draft_key: None,
+            expected_start: None,
             recheck: None,
             project: None,
             thread: Some(thread.to_string()),
@@ -154,6 +158,7 @@ impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
             draft_key: request.draft_key,
+            expected_start: request.expected_start,
             project: match request.project {
                 Some(crate::store::ThreadProject::Chosen(id)) => Some(id),
                 _ => None,
@@ -218,6 +223,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
         | ClientRequest::Projects { .. }
+        | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
         | ClientRequest::CancelProjectCopy(_)
@@ -636,6 +642,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             };
             request
         }
+        "set-project-start" => match serde_json::from_value(value.clone()) {
+            Ok(request) => request,
+            Err(_) => return refused("Check the project, its current choices and the new starting choices."),
+        },
         "projects" | "open-project" | "add-project-folder" | "choose-project" => {
             if op == "choose-project" && value.get("project").is_none() {
                 return refused("Choose a project or explicitly choose No project.");
@@ -1051,7 +1061,16 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     if draft_key.is_some() && thread.is_some() {
         return refused("Use a draft key only for the first message.");
     }
+    let expected_start = match value.get("expected_start") {
+        None => None,
+        Some(raw) if thread.is_none() && cwd.is_some() => match serde_json::from_value(raw.clone()) {
+            Ok(start) => Some(start),
+            Err(_) => return refused("Check the expected project preferences."),
+        },
+        Some(_) => return refused("Check project preferences only for a first message in a folder."),
+    };
     Ok(SendRequest {
+        expected_start,
         catalog_folder: None,
         retry_folders: None,
         draft_key,
@@ -1264,6 +1283,7 @@ mod tests {
             },
             ClientRequest::Send {
                 draft_key: None,
+                expected_start: None,
                 project: None,
                 thread: some("t-1"),
                 text: "hello".into(),
@@ -1301,6 +1321,7 @@ mod tests {
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
                 draft_key: Some("a".repeat(32)),
+                expected_start: None,
                 project: some("p-book"),
                 thread: None,
                 text: "hello".into(),
@@ -1366,6 +1387,11 @@ mod tests {
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
             ClientRequest::Projects { watch: true },
+            ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {
+                project: "p-book".into(),
+                expected: Default::default(),
+                start: Default::default(),
+            }),
             ClientRequest::CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy {
                 project: "p-book".into(),
                 key: "draft".into(),

@@ -523,6 +523,7 @@ impl ThreadRow {
 /// What a row's menu offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    ProjectSettings,
     Rename,
     RegenerateTitle,
     MarkUnread,
@@ -541,6 +542,7 @@ impl MenuItem {
     /// The item's name on the shell's control socket, after `thread-menu:`.
     pub(crate) fn id(self) -> &'static str {
         match self {
+            MenuItem::ProjectSettings => "project-settings",
             MenuItem::Rename => "rename",
             MenuItem::RegenerateTitle => "regenerate-title",
             MenuItem::MarkUnread => "mark-unread",
@@ -572,6 +574,10 @@ fn entry(item: MenuItem, label: &'static str, enabled: bool) -> MenuEntry {
         enabled,
         danger: false,
     }
+}
+
+pub(crate) fn project_menu() -> Vec<Vec<MenuEntry>> {
+    vec![vec![entry(MenuItem::ProjectSettings, "Project settings", true)]]
 }
 
 /// The menu of `thread`'s row, in the groups a rule is drawn between. An
@@ -800,6 +806,7 @@ mod tests {
         let mut work = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros/apps");
         work.project = Some("p-1".into());
         let project = ProjectSummary {
+            start: Default::default(),
             id: "p-1".into(),
             name: "crowbaros".into(),
             primary: "/home/crowbar/Code/crowbaros".into(),
@@ -846,6 +853,7 @@ mod tests {
             "/work/archive/Folders/Manuscript",
         ]
         .map(|path| ProjectSummary {
+            start: Default::default(),
             id: path.into(),
             name: "Manuscript".into(),
             primary: path.into(),
@@ -862,6 +870,7 @@ mod tests {
     fn long_duplicate_project_names_still_differ_at_the_start_of_a_folded_row() {
         let name = "Manuscript with a long name and several chapters";
         let saved = ["early", "late"].map(|folder| ProjectSummary {
+            start: Default::default(),
             id: folder.into(),
             name: name.into(),
             primary: format!("/work/{folder}/{name}"),
@@ -885,6 +894,7 @@ mod tests {
         terminal.project_choices = vec!["p-1".into(), "p-2".into()];
         assert!(row(&terminal).name().contains(", choose project, "));
         let projects = ["p-1", "p-2"].map(|id| ProjectSummary {
+            start: Default::default(),
             id: id.into(),
             name: "Site".into(),
             primary: format!("/{id}/site"),
@@ -1191,6 +1201,7 @@ mod tests {
             id: "draft:1".into(),
             text: "  First line of draft\nsecond line".into(),
             fallback_title: None,
+            inherited_instance: false,
             instance: Some("claude-code".into()),
             model: Some("claude-sonnet-5-5".into()),
         };

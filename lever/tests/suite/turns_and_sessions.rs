@@ -728,6 +728,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "set-free-models",
                 "set-mode",
                 "set-model",
+                "set-project-start",
                 "status",
                 "stop",
                 "unqueue",
@@ -762,6 +763,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-copy",
                 "project-copies",
                 "project-made",
+                "project-saved",
                 "queued",
                 "research-accepted",
                 "resumed",
@@ -1202,11 +1204,24 @@ fn lever_speaks_every_message_documented_in_readme() {
     std::fs::write(book.0.join("text"), "draft").unwrap();
     let mut person = handshake(&lever.person);
     let opened = ask_lever(&mut person, json!({"op":"open-project","path":book.0}));
-    for op in ["project-copies", "create-project-copy", "cancel-project-copy"] {
+    let models = ask_lever(&mut person, json!({"op":"models","instance":"opencode","cwd":book.0}));
+    assert_eq!(models["reply"], "models", "{models}");
+    let efforts = ask_lever(
+        &mut person,
+        json!({"op":"efforts","instance":"opencode","cwd":book.0,"model":"stub/stub-1"}),
+    );
+    assert_eq!(efforts["reply"], "efforts", "{efforts}");
+    for op in [
+        "set-project-start",
+        "project-copies",
+        "create-project-copy",
+        "cancel-project-copy",
+    ] {
         let mut request = blocks.iter().find(|block| block["op"] == op).unwrap().clone();
         request["project"] = opened["project"].clone();
         let reply = ask_lever(&mut person, request);
         match op {
+            "set-project-start" => assert_eq!(reply["project"], opened["project"], "{reply}"),
             "project-copies" => assert_eq!(reply["copies"], json!([])),
             "create-project-copy" => {
                 let example = blocks.iter().find(|block| block["reply"] == "project-copy").unwrap();

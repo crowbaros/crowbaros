@@ -185,9 +185,17 @@ struct WorkingFolder {
     #[serde(rename = "cwd", skip_serializing_if = "Option::is_none")]
     path: Option<String>,
     #[serde(skip)]
-    project: Option<ProjectSummary>,
-    #[serde(skip)]
     chosen: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct NewThreadChoices {
+    settings: NewThreadStart,
+    #[serde(skip)]
+    offline_instance: Option<String>,
+    #[serde(skip)]
+    project: Option<ProjectSummary>,
 }
 
 /// The shell's held state for the Agent drawer and mark.
@@ -211,7 +219,7 @@ pub(crate) struct AgentState {
     thread_harness_name: Option<String>,
     /// Configured starting choices for new threads, from Lever.
     #[serde(default)]
-    new_thread: NewThreadStart,
+    new_thread: NewThreadChoices,
     /// Last server-reported `last_pick` from Lever, used to detect changes
     /// without clobbering an in-flight local pick on unrelated snapshots.
     #[serde(skip)]
@@ -590,7 +598,7 @@ impl AgentState {
                 InstanceState::NotSignedIn => {
                     let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
                     let has_offer_models = self.offer_models(target_id).is_some_and(|m| !m.is_empty());
-                    let can_check_folder = self.cwd.project.is_some() && !self.offer_known;
+                    let can_check_folder = self.new_thread.project.is_some() && !self.offer_known;
                     (!free_hosted && !has_offer_models && !can_check_folder)
                         .then_some(InstanceUnusable::NotSignedIn { name })
                 }
@@ -599,7 +607,12 @@ impl AgentState {
                 InstanceState::SignedIn | InstanceState::Ready => None,
             };
         }
-        if (self.thread.is_some() || self.cwd.chosen && self.pending_instance.is_some()) && self.instances.known() {
+        if (self.thread.is_some()
+            || self.cwd.chosen
+                && (self.pending_instance.is_some()
+                    || self.draft_project().is_some_and(|p| p.start.instance.is_some())))
+            && self.instances.known()
+        {
             let name = self
                 .thread_harness_name
                 .as_deref()
@@ -746,6 +759,7 @@ impl AgentState {
     pub(crate) fn restore_new_thread_pick(
         &mut self,
         instance: Option<&str>,
+        inherited_instance: bool,
         model: Option<&str>,
         mode: Option<String>,
         effort: Option<String>,
@@ -753,7 +767,9 @@ impl AgentState {
         if self.thread.is_some() {
             return;
         }
-        if let Some(instance) = instance {
+        if inherited_instance {
+            self.new_thread.offline_instance = instance.map(str::to_owned);
+        } else if let Some(instance) = instance {
             self.select_draft_instance(instance, None);
         }
         self.pending_model = model.map(str::to_owned);
@@ -801,7 +817,7 @@ impl AgentState {
             return;
         };
         let switched = prev_active.is_some_and(|prev| prev != next);
-        if switched {
+        if switched && !self.destination_chosen() {
             self.on_instance_switch();
         }
         self.refresh_instance_catalog(&next, switched);
@@ -931,7 +947,7 @@ impl AgentState {
             || free_changed
             || self.models_chosen != status.models_chosen
             || self.no_harness != no_harness
-            || self.new_thread != status.new_thread
+            || self.new_thread.settings != status.new_thread
             || self.settings_error != status.settings_error
             || (status.default_mode.is_some() && self.default_mode != status.default_mode);
         let harness_came_up = !self.harness_started && status.harness_started && self.models.is_empty();
@@ -1143,38 +1159,53 @@ impl AgentState {
     }
 
     pub(crate) fn draft_problem(&self) -> Option<String> {
-        if !self.destination_chosen() || !self.offer_known {
+        if !self.destination_chosen() {
             return None;
         }
-        if let Some(model) = &self.pending_model
-            && (self.offer_unsupported || !self.models.iter().any(|m| &m.id == model))
+        if self.draft_project().is_some()
+            && let Some(reason) = self.instance_unusable()
+        {
+            return Some(format!(
+                "{}. Choose another harness or check Project settings.",
+                reason.chip_label()
+            ));
+        }
+        if !self.offer_known {
+            return None;
+        }
+        if let Some(model) = self.new_thread_model()
+            && (self.offer_unsupported || !self.models.iter().any(|m| m.id == model))
         {
             return Some(format!(
                 "Model {model} is unavailable in this folder. Choose another Model or change the destination."
             ));
         }
-        if let Some(mode) = &self.pending_mode
-            && !self.picker_modes().contains(&mode.as_str())
-        {
-            return Some(format!(
-                "Mode {mode} is unavailable in this folder. Choose another mode or change the destination."
-            ));
+        if let Some(mode) = self.pending_mode.as_deref().or_else(|| self.project_mode()) {
+            if !self.picker_modes().contains(&mode) {
+                return Some(format!(
+                    "Mode {mode} is unavailable in this folder. Choose another mode or change the destination."
+                ));
+            }
+            if self.pending_mode.is_none() && !self.project_mode_allowed(mode) {
+                return Some(format!(
+                    "The project’s {mode} mode would widen access. Choose a more restricted mode or reset it in Project settings."
+                ));
+            }
         }
-        if let Some(effort) = &self.pending_effort
-            && let Some(model) = self.shown_model()
-            && self
+        if let Some(effort) = self.new_thread_effort() {
+            let Some(model) = self.shown_model() else {
+                return Some(format!("Choose a Model in this folder to check {effort} effort."));
+            };
+            if self
                 .efforts_for(&model)
-                .is_some_and(|options| !options.iter().any(|option| &option.id == effort))
-        {
-            return Some(format!(
-                "Model {model} does not offer {effort} effort in this folder. Choose another effort, Model or destination."
-            ));
+                .is_some_and(|options| !options.iter().any(|option| option.id == effort))
+            {
+                return Some(format!(
+                    "Model {model} does not offer {effort} effort in this folder. Choose another effort, Model or destination."
+                ));
+            }
         }
         None
-    }
-
-    pub(crate) fn draft_project(&self) -> Option<&ProjectSummary> {
-        self.cwd.project.as_ref()
     }
 
     pub(crate) fn destination_chosen(&self) -> bool {
@@ -1182,9 +1213,18 @@ impl AgentState {
     }
 
     pub(crate) fn choose_destination(&mut self, project: Option<ProjectSummary>) {
-        self.set_cwd(project.as_ref().map(|p| p.primary.clone()));
+        let cwd = project.as_ref().map(|p| p.primary.clone());
+        if self.cwd.path == cwd && self.draft_project().map(|p| &p.start) != project.as_ref().map(|p| &p.start) {
+            self.forget_folder_catalog();
+        }
+        self.set_cwd(cwd);
         self.cwd.chosen = true;
-        self.cwd.project = project;
+        self.new_thread.project = project;
+        if self.instances.known() {
+            self.free_hosted_models = self
+                .active_free_models_instance()
+                .is_some_and(|i| i.config.free_hosted_models);
+        }
         self.error = None;
         self.missing_model = None;
     }
@@ -1209,6 +1249,8 @@ impl AgentState {
             }
             self.forget_folder_catalog();
         }
+        self.new_thread.project = None;
+        self.new_thread.offline_instance = None;
         self.cwd = WorkingFolder {
             path: cwd,
             ..Default::default()

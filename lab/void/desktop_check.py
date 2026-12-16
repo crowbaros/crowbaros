@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
-from scenarios import drafts, project_desktop, project_history, thread_links, turn_changes
+from scenarios import drafts, project_desktop, project_history, project_preferences, thread_links, turn_changes
 
 void_base = guest.void_base
 
@@ -98,6 +98,14 @@ def run_drafts(session, built):
 
 def run_project_history(session, built):
     run_drawer(session, built, project_history)
+
+
+def run_project_preferences(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbaros-lever-settings',
+                                    'crowbar-launcher'),
+                   'Shell, Fulcrum, Lever, Lever Settings and the launcher service match the build')
+    project_preferences.run(session)
 
 
 def run_thread_links(session, built):
@@ -178,6 +186,7 @@ ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer'
         'portal': run_portal, 'launcher': run_launcher_entries,
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
+        'project-preferences': run_project_preferences,
         'notifications': run_notifications, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer}
 

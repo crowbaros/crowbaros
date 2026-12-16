@@ -46,6 +46,36 @@ impl AgentController {
         self.was_choosing = self.state.needs_first_run_card();
     }
 
+    fn refresh_project_start(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.state.sending() {
+            return;
+        }
+        let Some(current) = self.state.draft_project() else {
+            return;
+        };
+        let Some(project) = self.project.get(&current.id).filter(|p| p.primary == current.primary) else {
+            if self.fetches.checking_start() {
+                self.fetches.cancel_start();
+                self.state.forget_folder_catalog();
+                self.refuse(
+                    "The selected project folder changed. Choose the destination again.".into(),
+                    effects,
+                );
+            }
+            return;
+        };
+        if current.start != project.start {
+            self.state.choose_destination(Some(project.clone()));
+            if self.fetches.cancel_stale_start(&self.state) {
+                self.refuse(
+                    "The project’s starting choices changed. Check them and send again.".into(),
+                    effects,
+                );
+            }
+            self.fetches.catalog_changed(&self.state);
+        }
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         let mut effects = match event {
@@ -245,7 +275,16 @@ impl AgentController {
                     self.project.browse_home = home;
                 }
                 self.project.saved = projects.into();
-                return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+                for draft in &mut self.composer.unsent_threads {
+                    if let Some(old) = draft.project.as_mut()
+                        && let Some(project) = self.project.get(&old.id).filter(|p| p.primary == old.primary)
+                    {
+                        old.clone_from(project);
+                    }
+                }
+                self.refresh_project_start(&mut effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
             }
             AgentEvent::Dirs(listing) => {
                 self.project.finish_browsing(Ok(listing), &mut effects);
@@ -431,6 +470,13 @@ impl AgentController {
         {
             self.composer.set_composer_text_only(text, &mut effects);
             effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        }
+        if is_error || is_disconnected {
+            let rejected = self.state.error().map(str::to_owned);
+            self.refresh_project_start(&mut effects);
+            if let Some(message) = rejected {
+                self.state.show_error(message);
+            }
         }
         if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(

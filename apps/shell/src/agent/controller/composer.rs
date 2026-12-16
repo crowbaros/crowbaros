@@ -517,16 +517,24 @@ impl Composer {
 
     fn draft_metadata(&self, state: &AgentState, id: &str) -> UnsentThreadDraft {
         let active = self.active_unsent.as_deref() == Some(id);
-        UnsentThreadDraft {
-            project: state.draft_project().filter(|_| active).cloned(),
-            effort: state.pending_effort().filter(|_| active).map(str::to_owned),
-            mode: state.draft_mode().filter(|_| active).map(str::to_owned),
+        let mut draft = UnsentThreadDraft {
             id: id.to_owned(),
-            text: String::new(),
-            fallback_title: None,
-            instance: state.active_instance().filter(|_| active).map(str::to_owned),
-            model: state.pending_model().filter(|_| active).map(str::to_owned),
+            ..Default::default()
+        };
+        if active {
+            Self::save_picks(&mut draft, state);
         }
+        draft
+    }
+
+    fn save_picks(draft: &mut UnsentThreadDraft, state: &AgentState) {
+        let picks = state.draft_picks();
+        draft.project = state.draft_project().cloned();
+        draft.inherited_instance = picks.instance.is_none();
+        draft.instance = state.active_instance().map(str::to_owned);
+        draft.model = picks.model;
+        draft.effort = picks.effort;
+        draft.mode = picks.mode;
     }
 
     pub(super) fn put_away_blank(&mut self, state: &AgentState) {
@@ -807,11 +815,7 @@ impl Composer {
             return;
         };
         if let Some(entry) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
-            entry.instance = state.active_instance().map(str::to_string);
-            entry.model = state.pending_model().map(str::to_owned);
-            entry.project = state.draft_project().cloned();
-            entry.effort = state.pending_effort().map(str::to_owned);
-            entry.mode = state.draft_mode().map(str::to_owned);
+            Self::save_picks(entry, state);
         }
     }
 

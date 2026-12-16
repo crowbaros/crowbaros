@@ -36,6 +36,7 @@ mod share_ledger;
 mod shares;
 mod slots;
 mod socket;
+mod starts;
 mod stop;
 mod subagents;
 mod suggestions;

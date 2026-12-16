@@ -287,23 +287,33 @@ pub(crate) fn modes(lever: &mut Connection, instance: Option<&str>) -> Result<En
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    let Reply::Models(offer) = reply else {
+    let Reply::Models { offer, project_start } = reply else {
         return Ok(Ended::Failed);
     };
     let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
         return Ok(Ended::Failed);
     };
-    let start = crate::onboarding::effective_access(&offer, &snapshot, None);
-    let start = start.as_deref().unwrap_or_else(|| {
-        snapshot
-            .new_thread
-            .mode
-            .as_deref()
-            .filter(|m| crowbar_protocol::lever::STARTING_MODES.contains(m))
-            .unwrap_or("ask-first")
-    });
+    let project_mode = offer.instance.as_deref().and_then(|id| project_start.mode_for(id));
+    let instance = snapshot
+        .instances
+        .iter()
+        .find(|i| Some(&i.config.id) == offer.instance.as_ref());
+    let access = crate::onboarding::effective_access(&offer, &snapshot, None);
+    let start = if let Some(mode) = project_mode {
+        crate::onboarding::check_project_mode(&offer, &snapshot, mode).then_some(mode)
+    } else {
+        Some(
+            access
+                .as_deref()
+                .unwrap_or_else(|| snapshot.new_thread.start_mode(instance.map(|i| &i.config))),
+        )
+    };
     for mode in &offer.modes {
-        let mark = if mode.id == start { " (default)" } else { "" };
+        let mark = match (Some(mode.id.as_str()) == start, project_mode.is_some()) {
+            (true, true) => " (default) · This project",
+            (true, false) => " (default)",
+            _ => "",
+        };
         println!(
             "{}  {}{mark}  {}",
             plain(&mode.id),
@@ -328,7 +338,7 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    let Reply::Models(offer) = reply else {
+    let Reply::Models { offer, project_start } = reply else {
         return Ok(Ended::Failed);
     };
     if !offer.supported {
@@ -345,20 +355,29 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
             Ended::Done
         });
     }
-    let default = offer.default_model.as_deref();
+    let project_model = project_start
+        .model
+        .as_deref()
+        .filter(|_| offer.instance.as_deref().is_some_and(|id| project_start.applies_to(id)));
+    let default = project_model.or(offer.default_model.as_deref());
     for entry in &offer.models {
         let id = plain(&entry.id);
         let name = plain(&entry.name);
-        let mark = if default == Some(entry.id.as_str()) {
-            "  (default)"
-        } else {
-            ""
+        let mark = match (default == Some(entry.id.as_str()), project_model.is_some()) {
+            (true, true) => "  (default) · This project",
+            (true, false) => "  (default)",
+            _ => "",
         };
         if name.is_empty() || name == id {
             println!("{id}{mark}");
         } else {
             println!("{id}  {name}{mark}");
         }
+    }
+    if project_model.is_some_and(|id| !offer.models.iter().any(|m| m.id == id)) {
+        eprintln!(
+            "crowbar-agent: The project’s Model is not listed here. Choose another Model or check Lever Settings."
+        );
     }
     Ok(Ended::Done)
 }

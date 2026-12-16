@@ -774,21 +774,23 @@ pub struct NoteRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProjectStart {
+pub(crate) struct LaunchProject {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) folder: crate::project::Folder,
-    pub(crate) defaults: crowbar_protocol::lever::NewThreadStart,
+    pub(crate) defaults: crowbar_protocol::lever::ProjectStart,
     pub(crate) workspace: String,
 }
 
 pub(crate) struct LaunchFolder {
     pub(crate) fingerprint: crate::project::FolderFingerprint,
+    pub(crate) project_baseline: Option<String>,
     pub(crate) configured_access: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct LaunchRecord<'a> {
+    pub(crate) project_baseline: Option<&'a str>,
     pub(crate) configured_access: bool,
     pub(crate) request: &'a crowbar_protocol::lever::LaunchThread,
     pub(crate) source: Option<(&'a str, u64)>,

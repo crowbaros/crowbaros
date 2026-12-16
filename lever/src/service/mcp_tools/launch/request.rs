@@ -3,7 +3,7 @@ use crate::project::{ProjectError, expand_tilde_candidate};
 use crate::service::requests::can_record_scope;
 use crate::service::titles::MAX_TITLE_CHARS;
 use crate::service::wire::initial_title;
-use crowbar_protocol::lever::{NewThreadStart, ThreadLaunch, ThreadState, thread_link};
+use crowbar_protocol::lever::{ProjectStart, ThreadLaunch, ThreadState, thread_link};
 use std::path::Path;
 
 fn label(text: &str) -> bool {
@@ -120,7 +120,7 @@ impl Destination {
         self.project.as_ref().map(|p| p.id.as_str())
     }
 
-    pub(super) fn defaults(&self) -> NewThreadStart {
+    pub(super) fn defaults(&self) -> ProjectStart {
         self.project.as_ref().map_or_default(|p| p.defaults.clone())
     }
 

@@ -199,7 +199,7 @@ fn catalog_reply(
     )
     .ok()?;
     match (request, &reply) {
-        (ClientRequest::Models { instance, .. }, Reply::Models(offer))
+        (ClientRequest::Models { instance, .. }, Reply::Models { offer, .. })
             if instance.is_none() || instance == &offer.instance => {}
         (
             ClientRequest::Efforts { instance, model, .. },
@@ -406,6 +406,7 @@ pub(super) fn start_with_stream_clone(
                     documents,
                 } => ClientRequest::Send {
                     draft_key,
+                    expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
                     cwd: project.as_ref().map(|p| p.primary.clone()),
                     project: project.map(|p| p.id),
                     thread,

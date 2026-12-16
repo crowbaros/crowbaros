@@ -1,0 +1,113 @@
+use super::super::decode::SendRequest;
+use super::{ErrorCode, RequestOutcome, Service, error_outcome};
+use crowbar_protocol::lever::{LaunchThread, ProjectStart, StartDefaults, StartSource};
+
+pub(in super::super) enum StartRequest<'a> {
+    Preference,
+    Send(&'a SendRequest),
+    Launch(&'a LaunchThread),
+}
+
+pub(in super::super) struct FirstChoices {
+    pub(in super::super) model: Option<String>,
+    pub(in super::super) effort: Option<String>,
+    pub(in super::super) mode: String,
+    pub(in super::super) model_gave_way: bool,
+}
+
+impl Service {
+    pub(in super::super) fn first_choices(
+        &self,
+        instance: &str,
+        cwd: &str,
+        project: &ProjectStart,
+        request: StartRequest<'_>,
+    ) -> Result<FirstChoices, RequestOutcome> {
+        let defaults = StartDefaults {
+            project,
+            settings: self.new_thread_start(),
+            last: self.last_pick(),
+        };
+        let dir = self.models_dir(instance, Some(cwd));
+        let catalog = self.model_catalog(instance, &dir);
+        let (requested_model, requested_effort, requested_mode) = match request {
+            StartRequest::Preference => (None, None, None),
+            StartRequest::Send(r) => (r.model.as_deref(), r.effort.as_deref(), r.mode.as_deref()),
+            StartRequest::Launch(r) => (r.model.as_deref(), r.effort.as_deref(), r.mode.as_deref()),
+        };
+        let probing = matches!(request, StartRequest::Launch(_));
+        let inherited = defaults.model(instance);
+        let (model, model_gave_way) = match (requested_model, inherited) {
+            (Some(id), _) => (Some(id.to_string()), false),
+            (None, Some((id, StartSource::Project))) => {
+                if !probing && catalog.is_none() {
+                    return Err(error_outcome(
+                        ErrorCode::InvalidModel,
+                        "Check Models in the project folder before using the project’s Model.",
+                    ));
+                }
+                if !probing {
+                    self.check_cached_model(instance, cwd, id)?;
+                }
+                (Some(id.to_string()), false)
+            }
+            (None, Some((id, _))) => {
+                let taken = self.inherited_model(instance, cwd, Some(id.to_string()));
+                let changed = taken.as_deref() != Some(id);
+                (taken, changed)
+            }
+            (None, None) => (None, false),
+        };
+        let selected = model
+            .as_deref()
+            .or_else(|| catalog.and_then(|c| c.default_model.as_deref()));
+        let effort = match (requested_effort, defaults.effort(instance, selected)) {
+            (Some(id), _) => Some(id.to_string()),
+            (None, Some((id, StartSource::Project))) => {
+                if !probing && selected.and_then(|m| self.effort_levels(instance, &dir, m)).is_none() {
+                    return Err(error_outcome(
+                        ErrorCode::InvalidEffort,
+                        "Check Effort for this Model in the project folder before sending.",
+                    ));
+                }
+                if !probing {
+                    self.check_effort(Some(instance), cwd, selected, id)?;
+                }
+                Some(id.to_string())
+            }
+            (None, Some((id, _))) if self.check_effort(Some(instance), cwd, model.as_deref(), id).is_ok() => {
+                Some(id.to_string())
+            }
+            _ => None,
+        };
+        let mode = if let Some(id) = requested_mode {
+            if !probing {
+                self.check_mode(Some(instance), Some(cwd), id)?;
+            }
+            id.to_string()
+        } else if let Some(id) = project.mode_for(instance) {
+            if !probing {
+                self.check_mode(Some(instance), Some(cwd), id)?;
+            }
+            let baseline = catalog.and_then(|c| c.modes.first()).map(String::as_str);
+            if !defaults
+                .settings
+                .permits_project_mode(self.instance_config(instance), baseline, id)
+            {
+                return Err(error_outcome(
+                    ErrorCode::InvalidMode,
+                    "This project’s mode would widen access. Choose a more restricted mode or reset it in Projects.",
+                ));
+            }
+            id.to_string()
+        } else {
+            self.start_access(instance)
+        };
+        Ok(FirstChoices {
+            model,
+            effort,
+            mode,
+            model_gave_way,
+        })
+    }
+}

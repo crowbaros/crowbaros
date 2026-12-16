@@ -3,7 +3,7 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::onboarding;
+use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
     show_queued, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
@@ -111,20 +111,23 @@ struct TurnOutcome {
 fn build_send_request(
     thread: Option<&str>,
     cwd: Option<String>,
-    instance: Option<&str>,
-    model: Option<&str>,
-    mode: Option<&str>,
+    selection: &Selection<'_>,
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
         draft_key: None,
+        expected_start: if thread.is_none() {
+            selection.project.clone()
+        } else {
+            None
+        },
         project: None,
         thread: thread.map(str::to_string),
         text: message.to_string(),
         cwd: if thread.is_none() { cwd } else { None },
-        instance: instance.map(str::to_string),
-        mode: mode.map(str::to_string),
-        model: model.map(str::to_string),
+        instance: selection.instance.map(str::to_string),
+        mode: selection.mode.map(str::to_string),
+        model: selection.model.map(str::to_string),
         effort: None,
         shares: Vec::new(),
         images: Vec::new(),
@@ -138,18 +141,14 @@ fn build_send_request(
 fn turn(
     lever: &mut Connection,
     thread: &mut Option<String>,
-    instance: Option<&str>,
-    model: Option<&str>,
-    mode: Option<&str>,
+    selection: &Selection<'_>,
     message: &str,
     activity: &mut ThreadActivity,
 ) -> Result<TurnOutcome> {
     let req = build_send_request(
         thread.as_deref(),
         thread.is_none().then(crate::connection::current_cwd).transpose()?,
-        instance,
-        model,
-        mode,
+        selection,
         message,
     );
     let reply = lever.request(&req).inspect_err(|error| {
@@ -986,24 +985,21 @@ pub(crate) fn once(
     message: &str,
 ) -> Result<Ended> {
     // Skip `resume()` round-trip here; `Send` validates the thread ID directly on Lever.
+    let mut selection = Selection {
+        instance,
+        model,
+        mode,
+        project: None,
+    };
     if resumed.is_none() {
-        if let Some(ended) = onboarding::ensure_model_choice(lever, instance, false, mode, true)? {
+        if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, false, true)? {
             return Ok(ended);
         }
     } else if let Some(id) = mode {
         onboarding::show_access(id);
     }
     let mut thread = resumed.map(str::to_string);
-    turn(
-        lever,
-        &mut thread,
-        instance,
-        model,
-        mode,
-        message,
-        &mut ThreadActivity::default(),
-    )
-    .map(|outcome| outcome.ended)
+    turn(lever, &mut thread, &selection, message, &mut ThreadActivity::default()).map(|outcome| outcome.ended)
 }
 
 fn left(last: Ended) -> Ended {
@@ -1026,9 +1022,12 @@ pub(crate) fn repl(
 ) -> Result<Ended> {
     let prompted = std::io::stdin().is_terminal();
     let mut thread = None;
-    let mut pending_instance = instance.map(str::to_string);
-    let mut pending_model = model.map(str::to_string);
-    let mut pending_mode = mode.map(str::to_string);
+    let mut selection = Selection {
+        instance,
+        model,
+        mode,
+        project: None,
+    };
     let mut last = Ended::Done;
     let mut activity = ThreadActivity::default();
     if let Some(resumed) = resumed {
@@ -1055,7 +1054,7 @@ pub(crate) fn repl(
             last = ended;
         }
         thread = Some(resumed.to_string());
-    } else if let Some(ended) = onboarding::ensure_model_choice(lever, instance, prompted, mode, false)? {
+    } else if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)? {
         return Ok(ended);
     }
     loop {
@@ -1204,20 +1203,10 @@ pub(crate) fn repl(
         if line.trim().is_empty() {
             continue;
         }
-        let outcome = turn(
-            lever,
-            &mut thread,
-            pending_instance.as_deref(),
-            pending_model.as_deref(),
-            pending_mode.as_deref(),
-            &line,
-            &mut activity,
-        )?;
+        let outcome = turn(lever, &mut thread, &selection, &line, &mut activity)?;
         last = outcome.ended;
         if outcome.accepted {
-            pending_instance = None;
-            pending_model = None;
-            pending_mode = None;
+            selection = Selection::default();
         }
     }
 }
@@ -1455,13 +1444,16 @@ mod tests {
             build_send_request(
                 Some("t-1"),
                 Some("/tmp/work".into()),
-                Some("claude-code"),
-                Some("sonnet"),
-                None,
+                &Selection {
+                    instance: Some("claude-code"),
+                    model: Some("sonnet"),
+                    ..Default::default()
+                },
                 "continue",
             ),
             ClientRequest::Send {
                 draft_key: None,
+                expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
                 text: "continue".into(),
@@ -1480,13 +1472,17 @@ mod tests {
             build_send_request(
                 None,
                 Some("/tmp/work".into()),
-                Some("opencode"),
-                Some("openai/gpt-5"),
-                Some("plan"),
+                &Selection {
+                    instance: Some("opencode"),
+                    model: Some("openai/gpt-5"),
+                    mode: Some("plan"),
+                    project: None
+                },
                 "start",
             ),
             ClientRequest::Send {
                 draft_key: None,
+                expected_start: None,
                 project: None,
                 thread: None,
                 text: "start".into(),
@@ -1557,6 +1553,7 @@ mod tests {
             handle.join().unwrap(),
             vec![ClientRequest::Send {
                 draft_key: None,
+                expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
                 text: "continue here".into(),
@@ -1585,9 +1582,11 @@ mod tests {
         let outcome = turn(
             &mut lever,
             &mut thread,
-            Some("claude-code"),
-            Some("sonnet"),
-            None,
+            &Selection {
+                instance: Some("claude-code"),
+                model: Some("sonnet"),
+                ..Default::default()
+            },
             "move now",
             &mut ThreadActivity::default(),
         )
@@ -1607,9 +1606,11 @@ mod tests {
         let outcome = turn(
             &mut lever,
             &mut thread,
-            Some("claude-code"),
-            Some("sonnet"),
-            None,
+            &Selection {
+                instance: Some("claude-code"),
+                model: Some("sonnet"),
+                ..Default::default()
+            },
             "move now",
             &mut ThreadActivity::default(),
         )

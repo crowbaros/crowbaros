@@ -449,11 +449,11 @@ impl Service {
                 };
                 let free = self.free_hosted_models_for(&instance_id);
                 let steering = self.catalog.steering(&instance_id);
-                for (peer_id, include_hidden) in waiters.queries {
-                    let models = self.customized_models_for(&instance_id, catalog, include_hidden);
+                for query in waiters.queries {
+                    let models = self.customized_models_for(&instance_id, catalog, query.include_hidden);
                     effects.replies.push(PeerReply {
-                        peer_id,
-                        message: models_reply(Some(&instance_id), catalog, models, free, steering),
+                        peer_id: query.peer_id,
+                        message: models_reply(Some(&instance_id), catalog, models, free, steering, query.project_start),
                         subscribe: None,
                     });
                 }

@@ -362,7 +362,11 @@ fn full_state() -> AgentState {
             moves: Vec::new(),
         },
         thread_harness_name: text("OpenCode"),
-        new_thread: wire(json!({ "instance": "opencode", "model": "m-1", "effort": "high", "mode": "ask-first" })),
+        new_thread: super::NewThreadChoices {
+            settings: wire(json!({ "instance": "opencode", "model": "m-1", "effort": "high", "mode": "ask-first" })),
+            project: None,
+            offline_instance: None,
+        },
         server_last_pick: wire(json!({ "instance": "opencode", "model": "m-2", "effort": "low" })),
         enabled_instance_ids: vec!["opencode".into()],
         instances: super::InstanceCatalog {

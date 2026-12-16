@@ -19,6 +19,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
+| [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
@@ -222,6 +223,26 @@ Use the full desktop check for locking, two displays and recovery.
 [Measure drawer interaction times](project-timing.md) with two projects and
 20 threads or 30 projects and 600 threads. Repeat the baseline before
 comparing the list, scrolling, a new draft and its first letter.
+
+### Review project preferences
+
+Run `lab/void/desktop_check.py --only project-preferences`. The
+[scenario](scenarios/project_preferences.py) uses a local scripted Model.
+It opens two folders called Books. Only the second offers Spare One.
+Open `project-preferences-*.png` in order beside `results.json`.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Ctrl+L, Down twice, Shift+F10, Enter | 01 → 02 | The menu belongs to the second Books heading. Check its path and the sources of the inherited values in Lever Settings. |
+| Tab to each menu, Enter, Tab to a choice and Enter | 03 → 06 | The focus ring and selected value stay together. Choose OpenCode, Spare One, High and Ask first. |
+| Open Mode again and choose Use Lever Settings | 07 → 08 | Only Mode returns to its inherited source. No message has reached the Model. |
+| Escape, Super+Space, Ctrl+Shift+N, open the Model picker | 09 | The same project has the keyboard. The picker distinguishes the project choices from the inherited mode. |
+| Send, start another draft and explicitly pick Spare One and High | 10 | The first thread used the project's Model and effort. |
+| Ctrl+Shift+P, pick the other Books folder and send | 11 | The unavailable Model is named beside the intact draft. No second request reached the Model. |
+| Pick Stub One, return to the original Books folder and send | 12 → 13 | The explicit Model wins. Reopening the first thread shows its original Model, effort and message. |
+
+Check wrapping, clipping and focus in the narrow drawer and in Settings.
+Keep the raw Model and Lever logs local.
 
 ### Review draft recovery
 

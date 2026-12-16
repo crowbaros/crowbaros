@@ -510,7 +510,10 @@ impl AgentController {
             self.composer.save_unsent_text(&self.state, &query);
         }
         self.state.begin_sending();
-        let (mode, model, effort) = if thread.is_none() {
+        let (mode, model, effort) = if self.state.draft_project().is_some() {
+            let picks = self.state.draft_picks();
+            (picks.mode, picks.model, picks.effort)
+        } else if thread.is_none() {
             (
                 self.state.pending_mode().map(str::to_string),
                 self.state.new_thread_model(),

@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! Displayless state machine for Lever Settings: all three pages (`Harnesses`,
-//! `Threads`, `General`), the three-step Add harness wizard, Models
-//! customization, live file reload, Lever-stopped lockout, and refusal
-//! reporting.
 
 mod confirm;
 mod draft;
@@ -10,6 +6,7 @@ mod install;
 mod models;
 #[cfg(any(test, feature = "gallery"))]
 mod preload;
+pub(crate) mod projects;
 #[cfg(test)]
 mod tests;
 mod wizard;
@@ -50,16 +47,18 @@ pub(crate) const STARTING_MODES: &[(&str, &str); crowbar_protocol::lever::STARTI
 pub(crate) enum PageId {
     Harnesses,
     Threads,
+    Projects,
     General,
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 3] = [Self::Harnesses, Self::Threads, Self::General];
+    pub(crate) const ALL: [Self; 4] = [Self::Harnesses, Self::Threads, Self::Projects, Self::General];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Harnesses => "Harnesses",
             Self::Threads => "Threads",
+            Self::Projects => "Projects",
             Self::General => "General",
         }
     }
@@ -74,6 +73,8 @@ impl PageId {
         match cleaned.as_str() {
             "harnesses" | "harness" => Some(Self::Harnesses),
             "threads" | "thread" => Some(Self::Threads),
+            "projects" => Some(Self::Projects),
+            page if crowbar_protocol::lever::project_settings_id(page).is_some() => Some(Self::Projects),
             "general" => Some(Self::General),
             _ => None,
         }

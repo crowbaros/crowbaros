@@ -2,6 +2,50 @@
 use super::*;
 
 impl LeverSettingsView {
+    pub(super) fn inspect_project(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        let Some(query) = self.projects.inspect(self.state.snapshot(), refresh) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let (query, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = query.run(backend.as_ref());
+                    (query, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.projects.inspected(query, result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn save_project(&mut self, field: Field, value: Option<String>, cx: &mut Context<Self>) {
+        let Some(save) = self.projects.edit(self.state.snapshot(), field, value) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let (save, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = save.run(backend.as_ref());
+                    (save, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.projects.saved(save, result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn spawn_project_limit(&mut self, cx: &mut Context<Self>) {
         if self.checking_folder {
             return;
@@ -166,7 +210,7 @@ impl LeverSettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(diff) = this.state.apply_check_result(start_seq, res, silent) {
-                    if diff.selected_offer_stale {
+                    if diff.selected_offer_stale && this.state.page != PageId::Projects {
                         this.spawn_preload_selected_models(cx);
                     }
                     if diff.draft_changed {

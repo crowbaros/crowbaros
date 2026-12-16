@@ -1,5 +1,7 @@
-use super::{CONFIGURED_ACCESS, CatalogChoice, ErrorCode, Folder, Log, RequestOutcome, Service, error_outcome};
-use crowbar_protocol::lever::{LaunchThread, NewThreadStart};
+use super::{
+    CONFIGURED_ACCESS, CatalogChoice, ErrorCode, Folder, Log, RequestOutcome, Service, StartRequest, error_outcome,
+};
+use crowbar_protocol::lever::{LaunchThread, ProjectStart};
 use std::task::Poll;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -11,6 +13,7 @@ pub(in super::super) struct LaunchChoice {
     effort_required: bool,
     pub(in super::super) mode: String,
     pub(in super::super) configured_access: bool,
+    pub(in super::super) project_baseline: Option<String>,
 }
 
 pub(in super::super) struct LaunchSelection {
@@ -42,7 +45,7 @@ impl LaunchSelection {
         &self,
         service: &Service,
         args: &LaunchThread,
-        defaults: &NewThreadStart,
+        defaults: &ProjectStart,
     ) -> Result<Vec<String>, RequestOutcome> {
         let allowed = |id: &String| self.allowed.as_ref().is_none_or(|ids| ids.contains(id));
         let instances = if args.instance.is_none() && args.model.is_some() {
@@ -82,7 +85,7 @@ impl LaunchSelection {
         service: &Service,
         args: &LaunchThread,
         cwd: &str,
-        defaults: &NewThreadStart,
+        defaults: &ProjectStart,
     ) -> Result<LaunchChoice, RequestOutcome> {
         let candidates = self.candidates(service, args, defaults)?;
         if self.candidates.as_ref() != Some(&candidates) {
@@ -139,59 +142,33 @@ impl LaunchSelection {
                 "The harness cannot confirm access for this launch. Choose another harness.",
             )
         })?;
-        let implicit = service.default_instance_id();
-        let compatible = |start: &NewThreadStart| start.instance.as_ref().or(implicit.as_ref()) == Some(instance);
-        let project = Some(defaults).filter(|start| compatible(start));
-        let settings = Some(service.new_thread_start()).filter(|start| compatible(start));
-        let last = Some(service.last_pick()).filter(|pick| pick.instance.as_ref() == Some(instance));
-        let model = args
-            .model
-            .as_ref()
-            .or_else(|| project.and_then(|start| start.model.as_ref()))
-            .or_else(|| {
-                settings
-                    .and_then(|start| start.model.as_ref())
-                    .or_else(|| last.and_then(|pick| pick.model.as_ref()))
-                    .filter(|id| service.check_model_offer(instance, offered, id).is_ok())
-            })
-            .or(offered.default_model.as_ref())
-            .ok_or_else(|| {
-                error_outcome(
-                    ErrorCode::InvalidModel,
-                    "Choose a Model. This harness has no default here.",
-                )
-            })?;
-        let matching = |start: &&NewThreadStart| start.model.as_ref().is_none_or(|id| id == model);
-        let requested = args
-            .effort
-            .as_ref()
-            .or_else(|| project.filter(matching)?.effort.as_ref());
-        let effort = requested.or_else(|| {
-            settings
-                .filter(matching)
-                .and_then(|start| start.effort.as_ref())
-                .or_else(|| {
-                    last.filter(|pick| {
-                        settings.is_none_or(|start| start.model.is_none()) && pick.model.as_ref() == Some(model)
-                    })?
-                    .effort
-                    .as_ref()
-                })
-                .filter(|id| service.check_effort(Some(instance), cwd, Some(model), id).is_ok())
-        });
-        let chosen_mode = args.mode.clone().or_else(|| project?.mode.clone());
-        let mode = chosen_mode.clone().unwrap_or_else(|| service.start_access(instance));
-        let configured_access = mode == CONFIGURED_ACCESS && chosen_mode.is_none();
+        let choices = service.first_choices(instance, cwd, defaults, StartRequest::Launch(args))?;
+        let model = choices.model.or_else(|| offered.default_model.clone()).ok_or_else(|| {
+            error_outcome(
+                ErrorCode::InvalidModel,
+                "Choose a Model. This harness has no default here.",
+            )
+        })?;
+        let mode = choices.mode;
+        let configured_access =
+            mode == CONFIGURED_ACCESS && args.mode.is_none() && defaults.mode_for(instance).is_none();
         let mode = if configured_access { baseline.clone() } else { mode };
         let inst = service.resolve_runnable_instance(instance, false, None)?;
         Ok(LaunchChoice {
             instance: instance.clone(),
             name: inst.name,
-            model: model.clone(),
-            effort: effort.cloned(),
-            effort_required: requested.is_some(),
+            model,
+            effort: choices.effort,
+            effort_required: args.effort.is_some() || defaults.effort.is_some() && defaults.applies_to(instance),
             mode,
             configured_access,
+            project_baseline: offered
+                .modes
+                .first()
+                .filter(|_| {
+                    args.mode.is_none() && defaults.mode_for(instance).is_some() && inst.kind.configured_access()
+                })
+                .cloned(),
         })
     }
 
@@ -201,7 +178,7 @@ impl LaunchSelection {
         peer: u64,
         args: &LaunchThread,
         cwd: &str,
-        defaults: &NewThreadStart,
+        defaults: &ProjectStart,
         log: &mut Log,
     ) -> Poll<Result<(), RequestOutcome>> {
         if service.checking_instances() {
@@ -255,7 +232,7 @@ impl LaunchSelection {
         service: &Service,
         args: &LaunchThread,
         cwd: &str,
-        defaults: &NewThreadStart,
+        defaults: &ProjectStart,
     ) -> Result<LaunchChoice, RequestOutcome> {
         let choice = self.choose(service, args, cwd, defaults)?;
         if service.checking_instances()

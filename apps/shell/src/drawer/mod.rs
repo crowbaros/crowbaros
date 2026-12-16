@@ -716,6 +716,9 @@ impl AgentSurface {
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(intent, AgentIntent::TakeKeyboard) {
+            self.navigation_mut().settings_return = None;
+        }
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
@@ -853,6 +856,8 @@ impl AgentSurface {
                 }
                 if let Some(window) = window {
                     match target {
+                        FocusTarget::Surface | FocusTarget::Composer
+                            if self.navigation_mut().restore_project_row(window, cx) => {}
                         FocusTarget::Surface => window.focus(&self.focus, cx),
                         FocusTarget::Composer => self.focus_composer(window, cx),
                         FocusTarget::ProjectRemote => {

@@ -12,6 +12,7 @@ fn saved(id: &str, primary: &str) -> ProjectSummary {
         name: "Books".into(),
         primary: primary.into(),
         folder_identities: Default::default(),
+        start: Default::default(),
         folders: vec![],
     }
 }
@@ -1232,4 +1233,284 @@ fn a_home_draft_typed_before_the_offer_never_pins_a_project_preference_when_reop
         AgentCommand::Send { thread: None, project: None, text, model: None, effort: None, .. }
         if text == "At home"
     )));
+}
+
+fn with_start() -> ProjectSummary {
+    let mut project = saved("one", "/work/Books");
+    project.start = crowbar_protocol::lever::ProjectStart {
+        instance: Some("opencode".into()),
+        model: Some("acme/large".into()),
+        effort: Some("high".into()),
+        mode: Some("ask-first".into()),
+    };
+    project
+}
+
+fn project_with_settings() -> AgentController {
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{InstancesSnapshot, NewThreadStart};
+    let mut ctrl = project_controller();
+    ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            harness_instance("other", "opencode", "Other"),
+            harness_instance("opencode", "opencode", "OpenCode"),
+        ],
+        new_thread: NewThreadStart {
+            instance: Some("other".into()),
+            model: Some("beta/pro".into()),
+            mode: Some("full-access".into()),
+            effort: Some("low".into()),
+        },
+        ..Default::default()
+    }));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![with_start(), saved("two", "/other/Books")],
+        None,
+    ));
+    ctrl
+}
+
+#[test]
+fn a_project_start_is_checked_in_its_folder_and_kept_separate_from_explicit_picks() {
+    let mut ctrl = project_with_settings();
+    let opened = act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    assert!(!has_command(&opened, |c| matches!(
+        c,
+        AgentCommand::FetchModes { .. } | AgentCommand::FetchEfforts { .. } | AgentCommand::SetLastPick { .. }
+    )));
+    assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("high"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("ask-first"));
+    assert_eq!(ctrl.state().pending_instance(), None);
+    assert_eq!(ctrl.state().pending_model(), None);
+    assert_eq!(ctrl.state().pending_effort(), None);
+    assert_eq!(ctrl.state().pending_mode(), None);
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    let checking = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&checking);
+    assert!(has_command(
+        &checking,
+        |c| matches!(c,AgentCommand::FetchModes{instance:Some(id),scope:s,..} if id=="opencode" && *s==scope)
+    ));
+    let checked = ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+    no_start(&checked);
+    assert!(has_command(
+        &checked,
+        |c| matches!(c,AgentCommand::FetchEfforts{instance:Some(id),model,scope:s} if id=="opencode" && model=="acme/large" && *s==scope)
+    ));
+    let start = ctrl.handle_event(catalog(scope, effort("high")));
+    assert!(has_command(
+        &start,
+        |c| matches!(c,AgentCommand::Send{thread:None,project:Some(p),text,mode:None,model:None,effort:None,..} if **p==with_start() && text=="Read this")
+    ));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t".into(),
+        turn: 1,
+    });
+    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("high"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("ask-first"));
+}
+
+#[test]
+fn changing_project_defaults_cancels_a_check_but_keeps_the_draft_and_any_explicit_picks() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_with_settings();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Stay here".into()));
+    let scope = ctrl.state().catalog_scope();
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    no_start(&ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer()))));
+    assert!(ctrl.render_snapshot().checking_start);
+    let reset = ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    no_start(&reset);
+    assert!(!ctrl.render_snapshot().checking_start);
+    assert_ne!(scope, ctrl.state().catalog_scope());
+    no_start(&ctrl.handle_event(catalog(scope, effort("high"))));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("again")));
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("low"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "other".into(),
+        model: "acme/small".into(),
+    }));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("medium".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    no_start(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
+    assert_eq!(ctrl.current_draft(), "Stay here");
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/small"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("medium"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+}
+
+#[test]
+fn project_choices_are_resolved_again_on_retarget_and_when_a_draft_reopens() {
+    let mut ctrl = project_with_settings();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    let first = ctrl.render_snapshot().active_unsent.unwrap();
+    assert_eq!(
+        ctrl.render_snapshot().unsent_threads[0].instance.as_deref(),
+        Some("opencode")
+    );
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Other text".into()));
+    let mut updated = with_start();
+    updated.start.model = Some("beta/pro".into());
+    updated.start.effort = None;
+    ctrl.handle_event(AgentEvent::Projects(vec![updated, saved("two", "/other/Books")], None));
+    act(&mut ctrl, ThreadAction::OpenDraft(first));
+    assert_eq!(ctrl.current_draft(), "Read this");
+    assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+    assert_eq!(ctrl.state().shown_effort(), None);
+    no_start(&retarget(&mut ctrl, Some("two")));
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("low"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+    assert_eq!(ctrl.current_draft(), "Read this");
+}
+
+#[test]
+fn an_unavailable_project_choice_keeps_the_text_quotes_and_attachments_for_a_deliberate_retry() {
+    use crate::agent::controller::StagedDocument;
+    let mut ctrl = project_with_settings();
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Consider this".into()));
+    ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "excerpt".into(),
+        markdown: "excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: "source".into(),
+    });
+    let target_key = ctrl.attachment_intake_context().0;
+    ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key,
+        images: vec![],
+        documents: vec![StagedDocument {
+            id: 0,
+            name: "Notes".into(),
+            path: "/work/Notes".into(),
+            canonical_path: "/work/Notes".into(),
+            size: Some(16),
+        }],
+        notice: None,
+    });
+    let before = ctrl.render_snapshot();
+    assert_eq!(before.staged_documents.len(), 1);
+    no_start(&retarget(&mut ctrl, Some("one")));
+    let scope = ctrl.state().catalog_scope();
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let mut offer = sample_offer();
+    offer.models.truncate(1);
+    no_start(&ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(offer))));
+    assert!(ctrl.state().draft_problem().is_some_and(|e| e.contains("acme/large")));
+    no_start(&ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer()))));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    no_start(&ctrl.handle_event(catalog(scope, effort("low"))));
+    assert!(ctrl.state().draft_problem().is_some_and(|e| e.contains("high")));
+    assert_eq!(ctrl.current_draft(), "Consider this");
+    assert_eq!(ctrl.render_snapshot().staged_documents, before.staged_documents);
+    assert_eq!(ctrl.render_snapshot().staged_quotes, before.staged_quotes);
+    assert_eq!(ctrl.state().thread(), None);
+}
+
+#[test]
+fn project_modes_cannot_widen_settings_and_removed_harnesses_do_not_fall_back() {
+    let mut ctrl = project_controller();
+    let mut project = with_start();
+    project.start.mode = Some("full-access".into());
+    ctrl.handle_event(AgentEvent::Projects(vec![project.clone()], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Draft".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().draft_problem().is_some_and(|e| e.contains("access")));
+    project.start.instance = Some("gone".into());
+    ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+    ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+        instances: vec![crate::agent::tests::harness_instance(
+            "opencode", "opencode", "OpenCode",
+        )],
+        ..Default::default()
+    }));
+    assert_eq!(ctrl.state().active_instance(), Some("gone"));
+    assert!(ctrl.state().instance_unusable().is_some());
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(ctrl.current_draft(), "Draft");
+}
+
+#[test]
+fn a_late_refusal_after_the_start_changed_keeps_the_message_and_shows_the_new_choices() {
+    let mut ctrl = project_with_settings();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_event(catalog(scope, effort("high")));
+    assert!(has_command(&ctrl.handle_intent(AgentIntent::Enter), |c| matches!(
+        c,
+        AgentCommand::Send { .. }
+    )));
+    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+    ctrl.handle_event(AgentEvent::Error {
+        code: "project-error".into(),
+        message: "Check the new choices and try again.".into(),
+        request: None,
+    });
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.current_draft(), "Read this");
+    assert_eq!(ctrl.state().error(), Some("Check the new choices and try again."));
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &retry,
+        |c| matches!(c,AgentCommand::FetchModes{instance:Some(id),..} if id=="other")
+    ));
+    no_start(&retry);
+}
+
+#[test]
+fn an_echo_of_a_picker_choice_does_not_cancel_the_effort_query_for_that_choice() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+    let pick = ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    assert!(has_command(
+        &pick,
+        |c| matches!(c,AgentCommand::FetchEfforts{model,..} if model=="acme/large")
+    ));
+    let mut echoed = status(true, true);
+    echoed.last_pick.instance = Some("opencode".into());
+    echoed.last_pick.model = Some("acme/large".into());
+    ctrl.handle_event(AgentEvent::Status(echoed));
+    ctrl.handle_event(catalog(scope, effort("high")));
+    assert!(ctrl.state().has_efforts_for("acme/large"));
+}
+
+#[test]
+fn a_changed_inherited_start_does_not_submit_a_draft_waiting_for_folder_capabilities() {
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Consider this".into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let mut settings = status(true, true);
+    settings.new_thread.model = Some("acme/large".into());
+    no_start(&ctrl.handle_event(AgentEvent::Status(settings)));
+    no_start(&ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer()))));
+    assert_eq!(ctrl.current_draft(), "Consider this");
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    assert!(!ctrl.render_snapshot().checking_start);
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("again")));
 }

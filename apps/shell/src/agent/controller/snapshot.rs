@@ -91,6 +91,15 @@ impl AgentController {
         let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
         let review_parent = self.in_hand.review.parent(&self.state);
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
+        let mut unsent_threads = self.composer.unsent_threads.clone();
+        for draft in &mut unsent_threads {
+            self.state.draft_labels(
+                draft.project.as_ref().map(|p| &p.start),
+                draft.inherited_instance,
+                &mut draft.instance,
+                &mut draft.model,
+            );
+        }
         AgentRenderSnapshot {
             state: self.state.clone(),
             place: self.in_hand.place(&self.state),
@@ -117,7 +126,7 @@ impl AgentController {
                 self.composer.attachment_notice.clone()
             },
             draft_threads: self.composer.draft_thread_ids(),
-            unsent_threads: self.composer.unsent_threads.clone(),
+            unsent_threads,
             active_unsent: match &self.in_hand.before_list {
                 Some(ThreadAction::OpenDraft(id)) => Some(id.clone()),
                 _ => self.composer.active_unsent.clone(),

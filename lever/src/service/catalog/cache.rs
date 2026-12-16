@@ -346,39 +346,51 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn wait_for_saved_catalog(
-        &mut self,
-        client: SendClient,
-        mut request: ClientRequest,
-    ) -> Option<ClientRequest> {
+    pub(in super::super) fn checking_saved_catalog(&self, request: &ClientRequest, cwd: Option<&str>) -> bool {
         if !self.instances.checking() {
-            return Some(request);
+            return false;
         }
-        let (ClientRequest::Models {
-            instance,
-            cwd,
-            refresh: false,
-            ..
+        let folder = cwd.is_some_and(|dir| dir != super::default_cwd());
+        let instance = match request {
+            ClientRequest::Models {
+                instance,
+                refresh: false,
+                ..
+            }
+            | ClientRequest::Efforts { instance, .. } => instance,
+            ClientRequest::Send {
+                thread: None, instance, ..
+            } if folder => instance,
+            ClientRequest::SetProjectStart(change) if folder => &change.start.instance,
+            _ => return false,
+        };
+        let saved = |id: &str, slot: &InstanceCatalog| slot.unverified.contains_key(&self.models_dir(id, cwd));
+        if instance.is_none() && folder {
+            return self.catalog.by_instance.iter().any(|(id, slot)| saved(id, slot));
         }
-        | ClientRequest::Efforts { instance, cwd, .. }) = &mut request
-        else {
-            return Some(request);
-        };
-        let Ok(inst) = self.resolve_query_instance(instance.as_deref()) else {
-            return Some(request);
-        };
-        let dir = self.models_dir(&inst.id, cwd.as_deref());
-        if self
+        self.resolve_query_instance(instance.as_deref()).is_ok_and(|inst| {
+            self.catalog
+                .instance(&inst.id)
+                .is_some_and(|slot| saved(&inst.id, slot))
+        })
+    }
+
+    pub(in super::super) fn wait_for_saved_catalog(&mut self, client: SendClient, request: ClientRequest) {
+        self.catalog.checking.push((client, request));
+    }
+
+    pub(in super::super) fn cancel_saved_starts(&mut self) {
+        let stopped = self
             .catalog
-            .instance(&inst.id)
-            .is_some_and(|i| i.unverified.contains_key(&dir))
-        {
-            *instance = Some(inst.id);
-            self.catalog.checking.push((client, request));
-            None
-        } else {
-            Some(request)
-        }
+            .checking
+            .extract_if(.., |(_, request)| matches!(request, ClientRequest::Send { .. }))
+            .map(|(client, _)| super::PeerReply {
+                peer_id: client.peer_id,
+                message: super::error_reply(super::ErrorCode::Refused, "The new thread was stopped before it began."),
+                subscribe: None,
+            })
+            .collect::<Vec<_>>();
+        self.reply_later_all(stopped);
     }
 
     pub(in super::super) fn take_saved_queries(&mut self) -> Vec<(SendClient, ClientRequest)> {

@@ -5,7 +5,8 @@ use crate::log::Log;
 use crate::project::copies::{self, CopyPlan};
 use crate::project::{CheckedFolders, FolderJob, ProjectError};
 use crowbar_protocol::lever::{
-    CancelProjectCopy, CreateProjectCopy, DirectoryIdentity, ErrorCode, Event, ProjectCopies, Reply,
+    CancelProjectCopy, CreateProjectCopy, DirectoryIdentity, ErrorCode, Event, ProjectCopies, ProjectSummary, Reply,
+    SetProjectStart,
 };
 
 fn answer(reply: Reply) -> RequestOutcome {
@@ -70,6 +71,20 @@ impl Service {
                     projects,
                 })
             },
+            Err(error) => error_outcome(error.code(), error.message()),
+        }
+    }
+
+    pub(super) fn set_project_start(
+        &mut self,
+        change: SetProjectStart,
+        folders: Option<&[crate::project::Folder]>,
+    ) -> RequestOutcome {
+        if let Err(outcome) = self.check_project_start(&change, folders) {
+            return outcome;
+        }
+        match self.record().save_project_start(&change) {
+            Ok(projects) => saved(Some(change.project), projects),
             Err(error) => error_outcome(error.code(), error.message()),
         }
     }
@@ -194,12 +209,16 @@ impl Service {
             }
         };
         let projects = self.recorded().projects()?;
-        Ok(RequestOutcome {
-            broadcasts: vec![Broadcast {
-                thread_id: PROJECTS_SUBSCRIPTION.to_string(),
-                message: Event::Projects { projects }.into(),
-            }],
-            ..answer(Reply::ProjectSaved { project })
-        })
+        Ok(saved(project, projects))
+    }
+}
+
+fn saved(project: Option<String>, projects: Vec<ProjectSummary>) -> RequestOutcome {
+    RequestOutcome {
+        broadcasts: vec![Broadcast {
+            thread_id: PROJECTS_SUBSCRIPTION.to_string(),
+            message: Event::Projects { projects }.into(),
+        }],
+        ..answer(Reply::ProjectSaved { project })
     }
 }

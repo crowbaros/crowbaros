@@ -6,12 +6,14 @@ mod launch;
 mod probes;
 mod search;
 mod selection;
+mod starts;
 
 pub(super) use launch::{LaunchChoice, LaunchSelection};
 pub(super) use probes::ProbeAnswer;
 use probes::{Probe, Reader};
 pub(super) use search::Search;
 pub(super) use selection::CatalogChoice;
+pub(super) use starts::{FirstChoices, StartRequest};
 
 use super::instance_resolve::{customized_models, offers_free_hosted_models};
 use super::wire::{
@@ -26,7 +28,7 @@ use crate::project::{Folder, FolderFingerprint};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
-    InstanceState, Reply as WireReply, STARTING_MODES, starting_mode,
+    InstanceState, ProjectStart, Reply as WireReply, starting_mode,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -74,10 +76,17 @@ pub(super) struct ModelChange {
     pub(super) requested_instance: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ModelQuery {
+    pub(super) peer_id: u64,
+    pub(super) include_hidden: bool,
+    pub(super) project_start: ProjectStart,
+}
+
 #[derive(Default)]
 pub(super) struct ModelReaders {
     pub(super) folder: Option<FolderFingerprint>,
-    pub(super) queries: Vec<(u64, bool)>,
+    pub(super) queries: Vec<ModelQuery>,
     pub(super) changes: Vec<ModelChange>,
 }
 
@@ -336,12 +345,8 @@ impl CatalogState {
         };
         for reader in cat.take_readers(&probe) {
             match reader {
-                Reader::Models {
-                    peer,
-                    include_hidden,
-                    refresh,
-                } => {
-                    waiters.queries.push((peer, include_hidden));
+                Reader::Models { query, refresh } => {
+                    waiters.queries.push(query);
                     replace |= refresh;
                 }
                 Reader::Lookup { peer, refresh: true } => {
@@ -726,16 +731,8 @@ impl Service {
     }
 
     pub(super) fn start_access(&self, instance: &str) -> String {
-        let start = self.new_thread_start();
-        if self.configured_access(instance) {
-            return start.access_for(instance).unwrap_or(CONFIGURED_ACCESS).to_string();
-        }
-        start
-            .mode
-            .as_deref()
-            .filter(|id| STARTING_MODES.contains(id))
-            .filter(|id| self.instance_config(instance).is_none_or(|i| i.kind.permits_mode(id)))
-            .unwrap_or(crate::harness::STARTING_MODE)
+        self.new_thread_start()
+            .start_mode(self.instance_config(instance))
             .to_string()
     }
 
@@ -880,14 +877,13 @@ impl Service {
 
     pub(super) fn handle_models(
         &mut self,
-        peer_id: u64,
+        query: ModelQuery,
         requested_instance: Option<&str>,
         destination: CatalogDirectory<'_>,
         refresh: bool,
-        include_hidden: bool,
         log: &mut Log,
     ) -> RequestOutcome {
-        let inst = match self.resolve_query_instance(requested_instance) {
+        let inst = match self.resolve_query_instance(requested_instance.or(query.project_start.instance.as_deref())) {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
         };
@@ -907,11 +903,18 @@ impl Service {
             && !empty_cached
             && let Some(catalog) = cached
         {
-            let models = self.customized_models_for(&instance_id, catalog, include_hidden);
+            let models = self.customized_models_for(&instance_id, catalog, query.include_hidden);
             let free = self.free_hosted_models_for(&instance_id);
             let steering = self.catalog.steering(&instance_id);
             return RequestOutcome {
-                reply: Some(models_reply(Some(&instance_id), catalog, models, free, steering)),
+                reply: Some(models_reply(
+                    Some(&instance_id),
+                    catalog,
+                    models,
+                    free,
+                    steering,
+                    query.project_start,
+                )),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -957,8 +960,7 @@ impl Service {
             Probe::models(dir),
             folders,
             Reader::Models {
-                peer: peer_id,
-                include_hidden,
+                query,
                 refresh: checked && (refresh || empty_cached),
             },
         );

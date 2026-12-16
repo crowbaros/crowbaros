@@ -1,0 +1,276 @@
+use super::access::{AccessMode, CONFIGURED_ACCESS};
+use super::harness::{HarnessInstanceConfig, HarnessInstanceStatus, LastPick, NewThreadStart, Offer, STARTING_MODES};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectStart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl ProjectStart {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+    }
+
+    pub fn applies_to(&self, instance: &str) -> bool {
+        self.instance.as_deref().is_none_or(|id| id == instance)
+    }
+
+    pub fn mode_for(&self, instance: &str) -> Option<&str> {
+        self.mode.as_deref().filter(|_| self.applies_to(instance))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetProjectStart {
+    pub project: String,
+    pub expected: ProjectStart,
+    pub start: ProjectStart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartSource {
+    Project,
+    Settings,
+    LastPick,
+    Harness,
+}
+
+impl StartSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Project => "This project",
+            Self::Settings => "Lever Settings",
+            Self::LastPick => "Lever Settings · Last picked",
+            Self::Harness => "Harness default in this folder",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct StartDefaults<'a> {
+    pub project: &'a ProjectStart,
+    pub settings: &'a NewThreadStart,
+    pub last: &'a LastPick,
+}
+
+impl<'a> StartDefaults<'a> {
+    pub fn instance(self, instances: &'a [HarnessInstanceStatus]) -> Option<(&'a str, StartSource)> {
+        if let Some(id) = self.project.instance.as_deref() {
+            return Some((id, StartSource::Project));
+        }
+        let enabled = |id: &&str| instances.iter().any(|i| i.config.enabled && i.config.id == *id);
+        if let Some(id) = self.settings.instance.as_deref().filter(enabled) {
+            return Some((id, StartSource::Settings));
+        }
+        if let Some(id) = self.last.instance.as_deref().filter(enabled) {
+            return Some((id, StartSource::LastPick));
+        }
+        instances
+            .iter()
+            .find(|i| i.config.enabled)
+            .map(|i| (i.config.id.as_str(), StartSource::Settings))
+    }
+
+    pub fn mode(self, instance: &'a HarnessInstanceStatus, first: Option<&'a str>) -> Option<(&'a str, StartSource)> {
+        let id = &instance.config.id;
+        if let Some(mode) = self.project.mode_for(id) {
+            return Some((mode, StartSource::Project));
+        }
+        if instance.config.kind.configured_access() {
+            return self
+                .settings
+                .access_for(id)
+                .map(|mode| (mode, StartSource::Settings))
+                .or_else(|| first.map(|mode| (mode, StartSource::Harness)));
+        }
+        Some((self.settings.start_mode(Some(&instance.config)), StartSource::Settings))
+    }
+
+    pub fn model_in(self, instance: &str, offer: Option<&'a Offer>) -> Option<(&'a str, StartSource)> {
+        let inherited = self.model(instance);
+        let Some(offer) = offer.filter(|o| o.instance.as_deref() == Some(instance)) else {
+            return inherited;
+        };
+        if let Some((id, source)) = inherited
+            && (source == StartSource::Project || offer.models.iter().any(|m| m.id == id))
+        {
+            return Some((id, source));
+        }
+        offer
+            .default_model
+            .as_deref()
+            .map(|model| (model, StartSource::Harness))
+    }
+
+    pub fn model(self, instance: &str) -> Option<(&'a str, StartSource)> {
+        if self.project.applies_to(instance)
+            && let Some(model) = self.project.model.as_deref()
+        {
+            return Some((model, StartSource::Project));
+        }
+        if self.settings.instance.as_deref().is_none_or(|id| id == instance)
+            && let Some(model) = self.settings.model.as_deref()
+        {
+            return Some((model, StartSource::Settings));
+        }
+        self.last
+            .model
+            .as_deref()
+            .filter(|_| self.last.instance.as_deref() == Some(instance))
+            .map(|id| (id, StartSource::LastPick))
+    }
+
+    pub fn effort(self, instance: &str, model: Option<&str>) -> Option<(&'a str, StartSource)> {
+        if self.project.applies_to(instance)
+            && (self.project.model.is_none() || self.project.model.as_deref() == model)
+            && let Some(effort) = self.project.effort.as_deref()
+        {
+            return Some((effort, StartSource::Project));
+        }
+        if self.settings.instance.as_deref().is_none_or(|id| id == instance)
+            && (self.settings.model.is_none() || self.settings.model.as_deref() == model)
+            && let Some(effort) = self.settings.effort.as_deref()
+        {
+            return Some((effort, StartSource::Settings));
+        }
+        self.last
+            .effort
+            .as_deref()
+            .filter(|_| {
+                self.settings.model.is_none()
+                    && self.last.instance.as_deref() == Some(instance)
+                    && self.last.model.as_deref() == model
+            })
+            .map(|id| (id, StartSource::LastPick))
+    }
+}
+
+impl NewThreadStart {
+    pub fn start_mode(&self, instance: Option<&HarnessInstanceConfig>) -> &str {
+        if let Some(config) = instance.filter(|config| config.kind.configured_access()) {
+            return self.access_for(&config.id).unwrap_or(CONFIGURED_ACCESS);
+        }
+        self.mode
+            .as_deref()
+            .filter(|mode| STARTING_MODES.contains(mode) && instance.is_none_or(|i| i.kind.permits_mode(mode)))
+            .unwrap_or("ask-first")
+    }
+
+    pub fn permits_project_mode(
+        &self,
+        instance: Option<&HarnessInstanceConfig>,
+        baseline: Option<&str>,
+        mode: &str,
+    ) -> bool {
+        let limit = self.start_mode(instance);
+        instance.is_none_or(|i| i.kind.permits_mode(mode))
+            && (limit == CONFIGURED_ACCESS || project_mode_fits(mode, limit))
+            && (instance.is_none_or(|i| !i.kind.configured_access())
+                || baseline.is_some_and(|base| project_mode_fits(mode, base)))
+    }
+}
+
+fn project_mode_fits(mode: &str, limit: &str) -> bool {
+    match (mode, limit) {
+        ("ask-first", "ask-first" | "full-access") | ("full-access", "full-access") => true,
+        _ => AccessMode::parse(mode)
+            .zip(AccessMode::parse(limit))
+            .is_some_and(|(mode, limit)| mode.within(limit)),
+    }
+}
+
+pub fn project_settings_page(project: &str) -> String {
+    format!("projects/{project}")
+}
+
+pub fn project_settings_id(page: &str) -> Option<&str> {
+    let id = page.strip_prefix("projects/")?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_picks_are_specific_to_their_harness_and_model() {
+        let project = ProjectStart {
+            instance: Some("work".into()),
+            model: Some("writer".into()),
+            effort: Some("high".into()),
+            mode: Some("ask-first".into()),
+        };
+        let settings = NewThreadStart {
+            instance: Some("work".into()),
+            model: Some("reader".into()),
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        let last = LastPick {
+            instance: Some("personal".into()),
+            model: Some("writer".into()),
+            effort: Some("medium".into()),
+        };
+        let defaults = StartDefaults {
+            project: &project,
+            settings: &settings,
+            last: &last,
+        };
+        assert_eq!(defaults.model("work"), Some(("writer", StartSource::Project)));
+        assert_eq!(
+            defaults.effort("work", Some("writer")),
+            Some(("high", StartSource::Project))
+        );
+        assert_eq!(
+            defaults.effort("work", Some("reader")),
+            Some(("low", StartSource::Settings))
+        );
+        assert_eq!(defaults.model("personal"), Some(("writer", StartSource::LastPick)));
+        assert_eq!(defaults.model("other"), None);
+        assert_eq!(defaults.effort("other", Some("writer")), None);
+        assert_eq!(project.mode_for("other"), None);
+        let reset = ProjectStart::default();
+        assert_eq!(
+            StartDefaults {
+                project: &reset,
+                ..defaults
+            }
+            .model("work"),
+            Some(("reader", StartSource::Settings))
+        );
+    }
+
+    #[test]
+    fn inherited_modes_can_only_tighten_comparable_access() {
+        for (choice, limit) in [
+            ("ask-first", "full-access"),
+            ("read-only", "workspace-write"),
+            ("workspace-write", "unrestricted"),
+        ] {
+            assert!(project_mode_fits(choice, limit));
+            assert!(!project_mode_fits(limit, choice));
+        }
+        assert!(!project_mode_fits("workspace-write+network", "workspace-write"));
+        assert!(!project_mode_fits("read-only", "ask-first"));
+        assert!(!project_mode_fits("unrestricted", "configured"));
+        assert!(!project_mode_fits("yolo", "full-access"));
+    }
+
+    #[test]
+    fn a_project_link_only_names_an_id() {
+        assert_eq!(project_settings_id(&project_settings_page("p-123")), Some("p-123"));
+        for invalid in ["projects/", "projects/../work", "projects/p-123?other", "projects/%2f"] {
+            assert_eq!(project_settings_id(invalid), None);
+        }
+    }
+}

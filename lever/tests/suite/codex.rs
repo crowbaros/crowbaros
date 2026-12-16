@@ -486,6 +486,54 @@ fn review_targets_compare_the_effective_access_in_the_parents_folder() {
 }
 
 #[test]
+fn project_access_tightens_the_folder_and_cannot_override_a_stricter_configuration() {
+    let dir = TempDir::new();
+    let folder = dir.0.join("Book");
+    std::fs::create_dir(&folder).unwrap();
+    let full = dir.0.join("full");
+    std::fs::write(&full, "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let opened = call(&mut peer, json!({"op":"open-project","path":folder}));
+    let project = &opened["project"];
+    let models = json!({"op":"models","instance":"fixture","cwd":folder,"refresh":true});
+    let offer = call(&mut peer, models.clone());
+    assert_eq!(offer["modes"][0]["id"], "unrestricted", "{offer}");
+    let read = json!({"instance":"fixture","mode":"read-only"});
+    let unrestricted = json!({"instance":"fixture","mode":"unrestricted"});
+    let change = |expected: &Value, start: &Value| json!({"op":"set-project-start","project":project,"expected":expected,"start":start});
+    let saved = call(&mut peer, change(&json!({}), &read));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let request = json!({"op":"send","project":project,"cwd":folder,"text":"hello"});
+    let sent = call(&mut peer, request.clone());
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    assert_eq!(std::fs::read_to_string(dir.0.join("opened")).unwrap(), "read-only");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("access")).unwrap(),
+        "readOnly/on-request"
+    );
+    let saved = call(&mut peer, change(&read, &unrestricted));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    std::fs::remove_file(full).unwrap();
+    let offer = call(&mut peer, models);
+    assert_eq!(offer["modes"][0]["id"], "read-only", "{offer}");
+    let rejected = call(&mut peer, request);
+    assert_eq!(rejected["code"], "invalid-mode", "{rejected}");
+    assert_eq!(resume(&mut peer, thread)["mode"], "read-only");
+    assert_eq!(call(&mut peer, change(&unrestricted, &read))["reply"], "project-saved");
+    assert_eq!(call(&mut peer, change(&read, &unrestricted))["code"], "invalid-mode");
+    assert_eq!(
+        call(&mut peer, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() {
     let dir = TempDir::new();
     let full = dir.0.join("full");

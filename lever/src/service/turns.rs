@@ -99,6 +99,7 @@ pub(super) struct PendingMoveCommit {
 }
 
 pub(super) struct LaunchStart {
+    pub(super) project_baseline: Option<String>,
     pub(super) instance: String,
     pub(super) cwd: String,
     pub(super) session: crate::harness::LaunchSession,

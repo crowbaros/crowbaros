@@ -337,8 +337,9 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
                     self.title = None;
-                    self.mode = self.shown_mode();
-                    let target = self.pending_instance.take().or_else(|| self.default_instance.clone());
+                    let start = self.resolved_start();
+                    self.mode = start.mode;
+                    let target = start.instance;
                     self.thread_instance.clear();
                     self.thread_instance.set_target(target.clone());
                     self.thread_instance.session = target;
@@ -347,8 +348,9 @@ impl AgentState {
                         .as_deref()
                         .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
                         .map(|i| i.config.name.clone());
-                    self.model = self.new_thread_model();
-                    self.effort = self.new_thread_effort();
+                    self.model = start.model;
+                    self.effort = start.effort;
+                    self.pending_instance = None;
                     self.pending_model = None;
                     self.pending_effort = None;
                     self.thread_commands = None;
@@ -357,7 +359,7 @@ impl AgentState {
                     self.pending_instance = None;
                 }
                 self.thread = Some(thread);
-                self.cwd.project = None;
+                self.new_thread.project = None;
                 self.cwd.chosen = false;
                 self.active_turn = Some(turn);
                 self.error = None;
@@ -1223,7 +1225,7 @@ impl AgentState {
                     || self.enabled_instance_ids != enabled_ids
                     || self.instances.as_slice() != snapshot.instances.as_slice()
                     || self.no_harness != no_harness
-                    || self.new_thread != snapshot.new_thread
+                    || self.new_thread.settings != snapshot.new_thread
                     || self.settings_error != snapshot.settings_error;
                 let mut catalog_invalidated = false;
                 let mut active_offer_invalidated = false;
@@ -1283,12 +1285,12 @@ impl AgentState {
                     self.free_hosted_models = inst.config.free_hosted_models;
                     changed = true;
                 }
-                let pinned_fell_back = self.new_thread.instance.is_some()
+                let pinned_fell_back = self.new_thread.settings.instance.is_some()
                     && self.default_instance.is_some()
-                    && self.new_thread.instance != self.default_instance;
+                    && self.new_thread.settings.instance != self.default_instance;
                 if (pinned_fell_back
                     || (prev_default != self.default_instance
-                        && self.new_thread.model.is_none()
+                        && self.new_thread.settings.model.is_none()
                         && self.server_last_pick.instance != self.default_instance))
                     && (self.last_model.is_some() || self.last_effort.is_some())
                 {

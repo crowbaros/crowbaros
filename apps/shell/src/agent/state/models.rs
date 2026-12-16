@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, STARTING_MODES};
+use crowbar_protocol::lever::{
+    HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource,
+};
 
 use super::super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
@@ -41,12 +43,111 @@ impl AgentState {
         self.pending_effort.as_deref()
     }
 
-    pub(crate) fn draft_mode(&self) -> Option<&str> {
-        self.pending_mode.as_deref()
-    }
-
     pub(crate) fn pending_mode(&self) -> Option<&str> {
         self.pending_mode.as_deref().filter(|mode| self.permits_mode(mode))
+    }
+
+    pub(crate) fn draft_project(&self) -> Option<&crowbar_protocol::lever::ProjectSummary> {
+        self.new_thread.project.as_ref()
+    }
+
+    fn defaults_for<'a>(&'a self, project: &'a ProjectStart) -> StartDefaults<'a> {
+        StartDefaults {
+            project,
+            settings: &self.new_thread.settings,
+            last: &self.server_last_pick,
+        }
+    }
+
+    fn project_defaults(&self) -> Option<StartDefaults<'_>> {
+        self.draft_project().map(|project| self.defaults_for(&project.start))
+    }
+
+    pub(super) fn resolved_start(&self) -> ProjectStart {
+        ProjectStart {
+            instance: self.active_instance().map(str::to_owned),
+            model: self.new_thread_model(),
+            effort: self.new_thread_effort(),
+            mode: self.shown_mode(),
+        }
+    }
+
+    pub(crate) fn draft_picks(&self) -> ProjectStart {
+        ProjectStart {
+            instance: self.pending_instance.clone(),
+            model: self.pending_model.clone(),
+            effort: self.pending_effort.clone(),
+            mode: self.pending_mode.clone(),
+        }
+    }
+
+    pub(crate) fn draft_labels(
+        &self,
+        project: Option<&ProjectStart>,
+        inherited_instance: bool,
+        instance: &mut Option<String>,
+        model: &mut Option<String>,
+    ) {
+        if (inherited_instance || instance.is_none())
+            && let Some(id) = project
+                .and_then(|p| p.instance.as_ref())
+                .or(self.default_instance.as_ref())
+        {
+            *instance = Some(id.clone());
+        }
+        if model.is_none() {
+            *model = match (project, instance.as_deref()) {
+                (Some(start), Some(id)) => self.defaults_for(start).model(id).map(|(model, _)| model.to_owned()),
+                (None, _) => self.last_model.clone(),
+                _ => None,
+            };
+        }
+    }
+
+    pub(crate) fn project_sources(&self) -> Option<[(&'static str, &'static str); 4]> {
+        let start = self.project_defaults()?;
+        let source = |explicit: &Option<String>, inherited: Option<StartSource>| {
+            if explicit.is_some() {
+                "This draft"
+            } else {
+                inherited.unwrap_or(StartSource::Harness).label()
+            }
+        };
+        let harness = start
+            .instance(self.instances.as_slice())
+            .map_or(StartSource::Settings, |(_, source)| source);
+        let mode = if self.project_mode().is_some() {
+            Some(StartSource::Project)
+        } else if self.configured_access(self.active_instance())
+            && self.new_thread.settings.access_for(self.active_instance()?).is_none()
+        {
+            Some(StartSource::Harness)
+        } else {
+            Some(StartSource::Settings)
+        };
+        Some([
+            ("Harness", source(&self.pending_instance, Some(harness))),
+            (
+                "Model",
+                source(&self.pending_model, self.project_model().map(|(_, s)| s)),
+            ),
+            (
+                "Effort",
+                source(&self.pending_effort, self.project_effort().map(|(_, s)| s)),
+            ),
+            ("Mode", source(&self.pending_mode, mode)),
+        ])
+    }
+
+    pub(super) fn project_mode(&self) -> Option<&str> {
+        self.project_defaults()?.project.mode_for(self.active_instance()?)
+    }
+
+    pub(super) fn project_mode_allowed(&self, mode: &str) -> bool {
+        let Some(id) = self.active_instance() else { return false };
+        let instance = self.instances.iter().find(|i| i.config.id == id).map(|i| &i.config);
+        let baseline = self.modes.first().map(|first| first.id.as_str());
+        self.new_thread.settings.permits_project_mode(instance, baseline, mode)
     }
 
     pub(crate) fn shown_mode(&self) -> Option<String> {
@@ -55,20 +156,37 @@ impl AgentState {
         } else if self.configured_access(self.active_instance()) {
             let instance = self.active_instance()?;
             if !self.offer_known || self.offer_instance.as_deref() != Some(instance) {
-                return None;
+                return self
+                    .new_thread
+                    .project
+                    .as_ref()
+                    .and_then(|_| self.pending_mode().or_else(|| self.project_mode()))
+                    .map(str::to_owned);
             }
             self.pending_mode
                 .as_deref()
-                .or_else(|| self.new_thread.access_for(instance))
+                .or_else(|| self.project_mode())
+                .or_else(|| self.new_thread.settings.access_for(instance))
                 .map_or_else(|| self.modes.first(), |id| self.modes.iter().find(|m| m.id == id))
                 .map(|m| m.id.clone())
         } else {
-            self.pending_mode().map(str::to_string).or_else(|| {
-                self.default_mode
-                    .as_deref()
-                    .filter(|id| STARTING_MODES.contains(id))
-                    .map(|mode| if self.permits_mode(mode) { mode } else { "ask-first" }.to_string())
-            })
+            self.pending_mode()
+                .or_else(|| self.project_mode())
+                .map(str::to_string)
+                .or_else(|| {
+                    if let Some(start) = self.project_defaults()
+                        && let Some(instance) = self
+                            .instances
+                            .iter()
+                            .find(|i| Some(i.config.id.as_str()) == self.active_instance())
+                    {
+                        return start.mode(instance, None).map(|(id, _)| id.to_owned());
+                    }
+                    self.default_mode
+                        .as_deref()
+                        .filter(|id| STARTING_MODES.contains(id))
+                        .map(|mode| if self.permits_mode(mode) { mode } else { "ask-first" }.to_string())
+                })
         }
     }
 
@@ -80,9 +198,20 @@ impl AgentState {
         self.new_thread_model().or_else(|| self.default_model.clone())
     }
 
+    fn project_model(&self) -> Option<(&str, StartSource)> {
+        self.project_defaults()?
+            .model(self.active_instance()?)
+            .filter(|(model, source)| {
+                *source == StartSource::Project || !self.offer_known || self.models.iter().any(|m| m.id == *model)
+            })
+    }
+
     /// The Model a new thread's first message asks for, if any.
     pub(crate) fn new_thread_model(&self) -> Option<String> {
         self.pending_model.clone().or_else(|| {
+            if self.new_thread.project.is_some() {
+                return self.project_model().map(|(id, _)| id.to_owned());
+            }
             self.last_model
                 .clone()
                 .filter(|model| self.models.is_empty() || self.models.iter().any(|m| &m.id == model))
@@ -97,9 +226,25 @@ impl AgentState {
         self.new_thread_effort()
     }
 
+    fn project_effort(&self) -> Option<(&str, StartSource)> {
+        let model = self.shown_model();
+        self.project_defaults()?
+            .effort(self.active_instance()?, model.as_deref())
+            .filter(|(effort, source)| {
+                *source == StartSource::Project
+                    || model
+                        .as_deref()
+                        .and_then(|id| self.efforts_for(id))
+                        .is_none_or(|levels| levels.iter().any(|level| level.id == *effort))
+            })
+    }
+
     /// The effort a new thread's first message asks for, if any.
     pub(crate) fn new_thread_effort(&self) -> Option<String> {
         self.pending_effort.clone().or_else(|| {
+            if self.new_thread.project.is_some() {
+                return self.project_effort().map(|(id, _)| id.to_owned());
+            }
             let model = self.new_thread_model()?;
             self.last_effort.clone().filter(|effort| {
                 self.last_model.as_deref() == Some(model.as_str())
@@ -348,7 +493,11 @@ impl AgentState {
         if self.thread.is_some() {
             self.thread_instance.as_deref()
         } else {
-            self.pending_instance.as_deref().or(self.default_instance.as_deref())
+            self.pending_instance
+                .as_deref()
+                .or_else(|| self.draft_project()?.start.instance.as_deref())
+                .or(self.default_instance.as_deref())
+                .or(self.new_thread.offline_instance.as_deref())
         }
     }
 
@@ -445,6 +594,7 @@ impl AgentState {
             |id: &str| self.enabled_instance_ids.is_empty() || self.enabled_instance_ids.iter().any(|e| e == id);
         self.default_instance = self
             .new_thread
+            .settings
             .instance
             .as_deref()
             .filter(|id| is_enabled(id))
@@ -459,7 +609,7 @@ impl AgentState {
             .or_else(|| self.enabled_instance_ids.first().cloned());
     }
 
-    pub(super) fn forget_folder_catalog(&mut self) {
+    pub(crate) fn forget_folder_catalog(&mut self) {
         self.instance_offers.clear();
         self.offer_instance = None;
         self.offer_known = false;
@@ -504,19 +654,21 @@ impl AgentState {
     }
 
     pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
-        let prev_mode = self.new_thread.mode.clone();
+        let prev_mode = self.new_thread.settings.mode.clone();
         let prev_server_model = self
             .new_thread
+            .settings
             .model
             .clone()
             .or_else(|| self.server_last_pick.model.clone());
-        let defaults_changed = self.new_thread != *new_thread || self.server_last_pick != *last_pick;
-        let mut changed = defaults_changed;
-        self.new_thread = new_thread.clone();
-        self.server_last_pick = last_pick.clone();
+        let defaults_changed = self.new_thread.settings != *new_thread || self.server_last_pick != *last_pick;
         if !defaults_changed {
             return false;
         }
+        let previous = (self.draft_project().is_some() && !self.sending).then(|| self.resolved_start());
+        let mut changed = defaults_changed;
+        self.new_thread.settings = new_thread.clone();
+        self.server_last_pick = last_pick.clone();
         if let Some(ref mode) = new_thread.mode {
             if self.default_mode.as_deref() != Some(mode.as_str()) {
                 self.default_mode = Some(mode.clone());
@@ -546,6 +698,10 @@ impl AgentState {
             self.last_model = None;
             self.last_effort = None;
             changed = true;
+        }
+        if previous.is_some_and(|before| before != self.resolved_start()) {
+            self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+            self.modes_loading = false;
         }
         changed
     }
