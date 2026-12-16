@@ -232,7 +232,7 @@ pub(super) fn start_with_stream_clone(
                     place,
                     path,
                 },
-                AgentCommand::ListDirs { path } => ClientRequest::ListDirs { path },
+                AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::Send {
                     thread,
                     instance,

@@ -144,6 +144,10 @@ pub(crate) fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirL
         };
         cur = parent.to_path_buf();
     }
+    read_subdirectories(cur)
+}
+
+fn read_subdirectories(cur: PathBuf) -> Result<DirListing, ProjectError> {
     let read =
         std::fs::read_dir(&cur).map_err(|e| ProjectError::Filesystem(format!("Cannot read {}: {e}", cur.display())))?;
     let mut entries: Vec<(String, PathBuf)> = read

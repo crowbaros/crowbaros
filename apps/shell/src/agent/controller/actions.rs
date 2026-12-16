@@ -266,6 +266,7 @@ impl AgentController {
                     self.project.browse_loading = true;
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs {
                         path: Some(dir),
+                        exact: true,
                     }));
                 }
             }

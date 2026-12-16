@@ -17142,3 +17142,51 @@ fn suggestions_are_live_only_after_the_latest_person_turn_succeeds() {
     );
     assert!(resume(&mut svc, &mut log).get("suggestion").is_none());
 }
+
+#[test]
+fn project_creation_still_registers_the_folder_after_the_client_leaves() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let target = dir.0.join("Book");
+    let create = json!({"op":"open-project","path":target,"create":true});
+    let before = svc.wait_poll_fds().len();
+    assert!(svc.handle_request(1, true, false, &create, &mut log).reply.is_none());
+    svc.on_peer_gone(1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut announced = false;
+    while svc.wait_poll_fds().len() > before {
+        let effects = svc.on_wake(&mut log);
+        assert!(effects.replies.is_empty());
+        announced |= effects.broadcasts.iter().any(|b| b.message["event"] == "projects");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(target.is_dir());
+    let list = svc
+        .handle_request(2, true, false, &json!({"op":"projects"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(list["projects"][0]["primary"], target.to_str().unwrap());
+    assert!(announced);
+}
+
+#[test]
+fn project_browsing_only_uses_an_ancestor_as_an_initial_suggestion() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let missing = dir.0.join("missing");
+    std::fs::write(dir.0.join("chapter"), "original").unwrap();
+    let browse = |svc: &mut Service, log: &mut Log, request| {
+        svc.handle_request(1, true, false, &request, log)
+            .reply
+            .unwrap_or_else(|| project_reply(svc, log, 1))
+    };
+    let initial = browse(&mut svc, &mut log, json!({"op":"list-dirs","path":missing}));
+    assert_eq!(initial["path"], dir.0.to_str().unwrap());
+    for path in [missing.clone(), dir.0.join("chapter"), missing.join("..")] {
+        let reply = browse(&mut svc, &mut log, json!({"op":"list-dirs","path":path,"exact":true}));
+        assert_eq!(reply["code"], "project-error", "{reply}");
+        assert!(reply.get("path").is_none());
+    }
+    assert!(!missing.exists());
+}

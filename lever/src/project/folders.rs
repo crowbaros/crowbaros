@@ -3,7 +3,7 @@ use crowbar_protocol::lever::{DirEntry, DirListing};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,8 +112,18 @@ impl Folder {
     }
 }
 
-fn browse(path: Option<&str>, home: &Path) -> Result<DirListing, ProjectError> {
-    let listing = list_subdirectories(path, home)?;
+fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, ProjectError> {
+    let listing = if exact {
+        let mut target = expand_tilde_candidate(path.unwrap_or_default(), home, "Folder")?;
+        if target.components().any(|part| part == Component::ParentDir) {
+            target = target
+                .canonicalize()
+                .map_err(|err| ProjectError::Filesystem(format!("Could not open {}. {err}", target.display())))?;
+        }
+        super::read_subdirectories(target)?
+    } else {
+        list_subdirectories(path, home)?
+    };
     let repository = listing.path.canonicalize().ok().and_then(|real| {
         real.ancestors().find_map(|dir| {
             let marker = dir.join(".git").symlink_metadata().ok()?;
@@ -148,7 +158,10 @@ fn browse(path: Option<&str>, home: &Path) -> Result<DirListing, ProjectError> {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
-    Browse(Option<String>),
+    Browse {
+        path: Option<String>,
+        exact: bool,
+    },
     Create {
         path: String,
         reserved: Vec<String>,
@@ -180,7 +193,7 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
-            Self::Browse(path) => CheckedFolders::Listing(browse(path.as_deref(), home)?),
+            Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
             Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
             Self::Open { path, project } => CheckedFolders::Opened(Folder::open(&path, home)?, project),
             Self::Choose { thread, cwd, project } => CheckedFolders::Choice {

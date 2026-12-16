@@ -211,7 +211,10 @@ impl ProjectFormState {
         } else {
             Some("~".into())
         };
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path }));
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs {
+            path,
+            exact: false,
+        }));
     }
 
     pub(super) fn finish_browsing(&mut self, result: Result<DirListing, String>, effects: &mut Vec<AgentEffect>) {

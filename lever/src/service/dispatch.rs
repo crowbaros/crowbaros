@@ -291,7 +291,7 @@ impl Service {
                 },
             ),
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
-            ClientRequest::ListDirs { path } => self.check_folders(peer_id, FolderJob::Browse(path)),
+            ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
             ClientRequest::Send {
                 thread,
                 text,

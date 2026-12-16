@@ -271,6 +271,8 @@ pub enum ClientRequest {
     ListDirs {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        exact: bool,
     },
     Review(ReviewRequest),
     Research(ResearchRequest),

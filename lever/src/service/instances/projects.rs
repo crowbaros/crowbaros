@@ -219,10 +219,61 @@ impl PendingProject {
             })
     }
 
+    fn creating(&self) -> bool {
+        matches!(self.request, Some((_, ProjectCheck::Folders(FolderJob::Create { .. }))))
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let (peer, _) = self.request.as_ref()?;
+        if self.matching() || (peer.is_none() && self.creating()) {
+            return None;
+        }
+        Some(self.deadline)
+    }
+
     pub(super) fn forget(&mut self, peer: u64) {
         if self.request.as_ref().is_some_and(|(id, _)| *id == Some(peer)) {
-            self.request = None;
+            if let Some((id, ProjectCheck::Folders(FolderJob::Create { .. }))) = &mut self.request {
+                *id = None;
+            } else {
+                self.request = None;
+            }
         }
+    }
+
+    fn poll(
+        &mut self,
+        now: Instant,
+        ready: &mut Vec<(Option<u64>, ProjectCheck, ProjectResult)>,
+        replies: &mut Vec<PeerReply>,
+    ) -> bool {
+        let result = self.result.try_recv();
+        let pending = matches!(result, Err(TryRecvError::Empty));
+        let timed_out = self.deadline().is_some_and(|deadline| now >= deadline);
+        if pending && timed_out && self.creating() {
+            if let Some((peer, _)) = &mut self.request
+                && let Some(peer_id) = peer.take()
+            {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_reply(
+                        ErrorCode::ProjectError,
+                        "Creation is still in progress. Check the project list before retrying.",
+                    ),
+                    subscribe: None,
+                });
+            }
+        } else if (!pending || timed_out) && self.request.is_some() {
+            let result = if timed_out && !self.creating() {
+                ProjectResult::default()
+            } else {
+                result.unwrap_or_default()
+            };
+            if let Some((peer, check)) = self.request.take() {
+                ready.push((peer, check, result));
+            }
+        }
+        pending
     }
 }
 
@@ -361,30 +412,19 @@ impl Service {
         self.instances
             .projects
             .iter()
-            .filter(|p| p.request.is_some() && !p.matching())
-            .map(|p| p.deadline.saturating_duration_since(Instant::now()))
+            .filter_map(PendingProject::deadline)
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .min()
     }
 
     pub(in super::super) fn checked_projects(&mut self) -> Vec<(Option<u64>, ProjectCheck, ProjectResult)> {
         let mut ready = Vec::new();
         let now = Instant::now();
-        self.instances.projects.retain_mut(|job| {
-            let result = job.result.try_recv();
-            let pending = matches!(result, Err(TryRecvError::Empty));
-            let timed_out = now >= job.deadline && !job.matching();
-            if (!pending || timed_out)
-                && let Some((peer, check)) = job.request.take()
-            {
-                let result = if timed_out {
-                    ProjectResult::default()
-                } else {
-                    result.unwrap_or_default()
-                };
-                ready.push((peer, check, result));
-            }
-            pending
-        });
+        let mut replies = Vec::new();
+        self.instances
+            .projects
+            .retain_mut(|job| job.poll(now, &mut ready, &mut replies));
+        self.reply_later_all(replies);
         ready
     }
 }
@@ -405,6 +445,53 @@ mod tests {
         assert_ne!(directory_identity(2, 8, Some(first)), directory_identity(2, 8, None));
         assert_ne!(directory_identity(2, 8, None), directory_identity(3, 8, None));
         assert_ne!(directory_identity(2, 8, None), directory_identity(2, 9, None));
+    }
+
+    #[test]
+    fn creation_keeps_its_result_past_the_reply_deadline() {
+        for already_finished in [false, true] {
+            let (tx, result) = mpsc::channel();
+            let now = Instant::now();
+            let mut job = PendingProject {
+                evidence: false,
+                request: Some((
+                    Some(7),
+                    ProjectCheck::Folders(FolderJob::Create {
+                        path: "/work/Book".into(),
+                        reserved: vec![],
+                    }),
+                )),
+                deadline: now,
+                wake: UnixStream::pair().unwrap().0,
+                result,
+            };
+            let mut ready = Vec::new();
+            let mut replies = Vec::new();
+            if !already_finished {
+                assert!(job.poll(now, &mut ready, &mut replies));
+                assert_eq!(replies.len(), 1);
+                assert_eq!(replies[0].peer_id, 7);
+                assert!(job.deadline().is_none());
+                assert!(job.poll(now, &mut ready, &mut replies));
+                assert!(ready.is_empty());
+            }
+            tx.send(ProjectResult {
+                folders: Some(Ok(CheckedFolders::Opened(
+                    crate::project::Folder {
+                        path: "/work/Book".into(),
+                        identity: "1:2".into(),
+                    },
+                    None,
+                ))),
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(!job.poll(now, &mut ready, &mut replies));
+            assert_eq!(replies.len(), usize::from(!already_finished));
+            let (peer, _, result) = ready.pop().unwrap();
+            assert_eq!(peer, already_finished.then_some(7));
+            assert!(matches!(result.folders, Some(Ok(CheckedFolders::Opened(_, None)))));
+        }
     }
 
     #[test]

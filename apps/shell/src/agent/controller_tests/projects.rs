@@ -48,7 +48,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
     let browse = act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
     assert!(has_command(
         &browse,
-        |cmd| matches!(cmd, AgentCommand::ListDirs { path } if path.as_deref() == Some("~"))
+        |cmd| matches!(cmd, AgentCommand::ListDirs { path, exact: false } if path.as_deref() == Some("~"))
     ));
     ctrl.handle_event(listing("/work/Books/part", Some("/work/Books")));
     assert_eq!(ctrl.project().repository.as_deref(), Some("/work/Books"));
@@ -57,7 +57,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
     let browse = act(&mut ctrl, ThreadAction::BrowseProjectDir("/work/Books".into()));
     assert!(has_command(
         &browse,
-        |cmd| matches!(cmd, AgentCommand::ListDirs { path } if path.as_deref() == Some("/work/Books"))
+        |cmd| matches!(cmd, AgentCommand::ListDirs { path, exact: true } if path.as_deref() == Some("/work/Books"))
     ));
     assert!(!has_command(&act(&mut ctrl, use_dir("/work/Books/part")), |_| true));
     ctrl.handle_event(listing("/work/Books", Some("/work/Books")));
@@ -239,7 +239,7 @@ fn reopening_the_folder_picker_discards_the_old_listing_and_waits_for_its_own() 
     let retry = ctrl.handle_event(listing("/old", None));
     assert!(has_command(
         &retry,
-        |cmd| matches!(cmd, AgentCommand::ListDirs { path } if path.as_deref() == Some("~"))
+        |cmd| matches!(cmd, AgentCommand::ListDirs { path, exact: false } if path.as_deref() == Some("~"))
     ));
     assert!(ctrl.project().browse_dir.is_none());
     assert!(ctrl.project().browse_loading);

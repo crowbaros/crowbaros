@@ -394,7 +394,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
     assert!(ctrl.project().browse_open);
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::ListDirs { path } if path.as_deref() == Some("~/Projects/notes")
+        AgentCommand::ListDirs { path, exact: false } if path.as_deref() == Some("~/Projects/notes")
     )));
     let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
         repository: None,

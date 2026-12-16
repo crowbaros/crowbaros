@@ -2736,6 +2736,8 @@ the ID when selecting one and show the path to tell them apart.
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and
   prepares it on the first confirmed creation. Creation refuses an occupied name.
+  If a client disconnects or the reply times out, Lever still registers a
+  folder it creates. Check the project list before retrying.
   Reopening a known folder checks its identity. A missing or replaced
   folder needs attention before it can be used.
 - `{"op":"add-project-folder","project":"p-book","path":"~/Artwork"}`
@@ -2792,6 +2794,9 @@ own account and cannot read a `0700` home directory on Base), Lever also accepts
 `reply: "dirs"`, `path`, `home`, `parent`, and up to 64 non-hidden subdirectory
 `entries` (`{name, path}`). An optional `repository` suggests the nearest
 enclosing folder with a Git marker. Browsing runs no Git commands.
+The initial listing can suggest an existing ancestor of a proposed path.
+For a path the person enters or selects, the drawer sends `"exact":true`.
+That request fails if the directory is missing or unreadable.
 
 #### `send`
 

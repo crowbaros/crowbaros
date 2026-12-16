@@ -592,8 +592,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             if value.get("path").is_some_and(|v| !v.is_null()) && path.is_none() {
                 return refused("path must be a string or null.");
             }
+            let exact = optional_bool(value, "exact", "Expected exact to be a boolean.")?;
+            if exact && path.is_none() {
+                return refused("An exact listing needs a folder path.");
+            }
             ClientRequest::ListDirs {
                 path: path.map(str::to_string),
+                exact,
             }
         }
         "research" => {
@@ -1256,8 +1261,14 @@ mod tests {
                 place: None,
                 path: None,
             },
-            ClientRequest::ListDirs { path: some("/tmp") },
-            ClientRequest::ListDirs { path: None },
+            ClientRequest::ListDirs {
+                path: some("/tmp"),
+                exact: true,
+            },
+            ClientRequest::ListDirs {
+                path: None,
+                exact: false,
+            },
             ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
                 thread: thread(),
                 turn: 3,

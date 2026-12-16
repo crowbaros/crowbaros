@@ -380,6 +380,7 @@ pub(crate) enum AgentCommand {
     },
     ListDirs {
         path: Option<String>,
+        exact: bool,
     },
     Send {
         thread: Option<String>,

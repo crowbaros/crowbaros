@@ -227,6 +227,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::ListDirs {
             path: Some(folder.to_string_lossy().into_owned()),
+            exact: true,
         },
         ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
             thread: thread(),
