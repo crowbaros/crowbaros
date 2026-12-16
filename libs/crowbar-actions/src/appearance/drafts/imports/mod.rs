@@ -16,6 +16,9 @@ use std::{
 const MAX_PALETTE: u64 = 256 * 1024;
 const MAX_ART: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
+const MAX_FIELDS: usize = 128;
+const MAX_KEY: usize = 32;
+const MAX_DETAIL: usize = MAX_FIELDS * (MAX_KEY + 2) + 256;
 const EXPORT: &str = "Imported pictures stay private. Share colors only with permission and keep the credits.";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -33,6 +36,9 @@ pub struct ImportSource {
 
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
     let fields = serde_json::Map::deserialize(d)?;
+    if fields.get("format").is_some_and(|v| !v.is_string()) {
+        return Err(serde::de::Error::custom("Use a palette format name."));
+    }
     ImportSource::deserialize(serde_json::Value::Object(fields))
         .map(Some)
         .map_err(serde::de::Error::custom)
@@ -65,7 +71,7 @@ impl ImportReport {
             && self
                 .rows()
                 .iter()
-                .all(|(_, text)| !text.is_empty() && text.len() <= 4096 && !text.contains(char::is_control))
+                .all(|(_, text)| !text.is_empty() && text.len() <= MAX_DETAIL && !text.contains(char::is_control))
     }
 }
 

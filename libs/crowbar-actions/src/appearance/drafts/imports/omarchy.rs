@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionError, MAX_PALETTE, Palette, backgrounds, invalid, local};
+use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Palette, backgrounds, invalid, local};
 use crowbar_theme::{
     Appearance, ThemeColors, color::Rgb, contrast_ratio, extract, mix, parse_hex, relative_luminance,
     validation::public_label_issue,
@@ -45,8 +45,8 @@ fn parse(bytes: &[u8]) -> Result<toml::Table, ActionError> {
         let (key, value) = line.split_once('=').ok_or_else(malformed)?;
         let key = key.trim_end();
         count += 1;
-        if count > 128
-            || key.len() > 32
+        if count > MAX_FIELDS
+            || key.len() > MAX_KEY
             || !key
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))

@@ -118,6 +118,7 @@ fn a_palette_is_one_local_source_and_mixed_or_malformed_arguments_create_nothing
         json!({"format":"omarchy","path":[path]}),
         json!({"format":"omarchy","path":"relative"}),
         json!({"format":"unknown","path":path}),
+        json!({"format":{"omarchy":null},"path":path}),
         json!({"format":"omarchy","path":path,"second":path}),
     ] {
         let input = json!({"name":"Ink","import":source});

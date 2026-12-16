@@ -327,3 +327,23 @@ fn a_changed_picture_cannot_replace_the_preview_during_save() {
     assert!(saved.unchanged());
     assert_eq!(saved.import_report(), draft.import_report());
 }
+
+#[test]
+fn all_128_fields_fit_the_report_at_the_longest_allowed_key_length() {
+    use std::fmt::Write;
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    let mut data = String::from("background='#101320'\nforeground='#fafafa'\naccent='#aaccbb'\n");
+    for i in 0..125 {
+        writeln!(data, "{i:032}=true").unwrap();
+    }
+    fs::write(&file, &data).unwrap();
+    let draft = import_palette(&omarchy(&file)).unwrap();
+    let details = serde_json::to_value(draft.import_report().unwrap()).unwrap();
+    let skipped = details["skipped"].as_str().unwrap();
+    for i in 0..125 {
+        assert!(skipped.contains(&format!("{i:032}")));
+    }
+    fs::write(&file, format!("{data}extra=true")).unwrap();
+    assert!(import_palette(&omarchy(&file)).is_err());
+}
