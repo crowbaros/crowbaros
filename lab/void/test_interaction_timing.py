@@ -144,6 +144,23 @@ class Reports(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 report.compare(fixture(), after)
 
+    def test_same_revision_shifts_can_exceed_sampling_resolution(self):
+        before, repeat = fixture(), fixture()
+        for data in (before, repeat):
+            data['trace']['scroll'][0]['polls_ms'] = list(range(5, 251, 5))
+        before['trace']['clicks'][0]['polls_ms'] = [*range(5, 85, 5), 84.67]
+        repeat['trace']['clicks'][0]['polls_ms'] = [*range(5, 71, 5), 71.11]
+        text = report.comparison_text(report.compare(before, repeat))
+        self.assertIn('same revision', text)
+        self.assertIn('--repeat', text)
+        result = report.compare(before, before | {'revision': 'different'}, repeat)
+        self.assertEqual(result['metrics']['click_to_preview_ms']['baseline_spread']['median'], 13.56)
+        self.assertGreater(13.56, result['sample_p95_ms'])
+        self.assertIn('13.56', report.comparison_text(result))
+        for bad in [{'revision': 'different'}, {'dirty': True}, {'workload': {}}, {'build': 'reused'}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.compare(before, before, repeat | bad)
+
     def test_offline_comparison_recomputes_deltas_from_raw_events(self):
         changed = fixture()
         changed['trace']['keys'][0]['polls_ms'].append(45)

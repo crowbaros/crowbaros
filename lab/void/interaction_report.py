@@ -2,7 +2,7 @@
 import math
 import statistics
 
-from launch_report import describe, source
+from launch_report import comparison_header, comparison_sources, describe, source
 
 
 def distribution(values):
@@ -62,26 +62,39 @@ def summarize(report):
     return metrics
 
 
-def compare(before, after):
+def matched_metrics(before, after):
     if before['target'] != after['target'] or before['workload'] != after['workload']:
         raise ValueError('expected the same target, fixture, run count and input schedule')
     if any(report['build'] != 'fresh' for report in (before, after)):
         raise ValueError('comparison requires fresh builds')
-    old, new = summarize(before), summarize(after)
+    new = summarize(after)
     for left, right in zip(before['trace']['scroll'], after['trace']['scroll'], strict=True):
         if any(abs(left[key] - right[key]) > 1 for key in ('start_row', 'end_row')):
             raise ValueError('scroll positions differ by more than one row')
+    return new
+
+
+def compare(before, after, repeat=None):
+    result = comparison_sources(before, after, repeat)
+    old, new = summarize(before), matched_metrics(before, after)
+    baseline = matched_metrics(before, repeat) if repeat is not None else None
     changes = {}
     for name, left in old.items():
         right = new[name]
         changes[name] = {'before': left, 'after': right}
-        for field in ('median', 'p95', 'max'):
+        fields = ('median', 'p95', 'max')
+        if baseline:
+            changes[name]['repeat'] = baseline[name]
+            changes[name]['baseline_spread'] = {
+                field: abs(round(baseline[name][field] - left[field], 2)) for field in fields}
+        for field in fields:
             delta = round(right[field] - left[field], 2)
             changes[name][field + '_delta'] = delta
             changes[name][field + '_pct'] = round(100 * delta / left[field], 1) if left[field] else None
-    resolution = max(old['sample_interval_ms']['p95'], new['sample_interval_ms']['p95'])
-    return {'before': source(before), 'after': source(after), 'workload': before['workload'],
-            'sample_p95_ms': resolution, 'metrics': changes}
+    resolution = max(metrics['sample_interval_ms']['p95'] for metrics in (old, new, baseline) if metrics)
+    result['guidance'] += (f' Sampling p95 ({resolution:.2f} ms) is only a lower bound on timing uncertainty.'
+                           ' Check wheel and sampling intervals for changes in pacing.')
+    return result | {'workload': before['workload'], 'sample_p95_ms': resolution, 'metrics': changes}
 
 
 def summary_text(report):
@@ -92,12 +105,16 @@ def summary_text(report):
 
 
 def comparison_text(result):
-    lines = [f"{side:6}  {describe(result[side])}" for side in ('before', 'after')]
-    lines.append(f"{'metric':22} {'old med':>9} {'new med':>9} {'change':>9} {'%':>8} {'old p95':>9} {'new p95':>9}")
+    lines = comparison_header(result)
+    extra = f" {'med spread':>11} {'p95 spread':>11}" if 'repeat' in result else ''
+    lines.append(f"{'metric':22} {'old med':>9} {'new med':>9} {'change':>9} {'%':>8} {'old p95':>9} {'new p95':>9}{extra}")
     for name, row in result['metrics'].items():
         pct = row['median_pct']
         percent = f'{pct:+.1f}' if pct is not None else '—'
+        if 'repeat' in result:
+            spread = row['baseline_spread']
+            extra = f" {spread['median']:11.2f} {spread['p95']:11.2f}"
         lines.append(f"{name:22} {row['before']['median']:9.2f} {row['after']['median']:9.2f} "
-                     f"{row['median_delta']:+9.2f} {percent:>8} {row['before']['p95']:9.2f} {row['after']['p95']:9.2f}")
-    lines.append(f"Treat shifts within {result['sample_p95_ms']:.2f} ms (larger sampling p95) as inconclusive.")
+                     f"{row['median_delta']:+9.2f} {percent:>8} {row['before']['p95']:9.2f} {row['after']['p95']:9.2f}{extra}")
+    lines.append(result['guidance'])
     return '\n'.join(lines)

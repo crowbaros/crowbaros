@@ -3,7 +3,7 @@
 
   lab/void/interaction_timing.py --output .lab/before.json
   lab/void/interaction_timing.py --output .lab/after.json
-  lab/void/interaction_timing.py compare .lab/before.json .lab/after.json [--json]
+  lab/void/interaction_timing.py compare .lab/before.json .lab/after.json [--repeat baseline2.json] [--json]
 
 The clock runs from QMP input to observed Editor pixels. The report includes
 actual wheel and screen sampling intervals. Run on the same quiet host.
@@ -17,6 +17,7 @@ import sys
 import desktop_check
 import guest
 import interaction_report
+from launch_report import read_reports
 from scenarios import interactions
 
 
@@ -25,11 +26,11 @@ def compare(argv):
                                      description='Compare two saved reports offline. Time deltas are after minus before.')
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
+    parser.add_argument('--repeat', type=Path, help='second clean run of the baseline to show variation')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     try:
-        reports = [json.loads(path.read_text(encoding='utf-8')) for path in (args.before, args.after)]
-        result = interaction_report.compare(*reports)
+        result = interaction_report.compare(*read_reports(args))
         print(json.dumps(result, indent=2) if args.json else interaction_report.comparison_text(result))
     except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
         parser.error(f'cannot compare interaction reports: {error}')

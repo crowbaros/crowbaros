@@ -49,7 +49,7 @@ Use `--repeat BASELINE2.json` to check changes against baseline variation.
 
 For interaction changes, repeat with `--output .lab/after.json` and run
 `lab/void/interaction_timing.py compare .lab/before.json .lab/after.json`.
-Check the median and p95 against repeated baseline runs. Keep the same
+Use `--repeat BASELINE2.json` to compare medians and p95. Keep the same
 workload and verify the visible result before claiming an improvement.
 
 Graphical checks run locally and are optional unless asked for. Open the

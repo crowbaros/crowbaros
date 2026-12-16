@@ -80,8 +80,9 @@ and run on the candidate. Use the same quiet host, one guest at a time.
 
 ```sh
 lab/void/interaction_timing.py --output .lab/before.json
+lab/void/interaction_timing.py --output .lab/baseline2.json
 lab/void/interaction_timing.py --output .lab/after.json
-lab/void/interaction_timing.py compare .lab/before.json .lab/after.json
+lab/void/interaction_timing.py compare .lab/before.json .lab/after.json --repeat .lab/baseline2.json
 ```
 
 The [scenario](scenarios/interactions.py) opens an 800-item Markdown list
@@ -106,8 +107,10 @@ Physical display latency is outside this measurement.
 Add `--json` to `compare` for median, p95 and maximum deltas. Lower times
 are better. Check that update counts hold up and input pacing is similar.
 Comparison rejects reused images, mismatched workloads and scroll positions
-more than one row apart. Treat shifts within the sampling interval or
-baseline variation as inconclusive. With eight samples the nearest-rank
+more than one row apart. The optional `--repeat` shows the absolute
+difference between two clean runs of the baseline revision for each
+statistic. Treat timing shifts within either the sampling p95 or the
+observed baseline spread as inconclusive. With eight samples the nearest-rank
 p95 is the worst sample. Repeat promising results on clean builds and
 report both revisions, the spread and any regressions.
 
@@ -223,7 +226,7 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
-| `interaction_timing.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
+| `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
