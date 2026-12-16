@@ -1200,3 +1200,35 @@ fn returning_to_a_sent_quote_uses_its_live_window_even_after_focus_and_workspace
     ctrl.handle_intent(snapshot(vec![client("source", 2)]));
     assert!(ctrl.quote_window().is_none());
 }
+
+#[test]
+fn a_home_draft_typed_before_the_offer_never_pins_a_project_preference_when_reopened() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    ctrl.handle_event(catalog(scope, effort("high")));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Book".into()));
+    let book = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::New);
+    assert!(!ctrl.state().offer_known());
+    ctrl.handle_intent(AgentIntent::DraftChanged("At home".into()));
+    let home = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::OpenDraft(book));
+    assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
+    assert_eq!(ctrl.state().pending_effort(), Some("high"));
+    act(&mut ctrl, ThreadAction::OpenDraft(home));
+    assert_eq!(ctrl.state().pending_model(), None);
+    assert_eq!(ctrl.state().pending_effort(), None);
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let mut offer = sample_offer();
+    offer.models.truncate(1);
+    let sent = ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+    assert!(has_command(&sent, |cmd| matches!(cmd,
+        AgentCommand::Send { thread: None, project: None, text, model: None, effort: None, .. }
+        if text == "At home"
+    )));
+}

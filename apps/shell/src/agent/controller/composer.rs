@@ -521,13 +521,13 @@ impl Composer {
                         .as_deref()
                         .filter(|key| *key == id)
                         .and_then(|_| state.draft_project().cloned()),
-                    effort: state.new_thread_effort(),
-                    mode: state.pending_mode().map(str::to_owned),
+                    effort: state.pending_effort().map(str::to_owned),
+                    mode: state.draft_mode().map(str::to_owned),
                     id: id.to_string(),
                     text,
                     fallback_title,
                     instance: state.active_instance().map(str::to_string),
-                    model: state.new_thread_model(),
+                    model: state.pending_model().map(str::to_owned),
                 },
             );
         }
@@ -671,13 +671,13 @@ impl Composer {
             let entry = UnsentThreadDraft {
                 destination_chosen: state.destination_chosen(),
                 project: state.draft_project().cloned(),
-                effort: state.new_thread_effort(),
-                mode: state.pending_mode().map(str::to_owned),
+                effort: state.pending_effort().map(str::to_owned),
+                mode: state.draft_mode().map(str::to_owned),
                 id: id.clone(),
                 text: text.to_string(),
                 fallback_title,
                 instance: state.active_instance().map(str::to_string),
-                model: state.new_thread_model(),
+                model: state.pending_model().map(str::to_owned),
             };
             if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                 *existing = entry;
@@ -758,11 +758,11 @@ impl Composer {
         };
         if let Some(entry) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
             entry.instance = state.active_instance().map(str::to_string);
-            entry.model = state.new_thread_model();
+            entry.model = state.pending_model().map(str::to_owned);
             entry.destination_chosen = state.destination_chosen();
             entry.project = state.draft_project().cloned();
-            entry.effort = state.new_thread_effort();
-            entry.mode = state.pending_mode().map(str::to_owned);
+            entry.effort = state.pending_effort().map(str::to_owned);
+            entry.mode = state.draft_mode().map(str::to_owned);
         }
     }
 

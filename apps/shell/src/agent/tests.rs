@@ -7864,3 +7864,20 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
     assert_eq!(catalogs[1][0].primary, "/work/Books");
     assert_eq!(catalogs[1][0].folders, ["/docs"]);
 }
+
+#[test]
+fn a_draft_without_a_saved_instance_drops_its_effort_when_picking_the_last_model() {
+    let mut state = connected_state(true);
+    let mut status = sample_status(vec!["OpenCode"]);
+    status.harness_ids = vec!["opencode".into()];
+    state.apply(AgentEvent::Status(status), true);
+    let instance = state.active_instance().unwrap().to_owned();
+    state.pick_model("b");
+    state.select_thread(None);
+    state.restore_new_thread_pick(None, Some("a"), None, Some("high".into()));
+    assert_eq!(state.last_model(), Some("b"));
+    assert_eq!(state.shown_effort().as_deref(), Some("high"));
+    state.pick_instance_model(&instance, "b");
+    assert_eq!(state.shown_model().as_deref(), Some("b"));
+    assert_eq!(state.shown_effort(), None);
+}
