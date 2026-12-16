@@ -144,7 +144,8 @@ fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
     let projects = ask_lever(&mut drawer, json!({"op":"projects"}));
     assert_eq!(
         projects["projects"],
-        json!([{"id":saved["project"],"name":"Book","primary":target}])
+        json!([{"id":saved["project"],"name":"Book","primary":target,
+                "folder_identities":{(target.to_str().unwrap()):identity}}])
     );
     assert!(threads(&mut drawer).is_empty());
     lever.signal(libc::SIGTERM);
