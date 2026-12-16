@@ -250,3 +250,118 @@ fn local_archives_pin_the_original_bytes_and_preserve_legacy_background_order() 
         assert!(!store.active_path().exists());
     }
 }
+
+fn altered(data: &[u8], edit: impl FnOnce(&mut tar::Header)) -> Vec<u8> {
+    let mut copy = data.to_owned();
+    let mut header = tar::Header::from_byte_slice(&copy[..512]).clone();
+    edit(&mut header);
+    header.set_cksum();
+    copy[..512].copy_from_slice(header.as_bytes());
+    copy
+}
+
+#[test]
+fn malformed_archives_paths_links_and_active_content_never_publish_or_replace_files() {
+    let home = TempHome::new("refuse-archive");
+    let path = home.root.join("theme.tar.gz");
+    let witness = home.root.join("witness");
+    fs::write(&witness, "unchanged").unwrap();
+    success(&home, &["theme", "apply", "nord", "--json"]);
+    let before = success(&home, &["theme", "list", "--json"]);
+    let manifest = serde_json::to_vec(&harbor()).unwrap();
+    let valid = tar(&[("theme.json", &manifest)]);
+    let reject = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        let args = ["theme", "install", path.to_str().unwrap(), "--json"];
+        refuse(&home, &args, "invalid-input");
+        assert_eq!(fs::read_to_string(&witness).unwrap(), "unchanged");
+        assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+    };
+    for name in [
+        "/theme.json",
+        "../witness",
+        "./theme.json",
+        "d/../theme.json",
+        "C:/theme.json",
+        "wallpapers//a.png",
+        "wallpapers/./a.png",
+        "wallpapers/../a.png",
+        "wallpapers/a/b.png",
+        "wallpapers\\a.png",
+        "theme.json\0secret",
+        "file:theme.json",
+    ] {
+        reject(&altered(&valid, |h| {
+            h.as_old_mut().name.fill(0);
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        }));
+    }
+    for kind in b"1234567xgLKSin" {
+        reject(&altered(&valid, |h| h.as_old_mut().linkflag[0] = *kind));
+    }
+    for mode in [0o755, 0o2644, 0o4600, 0o1600] {
+        reject(&altered(&valid, |h| h.set_mode(mode)));
+    }
+    reject(&altered(&valid, |h| h.set_link_name("other").unwrap()));
+    reject(&altered(&valid, |h| h.set_size(u64::MAX)));
+    reject(&altered(&valid, |h| h.as_old_mut().size[0] = b'9'));
+    let mut corrupt = valid.clone();
+    corrupt[154] ^= 1;
+    reject(&corrupt);
+    for n in [0, 511, 512, 513, valid.len() - 512, valid.len() - 1] {
+        reject(&valid[..n]);
+    }
+    let compressed = gzip(&valid);
+    reject(&compressed[..compressed.len() - 1]);
+    let mut bad_crc = compressed.clone();
+    bad_crc[compressed.len() - 8] ^= 1;
+    reject(&bad_crc);
+    reject(&[compressed.as_slice(), &gzip(&[])].concat());
+    reject(&[valid.as_slice(), valid.as_slice()].concat());
+    reject(&gzip(&[valid.as_slice(), &vec![0; 1024 * 1024 + 1]].concat()));
+    for file in [
+        "theme.json",
+        "theme.tar",
+        "config.sh",
+        "shader.glsl",
+        "applications/foot.ini",
+        "icons/logo.svg",
+        "setup.desktop",
+    ] {
+        reject(&tar(&[("theme.json", &manifest), (file, &manifest)]));
+    }
+    let mut data = harbor();
+    data["install"] = json!(["run"]);
+    reject(&tar(&[("theme.json", &serde_json::to_vec(&data).unwrap())]));
+    let mut data = harbor();
+    data["wallpapers"] = json!({"bay":{"file":"a.png"}});
+    reject(&tar(&[
+        ("theme.json", &serde_json::to_vec(&data).unwrap()),
+        ("wallpapers/a.png", b"#!/bin/sh"),
+    ]));
+    let tree = home.appearance_paths().theme_store().releases_dir();
+    assert!(!tree.exists());
+}
+
+#[test]
+fn count_and_encoded_size_limits_hold_at_the_boundary_before_publication() {
+    let home = TempHome::new("install-limits");
+    let path = home.root.join("theme.tar");
+    let command = ["theme", "install", path.to_str().unwrap(), "--review", "--json"];
+    let mut manifest = serde_json::to_vec(&harbor()).unwrap();
+    manifest.resize(256 * 1024, b' ');
+    let notice = vec![b' '; 64 * 1024];
+    let names: Vec<_> = (0..64).map(|n| format!("notices/License-{n}.txt")).collect();
+    let mut files = vec![("theme.json", manifest.as_slice())];
+    files.extend(names.iter().map(|name| (name.as_str(), notice.as_slice())));
+    fs::write(&path, tar(&files[..64])).unwrap();
+    assert_eq!(success(&home, &command)["id"], "harbor");
+    fs::write(&path, tar(&files)).unwrap();
+    refuse(&home, &command, "invalid-input");
+    manifest.push(b' ');
+    fs::write(&path, tar(&[("theme.json", &manifest)])).unwrap();
+    refuse(&home, &command, "invalid-input");
+    fs::File::create(&path).unwrap().set_len(136 * 1024 * 1024 + 1).unwrap();
+    refuse(&home, &command, "invalid-input");
+    assert!(!home.xdg_config.exists());
+}
