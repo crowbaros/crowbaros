@@ -121,7 +121,7 @@ fn spelling_edits_only_the_comment_and_an_ignore_lasts_for_one_edit(cx: &mut Tes
                 tail_snippet: None,
             });
             assert!(v.open_quote_popover_from_selection(w, cx));
-        })
+        });
     });
     win.run_until_parked();
     win.simulate_input("instalation");
@@ -152,7 +152,7 @@ fn spelling_edits_only_the_comment_and_an_ignore_lasts_for_one_edit(cx: &mut Tes
         win.simulate_keystrokes("ctrl-shift-z");
         if cancel {
             win.simulate_keystrokes("escape");
-            assert_eq!(snapshot(win), [original.clone()]);
+            assert_eq!(snapshot(win), std::slice::from_ref(&original));
         } else {
             win.simulate_keystrokes("enter");
         }

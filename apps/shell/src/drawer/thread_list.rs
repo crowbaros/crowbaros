@@ -1023,6 +1023,11 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn rename_overlay(&self, window: &Window, cx: &App) -> Option<Deferred> {
+        self.renaming.as_ref()?;
+        crowbar_ui::TextInput::editing_overlay(&self.rename_input, window, cx)
+    }
+
     /// Turns `thread`'s title into a field, with all of it selected.
     pub(crate) fn start_rename(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
         let title = self

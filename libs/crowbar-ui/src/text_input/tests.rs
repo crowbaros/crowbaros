@@ -259,7 +259,7 @@ fn spelling_in_a_scrolled_line_preserves_selection_and_tracks_dictionary_changes
         });
     }
     win.simulate_keystrokes("ctrl-shift-z shift-f10");
-    assert_eq!(marks(win).as_slice(), &[0..11]);
+    assert_eq!(marks(win), std::slice::from_ref(&(0..11)));
     for (enabled, words, expected) in [
         (true, vec!["instalation".into()], 0),
         (false, vec![], 0),

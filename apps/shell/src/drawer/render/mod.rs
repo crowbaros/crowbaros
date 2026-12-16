@@ -1162,9 +1162,7 @@ impl Render for AgentSurface {
                     ))
                 },
             )
-            .when(self.renaming.is_some(), |root| {
-                root.children(crowbar_ui::TextInput::editing_overlay(&self.rename_input, window, cx))
-            })
+            .children(self.rename_overlay(window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })
