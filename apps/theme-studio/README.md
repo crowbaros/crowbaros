@@ -102,8 +102,11 @@ and its target second. You see the selected role and every pair below
 target. **Selection** sets the tint. The Files save picker also uses
 it to underline the selected part of a filename. If that edge blends
 into the tint, the display uses **Focus**.
-Editor also uses **Focus** for the active line number, so it needs text
-contrast on **Surface**.
+
+An outline needs 3:1 contrast. Editor also uses **Focus** for the active
+line number, which needs 4.5:1 on **Surface**. The desktop aims for
+4.5:1 wherever it draws **Focus**, including selected rows. This is why
+**Contrast adjusted** can appear even when all 80 pairs pass.
 
 Use **Vision** to cycle through protanopia, [deuteranopia](docs/assets/color-vision.webp),
 tritanopia and Original. These simulations illustrate possible changes
