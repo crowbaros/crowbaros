@@ -125,7 +125,7 @@ fn ink(initial: u32, surfaces: &[u32], minimum: f64) -> Option<u32> {
         .then_some(candidate)
 }
 
-fn focus_ink(initial: u32, surfaces: &[u32], tint: Option<Rgb>) -> Option<u32> {
+pub(crate) fn focus_ink(initial: u32, surfaces: &[u32], tint: Option<Rgb>) -> Option<u32> {
     let readable = |focus| {
         surfaces.iter().all(|&ground| {
             contrast_ratio(focus, ground) >= 4.5

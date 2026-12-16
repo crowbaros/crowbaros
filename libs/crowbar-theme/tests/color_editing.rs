@@ -240,3 +240,76 @@ fn a_companion_follows_source_edits_under_independent_choices_and_shared_locks()
     let encoded = serde_json::to_vec(&plan).unwrap();
     assert_eq!(serde_json::from_slice::<ColorPlan>(&encoded).unwrap(), plan);
 }
+
+#[test]
+fn measured_pairs_use_composited_pixels_and_a_correction_is_a_separate_lock_aware_choice() {
+    use crowbar_theme::{
+        Appearance::Dark,
+        color::Rgb,
+        editing::{ColorPlan, Link, Role, Vision, measurements},
+        extract::Study,
+        review,
+    };
+    let base = Study::Natural.palette(0x49d7e8, Dark);
+    let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
+    let mut plan = ColorPlan::default();
+    assert!(measurements(&base).iter().all(|pair| pair.contrast.passes()));
+    assert!(plan.correction(Dark, resolve).is_none());
+    plan.set(Dark, Role::Text, Rgb::from_color(base.canvas)).unwrap();
+    plan.set(Dark, Role::Hover, Rgb::from_color(base.on_accent)).unwrap();
+    plan.set(Dark, Role::String, Rgb::from_color(base.surface)).unwrap();
+    plan.set(Dark, Role::Ansi4, Rgb::from_color(base.canvas)).unwrap();
+    plan.set(Dark, Role::Selection, Rgb::from_color(0xff8800)).unwrap();
+    plan.lock(Role::Ansi4, &resolve(&plan));
+    let before = resolve(&plan);
+    let pairs = measurements(&before);
+    for &role in Role::ALL {
+        assert!(pairs.iter().any(|pair| pair.uses(role)), "{role:?}");
+    }
+    let selected = pairs
+        .iter()
+        .find(|pair| pair.uses(Role::Selection) && pair.uses(Role::Text) && pair.uses(Role::Surface))
+        .unwrap();
+    assert_eq!(selected.contrast.background, review::selection(&before, before.surface));
+    assert_eq!(
+        selected.simulate(Vision::Protanopia).background,
+        Vision::Protanopia.show(selected.contrast.background)
+    );
+    let proposal = plan.correction(Dark, resolve).unwrap();
+    let after = resolve(&proposal);
+    assert_eq!(resolve(&plan), before);
+    assert_eq!(after.ansi[4], before.ansi[4]);
+    assert_eq!(proposal.link(Dark, Role::Ansi4), Link::Locked);
+    assert_eq!(proposal.link(Dark, Role::Keyword), Link::Linked);
+    let remaining = measurements(&after)
+        .into_iter()
+        .filter(|pair| !pair.contrast.passes())
+        .collect::<Vec<_>>();
+    assert_eq!(remaining.len(), 1, "{remaining:?}");
+    assert!(remaining[0].uses(Role::Ansi4));
+    assert!(proposal.correction(Dark, resolve).is_none());
+}
+
+#[test]
+fn even_a_dark_accent_on_dark_canvas_keeps_linked_focus_and_syntax_legible() {
+    use crowbar_theme::{
+        Appearance,
+        color::Rgb,
+        editing::{ColorPlan, Role, measurements},
+        extract::Study,
+    };
+    for tone in Appearance::ALL {
+        let base = Study::Natural.palette(0x49d7e8, tone);
+        for rgb in [0, 0x14120e, 0xffffff, 0xff7722, 0x909090, 0xcc33ff] {
+            let mut plan = ColorPlan::default();
+            plan.set(tone, Role::Accent, Rgb::from_color(rgb)).unwrap();
+            let shown = plan.resolve(tone, base.clone());
+            assert_eq!(shown.accent, rgb);
+            for pair in measurements(&shown) {
+                if matches!(pair.ink, Role::Focus | Role::Keyword | Role::OnAccent | Role::Ansi6) {
+                    assert!(pair.contrast.passes(), "{tone:?} {rgb:06x} {}", pair.contrast);
+                }
+            }
+        }
+    }
+}

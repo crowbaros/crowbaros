@@ -155,7 +155,13 @@ impl ColorPlan {
             }
             if linked(Role::Focus) {
                 let target = mix(colors.accent, colors.text, 0.2);
-                colors.focus = ensure_contrast(target, colors.line, 3.);
+                let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
+                colors.focus = crate::accessibility::focus_ink(
+                    ensure_contrast(target, colors.line, 3.),
+                    &surfaces,
+                    colors.details.selection,
+                )
+                .unwrap_or(base.focus);
             }
         }
         for (source, first, bright) in [
