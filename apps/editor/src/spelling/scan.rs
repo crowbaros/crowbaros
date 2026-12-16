@@ -212,25 +212,30 @@ impl Pass<'_> {
             return None;
         }
         let mut findings = Vec::new();
-        let mut next = context;
-        if line.len() <= BATCH_BYTES {
-            let text = line.to_string();
-            next = self.format.scan_line(context, &text, |range| {
-                if matches!(mode, Mode::Context) {
-                    return;
-                }
-                let word = &text[range.clone()];
-                let check = self.vocabulary.check(word, self.doc.checker);
-                if matches!(mode, Mode::Visible(_))
-                    && (check == Check::Learned || check == Check::Misspelled && !self.doc.ignored.contains(word))
-                {
-                    findings.push(Finding {
-                        range,
-                        learned: check == Check::Learned,
-                    });
-                }
-            });
-        }
+        let mut text = line
+            .slice(..line.floor_char_boundary(line.len().min(BATCH_BYTES)))
+            .to_string();
+        let complete = if text.len() < line.len() {
+            text.push('\0');
+            text.rfind(char::is_whitespace).unwrap_or(0)
+        } else {
+            text.len()
+        };
+        let next = self.format.scan_line(context, &text, |range| {
+            if range.end > complete || matches!(mode, Mode::Context) {
+                return;
+            }
+            let word = &text[range.clone()];
+            let check = self.vocabulary.check(word, self.doc.checker);
+            if matches!(mode, Mode::Visible(_))
+                && (check == Check::Learned || check == Check::Misspelled && !self.doc.ignored.contains(word))
+            {
+                findings.push(Finding {
+                    range,
+                    learned: check == Check::Learned,
+                });
+            }
+        });
         if let Mode::Visible(viewport) = mode {
             viewport.insert(row, findings);
         }

@@ -125,3 +125,39 @@ fn a_giant_line_is_bounded_and_cannot_end_a_fence() {
     assert_eq!(b.budget.rows, 1);
     assert!(!b.more);
 }
+
+#[test]
+fn an_oversized_opening_fence_keeps_the_following_code_out_of_prose() {
+    let text = Rope::from(format!("~~~{}\nhidden\n~~~\nvisble", "x".repeat(BATCH_BYTES)).as_str());
+    let mut scan = Scan::new(Prose::Markdown, text.lines_len());
+    assert!(run(&mut scan, &text, 0..4, true).more);
+    let page = run(&mut scan, &text, 0..4, true).page.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(text.slice(page[0].range.clone()).to_string(), "visble");
+}
+
+#[test]
+fn the_line_budget_preserves_complete_words_at_a_utf8_boundary() {
+    let prefix = "instalation ";
+    let line = format!("{prefix}{}in📚stalled", " ".repeat(BATCH_BYTES - prefix.len() - 3));
+    let text = Rope::from(line.as_str());
+    let mut scan = Scan::new(Prose::Plain, text.lines_len());
+    let result = run(&mut scan, &text, 0..1, true);
+    assert_eq!(result.budget.bytes, BATCH_BYTES);
+    assert_eq!(
+        result.page.unwrap(),
+        [Finding {
+            range: 0..11,
+            learned: false
+        }]
+    );
+    let line = format!("~~~\n~~~{}more\nhidden\n~~~\nvisble", " ".repeat(BATCH_BYTES));
+    let text = Rope::from(line.as_str());
+    let mut scan = Scan::new(Prose::Markdown, text.lines_len());
+    for _ in 0..2 {
+        assert!(run(&mut scan, &text, 0..5, true).more);
+    }
+    let page = run(&mut scan, &text, 0..5, true).page.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(text.slice(page[0].range.clone()).to_string(), "visble");
+}

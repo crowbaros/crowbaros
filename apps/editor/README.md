@@ -12,6 +12,8 @@ for plain text, Markdown, and JSON. Editor reads UTF-8 regular files up to
 | Ctrl+Tab, Ctrl+Shift+Tab | Switch to the next or previous tab |
 | Ctrl+W, Ctrl+Q | Close a tab or quit, with confirmation for each unsaved document |
 | Ctrl+Z, Ctrl+Shift+Z | Undo or redo |
+| Shift+F10 or Menu | Open the editing menu at the caret in a prose document |
+| ↑, ↓, Enter, Esc | Move through the menu, choose an item or dismiss the menu |
 | Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy, or paste through the desktop clipboard |
 | Ctrl+F | Find text, then Enter or Shift+Enter to move between matches |
 | Ctrl+H | Type the search text, press Enter, type its replacement, then press Enter to replace the next match |
@@ -31,6 +33,29 @@ file, the last check and rename are separate operations.
 Opening, inspecting and writing files run off the UI thread. Edits made
 during a write remain unsaved. The buffer and syntax colors follow the
 active CrowbarOS theme.
+
+## Spelling
+
+Editor checks US English offline in untitled documents and `.txt` files.
+It checks Markdown prose in `.md` and `.markdown` files and in documents
+named `README`, `CHANGELOG`, `CONTRIBUTING`, `AUTHORS`, `NEWS` or `LICENSE`.
+Case does not matter. Save as applies the rules for the new name.
+Code, configuration, unknown file types, find and replace fields and
+read-only preview stay out. Link text is checked, link destinations and
+code blocks are skipped.
+
+Right-click a marked word or press **Shift+F10** or **Menu** at the word.
+Choose a suggestion to replace that occurrence. **Ctrl+Z** undoes the
+correction. **Ignore** lasts until you close the tab. **Add to Dictionary**
+makes a word available in other writing fields too. Open the menu on a
+learned word for **Remove from Dictionary**. Use **Studio Settings →
+Input → Check spelling as I type** to turn checking off or back on.
+
+Checks run in the background, starting with visible prose. They never
+change the file or hold up Save. Each batch reads at most 256 lines or
+64 KiB. On an unusually long physical line, Editor checks complete words
+in the first 64 KiB and continues at the next line. Markup beyond the
+limit can affect how later lines are understood.
 
 ## Text size and weight
 

@@ -383,3 +383,31 @@ fn typing_keeps_finished_lines_marked_while_the_changed_line_is_pending(cx: &mut
     win.simulate_keystrokes("home");
     assert_eq!(marks(&editor, win), [0..11, 12..24]);
 }
+
+#[gpui::test]
+fn save_starts_with_a_check_outstanding_and_preserves_crlf_and_unicode(cx: &mut TestAppContext) {
+    let _updates = install(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("notes.txt");
+    let original = "📚 instalation\r\nnotes\r\n".repeat(320);
+    std::fs::write(&file, &original).unwrap();
+    let (editor, win) = open(cx, vec![file.clone()]);
+    assert_eq!(text(&editor, win), original);
+    win.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            let target = crate::FileTarget::inspect(&file).unwrap();
+            e.start_spelling(cx);
+            assert!(e.writing.as_ref().unwrap().task.is_some());
+            e.write(target, w, cx);
+            assert!(matches!(e.working, Some(crate::FileWork::Writing)));
+            assert!(e.writing.as_ref().unwrap().task.is_some());
+        });
+    });
+    let visible = marks(&editor, win);
+    assert!(!visible.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    win.update(|_, cx| {
+        let e = editor.read(cx);
+        assert!(e.working.is_none() && !e.tab().dirty(cx));
+    });
+}
