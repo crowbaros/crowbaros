@@ -38,17 +38,23 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
 ## Agent artwork
 
 Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below
-**Wallpapers**. The check shares no pictures. With [no Model](docs/assets/agent-artwork-no-model.webp)
-or [no image generator](docs/assets/agent-artwork-unsupported.webp),
-choose [**Generate**](#generate-a-wallpaper) to draw a wallpaper locally.
-You can also [save a local design](docs/assets/agent-artwork-local.webp)
-without checking first.
+**Wallpapers**. The check sends no prompt or picture. When you open
+Studio from the launcher, it tells you if the Agent is unavailable or
+there is [no Model](docs/assets/agent-artwork-no-model.webp). With a
+Model ready, it directs you to [ask the Agent in a thread](docs/assets/agent-artwork-desktop.webp).
 
-Ask the Agent in a thread, for example “Draw a sunset over a bay for
-my desktop.” If [the thread lists an image generator](docs/assets/agent-artwork-offered.webp),
-the Agent [checks access](../../libs/crowbar-actions/README.md#agent-artwork).
-Share only the words and pictures you want it to use. Opening a local
-picture in Studio keeps it on this computer.
+Try “Draw a sunset over a bay for my desktop.” Studio can check a
+thread only when the Agent opens it from that working thread. It
+shows whether the thread
+[lists an image generator](docs/assets/agent-artwork-offered.webp) or
+[offers none](docs/assets/agent-artwork-unsupported.webp). The Agent
+[checks access](../../libs/crowbar-actions/README.md#agent-artwork)
+before drawing. Share only the words and pictures you want it to use.
+Opening a local picture in Studio keeps it on this computer.
+
+You can always use [**Generate**](#generate-a-wallpaper) to draw a
+wallpaper locally and [save your design](docs/assets/agent-artwork-local.webp)
+offline without checking first.
 
 ![A sample sunset in Drafts with Review artwork selected, four color studies and the choices Discard and Keep draft.](docs/assets/agent-artwork-review.webp)
 

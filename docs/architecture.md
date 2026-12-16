@@ -241,7 +241,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
-| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | The Agent's clients: `crowbar-agent` and Lever Settings | `crowbar_protocol::lever` |
+| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID and uses only `status`, `list` and `commands`. Each check has two seconds, except the final check before publishing a draft, which has 250 ms. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
 | `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, and Lever | D-Bus |
 
@@ -1491,7 +1491,10 @@ that way.
   cannot run it. `crowbar-ipc` has it for one accessor on
   `Secret` and `crowbar-protocol` for a table of lines its readers' tests
   share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
-  the second. `crowbar-vendor-apps` has it for the points a test stops an
+  the second. Theme Studio enables `test-support` on its `crowbar-actions`
+  dev-dependency so `artwork_for_test` can stage a returned picture without
+  contacting a harness.
+  `crowbar-vendor-apps` has it for the points a test stops an
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
   on, as CI runs them. `crowbar-ui`'s turns on GPUI's and its window-tree
