@@ -1502,6 +1502,27 @@ class CachedBuildTimes(unittest.TestCase):
         self.assertGreater(self.mtime('compositor/src/main.rs'), OLD)
         self.assertFalse((self.repo / 'base/helpers/src/old.rs').exists())
 
+    def test_the_desktop_cache_tracks_shared_sources_across_library_additions_edits_and_removals(self):
+        source = 'libs/crowbar-ui/src/spelling/field.rs'
+        built = self.commit({source: 'pub fn check() {}'})
+        key = self.key()
+        self.assertNotEqual(key, self.key(self.built))
+        self.commit({'apps/editor/src/main.rs': 'fn main() {}',
+                     'libs/crowbar-ui/tests/field.rs': 'fn test() {}',
+                     'libs/crowbar-ui/README.md': 'Spelling'})
+        self.assertEqual(key, self.key())
+        self.commit({source: 'pub fn spell() {}'})
+        changed = self.key()
+        self.assertNotEqual(key, changed)
+        self.run_step(key, built)
+        self.assertGreater(self.mtime(source), OLD)
+        self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
+        library = 'libs/crowbar-example/src/lib.rs'
+        self.commit({library: 'pub fn example() {}'})
+        self.assertNotEqual(self.key(), changed)
+        self.commit(removed=[library])
+        self.assertEqual(self.key(), changed)
+
     def test_spelling_data_leaves_the_desktop_build_and_its_older_archive_usable(self):
         self.commit({'base/config.json': json.dumps({**self.config, 'spelling_revision': 'next'})})
         self.assertEqual(self.key(self.built), self.key())
