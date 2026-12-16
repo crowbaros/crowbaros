@@ -127,19 +127,6 @@ impl AgentController {
         effects
     }
 
-    pub(super) fn request_receipt(&mut self, effects: &mut Vec<AgentEffect>) {
-        if let Some(key) = self.composer.pending_key()
-            && self.composer.waiting_for_save.is_none()
-            && !self.composer.checking_receipt
-            && self.state.connected()
-        {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
-                key: key.to_owned(),
-            }));
-            self.composer.checking_receipt = true;
-        }
-    }
-
     fn update_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if matches!(&event, AgentEvent::Resumed(record) | AgentEvent::Recovered(record) if self.state.thread() != Some(&record.thread))
         {

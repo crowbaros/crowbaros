@@ -338,6 +338,19 @@ impl AgentController {
         }
     }
 
+    pub(super) fn request_receipt(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = self.composer.pending_key()
+            && self.composer.waiting_for_save.is_none()
+            && !self.composer.checking_receipt
+            && self.state.connected()
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
+                key: key.to_owned(),
+            }));
+            self.composer.checking_receipt = true;
+        }
+    }
+
     pub(super) fn checking_start(&self) -> bool {
         self.fetches.checking_start()
     }
