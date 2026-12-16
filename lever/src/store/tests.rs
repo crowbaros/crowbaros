@@ -2466,12 +2466,12 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
 fn listing_threads_does_not_scan_finished_requests() {
     let store = store_in_temp("list-requests");
     begin_thread(&store, "t-1", "Review");
-    let scan_steps = || {
+    let scan_steps = |store: &Store| {
         let mut list = store.prepare_thread_summaries().unwrap();
         list.query_one(params![true, -1, 0], |_| Ok(())).unwrap();
         list.get_status(rusqlite::StatementStatus::FullscanStep)
     };
-    let empty = scan_steps();
+    let empty = scan_steps(&store);
     store
         .conn
         .execute_batch(
@@ -2482,10 +2482,23 @@ fn listing_threads_does_not_scan_finished_requests() {
         )
         .unwrap();
     assert!(summary_of(&store, "t-1").waiting);
-    assert_eq!(scan_steps(), empty);
+    assert_eq!(scan_steps(&store), empty);
     store.end_request("r-3", &RequestState::Withdrawn, None, 11).unwrap();
     assert!(!summary_of(&store, "t-1").waiting);
-    assert_eq!(scan_steps(), empty);
+    assert_eq!(scan_steps(&store), empty);
+
+    let path = store.path().to_owned();
+    store
+        .conn
+        .execute_batch("DROP INDEX waiting_requests; UPDATE requests SET state = 'waiting' WHERE id = 'r-3';")
+        .unwrap();
+    store.close().unwrap();
+    let reopened = Store::open(&path, 12).unwrap();
+    let thread = reopened.get_thread("t-1").unwrap().unwrap();
+    assert_eq!(thread.turns[0].requests.len(), 3);
+    assert_eq!(thread.turns[0].requests[2].state, RequestState::Withdrawn);
+    assert!(!summary_of(&reopened, "t-1").waiting);
+    assert_eq!(scan_steps(&reopened), empty);
 }
 
 #[test]

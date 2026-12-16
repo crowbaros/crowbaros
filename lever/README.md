@@ -3525,8 +3525,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   version; Lever does not open a database whose version is newer than its own,
   or that it cannot read, and leaves it as it is.
   SQLite indexes waiting requests by thread so the thread list can skip
-  answered and withdrawn requests. Lever builds this index on first open
-  if the database lacks it.
+  answered and withdrawn requests. Lever builds this index when it opens
+  a database that lacks it.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread
