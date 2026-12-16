@@ -128,19 +128,23 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
 
 /// Reopen a private design without applying it or reading the active appearance.
 pub fn open_draft(paths: &AppearancePaths, id: &str) -> Result<Draft, ActionError> {
-    let root = directory(paths)?;
+    open_record(paths, record(&directory(paths)?, id)?)
+}
+
+fn open_record(paths: &AppearancePaths, record: Record) -> Result<Draft, ActionError> {
     let Record {
         design: info,
         assets,
         original,
         ..
-    } = record(&root, id)?;
-    let dir = root.join(id);
+    } = record;
+    let dir = directory(paths)?.join(&info.id);
     let pictures = assets
         .into_iter()
         .enumerate()
         .map(|(i, asset)| asset.open(&dir, i))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>();
+    check_current(paths, &info)?;
     Ok(Draft {
         original,
         name: info.name.clone(),
@@ -149,7 +153,7 @@ pub fn open_draft(paths: &AppearancePaths, id: &str) -> Result<Draft, ActionErro
         accent: info.accent,
         samples: info.samples.clone(),
         selected: info.selected.unwrap_or(0),
-        pictures,
+        pictures: pictures?,
         saved: Some(info),
     })
 }
@@ -219,4 +223,41 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         saved: Some(info),
         ..saved
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{
+        drafts::PictureUse,
+        tests::{ONE_BLUE_PIXEL_PNG, ONE_ORANGE_PIXEL_PNG},
+    };
+
+    #[test]
+    fn a_concurrent_picture_replacement_is_a_revision_conflict_and_not_a_damaged_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+        let image = dir.path().join("Sky.png");
+        fs::write(&image, ONE_BLUE_PIXEL_PNG).unwrap();
+        let mut draft = Draft::blank();
+        draft.name = "Dawn".into();
+        draft.picture(&image, PictureUse::Study).unwrap();
+        let mut writer = save_draft(&paths, &draft).unwrap();
+        let root = directory(&paths).unwrap();
+        let opened = record(&root, "dawn").unwrap();
+        fs::write(&image, ONE_ORANGE_PIXEL_PNG).unwrap();
+        writer.picture(&image, PictureUse::Study).unwrap();
+        let newer = save_draft(&paths, &writer).unwrap();
+        let error = open_record(&paths, opened).unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::Conflict);
+        let current = open_draft(&paths, "dawn").unwrap();
+        assert_eq!(current.revision(), 2);
+        assert_eq!(current.pictures()[0].preview(), newer.pictures()[0].preview());
+
+        fs::write(root.join("dawn/0/Sky.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+        assert_eq!(
+            open_draft(&paths, "dawn").unwrap_err().kind,
+            crate::ErrorKind::CorruptState
+        );
+    }
 }

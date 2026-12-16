@@ -529,6 +529,8 @@ lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
 index, original palette when present and a digest for each image.
 Numbered directories hold the copies. The first save verifies every
 source against its preview. Later opens and saves use the private copies.
+Opening rechecks the draft revision after reading the pictures. This
+distinguishes a concurrent save from a damaged picture in the same revision.
 While a draft is open the editor keeps read-only handles to those copies.
 If another writer removes or replaces one, **Edit a copy** can still
 save the reviewed bytes. Each read enforces the size limit and each save
