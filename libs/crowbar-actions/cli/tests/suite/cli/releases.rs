@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod downloads;
+mod updates;
 
 use super::*;
 use serde_json::json;

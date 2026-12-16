@@ -65,6 +65,44 @@ pub(super) fn install(id: ActionId) -> ActionDescriptor {
     }
 }
 
+pub(super) fn update(id: ActionId) -> ActionDescriptor {
+    let text = json!({"type":"string"});
+    let optional = json!({"type":["string","null"]});
+    let notes = json!({"type":"array","items":text});
+    let sha = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+    let mut edition = json!({
+        "type":"object","additionalProperties":false,"required":["family","source","revision","version","sha256"],
+        "properties":{"family":text,"source":text,"revision":optional,"version":optional,"sha256":sha}
+    });
+    let current = edition.clone();
+    edition["type"] = json!(["object", "null"]);
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Review, pin or roll back an installed theme.".into(),
+        description: "Use the family catalog ID. Propose an absolute package path, download ID, pin, unpin or rollback. Show changes, missing assets and conflicts. After approval repeat with accept set to the review code. Apply separately.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type":"object","additionalProperties":false,"required":["id"],
+            "properties":{
+                "id":super::theme_id_schema(),
+                "proposal":{"oneOf":[{"type":"string","enum":["pin","unpin","rollback"]},sha,{"type":"string","pattern":"^/"}]},
+                "accept":sha
+            }
+        }),
+        output_schema: json!({
+            "type":"object","additionalProperties":false,
+            "required":["id","operation","current","previous","proposed","pinned","changes","missing","conflicts","review","accepted"],
+            "properties":{
+                "id":text,"operation":{"type":"string","enum":["inspect","update","pin","unpin","rollback"]},
+                "current":current,"previous":edition,"proposed":edition,"pinned":{"type":"boolean"},
+                "changes":notes,"missing":notes,"conflicts":notes,"review":optional,"accepted":{"type":"boolean"}
+            }
+        }),
+    }
+}
+
 pub(super) fn list(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),

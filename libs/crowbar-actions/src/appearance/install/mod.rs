@@ -6,6 +6,7 @@ mod family;
 mod package;
 mod publish;
 mod review;
+mod update;
 
 use super::{AppearancePaths, revision};
 use crate::ActionError;
@@ -25,6 +26,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+pub use update::{Edition, Operation, ThemeUpdateArgs, UpdateReport, update};
 
 /// Only installers link the archive reader. No entry is extracted to a filesystem path.
 pub trait ThemePackagesPort {

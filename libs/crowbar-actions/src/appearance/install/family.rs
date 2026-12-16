@@ -81,3 +81,19 @@ pub(super) fn retain_art(bundle: &mut ResolvedBundle) -> Result<BTreeMap<PathBuf
     }
     Ok(files)
 }
+
+pub(super) fn check_parents(store: &ThemeStore, pins: &[Dependency]) -> Result<(), ActionError> {
+    let changed = || ActionError::conflict("A parent release changed. Review the theme again.");
+    for (index, pin) in pins.iter().enumerate() {
+        let (root, installed) = store.release_source(&pin.id).ok_or_else(changed)?;
+        if installed.is_some_and(|r| {
+            r.version.as_ref() != Some(&pin.version)
+                || r.content_sha256 != pin.content_sha256
+                || r.parents != pins[index + 1..]
+        }) || Package::folder(&root).map_err(|_| changed())?.digest() != pin.content_sha256
+        {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}

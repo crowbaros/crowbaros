@@ -76,7 +76,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceRestore
         | ActionId::ThemeUndo => parse_history_flags(id, flags),
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
-        ActionId::ThemeInstall | ActionId::ThemeDownload => parse_release_flags(id, flags),
+        ActionId::ThemeInstall | ActionId::ThemeDownload | ActionId::ThemeUpdate => parse_release_flags(id, flags),
         ActionId::ThemeExport => parse_theme_export_flags(flags),
         ActionId::ThemeSuggest => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
@@ -853,6 +853,8 @@ fn theme_path(key: &str, value: &str) -> Result<Value, ActionError> {
 fn parse_release_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let install = id == ActionId::ThemeInstall;
+    let update = id == ActionId::ThemeUpdate;
+    let source = if update { "proposal" } else { "source" };
     let mut args = Map::new();
     let mut words = flags.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -866,18 +868,22 @@ fn parse_release_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
         let (key, item) = match flag {
             "--review" if install && inline.is_none() => ("review", Value::Bool(true)),
             "--as" if install => ("alias", Value::from(value()?)),
-            "--sha256" => ("sha256", Value::from(value()?)),
-            "--revision" if !install => ("revision", Value::from(value()?)),
-            "--download" if install => {
+            "--pin" | "--unpin" | "--rollback" if update && inline.is_none() => (source, Value::from(&flag[2..])),
+            "--accept" if update => ("accept", Value::from(value()?)),
+            "--sha256" if !update => ("sha256", Value::from(value()?)),
+            "--revision" if !install && !update => ("revision", Value::from(value()?)),
+            "--download" if install || update => {
                 let key = value()?;
                 if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
                     return Err(usage());
                 }
-                ("source", Value::from(key))
+                (source, Value::from(key))
             }
             _ if !word.starts_with('-') && !word.is_empty() => {
-                if install {
-                    ("source", theme_path("source", word)?)
+                if update && !args.contains_key("id") {
+                    ("id", Value::from(word))
+                } else if install || update {
+                    (source, theme_path(source, word)?)
                 } else {
                     ("repository", Value::from(word))
                 }
@@ -888,7 +894,10 @@ fn parse_release_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
             return Err(usage());
         }
     }
-    if (install && !args.contains_key("source")) || (!install && args.len() != 3) {
+    if (install && !args.contains_key("source"))
+        || (update && !args.contains_key("id"))
+        || (id == ActionId::ThemeDownload && args.len() != 3)
+    {
         return Err(usage());
     }
     Ok(Value::Object(args))

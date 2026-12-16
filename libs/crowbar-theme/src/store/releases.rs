@@ -130,6 +130,17 @@ impl Release {
         (bytes.len() as u64 <= MAX_JSON_BYTES).then_some(bytes)
     }
 
+    /// The release-relative location of the resolved wallpapers.
+    pub fn art_folder(&self) -> &'static str {
+        if !self.parents.is_empty() {
+            "resolved"
+        } else if self.version.is_some() {
+            "source/wallpapers"
+        } else {
+            "source/backgrounds"
+        }
+    }
+
     fn read(root: &Path, id: &str) -> Option<Self> {
         validate_slug(id).ok()?;
         let bytes = read_bundle_file(root, Path::new(INDEX), MAX_JSON_BYTES).ok()?;
@@ -154,14 +165,7 @@ pub(super) fn picture(dir: &Path, root: &Path, file: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let dir = if !release.parents.is_empty() {
-        "resolved"
-    } else if release.version.is_some() {
-        "source/wallpapers"
-    } else {
-        "source/backgrounds"
-    };
-    let path = Path::new(dir).join(file);
+    let path = Path::new(release.art_folder()).join(file);
     let (_, meta) = crowbar_fs::open_regular_beneath_nofollow(root, &path, None).ok()?;
     (meta.nlink() == 1).then(|| root.join(path))
 }
