@@ -353,7 +353,8 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
 class StubModelSession:
     """Context manager for the local stub Model + OpenCode + Lever test harness."""
 
-    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True):
+    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True, rules=()):
+        self.rules = rules
         self.seed_clipboard = seed_clipboard
         self.session = session
         self.tmp = tmp
@@ -381,6 +382,7 @@ class StubModelSession:
                 foot_id=self.foot['address'] if self.foot is not None else None,
                 non_foot_id=self.non_foot['address'] if self.non_foot is not None else None,
             )
+            stub_script['rules'][:0] = self.rules
             if self.foot is not None:
                 s.click_v1(680, 935)
                 s.wait('foot focused for window secret',
