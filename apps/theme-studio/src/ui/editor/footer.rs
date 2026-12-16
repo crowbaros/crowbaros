@@ -72,7 +72,7 @@ impl Studio {
             .id("decision-text")
             .min_w_0()
             .when(!narrow, Styled::flex_1)
-            .max_h(px(if short { 64. } else { 112. }))
+            .max_h(px(if short { 80. } else { 112. }))
             .overflow_y_scroll()
             .track_scroll(&self.decision_scroll)
             .line_height(px(20.))
@@ -206,6 +206,7 @@ impl Studio {
                 return div();
             }
             let clean = !self.draft.is_dirty() && self.design.as_ref().and_then(Draft::id).is_some();
+            let suggestion = clean && self.working_request().is_some();
             let stale = has_draft && self.superseded();
             let warning = stale || self.error;
             let compact_warning = has_draft && small && warning && w.viewport_size().height < px(180.);
@@ -216,6 +217,8 @@ impl Studio {
                 self.message.clone()
             } else if stale {
                 "Draft changed elsewhere.".into()
+            } else if suggestion {
+                "Temporary suggestion".into()
             } else if clean {
                 "Saved draft".into()
             } else if self.draft.is_dirty() {
@@ -275,11 +278,29 @@ impl Studio {
                         )
                     } else if clean {
                         let icons = width < 520.;
-                        let label = if icons {
-                            ButtonLabel::icon(Icon::Palette, "Save as new theme…")
+                        let (icon, title, action, shortcut, tooltip) = if suggestion {
+                            (
+                                Icon::Pin,
+                                "Keep draft",
+                                Action::Save,
+                                "Control+S",
+                                "Keep this draft when dismissing the set · Ctrl+S",
+                            )
                         } else {
-                            "Save as new theme…".into()
+                            (
+                                Icon::Palette,
+                                "Save as new theme…",
+                                Action::NameTheme,
+                                "Control+Shift+S",
+                                "Create a personal theme · Ctrl+Shift+S",
+                            )
                         };
+                        let label = if icons {
+                            ButtonLabel::icon(icon, title)
+                        } else {
+                            title.into()
+                        };
+                        let taken = self.theme_name_taken();
                         let command = ExportCommand::Open;
                         let label_export = if icons {
                             ButtonLabel::icon(Icon::Package, "Export…")
@@ -303,12 +324,13 @@ impl Studio {
                         )
                         .child(
                             self.control(
-                                ControlSpec::new("name-theme", Control::DraftAction, label, Action::NameTheme),
+                                ControlSpec::new("name-theme", Control::DraftAction, label, action),
                                 w,
                                 cx,
                             )
                             .when(icons, |b| b.px_0().w(px(30.)))
-                            .tooltip(|w, cx| Tooltip::new("Create a personal theme · Ctrl+Shift+S").build(w, cx)),
+                            .aria_keyshortcuts(shortcut)
+                            .tooltip(move |w, cx| Tooltip::new(tooltip).build(w, cx)),
                         )
                         .child(
                             self.control(
@@ -322,7 +344,8 @@ impl Studio {
                                     },
                                     Action::ReviewDraft,
                                 )
-                                .primary(true),
+                                .enabled(!taken)
+                                .primary(!taken),
                                 w,
                                 cx,
                             )
@@ -330,7 +353,14 @@ impl Studio {
                             .aria_keyshortcuts("Control+Shift+A")
                             .when(small && !compact_warning, |b| b.px_1().flex_1())
                             .when(compact_warning, |b| b.px_0().w(px(30.)))
-                            .tooltip(|w, cx| Tooltip::new("Review and apply this draft · Ctrl+Shift+A").build(w, cx)),
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(if taken {
+                                    "Rename and save this draft to add another theme"
+                                } else {
+                                    "Review and apply this draft · Ctrl+Shift+A"
+                                })
+                                .build(w, cx)
+                            }),
                         )
                     } else {
                         let label = if compact_warning { "Save" } else { "Save draft" };

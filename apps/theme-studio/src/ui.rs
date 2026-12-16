@@ -147,6 +147,7 @@ enum StudioControl {
     Library,
     Section(Section),
     Row(Section, String),
+    Suggestion(usize),
     Duplicate,
     Suggest,
     Dismiss,
@@ -530,9 +531,8 @@ impl Studio {
             Outcome::Message(message) => self.message = message,
             Outcome::Suggested(id) => {
                 self.library.reveal(Section::Drafts, Some(&id));
-                self.library.scroll.scroll_to_top_of_item(self.library.index);
                 self.browse(Section::Drafts, w, cx);
-                self.message = "Three suggestions. Open one to edit or compare. Desktop unchanged.".into();
+                self.message = "Three suggestions ready. Desktop unchanged.".into();
             }
             Outcome::Decision(decision) => self.ask(decision, w, cx),
             Outcome::Dismissed(request) => self.dismissed(&request, w, cx),
@@ -605,18 +605,24 @@ impl Studio {
         }
     }
 
+    fn theme_name_taken(&self) -> bool {
+        self.design.as_ref().is_some_and(|draft| {
+            let id = crowbar_theme::slugify(&draft.name);
+            self.library.themes.iter().any(|t| t.id == id)
+        })
+    }
+
     fn review_apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.library.standalone() || Self::single_row_only(w) {
             return;
         }
         let Some(draft) = self.design.as_ref() else { return };
-        let id = crowbar_theme::slugify(&draft.name);
         if self.draft.is_dirty() || !draft.unchanged() {
             self.message = "Save the draft before applying it.".into();
             self.error = true;
         } else if self.superseded() {
             self.offer_copy(w, cx);
-        } else if self.library.themes.iter().any(|t| t.id == id) {
+        } else if self.theme_name_taken() {
             self.focus_editor(w, cx);
             self.name.update(cx, |field, cx| field.select_all(w, cx));
             self.message = "Name in use. Rename and save the draft.".into();
@@ -999,7 +1005,7 @@ impl Studio {
                     self.update_title(w);
                 }
             }
-            Action::Save if self.draft.is_dirty() => {
+            Action::Save if self.draft.is_dirty() || self.working_request().is_some() => {
                 if self.name.read(cx).value().trim().is_empty() {
                     self.focus_editor(w, cx);
                     self.message = "Name your draft before saving.".into();

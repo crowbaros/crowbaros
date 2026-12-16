@@ -294,6 +294,9 @@ impl View<'_> {
             ""
         };
         let label = format!("{} · {name} · {tone}{suffix}", side.label());
+        let compact_idea = active
+            && w.viewport_size().width < px(340.)
+            && design.saved().is_some_and(|row| row.info.suggestion.is_some());
         let primary = if active {
             ButtonLabel::leading(Icon::Check, side.label())
         } else {
@@ -314,7 +317,35 @@ impl View<'_> {
             .px_1()
             .gap_1()
             .when(active, |d| d.bg(rgba(p.selection_bg())))
-            .when(!small || active, |d| {
+            .when(compact_idea, |d| {
+                let style = name
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .trim_end()
+                    .rsplit(' ')
+                    .next()
+                    .unwrap_or(&name);
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(12.))
+                        .text_size(p.interface.px(10.))
+                        .child(
+                            div()
+                                .debug_selector(|| "Compared suggestion".into())
+                                .truncate()
+                                .child(style.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "Compared tone".into())
+                                .child(short_tone(c.pane(side).tone)),
+                        ),
+                )
+            })
+            .when(!compact_idea && (!small || active), |d| {
                 d.child(div().flex_1().min_w_0().truncate().child(name)).child(
                     div()
                         .when(active, |d| d.debug_selector(|| "Compared tone".into()))

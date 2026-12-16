@@ -109,6 +109,7 @@ impl Studio {
         let p = self.palette;
         let width = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
         let short = w.viewport_size().height < px(320.);
+        let suggestions = !short && self.library.sidebar && self.library.request().is_some();
         div()
             .min_h_full()
             .w_full()
@@ -119,10 +120,11 @@ impl Studio {
             .justify_center()
             .items_center()
             .gap_3()
-            .when(!short, |d| {
+            .when(suggestions, |d| d.child(self.suggestions(width, w, cx)))
+            .when(!short && !suggestions, |d| {
                 d.child(div().mb_2().child(desktop_scene(None, p, 252_f32.min(width - 24.))))
             })
-            .when(!short, |d| {
+            .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_size(p.interface.px(23.))
@@ -130,7 +132,7 @@ impl Studio {
                         .child("Create a theme"),
                 )
             })
-            .when(!short, |d| {
+            .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))
@@ -159,7 +161,7 @@ impl Studio {
                         .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
                     ),
             )
-            .when(!short, |d| {
+            .when(!short && !suggestions, |d| {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))

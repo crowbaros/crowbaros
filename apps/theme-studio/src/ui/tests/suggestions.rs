@@ -173,13 +173,10 @@ fn applying_a_suggestion_waits_for_confirmation_and_notice_of_a_desktop_change(c
     cx.update(|_, cx| assert!(!studio.read(cx).error));
 }
 
-#[gpui::test]
-fn compact_alternatives_keep_all_decisions_reachable_and_can_be_read_by_keyboard(cx: &mut TestAppContext) {
+fn compact(cx: &mut TestAppContext, store: ThemeStore) -> (gpui::Entity<super::Studio>, &mut VisualTestContext) {
     use crowbar_theme::typography::{Size, Weight};
-    let dir = tempfile::tempdir().unwrap();
-    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
-    let (studio, cx) = window(cx, store.clone(), None);
+    let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
             s.palette.interface.size = Size::Large;
@@ -190,6 +187,14 @@ fn compact_alternatives_keep_all_decisions_reachable_and_can_be_read_by_keyboard
     });
     keys(cx, "f11");
     cx.simulate_resize(size(px(213.), px(133.)));
+    (studio, cx)
+}
+
+#[gpui::test]
+fn compact_alternatives_keep_all_decisions_reachable_and_can_be_read_by_keyboard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let (_, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-shift-b home");
     click(cx, "Three warmer versions");
     keys(cx, "enter");
@@ -277,4 +282,83 @@ fn draft_samples_and_comparison_honor_a_locked_accent_without_painting_it_into_t
         drafts::open_draft(&paths, &ideas.choices[0].id).unwrap().colors(),
         draft.colors()
     );
+}
+
+#[gpui::test]
+fn a_set_opens_with_three_previews_and_an_unchanged_choice_can_be_kept(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let ideas = drafts::suggest(&paths, Some("nord")).unwrap();
+    let selected_id = &ideas.choices[2].id;
+    let original = drafts::open_draft(&paths, selected_id).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    let tree = assert_window_tree(cx);
+    for choice in &ideas.choices {
+        let name = format!("Edit {}", choice.name);
+        let tile = tree.find(Role::Button, &name).unwrap_or_else(|| panic!("{name}"));
+        let detail = tile.value.as_deref().unwrap();
+        assert!(detail.contains(&choice.changes[&crowbar_theme::editing::Role::Canvas][1].to_string()));
+    }
+    click(cx, "Edit Nord Rosewood");
+    selected(cx, "Open draft Nord Rosewood");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Temporary suggestion")
+            .is_some()
+    );
+    click(cx, "Keep draft");
+    let kept = drafts::open_draft(&paths, selected_id).unwrap();
+    assert_eq!(kept.revision(), 2);
+    assert_eq!(kept.colors(), original.colors());
+    assert!(kept.saved().unwrap().info.suggestion.is_none());
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-s");
+    assert_eq!(drafts::cancel_suggestions(&paths, &ideas.request).unwrap(), 1);
+    keys(cx, "ctrl-r");
+    cx.update(|_, cx| assert!(!studio.read(cx).superseded()));
+    assert_eq!(drafts::summaries(&paths).unwrap().len(), 2);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn compact_apply_reveals_the_actual_selected_personal_theme(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    drafts::suggest(&(&store).into(), Some("nord")).unwrap();
+    let (studio, cx) = compact(cx, store.clone());
+    keys(cx, "ctrl-b home down enter");
+    keys(cx, "ctrl-shift-c right ctrl-b end enter");
+    selected(cx, "B · Nord Rosewood · Dark");
+    let name = cx.debug_bounds("Compared suggestion").unwrap();
+    let tone = cx.debug_bounds("Compared tone").unwrap();
+    assert!(
+        name.size.width >= px(58.) && name.bottom() <= tone.top(),
+        "{name:?}, {tone:?}"
+    );
+    keys(cx, "escape");
+    keys(cx, "ctrl-shift-a");
+    keys(cx, "tab enter");
+    selected(cx, "Nord Clay · Active");
+    cx.update(|_, cx| {
+        let lib = &studio.read(cx).library;
+        let list = &lib.scroll;
+        let row = list.bounds_for_item(lib.index).unwrap();
+        assert!(row.origin.y + list.offset().y >= list.bounds().origin.y);
+        assert!(
+            row.bottom() + list.offset().y <= list.bounds().bottom(),
+            "{row:?} in {:?}, offset {:?}",
+            list.bounds(),
+            list.offset()
+        );
+    });
+    keys(cx, "escape");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Apply draft…")
+            .unwrap()
+            .disabled
+    );
+    assert_eq!(store.appearance_history().unwrap().len(), 1);
 }

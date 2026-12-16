@@ -63,6 +63,19 @@ impl Library {
         self.drafts.get(self.index)?.info.suggestion.as_deref()
     }
 
+    pub(super) fn suggestions(&self, index: usize) -> std::ops::Range<usize> {
+        let Some(request) = self.drafts.get(index).and_then(|row| row.info.suggestion.as_ref()) else {
+            return 0..0;
+        };
+        let same = |i: usize| self.drafts[i].info.suggestion.as_ref() == Some(request);
+        let start = (0..index).rev().take_while(|&i| same(i)).last().unwrap_or(index);
+        let count = self.drafts[index..]
+            .iter()
+            .take_while(|row| row.info.suggestion.as_ref() == Some(request))
+            .count();
+        start..index + count
+    }
+
     pub(super) fn current(&self) -> Control {
         self.row_id(self.index)
             .map(|id| Control::Row(self.section, id.to_owned()))
@@ -80,7 +93,7 @@ impl Library {
     pub(super) fn reveal(&mut self, section: Section, id: Option<&str>) {
         self.section = section;
         self.index = (0..self.row_count()).find(|&i| self.row_id(i) == id).unwrap_or(0);
-        self.scroll.scroll_to_top_of_item(self.index.saturating_sub(2));
+        self.scroll.scroll_to_top_of_item(self.index);
     }
 
     pub(super) fn refresh(
