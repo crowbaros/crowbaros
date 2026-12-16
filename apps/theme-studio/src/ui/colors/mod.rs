@@ -168,6 +168,16 @@ impl Workspace {
         self.open() && self.original != self.field.read(cx).value().as_str()
     }
 
+    fn enabled(&self, command: Command, cx: &App) -> bool {
+        match command {
+            Command::Undo => !self.session.undo.is_empty() || self.pending(cx),
+            Command::Redo => !self.session.redo.is_empty() && !self.pending(cx),
+            Command::Set => self.pending(cx),
+            Command::Correct => !self.pending(cx),
+            _ => true,
+        }
+    }
+
     fn input(&self, cx: &App) -> Result<Swatch, &'static str> {
         self.format.parse(self.field.read(cx).value().as_str())
     }
@@ -231,14 +241,7 @@ impl Editor<'_> {
         w: &Window,
         cx: &mut Context<Studio>,
     ) -> Stateful<Div> {
-        let history = &self.colors.session;
-        let enabled = match command {
-            Command::Undo => !history.undo.is_empty() || self.colors.pending(cx),
-            Command::Redo => !history.redo.is_empty() && !self.colors.pending(cx),
-            Command::Set => self.colors.pending(cx),
-            Command::Correct => !self.colors.pending(cx),
-            _ => true,
-        };
+        let enabled = self.colors.enabled(command, cx);
         ControlSpec::new(
             format!("color-{command:?}"),
             Control::Color(command),
@@ -331,6 +334,9 @@ impl Editor<'_> {
             }
             return;
         }
+        if !self.colors.enabled(command, cx) {
+            return;
+        }
         self.colors.session.browsing = false;
         self.colors.session.mapped = false;
         let role = self.colors.role;
@@ -372,7 +378,7 @@ impl Editor<'_> {
                 return;
             }
             Command::Correct => {
-                if !self.colors.pending(cx) && draft.correction().is_some() {
+                if draft.correction().is_some() {
                     self.colors.session.page = Page::Correction;
                     self.colors.session.body.set_offset(Default::default());
                     self.focus_color(w, cx);

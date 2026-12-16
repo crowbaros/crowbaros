@@ -688,3 +688,42 @@ fn a_correction_keeps_the_display_notice_with_cancel_and_apply_at_minimum_size(c
     cx.run_until_parked();
     assert!(assert_window_tree(cx).find(Role::Button, "Choose role").is_some());
 }
+
+#[gpui::test]
+fn unavailable_redo_keeps_pending_color_input_and_keyboard_focus(cx: &mut TestAppContext) {
+    use crate::ui::{ColorCommand, StudioControl};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_keystrokes("ctrl-n ctrl-e ctrl-a");
+    cx.simulate_input("#ffb877");
+    cx.simulate_keystrokes("enter ctrl-z");
+    for entry in ["#ba97eb", "#44"] {
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(entry);
+        cx.simulate_keystrokes("tab");
+        for key in ["ctrl-y", "ctrl-shift-z"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            let tree = assert_window_tree(cx);
+            let field = tree.find(Role::TextInput, "Color value").unwrap();
+            assert_eq!(field.value.as_deref(), Some(entry), "{key}");
+            cx.update(|w, cx| {
+                let s = studio.read(cx);
+                assert!(
+                    s.controls
+                        .get(&StudioControl::Color(ColorCommand::Pick))
+                        .unwrap()
+                        .is_focused(w)
+                );
+                assert!(s.design.as_ref().unwrap().plan.is_empty());
+            });
+        }
+        cx.simulate_keystrokes("escape");
+    }
+    cx.simulate_keystrokes("ctrl-y");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(studio.read(cx).design.as_ref().unwrap().colors().accent, 0xffb877));
+    assert!(!store.active_path().exists());
+}
