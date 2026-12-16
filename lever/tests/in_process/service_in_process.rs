@@ -828,7 +828,8 @@ fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
         &json!({"op":"send","text":"keep","cwd":dir.0}),
         &mut log,
     );
-    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    let reply = sent.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let tid = reply["thread"].as_str().unwrap().to_owned();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-original", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     handle.take_calls();
@@ -11279,7 +11280,7 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         1,
         false,
         false,
-        &json!({ "op": "send", "text": "inspect window", "project": project.to_string_lossy() }),
+        &json!({ "op": "send", "text": "inspect window", "cwd": project.to_string_lossy() }),
         &mut log,
     );
     let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
@@ -11838,7 +11839,7 @@ fn volatile_share_image_write_failure_drops_capture_baseline() {
             1,
             false,
             false,
-            &json!({ "op": "send", "text": "hello", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "hello", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -11910,7 +11911,7 @@ fn prompt_completion_cancels_parked_in_turn_wait() {
             1,
             false,
             false,
-            &json!({ "op": "send", "text": "wait for process", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "wait for process", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -12056,7 +12057,7 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
             surface_peer,
             false,
             false,
-            &json!({ "op": "send", "text": "draw wait", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "draw wait", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -12186,7 +12187,7 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
             surface_peer,
             false,
             false,
-            &json!({ "op": "send", "text": "mixed waits", "project": project.to_string_lossy() }),
+            &json!({ "op": "send", "text": "mixed waits", "cwd": project.to_string_lossy() }),
             &mut log,
         )
         .reply
@@ -12343,7 +12344,7 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         &json!({
             "op": "send",
             "text": "wait on alias",
-            "project": project.to_string_lossy(),
+            "cwd": project.to_string_lossy(),
             "shares": [{ "kind": "use_window", "scope": "allowance", "target": "0x1", "share_thread": "pending:alias-gen" }]
         }),
         &mut log,
@@ -14564,7 +14565,7 @@ fn project_result(
     loop {
         let effects = svc.on_wake(log);
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
-            assert!(reply.subscribe.is_none());
+            assert_eq!(reply.subscribe.is_some(),reply.message["reply"] == "sent");
             return (reply.message, effects.broadcasts);
         }
         assert!(std::time::Instant::now() < deadline, "missing project reply");
