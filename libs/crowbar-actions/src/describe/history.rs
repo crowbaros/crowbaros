@@ -30,17 +30,25 @@ fn fields() -> Value {
 
 fn accent_changes() -> Value {
     let value = json!({"type":["string","null"],"pattern":"^#[0-9a-f]{6}$"});
-    scoped_changes(&value, &value)
+    scoped_changes(
+        &value,
+        &value,
+        "Each changed lock or theme adjustment, from its prior value to its target. Null means unlocked or inherited.",
+    )
 }
 
 fn icon_changes() -> Value {
-    scoped_changes(&super::icons::lock(), &super::icons::adjustment())
+    scoped_changes(
+        &super::icons::lock(),
+        &super::icons::adjustment(),
+        "A null lock means unlocked. For each theme field, null in both before and after means unchanged. Null on one side means inherited on that side.",
+    )
 }
 
-fn scoped_changes(lock: &Value, adjustment: &Value) -> Value {
+fn scoped_changes(lock: &Value, adjustment: &Value, description: &str) -> Value {
     json!({
         "type":"array",
-        "description":"Each changed lock or theme adjustment, from its prior value to its target. Null means unlocked or inherited.",
+        "description":description,
         "items":{"oneOf":[
             {
                 "type":"object", "additionalProperties":false, "required":["scope","before","after"],

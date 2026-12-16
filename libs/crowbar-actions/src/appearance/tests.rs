@@ -3861,6 +3861,19 @@ fn icon_choices_retain_the_underlying_adjustments_and_recover_without_asset_path
     .unwrap();
     assert_eq!(local["icons"]["folder"]["value"], "rose");
     assert_eq!(local["icons"]["treatment"]["source"], "default");
+    let page = call("history", json!({})).unwrap();
+    let entry = &page["entries"][0];
+    for side in ["before", "after"] {
+        assert_eq!(entry[side]["icons"]["adjustment"]["folder"], "rose");
+    }
+    let edit = entry["icon_changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edit| edit["scope"] == "theme")
+        .unwrap();
+    assert_eq!(edit["before"], json!({"treatment":"outline","folder":null}));
+    assert_eq!(edit["after"], json!({"treatment":null,"folder":null}));
     for bad in [
         json!(null),
         json!({}),

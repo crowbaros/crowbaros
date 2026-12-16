@@ -918,9 +918,18 @@ In the response, `icons.treatment` and `icons.folder` each report
 `value` and `source` for the displayed setting and `choice` and
 `choice_source` for the underlying selection. Studio Mode displays
 neutral folders. The two local values in `icons.adjustment` are null
-when inherited. History records `icon_changes`. The Undo review lists
-overlaps in `icon_conflicts`. The CLI uses compact JSON for history,
-Restore and Undo when pretty printing would reach 256 KiB.
+when inherited.
+
+History lists edits in `icon_changes`. Undo lists overlapping edits in
+`icon_conflicts`. For a theme, compare each field in `before` and
+`after`. A field that is null on both sides stayed unchanged, even if
+it has an explicit value. For example, resetting the treatment alone
+leaves `folder` null on both sides and keeps the saved folder color.
+A field that is null on only one side was inherited on that side.
+For a lock, null means unlocked.
+
+The CLI uses compact JSON for history, Restore and Undo when pretty
+printing would reach 256 KiB.
 
 ### Recover a readable desktop
 

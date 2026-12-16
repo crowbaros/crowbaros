@@ -550,6 +550,9 @@ fn icon_settings_and_history_describe_the_same_choices_as_the_actions() {
     }
     let history = descriptor_for(ActionId::AppearanceHistory);
     let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
+    let changes = &entry["icon_changes"];
+    let description = changes["description"].as_str().unwrap();
+    assert!(description.contains("unchanged") && description.contains("inherited"));
     for field in ["icon-treatment", "folder-color", "icon-lock"] {
         assert!(
             entry["fields"]["items"]["enum"]
@@ -561,7 +564,7 @@ fn icon_settings_and_history_describe_the_same_choices_as_the_actions() {
     for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
         let output = descriptor_for(action).output_schema;
         for field in ["icon_changes", "icon_conflicts"] {
-            assert_eq!(output["properties"][field]["items"], entry["icon_changes"]["items"]);
+            assert_eq!(output["properties"][field], *changes);
         }
     }
 }
