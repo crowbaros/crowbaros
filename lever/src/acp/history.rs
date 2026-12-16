@@ -20,7 +20,7 @@ pub(crate) struct HistoryBuilder {
     in_user_message: bool,
     last_user_message_id: Option<String>,
     last_agent_message_id: Option<String>,
-    tool_ids: Vec<String>,
+    tool_turns: HashMap<String, usize>,
     subagent_ids: Vec<String>,
     /// Tracks subagent launcher calls by `toolCallId` so their `ToolCallUpdate`
     /// output attaches to the imported subagent instead of creating a raw act.
@@ -40,7 +40,7 @@ impl HistoryBuilder {
             in_user_message: false,
             last_user_message_id: None,
             last_agent_message_id: None,
-            tool_ids: Vec::new(),
+            tool_turns: HashMap::new(),
             subagent_ids: Vec::new(),
             launcher_calls: HashMap::new(),
             pending_launchers: HashMap::new(),
@@ -122,7 +122,8 @@ impl HistoryBuilder {
             Ok(SessionUpdate::ToolCall(tc)) => {
                 self.in_user_message = false;
                 let call_id = tc.tool_call_id.0.as_ref().to_string();
-                self.tool_ids.push(call_id.clone());
+                self.tool_turns
+                    .insert(call_id.clone(), self.turns.len().saturating_sub(1));
                 if dialect.is_subagent_tool(&tc.title, tc.kind, tc.raw_input.as_ref(), raw_update) {
                     let (title, prompt, child_sid) =
                         dialect.extract_subagent_call_fields(tc.raw_input.as_ref(), tc.raw_output.as_ref());
@@ -170,7 +171,6 @@ impl HistoryBuilder {
             Ok(SessionUpdate::ToolCallUpdate(tcu)) => {
                 self.in_user_message = false;
                 let call_id = tcu.tool_call_id.0.as_ref().to_string();
-                self.tool_ids.push(call_id.clone());
                 if let Some((turn_idx, sub_idx)) = self.launcher_calls.get(&call_id).copied() {
                     if let Some(sub) = self.turns.get_mut(turn_idx).and_then(|t| t.subagents.get_mut(sub_idx))
                         && let Some(status) = tcu.fields.status
@@ -218,7 +218,8 @@ impl HistoryBuilder {
                 );
                 let kind = tcu.fields.kind.map(|k| map_tool_kind(k).to_string());
                 let state = tcu.fields.status.map(|s| map_tool_status(s).to_string());
-                let turn_idx = self.current_turn_mut().0;
+                let current = self.current_turn_mut().0;
+                let turn_idx = *self.tool_turns.entry(call_id.clone()).or_insert(current);
                 let share_key = (turn_idx, call_id.clone());
                 let turn = &mut self.turns[turn_idx];
                 if let Some(existing) = turn.acts.iter_mut().find(|a| a.harness_call_id == call_id) {
@@ -407,7 +408,7 @@ impl HistoryBuilder {
                 model,
                 effort,
             },
-            self.tool_ids,
+            self.tool_turns.into_keys().collect(),
             self.subagent_ids,
         )
     }

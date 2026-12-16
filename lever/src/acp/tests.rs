@@ -844,6 +844,41 @@ fn replayed_history_and_task_calls_keep_their_identity_through_retitles() {
 }
 
 #[test]
+fn a_late_replayed_completion_keeps_its_call_until_the_id_is_reused() {
+    let mut history = HistoryBuilder::new();
+    for update in [
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Review"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"same","title":"crowbar_read_thread","status":"in_progress"}),
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Check"}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"same","title":"Completed tool",
+               "status":"completed","rawOutput":"Private history"}),
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Run tests"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"same","title":"Run tests","status":"in_progress"}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"same","title":"Completed tool",
+               "status":"completed","rawOutput":"All passed"}),
+    ] {
+        history.push_update(&update, &GenericAcpDialect);
+    }
+    let (history, _, _) = history.finish(None, None);
+    let [first, intervening, last] = history.turns.as_slice() else {
+        panic!("expected three turns");
+    };
+    assert!(intervening.acts.is_empty(), "{:?}", intervening.acts);
+    let ([late], [ordinary]) = (first.acts.as_slice(), last.acts.as_slice()) else {
+        panic!("expected the original and reused calls");
+    };
+    assert_eq!(late.detail.as_deref(), Some("Private history"));
+    assert_eq!(
+        crate::thread_read::history_detail(&late.title, late.detail.as_deref()),
+        None
+    );
+    assert_eq!(
+        crate::thread_read::history_detail(&ordinary.title, ordinary.detail.as_deref()),
+        Some("All passed")
+    );
+}
+
+#[test]
 fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
     let cfg = HarnessConfig {
         id: "cat-test".into(),
