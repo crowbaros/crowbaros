@@ -179,6 +179,18 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 'reply': 'Continued from drawer on {model}.',
             },
             {
+                'match': 'project-request',
+                'tool_call': {
+                    'id': 'call_project_request',
+                    'name': 'shell',
+                    'arguments': {
+                        'command': 'echo PROJECT_REQUEST_OK',
+                        'description': 'Check the selected chapter',
+                    },
+                },
+                'after_tool': 'Chapter checked: {tool_output}',
+            },
+            {
                 'match': 'project-hold',
                 'hold_until': f'{tmp}/project-release',
                 'tool_call': {'name': 'shell', 'arguments': {
@@ -1480,8 +1492,7 @@ def _concurrent_threads_and_lifecycle(stub, thread_id):
     s.check('thread list shows both concurrent states',
             {t['thread']: t['state'] for t in s.agent_view()['state']['threads']}.get(second_id) == 'done'
             and {t['thread']: t['state'] for t in s.agent_view()['state']['threads']}.get(terminal_id) == 'working')
-    s.key('tab')
-    s.key('tab')
+    s.key('down')
     s.key('ret')
     s.wait('keyboard opens newest thread record',
            lambda: not s.agent_view()['state']['list_view'] and s.agent_view()['state']['thread'] == second_id)
@@ -1899,7 +1910,12 @@ def _make_project(stub):
         and 'SEED_CTRL_MEMORY_TOKEN' in (r.get('prompt') or '')
     ]
     s.key('ctrl', 'l')
-    s.wait('thread list opens showing project folder', lambda: s.agent_view()['state']['list_view'])
+    listed = s.wait('thread list opens showing project folder',
+                    lambda: (v := s.agent_view()) and v['state']['list_view']
+                    and any(t['thread'] == ctrl_tid and t.get('project') for t in v['state']['threads']) and v)
+    project = next(t['project'] for t in listed['state']['threads'] if t['thread'] == ctrl_tid)
+    stub.click_control('project-heading:' + project)
+    s.wait('the project reveals its current thread', lambda: stub.control(s.agent_view(), 'thread:' + ctrl_tid))
     time.sleep(0.3)
     s.capture('31h-project-in-thread-list')
     s.check(

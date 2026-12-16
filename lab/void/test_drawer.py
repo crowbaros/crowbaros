@@ -115,6 +115,7 @@ class FocusedDrawer(unittest.TestCase):
         stub.stub_requests = Mock(side_effect=[[], sent, sent + [request] if late else sent])
         with patch.object(drawer, 'frame') as capture, patch.object(drawer, 'StubModelSession') as factory, \
                 patch.object(drawer, 'exercise_projects') as projects, patch.object(drawer, 'exercise_project_starts') as starts, \
+                patch.object(drawer, 'exercise_project_requests') as waiting, \
                 patch.object(desktop_check, 'unlock_desktop') as unlock:
             factory.return_value.__enter__.return_value = stub
             desktop_check.ONLY['drawer'](session, built)
@@ -122,6 +123,7 @@ class FocusedDrawer(unittest.TestCase):
         unlock.assert_called_once_with(session)
         projects.assert_called_once_with(stub, capture.return_value)
         starts.assert_called_once_with(stub, "terminal")
+        waiting.assert_called_once_with(stub, "terminal")
         factory.assert_called_once_with(session, seed_clipboard=False)
         stub.write_opencode_cfg.assert_called_once_with(include_spare=False, allow_spare=True)
         return [c.args[1] for c in capture.call_args_list]
@@ -441,7 +443,12 @@ class FocusedDrawer(unittest.TestCase):
             thread = dict(thread=str(i), cwd=repo, project='repo')
             return view(thread=str(i), turns=[turn], threads=[thread, original] if i else [thread])
 
-        listed = view('new-thread-in:repo', 'new-thread-in:clone', 'thread:0', 'new-thread', list_view=True)
+        listed = view('project-heading:repo', 'new-thread-in:repo', 'new-thread-in:clone', 'stop-all', 'new-thread',
+                      list_view=True)
+        expanded = view('project-heading:repo', 'project-details:repo', 'new-thread-in:repo', 'stop-thread:0',
+                        'thread-details:0', *(f'thread:{i}' for i in range(4)), list_view=True)
+        for control in expanded['controls']:
+            control['x'] = {'stop-thread:0': 969, 'thread-details:0': 1030}.get(control['id'], 892)
         home = view('copy:md-1', thread='home', turns=[dict(state=dict(kind='done'))])
         fresh = view('draft-destination', cwd=checkout, models=[], threads=[dict(thread='home')])
         views = [home, listed, listed, fresh,
@@ -459,7 +466,8 @@ class FocusedDrawer(unittest.TestCase):
                 views.append(listed)
             views.extend([view('draft-destination', draft=messages[index], cwd=repo, models=models),
                           answer(index), answer(index)])
-        views.extend([listed, listed, view('stop', thread='0'), answer(0), listed, listed,
+        views.extend([listed, listed, expanded, expanded, expanded, expanded, view('stop', thread='0'),
+                      answer(0), expanded, expanded, listed, listed,
                       view('draft-destination', models=models[:1]), view('close'), dict(drawer_up=False)])
         for path, project in [(stub.home, None), (repo + '/src/ui', 'repo')]:
             views.extend([home, view(threads=[dict(thread='new', cwd=path, project=project)])])
@@ -477,10 +485,99 @@ class FocusedDrawer(unittest.TestCase):
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
                          ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable', '14-working',
-                          '15-concurrent', '16-complete', '17-no-project', '18-closed'])
+                          '15-concurrent', '15a-expanded', '16-complete', '17-no-project', '18-closed'])
         self.assertEqual(s.key.call_args_list.count(call('down')), 3)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)
         self.assertEqual(s.as_app.call_count, 2)
         self.assertIn('cd ' + repo + '/src/ui && crowbar-agent', s.as_app.call_args.args[0])
         s.click_v1.assert_not_called()
         stub.write_opencode_cfg.assert_called_once_with(include_spare=True, folder=repo)
+
+    def drive_requests(self, *, raised=False, selected='second', replies=1, stale=False, retained=True):
+        session = self.session
+        stub = agent_threads.StubModelSession(session)
+        root = stub.tmp + '/Folders'
+        repo, book = root + '/CrowbarOS', root + '/Manuscript'
+        catalog = [dict(id=key, name=key, primary=path) for key, path in [('repo', repo), ('book', book)]]
+        stub.lever_surface = Mock(side_effect=[
+            dict(projects=catalog), dict(reply='sent', thread='first'), dict(reply='sent', thread='second'),
+            dict(reply='sent', thread='gone'), dict(reply='ok'),
+        ])
+        stub.stub_requests = Mock(return_value=[dict(tool_output='PROJECT_REQUEST_OK')] * replies)
+        def link(thread):
+            return dict(thread=thread, turn=1, request='same')
+
+        note = 'Keep these notes'
+        text = note + ' here'
+
+        def view(*controls, up=True, waiting=('first',), draft='', listed=False, thread=None, turns=()):
+            threads = [dict(thread=t, project='repo' if t == 'first' else 'book', cwd=repo if t == 'first' else book,
+                            waiting=True, pending=[dict(link=link(t))]) for t in waiting]
+            return dict(drawer_up=up, draft=draft, state=dict(mark='waiting', threads=threads, turns=turns,
+                                                             thread=thread, list_view=listed),
+                        controls=[dict(id=c, x=900, y=i * 30, w=96, h=24) for i, c in enumerate(controls)])
+
+        def choice(second, *, withdrawn=False):
+            pending = ('first',) if withdrawn else ('first', second)
+            return view('close-waiting', drawer.waiting_control(link('first')), drawer.waiting_control(link(second)),
+                        waiting=pending)
+
+        def command(owner):
+            request = dict(request='same', state='waiting', detail='echo PROJECT_REQUEST_OK')
+            return view('answer:same:once', 'request-back', thread=owner, turns=[dict(requests=[request])])
+
+        def wait(name, probe, **kwargs):
+            value = probe()
+            self.assertTrue(value, name)
+            return value
+
+        session.wait.side_effect = wait
+        both = ('first', 'second')
+        hidden = view(up=raised, waiting=both)
+        draft = view('send', draft=text)
+        listed = view('waiting', 'stop-all', 'project-waiting:repo', 'project-waiting:book', listed=True, waiting=both)
+        answer = dict(state=dict(kind='done'), answer='Chapter checked: PROJECT_REQUEST_OK',
+                      message='project-request second')
+        answered = view('request-back', thread='second', turns=[answer])
+        withdrawn = choice('gone', withdrawn=True)
+        stopped = view('close', waiting=(), listed=True)
+        stopped['state']['threads'].append(dict(thread='first', state='stopped'))
+        session.agent_view.side_effect = [
+            view(up=False), hidden, hidden, view('send'), view('send'), view('send', draft=note),
+            listed, listed, choice('second'), choice('second'), command(selected), command(selected), answered, answered,
+            view('send', draft=note if retained else ''), draft, command('first'), draft,
+            view('send', draft=text, waiting=('first', 'gone')), choice('gone'), withdrawn,
+            command('first') if stale else withdrawn, draft, view('send', draft=text + ' too'),
+            view('project-heading:repo', listed=True), view('stop-thread:first', listed=True),
+            stopped, stopped, view(up=False, waiting=()),
+        ]
+        with patch.object(drawer, 'frame') as capture:
+            drawer.exercise_project_requests(stub, 'terminal')
+        self.assertEqual(stub.lever_surface.call_args_list[-1], call({'op': 'stop', 'thread': 'gone', 'turn': 1}))
+        self.assertEqual([c.args[1] for c in capture.call_args_list], [
+            '19-waiting-away', '20-folded-requests', '21-choose-request', '22-selected-request', '23-one-request',
+            '24-before-withdrawal', '25-withdrawn', '26-returned', '27-stopped', '28-closed',
+        ])
+        self.assertEqual(session.key.call_args_list.count(call('ctrl', 'shift', 'l')), 2)
+        session.key.assert_any_call('end')
+        session.key.assert_any_call('alt', 'left')
+        session.click.assert_any_call(948, 72)
+        session.click_v1.assert_not_called()
+
+    def test_the_script_opens_the_right_project_then_withdraws_a_highlighted_request(self):
+        self.drive_requests()
+
+    def test_the_waiting_walkthrough_rejects_focus_theft_wrong_answers_and_lost_drafts(self):
+        for change in [dict(raised=True), dict(selected='first'), dict(replies=2), dict(stale=True), dict(retained=False)]:
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.drive_requests(**change)
+
+    def test_the_two_scripted_chapters_use_the_same_model_call_id(self):
+        script = agent_threads._default_stub_script('/tmp', '/home/person')
+        for chapter in ['first', 'second', 'withdrawn']:
+            call = stub_model.decide_response(script, {
+                'messages': [{'role': 'user', 'content': 'project-request ' + chapter}],
+                'tools': [{'function': {'name': 'shell'}}],
+            })
+            self.assertEqual(call['id'], 'call_project_request')
+            self.assertEqual(json.loads(call['arguments'])['command'], 'echo PROJECT_REQUEST_OK')
