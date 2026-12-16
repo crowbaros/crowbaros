@@ -2362,6 +2362,33 @@ fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_cal
 }
 
 #[test]
+fn claude_launches_require_the_live_caller_to_still_be_in_its_recorded_folder() {
+    let dir = TempDir::new();
+    let rules = json!([{"contains":"Start another thread","steps":[
+        {"step":"call_mcp","id":"launch","server":"crowbar","tool":"launch_thread",
+         "arguments":{"plain_talk":true,"instance":"claude-code","model":"sonnet","mode":"ask-first"}},
+        {"step":"text","text":"Parent reply"}
+    ]}]);
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let work = dir.0.join("work");
+    std::fs::rename(&work, dir.0.join("original")).unwrap();
+    std::fs::create_dir(&work).unwrap();
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Start another thread", &work);
+    let events = turn_events(&mut peer, &parent, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp" && v["id"] == "launch")
+        .map(|v| v["ok"].clone())
+        .collect();
+    assert_eq!(calls, [false]);
+    let mut person = handshake(&lever.person);
+    let listed = call(&mut person, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[test]
 fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_plan() {
     for mode in ["ask-first", "accept-edits", "auto", "plan"] {
         let dir = TempDir::new();

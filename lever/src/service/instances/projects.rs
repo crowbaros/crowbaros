@@ -133,7 +133,7 @@ pub(in super::super) enum ProjectCheck {
     Make(Box<ProjectMove>),
     Folders(FolderJob),
     Launch {
-        source: Option<String>,
+        source: Option<(PathBuf, Option<PathBuf>)>,
         folders: ReviewFolders,
     },
     LaunchPrompt {
@@ -658,8 +658,8 @@ impl Service {
                 };
                 let source = source
                     .zip(launch_roots)
-                    .and_then(|(cwd, roots)| {
-                        resolve(Some(cwd.into()), Vec::new(), true, None)?.launch_folders(&home, &roots)
+                    .and_then(|((cwd, process), roots)| {
+                        resolve(Some(cwd), Vec::new(), true, process)?.launch_folders(&home, &roots)
                     })
                     .unwrap_or_default();
                 let _ = tx.send(ProjectResult {

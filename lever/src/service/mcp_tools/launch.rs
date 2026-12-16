@@ -7,6 +7,7 @@ use super::super::turns::RequestTarget;
 use super::{
     Confirmation, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
+use crate::project::FolderFingerprint;
 use crate::store::{LaunchRecord, NewRequest, ProjectStart};
 use crowbar_protocol::lever::{AccessMode, LaunchThread, WriteScope};
 use std::task::Poll;
@@ -46,7 +47,7 @@ fn respond(mut outcome: RequestOutcome, bridge: bool) -> RequestOutcome {
 pub(in super::super) struct Source {
     thread: String,
     caller: Box<MainCaller>,
-    identity: Option<String>,
+    identity: Option<FolderFingerprint>,
     cwd: String,
     mode: String,
 }
@@ -121,7 +122,6 @@ pub(super) struct PendingLaunch {
     source: Option<Source>,
     destination: Destination,
     revision: u64,
-    identity: Option<String>,
     selection: Option<LaunchSelection>,
     stage: Stage,
 }
@@ -152,22 +152,22 @@ impl PendingLaunch {
         let Some(folder) = result.folder().filter(|f| f.cwd == self.destination.cwd) else {
             return Err(refused(CHANGED));
         };
-        if self.identity.as_ref().is_some_and(|id| id != &folder.identity)
-            || self
-                .destination
-                .project
-                .as_ref()
-                .is_some_and(|p| p.folder.identity != folder.identity)
+        if self
+            .destination
+            .project
+            .as_ref()
+            .is_some_and(|p| p.folder.identity != folder.identity)
         {
             return Err(refused(CHANGED));
         }
         if let Some(source) = &mut self.source {
-            let folder = result
-                .source
-                .first()
-                .filter(|f| f.path == source.cwd)
-                .ok_or_else(|| refused(CHANGED))?;
-            if source.identity.get_or_insert_with(|| folder.identity.clone()) != &folder.identity {
+            let identity = FolderFingerprint::checked(&result.source);
+            if result.source.first().is_none_or(|f| f.path != source.cwd)
+                || !service
+                    .recorded()
+                    .catalog_folder_matches(&source.thread, &result.source)
+                || *source.identity.get_or_insert(identity) != identity
+            {
                 return Err(refused(CHANGED));
             }
             let Some(project) = &self.destination.project else {
@@ -194,9 +194,9 @@ impl Service {
             return respond(refused(STALE), true);
         };
         let source = Source {
+            identity: self.session_catalog_folder(&thread),
             thread,
             caller,
-            identity: None,
             cwd: active.cwd.clone(),
             mode: active.mode.clone(),
         };
@@ -230,7 +230,6 @@ impl Service {
                 source,
                 destination,
                 revision,
-                identity: None,
                 selection: None,
                 stage: Stage::Opening,
             };
@@ -247,7 +246,12 @@ impl Service {
             return refused("Other launches are still being checked. Try again shortly.");
         }
         let folders = self.review_folders(launch.destination.cwd.clone());
-        let source = launch.source.as_ref().map(|s| s.cwd.clone());
+        let source = launch.source.as_ref().map(|s| {
+            let process = self
+                .thread_harness(&s.thread)
+                .and_then(crate::harness::Harness::review_process_cwd);
+            (s.cwd.clone().into(), process)
+        });
         let result = self.check_project_folders(peer, ProjectCheck::Launch { source, folders });
         if result.reply.is_none() {
             self.mcp.launches.insert(peer, launch);
@@ -316,7 +320,6 @@ impl Service {
         }
         let allowed = folders.launch_instances(result.matches().ok_or_else(|| refused(CHANGED))?);
         if matches!(launch.stage, Stage::Opening) {
-            launch.identity = Some(folder.identity.clone());
             launch.selection = Some(LaunchSelection::new(allowed, checked.to_vec()));
             launch.stage = Stage::Selecting(Instant::now() + Duration::from_secs(45));
             return Ok(self.select_launch(peer, launch, log));

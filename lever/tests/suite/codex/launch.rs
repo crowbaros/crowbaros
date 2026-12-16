@@ -566,6 +566,78 @@ fn all_enclosing_folder_limits_apply_to_launch_and_model_only_resolution() {
 }
 
 #[test]
+fn a_launch_checks_the_callers_session_folder_even_when_it_changed_before_the_call() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &chapter, "unrestricted", "Question about this chapter");
+    wait_for_project(&mut peer, &parent, &project);
+    let calls = json!([launch(
+        json!({"project":project,"instance":"fixture","request_id":"first"})
+    )]);
+    let original = book.join("Original");
+    fs::rename(&chapter, &original).unwrap();
+    fs::create_dir(&chapter).unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    let refused = tool_results(&mut peer, &parent, turn);
+    assert!(refused["replies"][0]["error"].is_string(), "{refused}");
+    assert_eq!(list(&mut peer).len(), 1);
+    fs::remove_dir(&chapter).unwrap();
+    fs::rename(original, chapter).unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls);
+    let started = tool_results(&mut peer, &parent, turn);
+    assert_eq!(started["replies"][0]["project_id"], project, "{started}");
+    assert_eq!(list(&mut peer).len(), 2);
+}
+
+#[test]
+fn a_pending_catalog_answer_cannot_launch_after_a_stop_or_a_change_to_the_callers_ancestors() {
+    for stop in [false, true] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        let notes = book.join("Notes");
+        let chapter = notes.join("Chapter");
+        fs::create_dir_all(&chapter).unwrap();
+        let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+        let mut person = handshake(&lever.surface);
+        let project = open(&mut person, &book);
+        wait_for_project(&mut person, &parent, &project);
+        let hold = dir.0.join("hold-launch-catalog");
+        fs::write(&hold, book.to_str().unwrap()).unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        let args =
+            json!({"project":project,"instance":"fixture","message":"Withhold this prompt","request_id":"first"});
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+        wait_until("the project catalog check", || {
+            dir.0.join("checking-launch-catalog").exists()
+        });
+        if stop {
+            assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+        } else {
+            let old = book.join("Original");
+            fs::rename(&notes, &old).unwrap();
+            fs::create_dir(&notes).unwrap();
+            fs::rename(old.join("Chapter"), &chapter).unwrap();
+        }
+        fs::remove_file(hold).unwrap();
+        let result = tool_results(&mut peer, &parent, turn);
+        assert!(result["replies"][0]["error"].is_string(), "{result}");
+        let catalog = call(&mut person, json!({"op":"models","instance":"fixture","cwd":book}));
+        assert_eq!(catalog["reply"], "models", "{catalog}");
+        assert_eq!(list(&mut person).len(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+            "[\"Use the review tools\"]\n"
+        );
+    }
+}
+
+#[test]
 fn stop_all_cancels_an_uncommitted_launch_while_the_catalog_is_pending() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
