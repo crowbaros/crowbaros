@@ -24,6 +24,7 @@ use crate::error::ActionError;
 use crate::fulcrum::FulcrumBridge;
 #[cfg(test)]
 use crate::fulcrum::SocketFulcrumBridge;
+use crate::git::{self, GitCloneArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
 #[cfg(test)]
@@ -51,6 +52,7 @@ use std::path::Path;
 
 /// Runtime environment injected into [`run_json_streaming_in`].
 pub struct DispatchContext<'a> {
+    pub cancelled: &'a dyn Fn() -> bool,
     pub appearance_paths: Option<&'a AppearancePaths>,
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
@@ -96,6 +98,7 @@ pub(crate) fn run_json(
         act,
         args,
         &DispatchContext {
+            cancelled: &|| false,
             appearance_paths: Some(paths),
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
@@ -125,7 +128,8 @@ pub fn run_json_streaming_in(
     };
     let requires_object = matches!(
         id,
-        ActionId::SpellingGet
+        ActionId::GitClone
+            | ActionId::SpellingGet
             | ActionId::SpellingSet
             | ActionId::SpellingAdd
             | ActionId::SpellingRemove
@@ -166,6 +170,11 @@ pub fn run_json_streaming_in(
             .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
     };
     let value = match id {
+        ActionId::GitClone => {
+            let parsed: GitCloneArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide a remote and a destination folder."))?;
+            serde_json::json!(git::clone_repository(&parsed, ctx.cancelled)?)
+        }
         ActionId::SpellingGet => {
             let _: SpellingGetArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Spelling get takes no arguments."))?;

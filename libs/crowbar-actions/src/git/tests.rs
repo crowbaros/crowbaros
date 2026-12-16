@@ -1,0 +1,224 @@
+use super::*;
+use crate::ErrorKind;
+use std::cell::Cell;
+use std::os::unix::fs::{MetadataExt, symlink};
+use tempfile::TempDir;
+
+fn fixture(dir: &TempDir) -> GitCloneArgs {
+    let source = dir.path().join("Source book");
+    fs::create_dir(&source).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new(GIT)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&source)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    git(&["init", "-q", "--template=", "-b", "main"]);
+    fs::write(source.join("book.txt"), "the first page").unwrap();
+    let action = source.join("setup");
+    fs::write(&action, "#!/bin/sh\ntouch ran-setup\n").unwrap();
+    fs::set_permissions(&action, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(source.join(".gitattributes"), "book.txt filter=book\n").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Books",
+        "-c",
+        "user.email=books@example.org",
+        "commit",
+        "-qm",
+        "First page",
+    ]);
+    git(&["config", "filter.book.smudge", "./setup"]);
+    git(&["config", "core.hooksPath", "."]);
+    fs::copy(action, source.join("post-checkout")).unwrap();
+    GitCloneArgs {
+        remote: source.to_str().unwrap().into(),
+        destination: dir.path().join("Read here").to_str().unwrap().into(),
+    }
+}
+
+fn only_source(dir: &TempDir) {
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(dir.path().join("Source book/book.txt").exists());
+}
+
+#[test]
+fn clone_checks_out_the_default_branch_without_running_its_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = fixture(&dir);
+    let result = clone_repository(&args, &|| false).unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({"destination":args.destination})
+    );
+    let target = Path::new(&args.destination);
+    assert_eq!(target.metadata().unwrap().mode() & 0o777, 0o700);
+    assert_eq!(fs::read_to_string(target.join("book.txt")).unwrap(), "the first page");
+    assert_eq!(
+        fs::read_to_string(target.join(".git/HEAD")).unwrap().trim(),
+        "ref: refs/heads/main"
+    );
+    assert!(target.join("setup").is_file());
+    assert!(!target.join("ran-setup").exists());
+    assert!(!Path::new(&args.remote).join("ran-setup").exists());
+    assert_eq!(
+        clone_repository(&args, &|| false).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn failed_clone_leaves_no_destination_or_staging_files_and_the_same_request_can_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = fixture(&dir);
+    let config = Path::new(&args.remote).join(".git");
+    let hidden = Path::new(&args.remote).join("hidden");
+    fs::rename(&config, &hidden).unwrap();
+    let error = clone_repository(&args, &|| false).unwrap_err();
+    assert_eq!(error, clone_failed());
+    only_source(&dir);
+    fs::rename(hidden, config).unwrap();
+    assert!(clone_repository(&args, &|| false).is_ok());
+}
+
+#[test]
+fn cancel_before_start_or_while_git_is_running_cleans_only_the_staging_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = fixture(&dir);
+    assert_eq!(clone_repository(&args, &|| true), Err(cancelled_error()));
+    only_source(&dir);
+    let polls = Cell::new(0);
+    let cancel = || {
+        polls.set(polls.get() + 1);
+        polls.get() == 3
+    };
+    assert_eq!(clone_repository(&args, &cancel), Err(cancelled_error()));
+    only_source(&dir);
+    assert!(clone_repository(&args, &|| false).is_ok());
+}
+
+#[test]
+fn occupied_file_empty_directory_and_broken_link_remain_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let file = dir.path().join("keep.txt");
+    let empty = dir.path().join("Empty");
+    let link = dir.path().join("Link");
+    fs::write(&file, "Keep").unwrap();
+    fs::create_dir(&empty).unwrap();
+    symlink("missing", &link).unwrap();
+    for path in [&file, &empty, &link] {
+        args.destination = path.to_str().unwrap().into();
+        assert_eq!(
+            clone_repository(&args, &|| false).unwrap_err().kind,
+            ErrorKind::Conflict
+        );
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), "Keep");
+    assert_eq!(fs::read_dir(empty).unwrap().count(), 0);
+    assert_eq!(link.read_link().unwrap(), Path::new("missing"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn a_destination_that_appears_during_clone_wins_even_if_it_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = fixture(&dir);
+    let target = Path::new(&args.destination);
+    let racing_writer = || {
+        if fs::read_dir(dir.path()).unwrap().count() == 2 {
+            fs::create_dir(target).unwrap();
+        }
+        false
+    };
+    assert_eq!(
+        clone_repository(&args, &racing_writer).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_moved_parent_cannot_redirect_the_clone_or_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let parent = dir.path().join("Projects");
+    let moved = dir.path().join("Original");
+    fs::create_dir(&parent).unwrap();
+    args.destination = parent.join("Book").to_str().unwrap().into();
+    let move_parent = || {
+        if !moved.exists() && fs::read_dir(&parent).unwrap().next().is_some() {
+            fs::rename(&parent, &moved).unwrap();
+            fs::create_dir(&parent).unwrap();
+            fs::write(parent.join("file"), "Keep").unwrap();
+        }
+        false
+    };
+    assert_eq!(
+        clone_repository(&args, &move_parent).unwrap_err().kind,
+        ErrorKind::Unavailable
+    );
+    assert_eq!(fs::read_dir(moved).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(parent.join("file")).unwrap(), "Keep");
+    assert!(!Path::new(&args.destination).exists());
+}
+
+#[test]
+fn only_supported_remotes_can_supply_a_name_and_errors_never_repeat_input() {
+    for remote in [
+        "https://example.org/team/Books.git",
+        "https://example.org:4443/Books",
+        "git@example.org:team/Books.git",
+        "ssh://git@example.org:2222/team/Books.git/",
+        "/work/Books",
+        "file:///work/Books",
+    ] {
+        assert_eq!(repository_name(remote), Ok("Books"));
+    }
+    for remote in [
+        "https://name@example.org/Books",
+        "https://name:private@example.org/Books",
+        "https://example.org/Books?key=private",
+        "https://example.org/Books#private",
+        "https://name%40example.org/Books",
+        "ssh://git:private@example.org/Books",
+        "git@-bad:team/Books",
+        "https:///Books",
+        "file://example.org/Books",
+        "https://example.org/Books\nother",
+        "--help",
+        "other::Books",
+    ] {
+        let err = repository_name(remote).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(!err.message.contains("private"));
+        assert!(!err.message.contains(remote));
+    }
+    for destination in [
+        "/",
+        "",
+        "Books",
+        "/books/../Books",
+        "/books/.",
+        "/work/\nBooks",
+        "/work/",
+    ] {
+        let args = GitCloneArgs {
+            remote: "/books".into(),
+            destination: destination.into(),
+        };
+        assert_eq!(args.validate().unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+}

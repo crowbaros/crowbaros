@@ -20,6 +20,10 @@ pub(crate) fn usage() -> String {
 pub(crate) fn action_help(id: ActionId) -> String {
     let desc = descriptor_for(id);
     match id {
+        ActionId::GitClone => format!(
+            "Usage: crowbar git clone <remote> <destination> [--json]\n       crowbar git clone --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::AppearanceGet => format!("Usage: crowbar appearance get [--json]\n\n{}\n", desc.description),
         ActionId::AppearanceSet => format!(
             "Usage: crowbar appearance set [--theme <dark|light|warm-paper>] \\\n\

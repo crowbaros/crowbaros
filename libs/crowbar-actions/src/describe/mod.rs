@@ -99,11 +99,12 @@ pub enum ActionId {
     ThemeEdit,
     ThemeSave,
     ThemeExport,
+    GitClone,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 64;
+    pub const COUNT: usize = 65;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -171,6 +172,7 @@ impl ActionId {
         Self::ThemeEdit,
         Self::ThemeSave,
         Self::ThemeExport,
+        Self::GitClone,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -240,6 +242,7 @@ impl ActionId {
             Self::ThemeEdit => 61,
             Self::ThemeSave => 62,
             Self::ThemeExport => 63,
+            Self::GitClone => 64,
         }
     }
 
@@ -254,6 +257,7 @@ impl ActionId {
             | Self::AppearanceRestore
             | Self::AppearanceRemove => "appearance",
             Self::AppsList | Self::AppsStart => "apps",
+            Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
@@ -323,6 +327,7 @@ impl ActionId {
             Self::VendorAppsSave | Self::ThemeSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
             Self::SpellingAdd => "add",
+            Self::GitClone => "clone",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::WindowsMove => "move",
@@ -374,6 +379,25 @@ pub(super) fn empty_input_schema() -> Value {
 /// Returns the descriptor for a single [`ActionId`].
 pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
     match id {
+        ActionId::GitClone => ActionDescriptor {
+            thing: id.thing().into(),
+            act: id.act().into(),
+            summary: "Clone a Git repository into a new folder.".into(),
+            description: "Clone the default branch into an unused path in an existing folder. Use an HTTPS address without credentials, Git over SSH or an absolute local path. Prompts, hooks and submodules are disabled. Returns the new folder without opening a project.".into(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type":"object", "additionalProperties":false, "required":["remote","destination"],
+                "properties":{
+                    "remote":{"type":"string", "minLength":1, "writeOnly":true, "description":"Repository address or absolute local path. Never include credentials."},
+                    "destination":{"type":"string", "minLength":1, "description":"Absolute path of a new folder."}
+                }
+            }),
+            output_schema: json!({
+                "type":"object", "additionalProperties":false, "required":["destination"],
+                "properties":{"destination":{"type":"string"}}
+            }),
+        },
         ActionId::AppearanceGet => settings::describe(id, settings::Action::AppearanceGet),
         ActionId::AppearanceSet => settings::describe(id, settings::Action::AppearanceSet),
         ActionId::SpellingGet => spelling::get(id),
