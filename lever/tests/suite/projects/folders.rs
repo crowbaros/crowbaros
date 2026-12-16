@@ -276,6 +276,7 @@ fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
 #[test]
 fn a_first_explicit_creation_prepares_the_drawers_default_location() {
     let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.surface);
     let projects = dir.0.join("lever-home/Projects");
