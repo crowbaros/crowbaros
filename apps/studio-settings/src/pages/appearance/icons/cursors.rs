@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Editor, Field, Settings, choice, editor, note, tab_focus, toggled};
-use crate::pages::appearance::AppearancePage;
+use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_theme::cursor::{Cursor, CursorEdits, Family, Reset, Size};
 use crowbar_ui::{CursorShape, compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, img, prelude::*, px, rgb};
+use std::sync::Arc;
 
 pub(super) struct Controls {
     sample: FocusHandle,
@@ -16,15 +17,13 @@ pub(super) struct Controls {
     support_note: Option<&'static str>,
 }
 
-impl AppearancePage {
-    pub(in crate::pages::appearance) fn check_cursor_support(&mut self, cx: &mut Context<Settings>) {
-        let cursors = &mut self.inspector.icons.cursors;
-        if cursors.checking {
+impl Controls {
+    pub(super) fn check_support(&mut self, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) {
+        if self.checking {
             return;
         }
-        cursors.checking = true;
-        cursors.support_note = None;
-        let bridge = self.settings_bridge.clone();
+        self.checking = true;
+        self.support_note = None;
         let query = cx.background_executor().spawn(async move { bridge.supports_cursor() });
         cx.spawn(async move |this, cx| {
             let result = query.await;
@@ -41,9 +40,7 @@ impl AppearancePage {
         })
         .detach();
     }
-}
 
-impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             sample: cx.focus_handle(),

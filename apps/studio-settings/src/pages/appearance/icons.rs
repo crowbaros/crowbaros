@@ -8,12 +8,14 @@ use super::{
     tab_focus, toggled,
 };
 use crate::pages::choices::{Field, Rows};
+use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_theme::{
     icons::{FolderColor, IconEdits, Reset, ResolvedIcons, Treatment},
     personalization::Source,
 };
 use crowbar_ui::{Icon, compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
+use std::sync::Arc;
 
 pub(super) struct Controls {
     sample: FocusHandle,
@@ -34,12 +36,19 @@ impl Controls {
         }
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.treatment.focus(window, cx);
-    }
-
-    pub(super) fn focus_cursor(&self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.cursors.focus(window, cx);
+    pub(super) fn open(
+        &mut self,
+        focus_cursor: bool,
+        bridge: Arc<dyn FulcrumBridge>,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
+        self.cursors.check_support(bridge, cx);
+        if focus_cursor {
+            self.cursors.focus(window, cx);
+        } else {
+            self.treatment.focus(window, cx);
+        }
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {

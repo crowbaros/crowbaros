@@ -285,15 +285,15 @@ impl AppearancePage {
         }
         self.inspector.choices.hide();
         self.inspector.view = View::Editing(section);
-        if matches!(section, Section::Icons | Section::Cursor) {
-            self.check_cursor_support(cx);
-        }
         self.scroll.set_offset(Default::default());
         match section {
             Section::Style => self.inspector.styles.focus(window, cx),
             Section::Typography => self.inspector.typography.focus(window, cx),
-            Section::Icons => self.inspector.icons.focus(window, cx),
-            Section::Cursor => self.inspector.icons.focus_cursor(window, cx),
+            Section::Icons | Section::Cursor => {
+                self.inspector
+                    .icons
+                    .open(section == Section::Cursor, self.settings_bridge.clone(), window, cx);
+            }
         }
         cx.notify();
     }
