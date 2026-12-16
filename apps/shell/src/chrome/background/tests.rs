@@ -1111,3 +1111,26 @@ fn a_replaced_preview_cannot_swap_in_a_late_native_frame(cx: &mut TestAppContext
     assert_eq!(layer.read_with(cx, |bg, _| bg.shown).unwrap(), Some(ordinary.id));
     assert!(!displayed(layer, &late, cx));
 }
+
+#[gpui::test]
+fn high_contrast_ends_a_fade_and_the_saved_motion_choice_can_resume_later(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme};
+    let (model, layer) = moving_desktop(cx);
+    let mut current = picture(2, Theme::Light);
+    cx.update(|cx| apply_appearance(&model, current.clone(), cx));
+    assert_eq!(draw(layer, cx), 1);
+    current.saved.preferences.high_contrast = true;
+    cx.update(|cx| apply_appearance(&model, current, cx));
+    draw(layer, cx);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let mut next = picture(3, Theme::Dark);
+    next.saved.preferences.high_contrast = true;
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    assert_eq!(draw(layer, cx), 0);
+    assert!(!model.read_with(cx, |m, _| m.preferences.reduced_motion));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|cx| apply_appearance(&model, picture(4, Theme::Light), cx));
+    assert_eq!(draw(layer, cx), 1);
+}

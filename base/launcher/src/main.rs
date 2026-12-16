@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!(
             defaults["preferences"],
             json!({
-                "schema_version": 1, "theme": "dark", "wallpaper": "signal-feather", "studio": false, "reduced_motion": true
+                "schema_version": 1, "theme": "dark", "wallpaper": "signal-feather", "studio": false, "reduced_motion": true, "high_contrast": false
             })
         );
         assert_eq!(defaults["active"]["theme_id"], "nullkeel-dark");

@@ -282,6 +282,17 @@ impl ThemeSwitcher {
                     .is_some_and(|focus| focus.is_focused(w)))
     }
 
+    fn preview_colors(&self, index: usize, cx: &App) -> crowbar_theme::accessibility::DisplayColors {
+        let mut prefs = self.model.read(cx).preferences.clone();
+        prefs.studio &= !self.browser.defaults;
+        let theme = &self.browser.themes[index];
+        prefs.display_colors(
+            theme.appearance,
+            &theme.colors,
+            self.browser.accents(index).unwrap_or_default().into(),
+        )
+    }
+
     fn theme_card(&mut self, index: usize, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let m = self.model.read(cx);
         let theme = &self.browser.themes[index];
@@ -303,14 +314,8 @@ impl ThemeSwitcher {
                 .and_then(|key| self.pictures.get(&key))
                 .map(|tile| tile.image.clone())
         };
-        let accents = self.browser.accents(index);
-        let palette = if studio {
-            m.palette().ui
-        } else if let Some(accents) = accents {
-            UiPalette::from_colors(&accents.colors(&theme.colors, false), theme.appearance.is_dark())
-        } else {
-            UiPalette::from_theme(theme)
-        };
+        let display = self.preview_colors(index, cx);
+        let palette = UiPalette::from_display(&display);
         let name = theme.name.clone();
         let id = theme.id.clone();
         let preview = self.displayed(cx).is_some_and(|live| live.choice.index == index);
@@ -338,10 +343,13 @@ impl ThemeSwitcher {
         if favorite {
             desc.push_str(" · Favorite");
         }
-        if let Some(accents) = accents {
-            let accent = accents.resolve(&theme.colors, studio);
+        if let Some(note) = display.contrast.notice() {
+            desc.push_str(" · ");
+            desc.push_str(note);
+        }
+        if self.browser.accents(index).is_some() {
             desc.push_str(" · Accent: ");
-            desc.push_str(&accent.explanation());
+            desc.push_str(&display.accent.explanation());
         }
         let candidate = !selected && self.enter_previews_theme(index, w, cx);
         let hover = m.palette().surface;
@@ -625,6 +633,13 @@ impl ThemeSwitcher {
                 format!("Choose {name} to preview it.")
             });
         }
+        if let Some(note) = p.contrast.notice() {
+            return message(if self.displayed(cx).is_some() && !note_by_keep {
+                format!("{note} · {REOPEN}")
+            } else {
+                note.into()
+            });
+        }
         if self.browser.defaults {
             return message("Showing original designs. Your desktop keeps its locks.".into());
         }
@@ -811,12 +826,9 @@ impl ThemeSwitcher {
                 .text_size(p.interface.px(14.)),
         );
         if let Some(index) = self.desktop_index(cx)
-            && let Some(accents) = self.browser.accents(index)
+            && self.browser.accents(index).is_some()
         {
-            let accent = accents.resolve(
-                &self.browser.themes[index].colors,
-                self.model.read(cx).preferences.studio,
-            );
+            let accent = self.preview_colors(index, cx).accent;
             let text = format!("Accent: {}", accent.explanation());
             heading = heading.child(
                 row()

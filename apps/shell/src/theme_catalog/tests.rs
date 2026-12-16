@@ -125,6 +125,12 @@ fn a_style_change_reaches_the_frames_without_a_palette_change() {
     event(&mut stream, 2, saved.revision);
     service.reply(&saved);
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active);
+    saved.revision += 1;
+    saved.preferences.high_contrast = true;
+    saved.catalog.active.contrast = crowbar_theme::accessibility::ContrastMode::High;
+    event(&mut stream, 3, saved.revision);
+    service.reply(&saved);
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active);
     assert_eq!(watcher.initial().unwrap().saved, saved);
 }
 
@@ -672,9 +678,11 @@ fn refuse_reset_with(service: &Service, watcher: &Watch, stream: &UnixStream, er
     let mut report = || crowbar_ipc::line::read_buffered_request_line(&mut reports, 128).unwrap();
     watcher.locks.set(false);
     let initial = report();
-    watcher
-        .recovery
-        .request(service.client.clone(), Some(watcher.locks.clone()));
+    watcher.recovery.request(
+        ActiveTheme::fallback(),
+        service.client.clone(),
+        Some(watcher.locks.clone()),
+    );
     let mut reset = service.request(Request::ResetAppearance {});
     write_json_line(&mut reset, &json!({"ok":false, "error":error})).unwrap();
     assert_eq!(report(), initial);
@@ -888,7 +896,9 @@ fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() 
     service.reply(&light);
     writing.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved, light);
-    watcher.recovery.request(service.client.clone(), None);
+    watcher
+        .recovery
+        .request(ActiveTheme::fallback(), service.client.clone(), None);
     release.send(()).unwrap();
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     assert_eq!(
@@ -1393,4 +1403,50 @@ fn fulcrum_receives_only_effective_cursor_changes() {
         assert_eq!(take(&watcher).saved, saved);
         assert_eq!(frames.try_recv().is_ok(), changed, "step {step}");
     }
+}
+
+#[gpui::test]
+fn high_contrast_survives_recovery_before_the_launcher_can_answer(cx: &mut gpui::TestAppContext) {
+    use crate::{events::Event, follow_appearance, handle_events, tests::test_model};
+    use crowbar_theme::{Appearance as Tone, accessibility::ContrastMode};
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let model = test_model(service.client.clone(), cx);
+    let mut light = choice(1, Theme::Light);
+    light.preferences.high_contrast = true;
+    light.preferences.reduced_motion = false;
+    light.catalog.active.contrast = ContrastMode::High;
+    light.catalog.active.colors = ThemeColors::high_contrast(Tone::Light, false);
+    event(&mut stream, 1, 1);
+    service.reply(&light);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
+    cx.update(|cx| follow_appearance(model.clone(), watcher, cx));
+    cx.update(|cx| handle_events(&model, vec![Event::ResetAppearance], cx));
+    let expected = ThemeColors::high_contrast(Tone::Dark, false);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), expected);
+    let mut reset = service.request(Request::ResetAppearance {});
+    model.read_with(cx, |m, _| {
+        assert!(m.preferences.high_contrast);
+        assert!(!m.preferences.reduced_motion);
+        assert_eq!(m.palette().canvas, expected.canvas);
+        assert_eq!(m.palette().focus, expected.focus);
+    });
+    write_json_line(&mut reset, &json!({"ok":false,"error":"Unavailable"})).unwrap();
+}
+
+#[test]
+fn high_contrast_survives_a_lost_trial_with_no_recent_saved_picture() {
+    use crowbar_theme::{Appearance as Tone, accessibility::ContrastMode};
+    let prefs = Preferences {
+        high_contrast: true,
+        studio: true,
+        ..Default::default()
+    };
+    let fallback = Recovery::default().committed(3, &prefs, None);
+    assert!(fallback.saved.preferences.high_contrast);
+    assert_eq!(fallback.saved.catalog.active.contrast, ContrastMode::High);
+    assert_eq!(
+        fallback.saved.catalog.active.colors,
+        ThemeColors::high_contrast(Tone::Dark, true)
+    );
 }

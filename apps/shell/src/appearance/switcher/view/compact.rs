@@ -117,6 +117,9 @@ impl ThemeSwitcher {
         if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
         }
+        if let Some(note) = self.model.read(cx).palette().contrast.notice() {
+            return note.into();
+        }
         if self.browser.wallpapers && self.can_follow() {
             return "Unpins your picture".into();
         }

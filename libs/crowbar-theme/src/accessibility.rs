@@ -21,6 +21,14 @@ pub enum ContrastMode {
 }
 
 impl ContrastMode {
+    pub fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Standard => None,
+            Self::Adjusted => Some("Contrast adjusted"),
+            Self::High => Some("High contrast"),
+        }
+    }
+
     pub fn surface_style(self, settings: StyleSettings, translucent: bool) -> SurfaceStyle {
         let mut style = settings.resolve(translucent);
         if self == Self::High {

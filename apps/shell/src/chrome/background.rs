@@ -100,7 +100,7 @@ pub(crate) fn transition(
     let immediate = rapid
         || saved.wallpaper.as_ref() != picture.map(|p| &p.info)
         || m.wallpaper_info.as_ref() != m.wallpaper.as_ref().map(|p| &p.info)
-        || saved.preferences.reduced_motion
+        || saved.preferences.skip_transitions()
         || cx.reduce_motion()
         || m.lock.is_some()
         || !m.snapshot.connected

@@ -2411,3 +2411,82 @@ fn theme_cards_compare_the_saved_desktop_style_with_the_original_designs(cx: &mu
     }
     assert!(ui.trials().is_empty());
 }
+
+#[gpui::test]
+fn high_contrast_stays_above_theme_defaults_and_accent_locks_in_the_switcher(cx: &mut TestAppContext) {
+    use crowbar_theme::{ThemeColors, accessibility::ContrastMode};
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::fixture(false, Reply::LockedAccent, cx);
+    ui.window.simulate_resize(size(px(984.), px(640.)));
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.preferences.high_contrast = true;
+            let active = &mut m.themes.as_mut().unwrap().active;
+            active.contrast = ContrastMode::High;
+            active.colors = ThemeColors::high_contrast(active.appearance, false);
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    for personal in [true, false] {
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(
+            report
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.contains("High contrast"))
+        );
+        assert_eq!(
+            report.controls.iter().any(|c| c.role == Role::RadioButton
+                && c.name
+                    .contains("#85f5ff · Adjusted for contrast (keeps #ff8c42 · Locked across themes)")),
+            personal
+        );
+        ui.window.update(|w, _| {
+            let quads = w.painted_quads();
+            let has = |color| {
+                quads
+                    .iter()
+                    .any(|q| q.background.as_solid() == Some(gpui::rgb(color).into()))
+            };
+            assert!(!has(0xff9149));
+            assert!(!has(nord().colors.accent));
+            assert!(has(0x003545));
+        });
+        if personal {
+            ui.click_button("Theme options");
+            ui.click_button("See theme defaults");
+        }
+    }
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width(cx: &mut TestAppContext) {
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.themes.as_mut().unwrap().active.contrast = crowbar_theme::accessibility::ContrastMode::Adjusted;
+        });
+        cx.refresh_windows();
+    });
+    for (width, height) in [(1000., 640.), (360., 200.), (213., 133.)] {
+        ui.window.simulate_resize(size(px(width), px(height)));
+        ui.window.run_until_parked();
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(
+            report
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.contains("Contrast adjusted")),
+            "{width}"
+        );
+        assert!(!report.find(Role::Button, "Cancel").unwrap().disabled);
+    }
+    ui.keys("escape");
+    ui.assert_disconnected();
+    assert_eq!(ui.trials().len(), 1);
+}

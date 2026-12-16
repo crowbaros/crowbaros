@@ -10,6 +10,15 @@ pub(crate) fn before_any_is_read() -> Preferences {
     Preferences::default()
 }
 
+pub(crate) fn embedded(prefs: &Preferences) -> crowbar_theme::ActiveTheme {
+    let mut theme = crowbar_theme::ActiveTheme::from_theme(prefs.theme.builtin(), false, None);
+    let display = prefs.display_colors(theme.appearance, &theme.colors, Default::default());
+    theme.studio = prefs.studio;
+    theme.colors = display.colors;
+    theme.contrast = display.contrast;
+    theme
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub(crate) ui: crowbar_ui::UiPalette,
@@ -38,6 +47,7 @@ impl Palette {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_colors(c: &crowbar_theme::ThemeColors) -> Self {
         let is_dark =
             crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);
@@ -48,11 +58,7 @@ impl Palette {
     }
 
     pub(crate) fn for_preferences(p: &Preferences) -> Self {
-        if p.studio {
-            Self::from_colors(&crowbar_theme::ThemeColors::studio_neutral())
-        } else {
-            Self::from_colors(&p.theme.builtin().colors)
-        }
+        Self::from_active(&embedded(p), &crowbar_ui::FontBook::default())
     }
 
     /// A surface raised over `surface`: a list above the message box.
@@ -142,6 +148,21 @@ mod tests {
         .to_ui_palette();
         let expected = crowbar_ui::UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
         assert_eq!(light, expected);
+    }
+
+    #[test]
+    fn high_contrast_overrides_the_initial_fallback_and_studio_palette() {
+        for studio in [false, true] {
+            let prefs = Preferences {
+                theme: Theme::Light,
+                studio,
+                high_contrast: true,
+                ..Default::default()
+            };
+            let shown = Palette::for_preferences(&prefs);
+            assert_eq!(shown.canvas, if studio { 0 } else { 0xffffff });
+            assert_eq!(shown.contrast, crowbar_theme::accessibility::ContrastMode::High);
+        }
     }
 
     #[test]
