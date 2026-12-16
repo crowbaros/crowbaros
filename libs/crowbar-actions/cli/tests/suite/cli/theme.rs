@@ -647,3 +647,125 @@ fn generated_wallpapers_are_reviewable_and_revision_checked_across_commands() {
     assert!(help.contains("--generate") && help.contains("--composition") && help.contains("--recolor"));
     assert_eq!(run(&["appearance", "get", "--json"]), before);
 }
+
+#[test]
+fn export_reviews_before_writing_and_stdin_cannot_change_the_approved_copy() {
+    let home = TempHome::new("theme-export");
+    let run = |args: &[&str]| {
+        let result = home.run(args, None);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let target = home.root.join("New release");
+    run(&["theme", "create", "Bluff", "--json"]);
+    run(&[
+        "theme",
+        "edit",
+        "bluff",
+        "--expected-revision",
+        "1",
+        "--generate",
+        "waves",
+        "--seed",
+        "47",
+        "--json",
+    ]);
+    let source = json!({"draft":"bluff","expected_revision":2,"author":"The coast","license":"CC-BY-4.0","include_generated":true});
+    let mut args = json!({"source":source,"destination":target});
+    let flags = [
+        "theme",
+        "export",
+        "--draft",
+        "bluff",
+        "--expected-revision=2",
+        "--author",
+        "The coast",
+        "--license",
+        "CC-BY-4.0",
+        "--include-generated",
+        "--to",
+        target.to_str().unwrap(),
+    ];
+    let page = home.run(&flags, None);
+    assert!(page.status.success(), "{}", String::from_utf8_lossy(&page.stderr));
+    let text = String::from_utf8(page.stdout).unwrap();
+    assert!(text.contains("Nothing written") && text.contains("Include waves-1.cbart"));
+    let preview = run(&[&flags[..], &["--json"]].concat());
+    assert!(text.contains(preview["review"].as_str().unwrap()));
+    assert_eq!(
+        preview,
+        run(&["theme", "export", "--input", &args.to_string(), "--json"])
+    );
+    assert!(!target.exists());
+    for extra in [
+        vec!["--include-generated"],
+        vec!["--to", "."],
+        vec!["--bundle", "."],
+        vec!["--author=Anonymous"],
+        vec!["--include", "waves-1"],
+        vec!["--confirm", "yes"],
+        vec!["--force"],
+    ] {
+        assert!(!home.run(&[&flags[..], &extra].concat(), None).status.success());
+    }
+    args["confirm"] = preview["review"].clone();
+    for (key, bad) in [
+        ("source", json!(["bluff", 2, "The coast", "CC-BY-4.0", true])),
+        ("confirm", Value::Null),
+        ("destination", json!("relative")),
+        ("overwrite", json!(true)),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = bad;
+        assert!(
+            !home
+                .run(&["theme", "export", "--input", "-"], Some(&invalid.to_string()))
+                .status
+                .success()
+        );
+    }
+    for (key, bad) in [
+        ("draft", json!("../draft")),
+        ("author", json!("Other")),
+        ("license", json!("None")),
+        ("expected_revision", json!(1)),
+        ("include_generated", Value::Null),
+        ("include_generated", json!(false)),
+        ("with_photos", json!(true)),
+    ] {
+        let mut invalid = args.clone();
+        invalid["source"][key] = bad;
+        assert!(
+            !home
+                .run(&["theme", "export", "--input", "-"], Some(&invalid.to_string()))
+                .status
+                .success()
+        );
+    }
+    assert!(!target.exists());
+    let done = home.run(&["theme", "export", "--input", "-", "--json"], Some(&args.to_string()));
+    assert!(done.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&done.stdout).unwrap()["written"], true);
+    let report = run(&["theme", "validate", target.to_str().unwrap(), "--json"]);
+    assert_eq!(report["id"], "bluff");
+    assert_eq!(report["export_restrictions"], json!([]));
+    let copy = home.root.join("Second");
+    let v2 = [
+        "theme",
+        "export",
+        "--bundle",
+        target.to_str().unwrap(),
+        "--include=waves-1",
+        "--to",
+        copy.to_str().unwrap(),
+        "--json",
+    ];
+    let review = run(&v2);
+    assert_eq!(review["included"], preview["included"]);
+    run(&[&v2[..], &["--confirm", review["review"].as_str().unwrap()]].concat());
+    assert_eq!(
+        fs::read(target.join("theme.json")).unwrap(),
+        fs::read(copy.join("theme.json")).unwrap()
+    );
+    assert!(!home.appearance_paths().theme_store().appearance_directory().exists());
+}

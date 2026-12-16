@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorChange, ColorReport, Draft, DraftInfo, Picture, PictureUse, WallpaperStudy, open_draft, save_draft, storage,
+    ColorChange, ColorReport, Draft, DraftInfo, DraftSummary, Picture, PictureUse, WallpaperStudy, open_draft,
+    save_draft, storage,
 };
 use crate::{
     ActionError,
@@ -146,6 +147,20 @@ pub struct SavedTheme {
     pub name: String,
 }
 
+impl DraftSummary {
+    pub(in crate::appearance) fn recipes(&self, paths: &AppearancePaths) -> Result<Vec<Option<Recipe>>, ActionError> {
+        let dir = storage::directory(paths)?.join(&self.info.id);
+        let recipes = self
+            .assets
+            .iter()
+            .enumerate()
+            .map(|(i, asset)| asset.recipe(&dir, i))
+            .collect();
+        storage::check_current(paths, self)?;
+        recipes
+    }
+}
+
 /// List summaries or inspect one saved draft. Only a wallpaper report reads recipe files.
 pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage, ActionError> {
     if let Some(id) = args.colors.as_ref().or(args.wallpapers.as_ref()) {
@@ -156,15 +171,7 @@ pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage
         }
         let row = storage::summary(paths, id)?;
         let wallpapers = if args.wallpapers.is_some() {
-            let dir = storage::directory(paths)?.join(id);
-            let recipes = row
-                .assets
-                .iter()
-                .enumerate()
-                .map(|(i, asset)| asset.recipe(&dir, i))
-                .collect::<Result<Vec<_>, _>>();
-            storage::check_current(paths, &row)?;
-            Some(recipes?)
+            Some(row.recipes(paths)?)
         } else {
             None
         };

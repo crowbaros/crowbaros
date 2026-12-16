@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: MIT
+
+use crate::{ErrorKind, appearance::AppearancePaths, dispatch};
+use serde_json::json;
+use std::fs;
+
+#[test]
+fn export_requires_a_matching_review_before_writing_a_new_design() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(folder.path().join("settings"), folder.path().join("installed"));
+    let target = folder.path().join("Cove");
+    let root = folder.path().join("original");
+    fs::create_dir(&root).unwrap();
+    let mut theme = serde_json::to_value(crowbar_theme::builtin::warm_paper()).unwrap();
+    theme["backgrounds"] = json!([]);
+    theme["author"] = json!("Coast");
+    let bytes = serde_json::to_vec(&theme).unwrap();
+    fs::write(root.join("theme.json"), &bytes).unwrap();
+    let mut args = json!({
+        "source":{"bundle":root, "author":"Coast", "license":"CC-BY-4.0"},
+        "destination":target
+    });
+    let export = |args| dispatch::run_json("theme", "export", args, &paths).map(|(_, report)| report);
+    let review = export(args.clone()).unwrap();
+    assert_eq!(review["written"], false);
+    assert_eq!(review["review"].as_str().unwrap().len(), 64);
+    assert!(!target.exists());
+    args["confirm"] = review["review"].clone();
+    let mut moved = args.clone();
+    moved["destination"] = json!(folder.path().join("Other"));
+    assert_eq!(export(moved).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    let done = export(args.clone()).unwrap();
+    assert_eq!(done["written"], true);
+    assert_eq!(done["review"], review["review"]);
+    assert_eq!(export(args).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(fs::read(root.join("theme.json")).unwrap(), bytes);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    let result = crowbar_theme::validation::resolve_bundle(&target, &Default::default()).unwrap();
+    assert_eq!(result.report.schema_version, 2);
+    assert_eq!(
+        result.variants["warm-paper"].colors,
+        crowbar_theme::builtin::warm_paper().colors
+    );
+    assert_eq!(result.attribution.author.as_deref(), Some("Coast"));
+    assert!(result.report.export_restrictions.is_empty());
+}
+
+#[test]
+fn private_draft_export_flattens_every_tone_but_only_shares_cleared_recipes() {
+    use crate::appearance::{drafts, tests::ONE_BLUE_PIXEL_PNG};
+    use crowbar_theme::{
+        Appearance,
+        validation::{LocalCatalog, resolve_bundle},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(root.path().join("config"), root.path().join("system"));
+    let invoke = |action, args| dispatch::run_json("theme", action, args, &paths).map(|(_, value)| value);
+    let image = root.path().join("private-beach.png");
+    fs::write(&image, ONE_BLUE_PIXEL_PNG).unwrap();
+    invoke("create", json!({"name":"Old private name","image":image})).unwrap();
+    let edit = |rev, mut args: serde_json::Value| {
+        args["id"] = json!("old-private-name");
+        args["expected_revision"] = json!(rev);
+        invoke("edit", args).unwrap()
+    };
+    edit(
+        1,
+        json!({"name":"Surf","color":{"action":"set","role":"keyword","value":"#3456cd"},"generate":{"generator":"waves","seed":7}}),
+    );
+    edit(
+        2,
+        json!({"color":{"action":"lock","role":"focus"},"generate":{"generator":"waves","seed":19}}),
+    );
+    edit(3, json!({"color":{"action":"companion"},"select":0}));
+    let design = drafts::open_draft(&paths, "old-private-name").unwrap();
+    let snapshot = design.saved().unwrap();
+    let stored = paths.config_dir().join("theme-drafts/old-private-name");
+    let original = fs::read(stored.join("draft.json")).unwrap();
+    let target = root.path().join("Surf");
+    let mut args = json!({"source":{"draft":"old-private-name","expected_revision":4,"author":"Blue Studio","license":"CC-BY-4.0"},"destination":target});
+    let review = invoke("export", args.clone()).unwrap();
+    assert_eq!(review["included"], json!([]));
+    assert_eq!(review["excluded"].as_array().unwrap().len(), 3);
+    assert!(
+        review["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["default"].is_null())
+    );
+    args["source"]["include_generated"] = json!(true);
+    let mut stale = args.clone();
+    stale["confirm"] = review["review"].clone();
+    assert_eq!(invoke("export", stale).unwrap_err().kind, ErrorKind::Conflict);
+    let preview = invoke("export", args.clone()).unwrap();
+    assert_eq!(
+        preview["excluded"],
+        json!([{"item":"photo-1","reason":"Private picture"}])
+    );
+    assert_eq!(preview["included"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["default_variant"], "light");
+    assert_eq!(preview["id"], "surf");
+    assert_eq!(preview["variants"].as_array().unwrap().len(), 3);
+    for choice in preview["variants"].as_array().unwrap() {
+        assert_eq!(choice["original"], "photo-1");
+        assert_eq!(choice["default"], "waves-2");
+        assert_eq!(choice["wallpapers"], json!(["waves-2", "waves-3"]));
+    }
+    assert!(!target.exists());
+    args["confirm"] = preview["review"].clone();
+    invoke("export", args).unwrap();
+    let manifest = fs::read_to_string(target.join("theme.json")).unwrap();
+    for private in [
+        "old-private-name",
+        "private-beach",
+        "revision",
+        "history",
+        "locked",
+        "samples",
+        "theme-drafts",
+        root.path().to_str().unwrap(),
+    ] {
+        assert!(!manifest.contains(private));
+        assert!(!preview.to_string().contains(private));
+    }
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 2);
+    let release = resolve_bundle(&target, &LocalCatalog::new()).unwrap();
+    assert_eq!(release.variants.len(), 3);
+    for tone in Appearance::ALL {
+        assert_eq!(release.variants[tone.as_str()].colors, design.colors_for(tone));
+    }
+    for (i, id) in [(1, "waves-2"), (2, "waves-3")] {
+        let art = &release.wallpapers[id];
+        assert_eq!(art.attribution, release.attribution);
+        assert_eq!(art.bytes, design.pictures()[i].recipe().unwrap().encode().unwrap());
+    }
+    assert_eq!(fs::read(stored.join("draft.json")).unwrap(), original);
+    assert_eq!(
+        drafts::open_draft(&paths, "old-private-name").unwrap().saved(),
+        Some(snapshot)
+    );
+    assert!(!paths.theme_store().appearance_directory().exists());
+    assert!(!paths.theme_store().user_themes_dir().exists());
+}
+
+#[test]
+fn export_refuses_a_changed_source_parent_directory_or_destination_without_staging() {
+    use std::{os::unix::fs::symlink, path::Path};
+
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path();
+    let paths = AppearancePaths::in_dir(base.join("config"), base.join("system"));
+    let source = base.join("source");
+    let parent = base.join("output");
+    for dir in [&source, &parent, paths.config_dir(), paths.system_themes_dir()] {
+        fs::create_dir(dir).unwrap();
+    }
+    let mut theme: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crowbar-theme/tests/fixtures/theme-v2/valid/harbor/theme.json"
+    ))
+    .unwrap();
+    theme["author"] = json!("Studio");
+    theme["license"] = json!("CC0-1.0");
+    let write = |value: &serde_json::Value| fs::write(source.join("theme.json"), value.to_string()).unwrap();
+    write(&theme);
+    let target = parent.join("new");
+    let args = json!({"source":{"bundle":source},"destination":target});
+    let export = |args| dispatch::run_json("theme", "export", args, &paths).map(|(_, value)| value);
+    let mut commit = args.clone();
+    commit["confirm"] = export(args.clone()).unwrap()["review"].clone();
+    let mut modified = theme.clone();
+    modified["variants"]["dark"]["colors"]["accent"] = json!("#456789");
+    write(&modified);
+    assert_eq!(export(commit.clone()).unwrap_err().kind, ErrorKind::Conflict);
+    write(&theme);
+    fs::rename(&parent, base.join("old-parent")).unwrap();
+    fs::create_dir(&parent).unwrap();
+    assert_eq!(export(commit).unwrap_err().kind, ErrorKind::Conflict);
+    symlink(&parent, base.join("alias")).unwrap();
+    symlink(&source, base.join("linked-source")).unwrap();
+    for location in [
+        base.join("alias/new"),
+        source.join("new"),
+        base.join("absent/new"),
+        paths.config_dir().join("new"),
+        paths.system_themes_dir().join("new"),
+        Path::new("relative").into(),
+    ] {
+        let mut blocked = args.clone();
+        blocked["destination"] = json!(location);
+        assert_eq!(export(blocked).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert!(!location.exists());
+    }
+    let mut changed = args.clone();
+    changed["source"]["bundle"] = json!(base.join("linked-source"));
+    assert_eq!(export(changed).unwrap_err().kind, ErrorKind::InvalidInput);
+    let mut reviewed = args.clone();
+    reviewed["confirm"] = export(args).unwrap()["review"].clone();
+    fs::write(&target, "keep").unwrap();
+    assert_eq!(export(reviewed).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(fs::read_to_string(target).unwrap(), "keep");
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&source).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(source.join("theme.json")).unwrap(),
+        theme.to_string()
+    );
+}
+
+#[test]
+fn a_failed_staging_check_cleans_up_and_a_competing_directory_is_never_replaced() {
+    use super::{Destination, ExportSource};
+    use crowbar_theme::validation::resolve_chain;
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(root.path().join("config"), root.path().join("system"));
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crowbar-theme/tests/fixtures/theme-v2/valid/harbor/theme.json"
+    ))
+    .unwrap();
+    value["license"] = json!("CC0");
+    value["author"] = json!("Author");
+    fs::write(source.join("theme.json"), value.to_string()).unwrap();
+    let request = ExportSource::Bundle {
+        bundle: source.clone(),
+        parents: Vec::new(),
+        include: Vec::new(),
+    };
+    let target = root.path().join("copy");
+    let mut plan = resolve_chain(&source, &[]).unwrap().portable(&[]).unwrap();
+    let dest = || Destination::inspect(&paths, &target, &request).unwrap();
+    plan.manifest["history"] = json!(true);
+    assert_eq!(dest().publish(&plan).unwrap_err().kind, ErrorKind::IoError);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    plan.manifest = value;
+    let ready = dest();
+    fs::create_dir(&target).unwrap();
+    assert_eq!(ready.publish(&plan).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+}
