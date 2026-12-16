@@ -5,7 +5,7 @@ use crate::appearance::{THEME_PAGE_LIMIT, drafts::PICTURE_LIMIT};
 use crowbar_theme::{Appearance, editing::Role, extract::Study};
 use serde_json::{Value, json};
 
-fn draft_id() -> Value {
+pub(super) fn draft_id() -> Value {
     let mut schema = settings::theme_id_schema();
     schema["description"] = json!("Stable ID from theme drafts.");
     schema
@@ -15,7 +15,7 @@ fn name() -> Value {
     json!({"type":"string","minLength":1,"maxLength":80,"description":"Up to 80 bytes, including an ASCII letter or digit. No path components."})
 }
 
-fn revision() -> Value {
+pub(super) fn revision() -> Value {
     json!({"type":"integer","minimum":1,"maximum":u64::MAX})
 }
 
@@ -48,7 +48,7 @@ fn color_report() -> Value {
     })
 }
 
-fn variant() -> Value {
+pub(super) fn variant() -> Value {
     json!({"type":"string","enum":Appearance::ALL})
 }
 

@@ -46,16 +46,27 @@ impl Asset {
         PathBuf::from(index.to_string()).join(&self.name)
     }
 
-    pub(super) fn open(&self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
+    fn file(&self, dir: &Path, index: usize) -> Result<PictureFile, ActionError> {
         validate_filename(&self.name).map_err(|_| ActionError::corrupt_state("Invalid draft picture name."))?;
-        let relative = self.relative(index);
-        let file = PictureFile::open(dir, &relative).map_err(|_| changed())?;
+        PictureFile::open(dir, &self.relative(index)).map_err(|_| changed())
+    }
+
+    pub(super) fn verified_bytes(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
+        let bytes = self.file(dir, index)?.read().map_err(|_| changed())?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.digest {
+            return Err(ActionError::corrupt_state("A saved draft picture changed."));
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn open(&self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
+        let file = self.file(dir, index)?;
         let preview = BackgroundPreview::image(file.read().map_err(|_| changed())?)?;
         if preview.digest != self.digest {
             return Err(ActionError::corrupt_state("A saved draft picture changed."));
         }
         Ok(Picture {
-            source: dir.join(relative),
+            source: dir.join(self.relative(index)),
             saved: Some(file),
             name: self.name.clone(),
             preview: Arc::new(preview),

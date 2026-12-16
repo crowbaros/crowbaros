@@ -1,4 +1,4 @@
-use super::{ActionDescriptor, ActionId};
+use super::{ActionDescriptor, ActionId, drafts};
 use crate::appearance::{Theme, Wallpaper};
 use crate::input::{
     MAX_LAYOUT_LEN, POINTER_SPEED_MAX, POINTER_SPEED_MIN, REPEAT_DELAY_MAX, REPEAT_DELAY_MIN, REPEAT_RATE_MAX,
@@ -34,6 +34,8 @@ pub(super) fn trial_id_schema() -> Value {
 }
 
 pub(super) fn trial_schema(seconds: u64) -> Value {
+    let mut trial_id = theme_id_schema();
+    trial_id["description"] = json!("Catalog ID or temporary overlay ID for a private draft.");
     json!({
         "type":"object", "additionalProperties":false,
         "required":["trial_id","sequence","base_revision","theme_id","background","keeps_photo","expires_in_seconds"],
@@ -41,7 +43,9 @@ pub(super) fn trial_schema(seconds: u64) -> Value {
             "trial_id":trial_id_schema(),
             "sequence":{"type":"integer","minimum":1,"maximum":u64::MAX},
             "base_revision":{"type":"integer","minimum":0,"maximum":u64::MAX},
-            "theme_id":theme_id_schema(),
+            "theme_id":trial_id,
+            "draft":{"type":"object","additionalProperties":false,"required":["id","revision","variant"],
+                "properties":{"id":drafts::draft_id(),"revision":drafts::revision(),"variant":drafts::variant()}},
             "background":{"type":["string","null"],"minLength":1,"maxLength":255},
             "keeps_photo":{"type":"boolean","description":"The preview keeps the person's photo."},
             "expires_in_seconds":{"type":"integer","minimum":1,"maximum":seconds}

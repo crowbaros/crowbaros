@@ -73,6 +73,7 @@ impl Visible {
             sequence: self.ticket.sequence,
             base_revision: self.choice.base_revision(),
             theme_id: self.choice.design().id.clone(),
+            draft: self.choice.draft().cloned(),
             background: self.choice.active(false).background,
             keeps_photo: self.choice.keeps_photo(),
             expires_in_seconds: remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
@@ -263,6 +264,11 @@ impl Session {
                 return Ok(None);
             }
             return Err(busy());
+        }
+        if shown.choice.draft().is_some() {
+            return Err(ActionError::conflict(
+                "Cancel the draft preview before applying a theme.",
+            ));
         }
         let selection = shown.choice.active(false);
         if selection.theme_id != id

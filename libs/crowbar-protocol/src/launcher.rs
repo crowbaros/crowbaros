@@ -28,7 +28,8 @@ mod browse;
 mod trial;
 pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
-    TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialReview, TrialStatus,
+    DraftChoice, DraftReview, TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock,
+    TrialPalette, TrialReview, TrialStatus,
 };
 
 /// Single-use invitation sent only to the editor started by Customize.
@@ -1388,6 +1389,27 @@ mod tests {
                 PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
             };
             assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
+        }
+    }
+
+    #[test]
+    fn a_draft_preview_identifies_a_reviewed_tone_without_paths_or_authority_to_apply() {
+        let command = json!({"action":"preview_draft","review":{
+            "choice":{"id":"estuary","revision":9,"variant":"warm-paper"},
+            "fingerprint": vec![9;32]
+        },"connected":true});
+        let request = json!({"op":"theme_trial","command":command});
+        let decoded: PersonRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+        for (field, value) in [("path", json!("picture")), ("apply", json!(true)), ("owner", json!(2))] {
+            let mut invalid = command.clone();
+            invalid["review"]["choice"][field] = value;
+            assert!(serde_json::from_value::<TrialCommand>(invalid).is_err());
+        }
+        for field in ["choice", "fingerprint"] {
+            let mut invalid = command.clone();
+            invalid["review"][field] = Value::Null;
+            assert!(serde_json::from_value::<TrialCommand>(invalid).is_err());
         }
     }
 

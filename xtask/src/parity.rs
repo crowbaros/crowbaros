@@ -750,6 +750,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "base/launcher/src/trials/service.rs",
             &[
                 "crowbar_actions::appearance::ThemeTrial::stage",
+                "crowbar_actions::appearance::ThemeTrial::stage_draft",
                 "crowbar_actions::appearance::ThemeTrial::apply_fresh",
             ],
         )],
