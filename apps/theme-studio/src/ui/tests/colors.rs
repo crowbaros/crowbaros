@@ -571,3 +571,43 @@ fn undoing_back_to_a_saved_palette_clears_only_the_color_edits(cx: &mut TestAppC
     assert_eq!(draft.variant, Appearance::Light);
     assert!(!store.active_path().exists());
 }
+
+#[gpui::test]
+fn linked_roles_identify_their_source_and_a_third_tone_explains_the_pair_change(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    let status = |cx: &mut VisualTestContext, text: &str| {
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, text).is_some(), "{text}");
+    };
+    cx.simulate_keystrokes("ctrl-g home right right down down down enter");
+    status(cx, "Linked to Accent");
+    cx.simulate_keystrokes("ctrl-g right right right enter");
+    status(cx, "Linked to Focus");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("#fce19a");
+    cx.simulate_keystrokes("enter ctrl-l");
+    status(cx, "Linked to Dark");
+    cx.simulate_keystrokes("escape");
+    click(cx, "Paper");
+    cx.simulate_keystrokes("ctrl-e");
+    status(
+        cx,
+        "Generating a companion replaces the Dark and Light link. Your custom colors stay.",
+    );
+    cx.simulate_keystrokes("ctrl-l");
+    cx.run_until_parked();
+    let pair = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let draft = studio.read(cx).design.as_ref().unwrap();
+            assert_eq!(draft.plan.link(Appearance::Dark, Ink::Keyword), Link::Custom);
+            draft.plan.partner(Appearance::Dark)
+        })
+    };
+    assert_eq!(pair(cx), Some(Appearance::WarmPaper));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(pair(cx), Some(Appearance::Light));
+}

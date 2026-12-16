@@ -57,9 +57,13 @@ impl ColorPlan {
         self.primary.is_none() && self.custom.is_empty() && self.locked.is_empty()
     }
 
+    /// The source tone and its linked companion, in that order.
+    pub fn pair(&self) -> Option<(Appearance, Appearance)> {
+        self.primary.map(|source| (source, opposite(source)))
+    }
+
     pub fn partner(&self, tone: Appearance) -> Option<Appearance> {
-        let primary = self.primary?;
-        let other = opposite(primary);
+        let (primary, other) = self.pair()?;
         if tone == primary {
             Some(other)
         } else if tone == other {
@@ -119,6 +123,30 @@ impl ColorPlan {
         } else {
             Link::Linked
         }
+    }
+
+    /// The role or companion source that an automatic color follows.
+    pub fn follows(&self, tone: Appearance, role: Role) -> Option<&'static str> {
+        if self.link(tone, role) != Link::Linked {
+            return None;
+        }
+        if let Some((primary, companion)) = self.pair()
+            && tone == companion
+            && (role == Role::Accent || self.link(primary, role) == Link::Custom)
+        {
+            return Some(primary.label());
+        }
+        let source = match role {
+            Role::OnAccent | Role::Focus | Role::Hover | Role::Pressed | Role::Ansi6 | Role::Ansi14 => Role::Accent,
+            Role::Keyword | Role::Selection => Role::Focus,
+            Role::Comment | Role::Punctuation | Role::Ansi8 => Role::Muted,
+            Role::String | Role::Ansi2 | Role::Ansi10 => Role::Success,
+            Role::Number | Role::Ansi3 | Role::Ansi11 => Role::Warning,
+            Role::Ansi1 | Role::Ansi9 => Role::Danger,
+            Role::Ansi7 | Role::Ansi15 => Role::Text,
+            _ => return None,
+        };
+        Some(source.label())
     }
 
     fn editable(&self, role: Role) -> Result<(), &'static str> {

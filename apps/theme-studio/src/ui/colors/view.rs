@@ -411,6 +411,10 @@ impl super::Editor<'_> {
                     .tooltip(|w, cx| Tooltip::new("Choose role · Ctrl+G").build(w, cx)),
                 )
             });
+        let state = draft
+            .plan
+            .follows(draft.variant, role)
+            .map_or_else(|| link.label().to_owned(), |source| format!("Linked to {source}"));
         let states = div()
             .flex()
             .items_center()
@@ -418,10 +422,13 @@ impl super::Editor<'_> {
             .gap_1()
             .child(
                 div()
+                    .id("color-link")
+                    .role(Role::Status)
+                    .aria_label(state.clone())
                     .text_size(p.interface.px(12.))
                     .font_weight(p.interface.emphasis())
                     .text_color(rgb(compact::signal(p)))
-                    .child(link.label()),
+                    .child(state),
             )
             .child(div().flex_1())
             .when(link == Link::Custom, |d| {
@@ -432,7 +439,9 @@ impl super::Editor<'_> {
                     .px_1()
                     .tooltip(|w, cx| Tooltip::new("A lock holds this color in every tone.").build(w, cx)),
             );
-        let companion = if let Some(other) = draft.plan.partner(draft.variant) {
+        let partner = draft.plan.partner(draft.variant);
+        let replaces = draft.plan.pair().filter(|_| partner.is_none());
+        let companion = if let Some(other) = partner {
             format!("View {}", other.label().to_lowercase())
         } else if draft.variant.is_dark() {
             "Generate light".into()
@@ -475,6 +484,22 @@ impl super::Editor<'_> {
                     div()
                         .text_color(rgb(p.muted))
                         .child("Held in every tone. Unlock to edit."),
+                )
+            })
+            .when_some(replaces, |d, (source, other)| {
+                let notice = format!(
+                    "Generating a companion replaces the {} and {} link. Your custom colors stay.",
+                    source.label(),
+                    other.label()
+                );
+                d.child(
+                    div()
+                        .id("replace-pair")
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
+                        .text_size(p.interface.px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(notice),
                 )
             })
             .child(
