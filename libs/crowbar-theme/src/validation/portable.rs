@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Artwork, Attribution, LocalCatalog, MAX_ITEMS, ResolvedBundle, Result, ValidationError, resolution::MAX_ART_BYTES,
-    resolve_bundle,
+    Artwork, Attribution, LocalCatalog, MAX_ITEMS, ResolvedBundle, Result, ValidationError, notices::Notices,
+    resolution::MAX_ART_BYTES, resolve_bundle,
 };
 use crate::{
     artwork::{self, Recipe},
@@ -36,6 +36,7 @@ pub struct WallpaperChoice {
 pub struct PortableBundle {
     pub manifest: Value,
     pub wallpapers: BTreeMap<String, Vec<u8>>,
+    pub notices: BTreeMap<String, String>,
     pub excluded: Vec<Exclusion>,
     pub choices: Vec<WallpaperChoice>,
 }
@@ -44,6 +45,16 @@ impl PortableBundle {
     /// Reopen the staged release without any parents and compare every choice, credit and file.
     pub fn verify(&self, path: &Path) -> Result<()> {
         let fresh = resolve_bundle(path, &LocalCatalog::new())?;
+        for (name, expected) in &self.notices {
+            let bytes = crate::store::read_bundle_file(path, Path::new(name), expected.len() as u64)
+                .map_err(|error| ValidationError::read(name, error))?;
+            if bytes != expected.as_bytes() {
+                return Err(ValidationError::invalid(
+                    name,
+                    "the permission notice differs from the review",
+                ));
+            }
+        }
         let ids = fresh.wallpapers.keys().map(String::as_str).collect::<Vec<_>>();
         let copy = fresh.flatten(&ids)?;
         if fresh.report.extends.is_some()
@@ -81,7 +92,7 @@ fn public_label(text: &str) -> bool {
 }
 
 impl Attribution {
-    fn refusal(&self) -> Option<&'static str> {
+    fn refusal(&self, notices: &Notices) -> Option<&'static str> {
         if !self.complete() {
             Some("Missing credit or license")
         } else if !matches!(
@@ -89,7 +100,12 @@ impl Attribution {
             Some("CC0" | "CC0-1.0" | "CC-BY-4.0" | "CC-BY-SA-4.0" | "MIT")
         ) {
             Some("Unsupported redistribution terms")
-        } else if self.author.iter().chain(&self.credits).any(|s| !public_label(s)) {
+        } else if self.author.iter().any(|s| !public_label(s))
+            || self
+                .credits
+                .iter()
+                .any(|s| !public_label(s) && !public_label(&notices.outside_collection(s)))
+        {
             Some("Use public credits without paths or addresses")
         } else {
             None
@@ -106,11 +122,12 @@ impl ResolvedBundle {
                 "use a public name without paths or addresses",
             ));
         }
-        if let Some(reason) = self.attribution.refusal() {
+        let notices = Notices::collection()?;
+        if let Some(reason) = self.attribution.refusal(&notices) {
             return Err(ValidationError::invalid("theme", reason));
         }
         for (pin, source) in &self.ancestors {
-            if let Some(reason) = source.refusal() {
+            if let Some(reason) = source.refusal(&notices) {
                 return Err(ValidationError::invalid("extends", format!("{pin} · {reason}")));
             }
             if source.license != self.attribution.license {
@@ -143,7 +160,7 @@ impl ResolvedBundle {
         for (id, art) in &mut self.wallpapers {
             let reason = if !used.contains(id) {
                 "Unused wallpaper"
-            } else if let Some(reason) = art.attribution.refusal() {
+            } else if let Some(reason) = art.attribution.refusal(&notices) {
                 reason
             } else if !allowed.contains(id.as_str()) {
                 "Not selected for sharing"
@@ -182,6 +199,7 @@ impl ResolvedBundle {
             .map(|(_, art)| (art.file, art.bytes))
             .collect();
         Ok(PortableBundle {
+            notices: notices.for_manifest(&manifest)?,
             manifest,
             wallpapers,
             excluded,

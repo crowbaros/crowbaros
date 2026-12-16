@@ -35,9 +35,10 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
         needs_root:false,
         input_schema:json!({"type":"object","required":["source","destination"],"additionalProperties":false,
             "properties":{"source":source,"destination":path,"confirm":hash}}),
-        output_schema:json!({"type":"object","required":["id","name","version","default_variant","attribution","variants","included","excluded","review","written"],"additionalProperties":false,
+        output_schema:json!({"type":"object","required":["id","name","version","default_variant","attribution","variants","included","notices","excluded","review","written"],"additionalProperties":false,
             "properties":{"id":slug,"name":author,"version":{"type":"string"},"default_variant":slug,
             "attribution":metadata,"variants":{"type":"array","maxItems":16,"items":selection},
+            "notices":{"type":"array","items":{"type":"string"}},
             "included":{"type":"array","maxItems":16,"items":art},"excluded":{"type":"array","maxItems":96,"items":exclusion},
             "review":hash,"written":{"type":"boolean"}}}),
     }

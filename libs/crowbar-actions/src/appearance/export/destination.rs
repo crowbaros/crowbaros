@@ -126,6 +126,9 @@ impl Destination {
             .map_err(failure)
         };
         write(&root.join("theme.json"), &manifest)?;
+        for (name, text) in &copy.notices {
+            write(&root.join(name), text.as_bytes())?;
+        }
         for (name, bytes) in &copy.wallpapers {
             write(&root.join("wallpapers").join(name), bytes)?;
         }

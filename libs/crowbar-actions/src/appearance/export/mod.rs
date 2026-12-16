@@ -78,6 +78,7 @@ pub struct ExportReport {
     pub attribution: Attribution,
     pub variants: Vec<WallpaperChoice>,
     pub included: Vec<Included>,
+    pub notices: Vec<String>,
     pub excluded: Vec<Exclusion>,
     pub review: String,
     pub written: bool,
@@ -124,6 +125,7 @@ impl ExportReport {
             default_variant: header.default_variant,
             attribution: header.attribution,
             included,
+            notices: copy.notices.keys().cloned().collect(),
             excluded: std::mem::take(&mut copy.excluded),
             variants: std::mem::take(&mut copy.choices),
             review: String::new(),
@@ -169,6 +171,7 @@ fn run(
         destination.identity(),
         &report,
         &copy.manifest,
+        &copy.notices,
     );
     digest.update(serde_json::to_vec(&inputs).map_err(invalid_manifest)?);
     for bytes in copy.wallpapers.values() {

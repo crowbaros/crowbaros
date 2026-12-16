@@ -5,6 +5,61 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn a_portable_family_carries_the_required_mit_notices_without_copying_unreviewed_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(folder.path().join("settings"), folder.path().join("installed"));
+    let export = |args| dispatch::run_json("theme", "export", args, &paths).unwrap().1;
+    let collection = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme/collection");
+    let index = fs::read_to_string(collection.join("community.txt")).unwrap();
+    for row in index.lines().chain(["glacier LICENSE"]) {
+        let mut fields = row.split_whitespace();
+        let family = fields.next().unwrap();
+        let notices = fields.collect::<Vec<_>>();
+        let source = folder.path().join(family);
+        let out = folder.path().join(format!("{family}-export"));
+        fs::create_dir_all(source.join("wallpapers")).unwrap();
+        let manifest = fs::read(collection.join(family).join("theme.json")).unwrap();
+        let mut theme: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        let artwork = theme["wallpapers"].as_object_mut().unwrap();
+        let names = artwork.keys().cloned().collect::<Vec<_>>();
+        for (id, art) in artwork {
+            art["file"] = json!(format!("{id}.png"));
+            fs::write(
+                source.join(format!("wallpapers/{id}.png")),
+                crate::appearance::tests::ONE_BLUE_PIXEL_PNG,
+            )
+            .unwrap();
+        }
+        fs::write(source.join("theme.json"), theme.to_string()).unwrap();
+        fs::write(source.join("NOTICES"), "private notes").unwrap();
+        let mut args = json!({"source":{"bundle":source,"include":names},"destination":out});
+        let preview = export(args.clone());
+        assert!(!out.exists());
+        assert_eq!(preview["notices"], json!(notices), "{family}");
+        assert_eq!(preview["included"].as_array().unwrap().len(), names.len(), "{family}");
+        args["confirm"] = preview["review"].clone();
+        assert_eq!(export(args)["written"], true);
+        for name in &notices {
+            let expected = if *name == "LICENSE" {
+                collection.join("../../../LICENSE")
+            } else {
+                collection.join(family).join(name)
+            };
+            assert_eq!(
+                fs::read(out.join(name)).unwrap(),
+                fs::read(expected).unwrap(),
+                "{family}"
+            );
+        }
+        let copy = export(json!({"source":{"bundle":out,"include":names},"destination":folder.path().join("again")}));
+        assert_eq!(copy["notices"], preview["notices"]);
+        assert_eq!(copy["attribution"], preview["attribution"]);
+        assert_eq!(copy["included"], preview["included"]);
+        assert_eq!(fs::read_to_string(source.join("NOTICES")).unwrap(), "private notes");
+    }
+}
+
+#[test]
 fn export_requires_a_matching_review_before_writing_a_new_design() {
     let folder = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(folder.path().join("settings"), folder.path().join("installed"));

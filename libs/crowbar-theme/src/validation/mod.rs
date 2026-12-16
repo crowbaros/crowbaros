@@ -3,6 +3,7 @@
 mod files;
 mod flatten;
 mod json;
+mod notices;
 mod palette;
 mod portable;
 mod resolution;

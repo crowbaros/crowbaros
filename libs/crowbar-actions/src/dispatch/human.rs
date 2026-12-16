@@ -882,6 +882,9 @@ fn export_summary(report: &crate::appearance::export::ExportReport) -> String {
     for omission in &report.excluded {
         lines.push(format!("Exclude {} · {}", omission.item, omission.reason));
     }
+    for file in &report.notices {
+        lines.push(format!("Include license notice · {file}"));
+    }
     for choice in &report.variants {
         let default = choice.default.as_deref().unwrap_or("canvas");
         let label = match &choice.original {
