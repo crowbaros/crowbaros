@@ -16,7 +16,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Sixteen `drawer-*.png` frames, projects, keyboard focus, draft and thread checks |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Twenty-one `drawer-*.png` frames, projects, cloning, keyboard focus, draft and thread checks |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -161,17 +161,22 @@ lab/void/desktop_check.py --only drawer
 The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter
 and gives it a purple background to distinguish it from the drawer.
 Before setting up a Model it opens a repository and ordinary folders,
-reopens one through a symbolic link, and restarts Lever. Then it configures
-OpenCode in the guest to use a local scripted Model. Lever and OpenCode run
-for real. No sign-in is needed.
+reopens one through a symbolic link, clones a local repository and
+restarts Lever. A named pipe holds a test repository open for cancellation.
+The scenario waits for Git to start its private checkout before clicking
+Cancel clone. It then configures OpenCode in the guest to use a local
+scripted Model. Lever and OpenCode run for real. No sign-in is needed.
 Open `drawer-*.png` in order in the printed run directory.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Super+Space, Ctrl+P | 01 → 01a | The first summon offers Add project alongside the Lever Settings card. Open folder and Create folder are separate choices. |
+| Super+Space, Ctrl+P | 01 → 01a | The first summon offers Add project alongside the Lever Settings card. Open folder, Create folder and Clone a Git repository are separate choices. |
 | Enter, type the repository subfolder, Enter | 01b | The picker offers the CrowbarOS repository above the parent folder. Enter visits the repository and Ctrl+Enter opens it. |
 | Open Manuscript, then Add folder and choose Drawings | 01c → 01d | The current folder is clear before confirmation. Check the primary and additional paths. |
 | Reopen through an alias, open the other Manuscript, then choose Create folder | 01e → 01f | The destination is visible before Enter. Check the two Manuscript paths and the single entry for the original folder. |
+| Clone a Git repository, review, Escape, review again, Ctrl+Enter, Cancel clone | 01f1 | Cancellation returns to the editable remote and destination. |
+| Try an occupied destination, then a missing source | 01f2 → 01f3 | The errors distinguish an existing folder from a failed clone. Both attempts leave the fields ready to edit. |
+| Correct the remote, Enter, Clone and open | 01f4 → 01f5 | The review shows the local CrowbarOS remote and full destination. The Reading project shows that destination as its primary folder. |
 | Restart Lever, Ctrl+P, click the original Manuscript | 01g | Both folders are still present. No thread or Model has started. |
 | Close the picker, then the lab refreshes the Model list | 02 | The message box has the keyboard. Check the Model, mode and Send control. |
 | Type `please`, Shift+Enter, `show-markdown` | 03 | Both lines fit above the controls. Nothing has been sent. |
@@ -180,8 +185,9 @@ Open `drawer-*.png` in order in the printed run directory.
 | Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
-compares pixels on the right, checks the fixture files and saved project
-IDs, and verifies that the one message reached the stub in a thread at
+compares pixels on the right, checks that all five project IDs survive
+restart and that cloning preserves the fixtures and runs no supplied
+setup script. It verifies that the one message reached the stub in a thread at
 home with no project.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
