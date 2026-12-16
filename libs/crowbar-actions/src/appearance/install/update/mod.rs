@@ -262,9 +262,7 @@ pub fn update(
     if cancelled() {
         return Err(ActionError::conflict("Cancelled before changing the library."));
     }
-    writer
-        .select_release(id, &installed, &next)
-        .map_err(revision::store_error)?;
+    next.publish(&writer, id, &installed).map_err(revision::store_error)?;
     report.accepted = true;
     report.pinned = next.pinned;
     report.review = None;

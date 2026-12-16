@@ -80,28 +80,18 @@ impl Workspace {
         let index = handles.iter().position(|h| h.is_focused(w)).unwrap_or(0);
         handles[(index + if backwards { n - 1 } else { 1 }) % n].focus(w, cx);
     }
-}
 
-impl Studio {
-    pub(super) fn is_active(&self, theme: &crowbar_theme::Theme) -> bool {
-        if self.paths.theme_store().release_id(theme).is_some() {
-            self.applied_release.as_ref() == Some(theme)
-        } else {
-            self.active == theme.id
-        }
-    }
-
-    pub(super) fn open_versions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.library.section != Section::Themes {
+    pub(super) fn open(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+        if studio.library.section != Section::Themes {
             return;
         }
-        let Some(theme) = self.library.themes.get(self.library.index) else {
+        let Some(theme) = studio.library.themes.get(studio.library.index) else {
             return;
         };
-        let Some(id) = self.paths.theme_store().release_id(theme) else {
+        let Some(id) = studio.paths.theme_store().release_id(theme) else {
             return;
         };
-        self.run_job(
+        studio.run_job(
             Job::Versions(ThemeUpdateArgs {
                 id: id.to_owned(),
                 proposal: None,
@@ -112,15 +102,15 @@ impl Studio {
         );
     }
 
-    pub(super) fn show_versions(&mut self, page: Workspace, w: &mut Window, cx: &mut Context<Self>) {
-        self.message.clear();
-        self.error = false;
-        if page.report.accepted {
-            self.versions = None;
-            self.refresh_accent(cx);
-            self.library.reveal(Section::Themes, Some(&page.report.id));
-            self.browse(Section::Themes, w, cx);
-            self.message = match page.report.operation {
+    pub(super) fn show(self, studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+        studio.message.clear();
+        studio.error = false;
+        if self.report.accepted {
+            studio.versions = None;
+            studio.refresh_accent(cx);
+            studio.library.reveal(Section::Themes, Some(&self.report.id));
+            studio.browse(Section::Themes, w, cx);
+            studio.message = match self.report.operation {
                 Operation::Pin => "Version pinned.",
                 Operation::Unpin => "Version unpinned.",
                 Operation::Rollback => "Rolled back. Apply separately.",
@@ -128,27 +118,27 @@ impl Studio {
             }
             .into();
         } else {
-            self.versions = Some(page);
-            self.decision_scroll = ScrollHandle::new();
-            self.controls.handle(Control::Version(Command::Back), cx).focus(w, cx);
+            studio.versions = Some(self);
+            studio.decision_scroll = ScrollHandle::new();
+            studio.controls.handle(Control::Version(Command::Back), cx).focus(w, cx);
         }
     }
 
-    pub(super) fn version_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &self.versions else { return };
+    pub(super) fn command(studio: &mut Studio, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+        let Some(page) = &studio.versions else { return };
         if !page.buttons().iter().any(|(key, _, _)| *key == command) {
             return;
         }
         let mut args = page.args.clone();
-        self.message.clear();
-        self.error = false;
+        studio.message.clear();
+        studio.error = false;
         match command {
             Command::Back => {
-                self.versions = None;
-                self.browse(Section::Themes, w, cx);
+                studio.versions = None;
+                studio.browse(Section::Themes, w, cx);
             }
             Command::Choose => {
-                self.pick_file(
+                studio.pick_file(
                     "Review",
                     Control::Version(command),
                     move |file| Job::ReviewUpdate(args.id, file),
@@ -165,19 +155,18 @@ impl Studio {
                     "pin"
                 };
                 args.proposal = Some(proposal.into());
-                self.run_job(Job::Versions(args), w, cx);
+                studio.run_job(Job::Versions(args), w, cx);
             }
             Command::Accept => {
                 let Some(code) = &page.report.review else { return };
                 args.accept = Some(code.clone());
-                self.run_job(Job::Versions(args), w, cx);
+                studio.run_job(Job::Versions(args), w, cx);
             }
             Command::Open => return,
         }
         cx.notify();
     }
 }
-
 fn status(id: &'static str, text: String, p: UiPalette) -> Stateful<Div> {
     div()
         .id(id)

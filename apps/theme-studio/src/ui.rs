@@ -435,6 +435,14 @@ impl Studio {
         self.pick_file(prompt, back, move |path| Job::Picture(path, kind), w, cx);
     }
 
+    pub(super) fn is_active(&self, theme: &crowbar_theme::Theme) -> bool {
+        if self.paths.theme_store().release_id(theme).is_some() {
+            self.applied_release.as_ref() == Some(theme)
+        } else {
+            self.active == theme.id
+        }
+    }
+
     fn pick_file(
         &mut self,
         prompt: &'static str,
@@ -609,7 +617,10 @@ impl Studio {
                 self.message = "Artwork discarded. Desktop unchanged.".into();
                 self.browse(Section::Drafts, w, cx);
             }
-            Outcome::Versions(page) => self.show_versions(*page, w, cx),
+            Outcome::Versions(result) => {
+                let (args, report) = *result;
+                versions::Workspace::new(args, report).show(self, w, cx);
+            }
             Outcome::Installed(id, name) => {
                 self.library.reveal(Section::Themes, Some(&id));
                 self.browse(Section::Themes, w, cx);
@@ -1034,7 +1045,7 @@ impl Studio {
         }
         if self.versions.is_some() {
             if let Action::Version(command) = action {
-                self.version_command(command, w, cx);
+                versions::Workspace::command(self, command, w, cx);
             }
             return;
         }
@@ -1093,7 +1104,9 @@ impl Studio {
                 }
             }
             Action::Choose(kind) => self.choose(kind, w, cx),
-            Action::Version(versions::Command::Open) if !Self::single_row_only(w) => self.open_versions(w, cx),
+            Action::Version(versions::Command::Open) if !Self::single_row_only(w) => {
+                versions::Workspace::open(self, w, cx);
+            }
             Action::Install if !Self::single_row_only(w) => {
                 self.browse(Section::Themes, w, cx);
                 self.pick_file("Review", StudioControl::Install, Job::ReviewInstall, w, cx);

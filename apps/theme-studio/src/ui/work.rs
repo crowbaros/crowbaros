@@ -151,7 +151,7 @@ pub(super) enum Outcome {
     ArtworkDiscarded,
     Applied(String, String),
     Installed(String, String),
-    Versions(Box<super::versions::Workspace>),
+    Versions(Box<(install::ThemeUpdateArgs, install::UpdateReport)>),
     Opened(Artwork),
     Picture(Artwork, Pick),
     Saved(Draft, u64),
@@ -272,7 +272,7 @@ impl Job {
             Self::Create(name) => Outcome::Created(drafts::save_as_theme(paths, &current.ok_or_else(missing)?, &name)?),
             Self::Versions(args) => {
                 let report = install::update(paths, &args, None, &|| false)?;
-                Outcome::Versions(Box::new(super::versions::Workspace::new(args, report)))
+                Outcome::Versions(Box::new((args, report)))
             }
             Self::ReviewUpdate(id, manifest) => {
                 return Self::Versions(install::ThemeUpdateArgs::local(id, &manifest)?).perform(paths, current);

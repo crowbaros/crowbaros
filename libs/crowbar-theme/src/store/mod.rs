@@ -153,6 +153,22 @@ impl ThemeStore {
         self.config_dir.join(releases::DIRECTORY)
     }
 
+    /// The installed family ID for a visible variant, including aliases.
+    pub fn release_id<'a>(&self, theme: &'a crate::Theme) -> Option<&'a str> {
+        if !theme.builtin {
+            return None;
+        }
+        let root = theme.root_dir.as_ref()?.strip_prefix(self.releases_dir()).ok()?;
+        let id = root.iter().next()?.to_str()?;
+        validate_slug(id).ok()?;
+        Some(id)
+    }
+
+    /// Read the selected release or the original before the first catalog change.
+    pub fn installation(&self, id: &str) -> Option<releases::Installation> {
+        releases::Installation::open(self, id)
+    }
+
     /// Find the original installed source for a canonical family ID.
     pub fn release_source(&self, id: &str) -> Option<(PathBuf, Option<releases::Release>)> {
         validate_slug(id).ok()?;
@@ -166,7 +182,9 @@ impl ThemeStore {
 
     /// Read the small catalog indexes without decoding artwork or opening author files.
     pub fn installed_releases(&self) -> BTreeMap<PathBuf, releases::Release> {
-        self.installations().map(|item| (item.root, item.release)).collect()
+        releases::Installation::all(self)
+            .map(|item| (item.root, item.release))
+            .collect()
     }
 
     fn installed(&self) -> BTreeMap<String, Theme> {
@@ -183,7 +201,7 @@ impl ThemeStore {
             theme.builtin = true;
             by_id.insert(theme.id.clone(), theme);
         }
-        for item in self.installations() {
+        for item in releases::Installation::all(self) {
             if item
                 .release
                 .variants

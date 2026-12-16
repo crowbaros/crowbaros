@@ -90,25 +90,14 @@ impl Selection {
     }
 }
 
-impl ThemeStore {
-    /// The installed family ID for a visible variant, including aliases.
-    pub fn release_id<'a>(&self, theme: &'a crate::Theme) -> Option<&'a str> {
-        if !theme.builtin {
-            return None;
-        }
-        let root = theme.root_dir.as_ref()?.strip_prefix(self.releases_dir()).ok()?;
-        let id = root.iter().next()?.to_str()?;
-        validate_slug(id).ok()?;
-        Some(id)
-    }
-
+impl Installation {
     /// Read the selected release, or the original edition before the first catalog change.
-    pub fn installation(&self, id: &str) -> Option<Installation> {
+    pub(in crate::store) fn open(store: &ThemeStore, id: &str) -> Option<Installation> {
         validate_slug(id).ok()?;
-        let dir = self.releases_dir().join(id);
+        let dir = store.releases_dir().join(id);
         let selection = Selection::read(&dir)?;
         let (root, release) = if let Some(current) = &selection.current {
-            current.read(self, id)?
+            current.read(store, id)?
         } else {
             let release = Release::read(&dir, id)?;
             (dir, release)
@@ -120,39 +109,39 @@ impl ThemeStore {
         })
     }
 
-    pub(in crate::store) fn installations(&self) -> impl Iterator<Item = Installation> {
-        let dir = self.releases_dir();
+    pub(in crate::store) fn all(store: &ThemeStore) -> impl Iterator<Item = Installation> {
+        let dir = store.releases_dir();
         let entries = crowbar_fs::refuse_symlink_ancestors(&dir).and_then(|()| dir.read_dir());
         let mut items = entries
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|entry| self.installation(entry.file_name().to_str()?))
+            .filter_map(|entry| Self::open(store, entry.file_name().to_str()?))
             .collect::<Vec<_>>();
         items.sort_by(|a, b| a.root.cmp(&b.root));
         items.into_iter()
     }
 }
 
-impl AppearanceLock {
+impl Selection {
     /// Publish a single catalog decision without writing the active appearance or its history.
-    pub fn select_release(&self, id: &str, expected: &Installation, next: &Selection) -> io::Result<()> {
+    pub fn publish(&self, writer: &AppearanceLock, id: &str, expected: &Installation) -> io::Result<()> {
         let changed = || io::Error::new(io::ErrorKind::WouldBlock, "The release changed. Review it again.");
-        if self.store.installation(id).as_ref() != Some(expected)
-            || !next.valid()
-            || expected.selection.generation.checked_add(1) != Some(next.generation)
-            || next
+        if writer.store.installation(id).as_ref() != Some(expected)
+            || !self.valid()
+            || expected.selection.generation.checked_add(1) != Some(self.generation)
+            || self
                 .current
                 .as_ref()
-                .and_then(|item| item.read(&self.store, id))
+                .and_then(|item| item.read(&writer.store, id))
                 .is_none()
         {
             return Err(changed());
         }
-        let bytes = serde_json::to_vec(next)?;
+        let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > LIMIT {
             return Err(changed());
         }
-        files::replace(&self.store.releases_dir().join(id).join(SELECTION), &bytes)
+        files::replace(&writer.store.releases_dir().join(id).join(SELECTION), &bytes)
     }
 }

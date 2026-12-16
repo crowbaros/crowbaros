@@ -338,7 +338,7 @@ fn only_the_selected_edition_is_visible_and_its_artwork_is_watched() {
         previous: Some(reference(&old.release, true)),
         ..Selection::default()
     };
-    writer.select_release("fixture", &old, &selection).unwrap();
+    selection.publish(&writer, "fixture", &old).unwrap();
     assert!(watcher.drain_changed().unwrap());
     assert_eq!(store.installation("fixture").unwrap().release, release);
     let latest = store.get_theme("fixture").unwrap();
@@ -348,7 +348,7 @@ fn only_the_selected_edition_is_visible_and_its_artwork_is_watched() {
             value
         );
     }
-    assert!(writer.select_release("fixture", &old, &selection).is_err());
+    assert!(selection.publish(&writer, "fixture", &old).is_err());
     fs::write(folder.join("source/wallpapers/sea.png"), "replacement").unwrap();
     assert!(watcher.drain_changed().unwrap());
     assert!(!watcher.drain_changed().unwrap());
