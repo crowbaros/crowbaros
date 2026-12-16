@@ -35,6 +35,7 @@ def summarize(report):
     for key, name in [('keys', 'key_to_glyph_ms'), ('clicks', 'click_to_preview_ms')]:
         metrics[name] = distribution(sample['polls_ms'][-1] for sample in trace[key])
 
+    metrics['click_to_preview_ms']['first'] = round(trace['clicks'][0]['polls_ms'][-1], 2)
     gaps, drive, stalls = [], [], []
     for burst in trace['scroll']:
         sent, updates = burst['sent_ms'], burst['updates_ms']
@@ -82,7 +83,7 @@ def compare(before, after, repeat=None):
     for name, left in old.items():
         right = new[name]
         changes[name] = {'before': left, 'after': right}
-        fields = ('median', 'p95', 'max')
+        fields = [field for field in left if field != 'n']
         if baseline:
             changes[name]['repeat'] = baseline[name]
             changes[name]['baseline_spread'] = {
@@ -101,6 +102,7 @@ def summary_text(report):
     lines = [describe(source(report)), f"{'metric':22} {'n':>5} {'median':>9} {'p95':>9} {'max':>9}"]
     for name, row in report['metrics'].items():
         lines.append(f"{name:22} {row['n']:5} {row['median']:9.2f} {row['p95']:9.2f} {row['max']:9.2f}")
+    lines.append(f"First Preview {report['metrics']['click_to_preview_ms']['first']:.2f} ms")
     return '\n'.join(lines)
 
 
@@ -116,5 +118,8 @@ def comparison_text(result):
             extra = f" {spread['median']:11.2f} {spread['p95']:11.2f}"
         lines.append(f"{name:22} {row['before']['median']:9.2f} {row['after']['median']:9.2f} "
                      f"{row['median_delta']:+9.2f} {percent:>8} {row['before']['p95']:9.2f} {row['after']['p95']:9.2f}{extra}")
+    preview = result['metrics']['click_to_preview_ms']
+    lines.append('First Preview ' + '  '.join(
+        f"{side}={preview[side]['first']:.2f} ms" for side in ('before', 'repeat', 'after') if side in preview))
     lines.append(result['guidance'])
     return '\n'.join(lines)

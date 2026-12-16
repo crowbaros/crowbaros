@@ -111,7 +111,8 @@ more than one row apart. The optional `--repeat` shows the absolute
 difference between two clean runs of the baseline revision for each
 statistic. Treat timing shifts within either the sampling p95 or the
 observed baseline spread as inconclusive. With eight samples the nearest-rank
-p95 is the worst sample. Repeat promising results on clean builds and
+p95 is the worst sample. The first Preview appears separately and still
+counts toward the median and p95. Repeat promising results on clean builds and
 report both revisions, the spread and any regressions.
 
 ### Review an Appearance change

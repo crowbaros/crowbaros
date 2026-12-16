@@ -144,6 +144,20 @@ class Reports(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 report.compare(fixture(), after)
 
+    def test_first_preview_uses_trial_order_and_stays_in_the_median(self):
+        before = fixture()
+        before['workload']['runs'] = 2
+        for samples in before['trace'].values():
+            samples.append(samples[0].copy())
+        before['trace']['clicks'][1] = {'polls_ms': [10, 20, 30, 40]}
+        metrics = report.summarize(before)
+        self.assertEqual(metrics['click_to_preview_ms']['median'], 35)
+        self.assertIn('First Preview 30.00 ms', report.summary_text(before | {'metrics': metrics}))
+        after = before | {'trace': before['trace'] | {'clicks': before['trace']['clicks'][::-1]}}
+        result = report.compare(before, after)
+        self.assertEqual(result['metrics']['click_to_preview_ms']['first_delta'], 10)
+        self.assertIn('First Preview before=30.00 ms  after=40.00 ms', report.comparison_text(result))
+
     def test_same_revision_shifts_can_exceed_sampling_resolution(self):
         before, repeat = fixture(), fixture()
         for data in (before, repeat):
