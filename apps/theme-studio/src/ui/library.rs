@@ -56,6 +56,13 @@ impl Library {
         }
     }
 
+    pub(super) fn request(&self) -> Option<&str> {
+        if self.section != Section::Drafts {
+            return None;
+        }
+        self.drafts.get(self.index)?.info.suggestion.as_deref()
+    }
+
     pub(super) fn current(&self) -> Control {
         self.row_id(self.index)
             .map(|id| Control::Row(self.section, id.to_owned()))
@@ -87,7 +94,11 @@ impl Library {
         self.themes = themes;
         self.drafts_available = drafts.is_ok();
         let warning = match drafts {
-            Ok(list) => {
+            Ok(mut list) => {
+                list.sort_by_cached_key(|row| match &row.info.suggestion {
+                    Some(_) => (false, row.info.id.clone()),
+                    None => (true, String::new()),
+                });
                 self.drafts = list.into_iter().map(Arc::new).collect();
                 None
             }

@@ -70,8 +70,8 @@ impl Studio {
         }
         let prompt = if self.draft.confirming_close {
             Some((Control::KeepEditing, Control::DiscardClose))
-        } else if self.confirm_delete.is_some() {
-            Some((Control::CancelDelete, Control::ConfirmDelete))
+        } else if self.decision.is_some() {
+            Some((Control::CancelDecision, Control::ConfirmDecision))
         } else {
             None
         };
@@ -793,7 +793,7 @@ impl Studio {
                 d.child(view)
             })
             .when(
-                self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme,
+                self.draft.confirming_close || self.decision.is_some() || self.naming_theme,
                 |d| d.child(div().absolute().inset_0().occlude()),
             );
         div()
@@ -818,14 +818,15 @@ impl Render for Studio {
         let sidebar = width >= px(if p.interface.px(12.) > px(12.) { 824. } else { 764. });
         if sidebar != self.library.sidebar {
             self.library.sidebar = sidebar;
-            self.library.open = self.library_focus.contains_focused(w, cx) || self.confirm_delete.is_some();
+            self.library.open = self.library_focus.contains_focused(w, cx)
+                || self.decision.as_ref().is_some_and(super::Decision::in_library);
             if self.controls.get(&Control::Library).is_some_and(|h| h.is_focused(w)) {
                 self.focus_editor(w, cx);
             }
         }
         let reviewing = self.review.is_some();
         let comparing = self.comparison.is_some();
-        let prompting = self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme;
+        let prompting = self.draft.confirming_close || self.decision.is_some() || self.naming_theme;
         if self.colors.open() {
             self.with_colors(|e| e.color_layout(w));
         }
@@ -1018,6 +1019,8 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &BrowseDrafts, w, cx| s.execute(Action::Browse(Section::Drafts), w, cx)))
             .on_action(cx.listener(|s, _: &BrowseThemes, w, cx| s.execute(Action::Browse(Section::Themes), w, cx)))
             .on_action(cx.listener(|s, _: &Duplicate, w, cx| s.duplicate_selected(w, cx)))
+            .on_action(cx.listener(|s, _: &super::Suggest, w, cx| s.execute(Action::Suggest, w, cx)))
+            .on_action(cx.listener(|s, _: &super::ApplyDraft, w, cx| s.execute(Action::ReviewDraft, w, cx)))
             .on_action(cx.listener(|s, _: &Natural, w, cx| s.number_key(Study::Natural, ColorFormat::Hex, w, cx)))
             .on_action(cx.listener(|s, _: &Muted, w, cx| s.number_key(Study::Muted, ColorFormat::Rgb, w, cx)))
             .on_action(cx.listener(|s, _: &Vivid, w, cx| s.number_key(Study::Vivid, ColorFormat::Hsl, w, cx)))
@@ -1039,8 +1042,8 @@ impl Render for Studio {
                     s.execute(Action::KeepEditing, w, cx);
                 } else if s.naming_theme {
                     s.execute(Action::CancelTheme, w, cx);
-                } else if s.confirm_delete.is_some() {
-                    s.execute(Action::CancelDelete, w, cx);
+                } else if s.decision.is_some() {
+                    s.execute(Action::CancelDecision, w, cx);
                 } else if s.export.is_some() {
                     s.execute(Action::Export(ExportCommand::Back), w, cx);
                 } else if s.art.open() {
@@ -1057,6 +1060,13 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
+                if s.decision.is_some() && !Self::single_row_only(w) {
+                    if scroll::read(&s.decision_scroll, event) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if let Some(view) = &s.export {
                     if !s.busy && !Self::single_row_only(w) && view.scroll(event, w, cx) {
                         s.browsing = true;

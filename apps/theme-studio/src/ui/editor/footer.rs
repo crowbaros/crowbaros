@@ -34,6 +34,84 @@ fn confirmation(message: String, p: UiPalette, width: f32, cancel: Stateful<Div>
 }
 
 impl Studio {
+    fn decision_bar(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(decision) = &self.decision else { return div() };
+        let p = self.palette;
+        let narrow = w.viewport_size().width < px(620.);
+        let short = w.viewport_size().height < px(260.);
+        let apply = !decision.in_library();
+        let title = decision.question.clone();
+        let detail = decision.detail.clone();
+        let label = decision.label;
+        let cancel = self
+            .control(
+                ControlSpec::new(
+                    "cancel-decision",
+                    Control::CancelDecision,
+                    "Cancel",
+                    Action::CancelDecision,
+                ),
+                w,
+                cx,
+            )
+            .px_2();
+        let confirm = self
+            .control(
+                ControlSpec::new(
+                    "confirm-decision",
+                    Control::ConfirmDecision,
+                    label,
+                    Action::ConfirmDecision,
+                )
+                .primary(apply),
+                w,
+                cx,
+            )
+            .px_2();
+        let text = div()
+            .id("decision-text")
+            .min_w_0()
+            .when(!narrow, Styled::flex_1)
+            .max_h(px(if short { 64. } else { 112. }))
+            .overflow_y_scroll()
+            .track_scroll(&self.decision_scroll)
+            .line_height(px(20.))
+            .child(div().font_weight(p.interface.emphasis()).child(title.clone()))
+            .when(!detail.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("decision-detail")
+                        .role(Role::Status)
+                        .aria_label(detail.clone())
+                        .text_size(p.interface.px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(detail),
+                )
+            });
+        div().flex_none().child(
+            div()
+                .id("decision")
+                .role(Role::Group)
+                .aria_label(title)
+                .flex_none()
+                .flex()
+                .gap_1()
+                .px_2()
+                .when(narrow, Styled::flex_col)
+                .when(!narrow, |d| d.items_center().gap_3().px_5())
+                .child(text)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap_1()
+                        .justify_end()
+                        .child(cancel)
+                        .child(confirm),
+                ),
+        )
+    }
+
     pub(super) fn footer(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let width = f32::from(w.viewport_size().width);
@@ -120,35 +198,8 @@ impl Studio {
                                 .child(save.px_2()),
                         ),
                 )
-        } else if let Some(review) = &self.confirm_delete {
-            let name = review.name();
-            let question = if let Some(replacement) = review.replacement_name() {
-                format!("Delete “{name}” and its wallpapers? The desktop will use {replacement}.")
-            } else {
-                format!("Delete “{name}” and its copied wallpapers?")
-            };
-            let cancel = self.control(
-                ControlSpec::new("cancel-delete", Control::CancelDelete, "Cancel", Action::CancelDelete),
-                w,
-                cx,
-            );
-            let delete = self.control(
-                ControlSpec::new(
-                    "confirm-delete",
-                    Control::ConfirmDelete,
-                    "Delete theme",
-                    Action::ConfirmDelete,
-                ),
-                w,
-                cx,
-            );
-            div().flex_none().child(
-                div()
-                    .id("delete-question")
-                    .role(Role::Group)
-                    .aria_label(question.clone())
-                    .child(confirmation(question, p, width, cancel, delete)),
-            )
+        } else if self.decision.is_some() {
+            self.decision_bar(w, cx)
         } else {
             let has_draft = self.design.is_some() && !self.library.standalone();
             if !has_draft && (self.message.is_empty() || self.library.standalone() && short && !self.error) {
@@ -223,15 +274,14 @@ impl Studio {
                             }),
                         )
                     } else if clean {
-                        let label = if compact_warning {
+                        let icons = width < 520.;
+                        let label = if icons {
                             ButtonLabel::icon(Icon::Palette, "Save as new theme…")
-                        } else if small {
-                            "New theme…".into()
                         } else {
                             "Save as new theme…".into()
                         };
                         let command = ExportCommand::Open;
-                        let label_export = if small {
+                        let label_export = if icons {
                             ButtonLabel::icon(Icon::Package, "Export…")
                         } else {
                             "Export…".into()
@@ -248,20 +298,39 @@ impl Studio {
                                 cx,
                             )
                             .aria_keyshortcuts("Control+Shift+E")
-                            .when(small, |b| b.px_0().w(px(30.)))
+                            .when(icons, |b| b.px_0().w(px(30.)))
                             .tooltip(|w, cx| Tooltip::new("Export a portable theme · Ctrl+Shift+E").build(w, cx)),
                         )
                         .child(
                             self.control(
-                                ControlSpec::new("name-theme", Control::DraftAction, label, Action::NameTheme)
-                                    .primary(true),
+                                ControlSpec::new("name-theme", Control::DraftAction, label, Action::NameTheme),
                                 w,
                                 cx,
                             )
+                            .when(icons, |b| b.px_0().w(px(30.)))
+                            .tooltip(|w, cx| Tooltip::new("Create a personal theme · Ctrl+Shift+S").build(w, cx)),
+                        )
+                        .child(
+                            self.control(
+                                ControlSpec::new(
+                                    "apply-draft",
+                                    Control::ApplyDraft,
+                                    if compact_warning {
+                                        ButtonLabel::icon(Icon::Check, "Apply draft…")
+                                    } else {
+                                        "Apply…".into()
+                                    },
+                                    Action::ReviewDraft,
+                                )
+                                .primary(true),
+                                w,
+                                cx,
+                            )
+                            .aria_label("Apply draft…")
+                            .aria_keyshortcuts("Control+Shift+A")
                             .when(small && !compact_warning, |b| b.px_1().flex_1())
                             .when(compact_warning, |b| b.px_0().w(px(30.)))
-                            .when(small, |b| b.aria_label("Save as new theme…"))
-                            .tooltip(|w, cx| Tooltip::new("Create a personal theme · Ctrl+Shift+S").build(w, cx)),
+                            .tooltip(|w, cx| Tooltip::new("Review and apply this draft · Ctrl+Shift+A").build(w, cx)),
                         )
                     } else {
                         let label = if compact_warning { "Save" } else { "Save draft" };

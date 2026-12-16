@@ -8,7 +8,6 @@ use crate::{
     ActionError,
     appearance::{
         SaveResult,
-        drafts::Draft,
         pictures::{PictureFile, read_background},
     },
 };
@@ -71,28 +70,7 @@ pub fn save_custom_theme(
     Ok(theme)
 }
 
-pub(in crate::appearance) fn save_reviewed_design(
-    paths: &AppearancePaths,
-    name: &str,
-    draft: &Draft,
-    sources: &[PathBuf],
-    credits: Option<&str>,
-    apply_at: Option<u64>,
-    verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
-) -> Result<(Theme, Option<SaveResult>), AppearanceError> {
-    let design = PersonalDesign::prepare(
-        paths,
-        name,
-        draft.colors(),
-        draft.variant,
-        sources,
-        credits,
-        apply_at.is_some(),
-    )?;
-    design.commit(paths, apply_at, verify)
-}
-
-struct PersonalDesign {
+pub(in crate::appearance) struct PersonalDesign {
     staging: TempDir,
     theme: Theme,
     images: Vec<(PathBuf, [u8; 32])>,
@@ -100,7 +78,7 @@ struct PersonalDesign {
 }
 
 impl PersonalDesign {
-    fn prepare(
+    pub(in crate::appearance) fn prepare(
         paths: &AppearancePaths,
         name: &str,
         colors: ThemeColors,
@@ -146,7 +124,7 @@ impl PersonalDesign {
         })
     }
 
-    fn commit(
+    pub(in crate::appearance) fn commit(
         self,
         paths: &AppearancePaths,
         apply_at: Option<u64>,

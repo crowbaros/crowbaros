@@ -139,7 +139,7 @@ fn the_preview_and_choice_keep_the_same_fonts_local_settings_pin_and_locked_acce
         .collect();
     assert_eq!(choice.changes, expected);
     assert_eq!(appearance::get(&paths).unwrap(), before);
-    let receipt = drafts::apply_saved(&paths, &draft, report.appearance_revision).unwrap();
+    let receipt = appearance::apply_saved_draft(&paths, &draft, report.appearance_revision).unwrap();
     assert_eq!(receipt.appearance.revision, before.revision + 1);
     assert_eq!(receipt.appearance.typography, before.typography);
     assert_eq!(receipt.appearance.accent, before.accent);
@@ -167,22 +167,22 @@ fn a_working_edit_a_changed_saved_copy_and_a_dismissed_choice_cannot_be_applied(
     let mut working = old.clone();
     working.name = "Bay".into();
     assert_eq!(
-        drafts::apply_saved(&paths, &working, 0).unwrap_err().kind,
+        appearance::apply_saved_draft(&paths, &working, 0).unwrap_err().kind,
         ErrorKind::InvalidInput
     );
     let mine = save_draft(&paths, &working).unwrap();
     assert_eq!(
-        drafts::apply_saved(&paths, &old, 0).unwrap_err().kind,
+        appearance::apply_saved_draft(&paths, &old, 0).unwrap_err().kind,
         ErrorKind::Conflict
     );
     let other = open_draft(&paths, &report.choices[1].id).unwrap();
     assert_eq!(drafts::cancel_suggestions(&paths, &report.request).unwrap(), 2);
-    assert!(drafts::apply_saved(&paths, &other, 0).is_err());
+    assert!(appearance::apply_saved_draft(&paths, &other, 0).is_err());
     assert!(store.saved_appearance().unwrap().is_none());
     for name in ["nord-honey", "nord-clay", "bay"] {
         assert!(store.get_theme(name).is_none());
     }
-    let receipt = drafts::apply_saved(&paths, &mine, 0).unwrap();
+    let receipt = appearance::apply_saved_draft(&paths, &mine, 0).unwrap();
     assert_eq!(receipt.appearance.theme_id, "bay");
     assert_eq!(receipt.appearance.revision, 1);
 }
@@ -198,7 +198,7 @@ fn two_choices_at_one_desktop_revision_can_publish_only_one_theme() {
             scope.spawn(|| {
                 let draft = open_draft(&paths, &choice.id).unwrap();
                 ready.wait();
-                drafts::apply_saved(&paths, &draft, report.appearance_revision)
+                appearance::apply_saved_draft(&paths, &draft, report.appearance_revision)
             })
         });
         handles.map(|worker| worker.join().unwrap())

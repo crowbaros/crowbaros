@@ -374,6 +374,28 @@ pub fn cancel_trial(paths: &AppearancePaths, args: &ThemeCancelArgs) -> Result<T
     )
 }
 
+/// Add this exact saved design to the library and select it in one appearance revision.
+pub fn apply_saved_draft(
+    paths: &AppearancePaths,
+    draft: &drafts::Draft,
+    expected_appearance: u64,
+) -> Result<ThemeApplied, ActionError> {
+    if !draft.unchanged() {
+        return Err(ActionError::invalid_input(
+            "Save your changes before applying this draft.",
+        ));
+    }
+    if current_trial(paths)?.is_some() {
+        return Err(ActionError::conflict(
+            "End the desktop preview before applying a draft.",
+        ));
+    }
+    let (_, applied) = drafts::add_to_catalog(paths, draft, &draft.name, Some(expected_appearance))?;
+    applied
+        .ok_or_else(|| ActionError::internal("Missing appearance receipt."))?
+        .into_applied()
+}
+
 /// Keep a catalog trial, select a theme, or publish a separately reviewed saved draft.
 pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Result<ThemeApplied, ActionError> {
     check_choice(&args.id, args.background.as_deref())?;
@@ -384,7 +406,7 @@ pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Resu
             ));
         }
         let draft = drafts::reviewed(paths, &args.id, review.expected_revision)?;
-        return drafts::apply_saved(paths, &draft, review.expected_appearance);
+        return apply_saved_draft(paths, &draft, review.expected_appearance);
     }
     if let Some(id) = &args.trial_id {
         check_id(id)?;

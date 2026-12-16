@@ -74,19 +74,19 @@ impl Record {
     }
 }
 
-impl Draft {
-    fn info(&self, id: String, revision: u64, suggestion: Option<String>) -> DraftInfo {
-        DraftInfo {
+impl DraftInfo {
+    fn new(draft: &Draft, id: String, revision: u64, suggestion: Option<String>) -> Self {
+        Self {
             id,
             revision,
             suggestion,
-            name: self.name.trim().into(),
-            variant: self.variant,
-            study: self.study,
-            accent: self.accent,
-            samples: self.samples.clone(),
-            selected: self.selected(),
-            pictures: self.pictures.len(),
+            name: draft.name.trim().into(),
+            variant: draft.variant,
+            study: draft.study,
+            accent: draft.accent,
+            samples: draft.samples.clone(),
+            selected: draft.selected(),
+            pictures: draft.pictures.len(),
         }
     }
 }
@@ -232,7 +232,7 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
         .revision()
         .checked_add(1)
         .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?;
-    let info = draft.info(draft.id().unwrap_or(&slug).to_owned(), next, None);
+    let info = DraftInfo::new(draft, draft.id().unwrap_or(&slug).to_owned(), next, None);
     let root = directory(paths)?;
     crowbar_fs::ensure_dir(&root, 0o700).map_err(revision::store_error)?;
     let staging = tempfile::Builder::new()

@@ -33,7 +33,7 @@ use gpui_component::{
 use library::Library;
 use std::{path::PathBuf, sync::Arc};
 use wallpapers::Command as ArtCommand;
-use work::{Job, Outcome};
+use work::{Decision, Job, Outcome};
 
 actions!(
     studio,
@@ -60,6 +60,8 @@ actions!(
         RefreshThemes,
         StartBlank,
         Duplicate,
+        Suggest,
+        ApplyDraft,
         BrowseDrafts,
         BrowseThemes,
         Natural,
@@ -93,12 +95,15 @@ enum Action {
     Browse(Section),
     Back,
     Start(Start),
+    Suggest,
+    Dismiss,
+    ReviewDraft,
     Apply(String),
     Delete(String),
-    ConfirmDelete,
+    ConfirmDecision,
     Choose(Pick),
     Show(usize),
-    CancelDelete,
+    CancelDecision,
     Save,
     EditCopy,
     NameTheme,
@@ -137,13 +142,16 @@ enum StudioControl {
     Section(Section),
     Row(Section, String),
     Duplicate,
+    Suggest,
+    Dismiss,
+    ApplyDraft,
     Apply,
     Delete,
     Blank,
     RemoveBackground,
     Wallpaper(usize),
-    CancelDelete,
-    ConfirmDelete,
+    CancelDecision,
+    ConfirmDecision,
 }
 
 fn swatches(p: UiPalette, c: &crowbar_theme::ThemeColors, width: f32, height: f32) -> Div {
@@ -196,7 +204,8 @@ struct Studio {
     copy_notice: Option<&'static str>,
     error: bool,
     busy: bool,
-    confirm_delete: Option<Box<crowbar_actions::appearance::ThemeRemoval>>,
+    decision: Option<Decision>,
+    decision_scroll: ScrollHandle,
     naming_theme: bool,
     pending: Option<Start>,
     focus: FocusHandle,
@@ -268,7 +277,8 @@ impl Studio {
             copy_notice: None,
             error: false,
             busy: false,
-            confirm_delete: None,
+            decision: None,
+            decision_scroll: ScrollHandle::new(),
             naming_theme: false,
             pending: None,
             focus: cx.focus_handle(),
@@ -289,7 +299,7 @@ impl Studio {
     }
 
     fn interactive(&self) -> bool {
-        !self.busy && !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme
+        !self.busy && !self.draft.confirming_close && self.decision.is_none() && !self.naming_theme
     }
 
     fn superseded(&self) -> bool {
@@ -356,10 +366,21 @@ impl Studio {
     }
 
     pub(super) fn run_job(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
-        let store = self.paths.theme_store();
+        let paths = self.paths.clone();
         let saving_draft = matches!(job, Job::Save(_));
         let initial = self.library.themes.is_empty();
-        let refresh = initial || matches!(job, Job::Refresh | Job::Delete(_) | Job::Save(_) | Job::Create(_));
+        let refresh = initial
+            || matches!(
+                job,
+                Job::Refresh
+                    | Job::Delete(_)
+                    | Job::Save(_)
+                    | Job::Create(_)
+                    | Job::Suggest(_)
+                    | Job::Dismiss(_)
+                    | Job::ReviewDraft
+                    | Job::ApplyDraft(_)
+            );
         let current = self.design.clone();
         self.busy = true;
         self.error = false;
@@ -368,16 +389,18 @@ impl Studio {
             Job::Picture(..) => "Reading picture…",
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
             Job::Save(_) | Job::Create(_) => "Saving…",
+            Job::Suggest(_) => "Preparing three warmer versions…",
+            Job::ApplyDraft(_) => "Applying draft…",
             _ => "",
         }
         .into();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            let result = job.perform(&store, current);
+            let result = job.perform(&paths, current);
             let library = (refresh || matches!(result, Ok(Outcome::Opened(_)))).then(|| {
                 (
-                    store.list_themes(),
-                    drafts::summaries(&AppearancePaths::from(&store)).map_err(|e| e.message),
+                    paths.theme_store().list_themes(),
+                    drafts::summaries(&paths).map_err(|e| e.message),
                 )
             });
             (result, library)
@@ -433,9 +456,19 @@ impl Studio {
     fn complete(&mut self, outcome: Outcome, w: &mut Window, cx: &mut Context<Self>) {
         match outcome {
             Outcome::Message(message) => self.message = message,
-            Outcome::Removal(review) => {
-                self.confirm_delete = Some(review);
-                self.controls.handle(StudioControl::CancelDelete, cx).focus(w, cx);
+            Outcome::Suggested(id) => {
+                self.library.reveal(Section::Drafts, Some(&id));
+                self.library.scroll.scroll_to_top_of_item(self.library.index);
+                self.browse(Section::Drafts, w, cx);
+                self.message = "Three suggestions. Open one to edit or compare. Desktop unchanged.".into();
+            }
+            Outcome::Decision(decision) => self.ask(decision, w, cx),
+            Outcome::Dismissed(request) => self.dismissed(&request, w, cx),
+            Outcome::Applied(id, message) => {
+                self.active.clone_from(&id);
+                self.library.reveal(Section::Themes, Some(&id));
+                self.browse(Section::Themes, w, cx);
+                self.message = message;
             }
             Outcome::Opened(artwork) => {
                 let duplicate = artwork.draft.id().is_none();
@@ -481,6 +514,102 @@ impl Studio {
 }
 
 impl Studio {
+    fn ask(&mut self, decision: Decision, w: &mut Window, cx: &mut Context<Self>) {
+        self.decision = Some(decision);
+        self.decision_scroll = ScrollHandle::new();
+        self.controls.handle(StudioControl::CancelDecision, cx).focus(w, cx);
+    }
+
+    fn decide(&mut self, confirm: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(decision) = self.decision.take() else { return };
+        let back = if confirm && decision.in_library() {
+            self.library.current()
+        } else {
+            decision.back
+        };
+        self.controls.handle(back, cx).focus(w, cx);
+        if confirm {
+            self.run_job(decision.job, w, cx);
+        }
+    }
+
+    fn review_apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.library.standalone() || Self::single_row_only(w) {
+            return;
+        }
+        let Some(draft) = self.design.as_ref() else { return };
+        let id = crowbar_theme::slugify(&draft.name);
+        if self.draft.is_dirty() || !draft.unchanged() {
+            self.message = "Save the draft before applying it.".into();
+            self.error = true;
+        } else if self.superseded() {
+            self.offer_copy(w, cx);
+        } else if self.library.themes.iter().any(|t| t.id == id) {
+            self.focus_editor(w, cx);
+            self.name.update(cx, |field, cx| field.select_all(w, cx));
+            self.message = "Name in use. Rename and save the draft.".into();
+            self.error = true;
+        } else {
+            self.library.open = false;
+            self.run_job(Job::ReviewDraft, w, cx);
+        }
+    }
+
+    fn working_request(&self) -> Option<&str> {
+        self.design.as_ref()?.saved()?.info.suggestion.as_deref()
+    }
+
+    fn review_dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.library.request() else { return };
+        if self.draft.is_dirty() && self.working_request() == Some(request) {
+            self.focus_editor(w, cx);
+            self.error = true;
+            self.message = "Save your edits before dismissing these suggestions.".into();
+            return;
+        }
+        let names = self
+            .library
+            .drafts
+            .iter()
+            .filter(|row| row.info.suggestion.as_deref() == Some(request))
+            .map(|row| row.info.name.as_str())
+            .collect::<Vec<_>>();
+        let question = if names.len() == 1 {
+            "Dismiss this suggestion?".into()
+        } else {
+            format!("Dismiss {} suggestions?", names.len())
+        };
+        self.ask(
+            Decision {
+                question,
+                detail: format!("{}. Saved edits and themes stay in the library.", names.join(" · ")),
+                label: "Dismiss",
+                job: Job::Dismiss(request.to_owned()),
+                back: StudioControl::Dismiss,
+            },
+            w,
+            cx,
+        );
+    }
+
+    fn dismissed(&mut self, request: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.working_request() == Some(request) && !self.draft.is_dirty() {
+            self.design = None;
+            self.draft = Default::default();
+            self.colors.reset();
+            for image in self.previews.drain(..) {
+                let _ = w.drop_image(image);
+            }
+            self.controls
+                .retain(|key| !matches!(key, StudioControl::Accent(_) | StudioControl::Wallpaper(_)));
+            w.set_window_title("Theme Studio");
+        }
+        self.message = "Suggestions dismissed. Saved work kept.".into();
+        self.browse(Section::Drafts, w, cx);
+    }
+}
+
+impl Studio {
     fn can_leave(&mut self, pending: Option<Start>, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.busy {
             return false;
@@ -495,7 +624,7 @@ impl Studio {
         self.art.remember_focus(w, cx);
         self.pending = pending;
         self.review = None;
-        self.confirm_delete = None;
+        self.decision = None;
         self.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
         cx.notify();
         false
@@ -694,7 +823,7 @@ impl Studio {
         }
         if self.draft.confirming_close
             || self.review.is_some() && !matches!(action, Action::Review | Action::StepTheme(_))
-            || self.confirm_delete.is_some() && !matches!(action, Action::CancelDelete | Action::ConfirmDelete)
+            || self.decision.is_some() && !matches!(action, Action::CancelDecision | Action::ConfirmDecision)
             || self.naming_theme && !matches!(action, Action::CreateTheme | Action::CancelTheme)
         {
             return;
@@ -760,18 +889,17 @@ impl Studio {
             Action::Export(ExportCommand::Open) => self.open_export(w, cx),
             Action::Artwork(command) => self.artwork_command(command, true, w, cx),
             Action::Refresh => self.run_job(Job::Refresh, w, cx),
-            Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
-            Action::CancelDelete => {
-                self.confirm_delete = None;
-                self.controls.handle(StudioControl::Delete, cx).focus(w, cx);
-            }
-            Action::Delete(id) => self.run_job(Job::ReviewDelete(id), w, cx),
-            Action::ConfirmDelete => {
-                if let Some(review) = self.confirm_delete.take() {
-                    self.controls.handle(self.library.current(), cx).focus(w, cx);
-                    self.run_job(Job::Delete(review), w, cx);
+            Action::Suggest if self.library.section == Section::Themes && !Self::single_row_only(w) => {
+                if let Some(theme) = self.library.themes.get(self.library.index) {
+                    self.run_job(Job::Suggest(theme.id.clone()), w, cx);
                 }
             }
+            Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
+            Action::Delete(id) => self.run_job(Job::ReviewDelete(id), w, cx),
+            Action::ReviewDraft => self.review_apply(w, cx),
+            Action::Dismiss => self.review_dismiss(w, cx),
+            Action::CancelDecision => self.decide(false, w, cx),
+            Action::ConfirmDecision => self.decide(true, w, cx),
             Action::Review => {
                 self.library.open = false;
                 if self.review.take().is_none() {
@@ -864,9 +992,9 @@ impl Studio {
             && !self.busy
             && match spec.key {
                 StudioControl::KeepEditing | StudioControl::DiscardClose => self.draft.confirming_close,
-                StudioControl::CancelDelete | StudioControl::ConfirmDelete => self.confirm_delete.is_some(),
+                StudioControl::CancelDecision | StudioControl::ConfirmDecision => self.decision.is_some(),
                 StudioControl::CreateTheme | StudioControl::CancelTheme => self.naming_theme,
-                _ => !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme,
+                _ => !self.draft.confirming_close && self.decision.is_none() && !self.naming_theme,
             };
         let scroll = matches!(
             spec.key,
@@ -904,7 +1032,8 @@ impl ControlSpec {
         cx: &mut Context<Studio>,
     ) -> Stateful<Div> {
         let enabled = self.enabled;
-        let danger = matches!(self.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
+        let danger =
+            self.key == StudioControl::DiscardClose || self.key == StudioControl::ConfirmDecision && !self.primary;
         let focus = controls.handle(self.key, cx).tab_stop(enabled);
         let entity = cx.entity().downgrade();
         let action = self.action;
@@ -997,6 +1126,8 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-b", BrowseDrafts, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-b", BrowseThemes, Some("ThemeStudio")),
         KeyBinding::new("ctrl-d", Duplicate, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-d", Suggest, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-a", ApplyDraft, Some("ThemeStudio")),
         KeyBinding::new("ctrl-s", SaveDraft, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-s", SaveTheme, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-e", ExportTheme, Some("ThemeStudio")),

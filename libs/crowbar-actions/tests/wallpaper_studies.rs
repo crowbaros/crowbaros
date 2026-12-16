@@ -271,7 +271,7 @@ fn equal_seeds_survive_mixed_artwork_publication_and_follow_respects_a_personal_
 
 #[test]
 fn applying_an_edited_suggestion_checks_the_selected_picture_and_keeps_the_other_art_in_order() {
-    use appearance::drafts::{apply_saved, suggest};
+    use appearance::drafts::suggest;
     let dir = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
     let store = paths.theme_store();
@@ -292,11 +292,14 @@ fn applying_an_edited_suggestion_checks_the_selected_picture_and_keeps_the_other
     let original = fs::read(&selected).unwrap();
     let other = render(&work, 43).recipe().encode().unwrap();
     fs::write(&selected, other).unwrap();
-    assert_eq!(apply_saved(&paths, &saved, 0).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(
+        appearance::apply_saved_draft(&paths, &saved, 0).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
     assert!(store.get_theme("nord-clay").is_none());
     assert!(store.saved_appearance().unwrap().is_none());
     fs::write(selected, original).unwrap();
-    let result = apply_saved(&paths, &saved, 0).unwrap();
+    let result = appearance::apply_saved_draft(&paths, &saved, 0).unwrap();
     let theme = store.get_theme(&result.appearance.theme_id).unwrap();
     assert_eq!(theme.backgrounds.len(), 2);
     assert_eq!(

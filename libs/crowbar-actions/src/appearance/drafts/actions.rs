@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, SaveResult, THEME_PAGE_LIMIT, ThemeApplied, current_trial, themes},
+    appearance::{AppearancePaths, SaveResult, THEME_PAGE_LIMIT, themes},
 };
 use crowbar_theme::{
     Appearance,
@@ -317,29 +317,7 @@ pub fn save_as_theme(paths: &AppearancePaths, draft: &Draft, name: &str) -> Resu
     add_to_catalog(paths, &reviewed, name, None).map(|r| r.0)
 }
 
-/// Add this exact saved design to the library and select it in one appearance revision.
-pub fn apply_saved(
-    paths: &AppearancePaths,
-    draft: &Draft,
-    expected_appearance: u64,
-) -> Result<ThemeApplied, ActionError> {
-    if !draft.unchanged() {
-        return Err(ActionError::invalid_input(
-            "Save your changes before applying this draft.",
-        ));
-    }
-    if current_trial(paths)?.is_some() {
-        return Err(ActionError::conflict(
-            "End the desktop preview before applying a draft.",
-        ));
-    }
-    let (_, applied) = add_to_catalog(paths, draft, &draft.name, Some(expected_appearance))?;
-    applied
-        .ok_or_else(|| ActionError::internal("Missing appearance receipt."))?
-        .into_applied()
-}
-
-fn add_to_catalog(
+pub(in crate::appearance) fn add_to_catalog(
     paths: &AppearancePaths,
     draft: &Draft,
     name: &str,
@@ -358,14 +336,18 @@ fn add_to_catalog(
         .saved
         .as_ref()
         .ok_or_else(|| ActionError::internal("Missing draft identity."))?;
-    let (theme, applied) = themes::save_reviewed_design(
+    let design = themes::PersonalDesign::prepare(
         paths,
         name,
-        draft,
+        draft.colors(),
+        draft.variant,
         &sources,
         expected.palette_credit(),
-        apply_at,
-        |copies| {
+        apply_at.is_some(),
+    )
+    .map_err(|e| ActionError::new(e.kind(), e.to_string()))?;
+    let (theme, applied) = design
+        .commit(paths, apply_at, |copies| {
             storage::check_current(paths, expected)?;
             if copies
                 .iter()
@@ -375,9 +357,8 @@ fn add_to_catalog(
                 return Err(ActionError::conflict("A picture changed. Review the draft again."));
             }
             Ok(())
-        },
-    )
-    .map_err(|e| ActionError::new(e.kind(), e.to_string()))?;
+        })
+        .map_err(|e| ActionError::new(e.kind(), e.to_string()))?;
     Ok((
         SavedTheme {
             id: theme.id,

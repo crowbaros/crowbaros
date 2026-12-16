@@ -50,7 +50,7 @@ pub use themes::{
 };
 pub use trials::{
     ConnectedTrial, DraftConnection, EditorTrial, ThemeApplied, TrialWatch, accept_trial, apply_named_theme,
-    cancel_trial, connect_draft_trial, connected_trial, current_trial, preview_theme,
+    apply_saved_draft, cancel_trial, connect_draft_trial, connected_trial, current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths,

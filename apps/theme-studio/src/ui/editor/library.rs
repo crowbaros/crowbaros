@@ -51,22 +51,37 @@ impl Studio {
             Section::Drafts => {
                 let summary = &self.library.drafts[i];
                 let info = &summary.info;
-                let caption = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        compact::color_sample(p, summary.result_accent.rgb())
-                            .size(px(10.))
-                            .rounded_full(),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(p.interface.px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(format!("{} · {}", info.study.label(), info.variant.label())),
-                    );
+                let caption = if info.suggestion.is_some() {
+                    let colors = summary.colors_for(info.variant);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(swatches(p, &colors, 10., 10.))
+                        .child(
+                            div()
+                                .text_size(p.interface.px(11.))
+                                .text_color(rgb(p.muted))
+                                .child("Suggestion"),
+                        )
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            compact::color_sample(p, summary.result_accent.rgb())
+                                .size(px(10.))
+                                .rounded_full(),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(p.interface.px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(format!("{} · {}", info.study.label(), info.variant.label())),
+                        )
+                };
                 (
                     info.id.clone(),
                     info.name.clone(),
@@ -91,7 +106,11 @@ impl Studio {
                 let row = &self.library.drafts[i];
                 d.aria_value(format!(
                     "{} · {} · {}",
-                    row.info.study.label(),
+                    if row.info.suggestion.is_some() {
+                        "Suggestion"
+                    } else {
+                        row.info.study.label()
+                    },
                     row.info.variant.label(),
                     row.result_accent
                 ))
@@ -155,8 +174,7 @@ impl Studio {
             return div();
         };
         let (id, personal) = (theme.id.clone(), !theme.builtin);
-        let small =
-            w.viewport_size().width < px(270.) || self.library.sidebar && self.palette.interface.px(12.) > px(12.);
+        let small = w.viewport_size().width < px(340.) || self.library.sidebar;
         let duplicate = self
             .control(
                 ControlSpec::new(
@@ -173,8 +191,18 @@ impl Studio {
                 cx,
             )
             .px_1()
-            .when(small, |d| d.w(px(32.)))
+            .when(small, |d| d.w(px(28.)).px_0())
             .tooltip(|w, cx| Tooltip::new("Duplicate the selected theme · Ctrl+D").build(w, cx));
+        let warmer = self
+            .control(
+                ControlSpec::new("suggest-themes", Control::Suggest, "Warmer", Action::Suggest),
+                w,
+                cx,
+            )
+            .aria_label("Three warmer versions")
+            .aria_keyshortcuts("Control+Shift+D")
+            .px_1()
+            .tooltip(|w, cx| Tooltip::new("Three warmer drafts · Ctrl+Shift+D").build(w, cx));
         let apply = self
             .control(
                 ControlSpec::new("apply-theme", Control::Apply, "Apply", Action::Apply(id.clone()))
@@ -182,7 +210,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_2();
+            .px_1();
         div()
             .flex()
             .flex_shrink_0()
@@ -191,6 +219,7 @@ impl Studio {
             .gap_1()
             .child(duplicate)
             .child(apply)
+            .child(warmer)
             .when(personal, |d| {
                 d.child(
                     self.control(
@@ -216,7 +245,7 @@ impl Studio {
         let short = height < px(260.);
         let small = w.viewport_size().width < px(300.) || self.library.sidebar;
         let footer =
-            self.confirm_delete.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
+            self.decision.is_some() || self.design.is_some() && self.library.sidebar || !self.message.is_empty();
         if let Some((old_height, had_footer)) = self.library.view.replace((height, footer))
             && (height < old_height || (footer && !had_footer))
         {
@@ -312,6 +341,17 @@ impl Studio {
             .child(list)
             .when(self.library.section == Section::Themes, |d| {
                 d.child(self.theme_actions(w, cx))
+            })
+            .when(self.library.request().is_some(), |d| {
+                d.child(
+                    self.control(
+                        ControlSpec::new("dismiss-suggestions", Control::Dismiss, "Dismiss set…", Action::Dismiss),
+                        w,
+                        cx,
+                    )
+                    .aria_label("Dismiss suggestions…")
+                    .tooltip(|w, cx| Tooltip::new("Dismiss the remaining suggestions in this set").build(w, cx)),
+                )
             })
     }
 }

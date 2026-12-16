@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ThemeStore, click, init, window};
+use crowbar_actions::appearance::{
+    self, AppearancePaths,
+    drafts::{self, Draft},
+};
+use crowbar_ui::assert_window_tree;
+use gpui::{Role, TestAppContext, Toggled, VisualTestContext, px, size};
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+fn selected(cx: &mut VisualTestContext, label: &str) {
+    let tree = assert_window_tree(cx);
+    let item = tree.find(Role::Button, label).unwrap_or_else(|| {
+        panic!(
+            "missing {label} in {:?}",
+            tree.controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+        )
+    });
+    assert_eq!(item.toggled, Some(Toggled::True), "{label}");
+}
+
+#[gpui::test]
+fn three_warmer_drafts_stay_together_and_comparison_prefers_the_same_request(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let mut mine = Draft::blank();
+    mine.name = "Anchor".into();
+    drafts::save_draft(&paths, &mine).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-a f o a m");
+    cx.update(|_, cx| assert!(studio.read(cx).draft.is_dirty()));
+    keys(cx, "ctrl-shift-b home");
+    let index = store.list_themes().iter().position(|t| t.id == "nord").unwrap();
+    for _ in 0..index {
+        keys(cx, "down");
+    }
+    selected(cx, "Select Nord");
+    click(cx, "Three warmer versions");
+    let ideas = drafts::summaries(&paths).unwrap();
+    assert_eq!(ideas.len(), 4);
+    assert!(!cx.did_prompt_for_paths());
+    selected(cx, "Open draft Nord Honey");
+    for style in ["Honey", "Clay", "Rosewood"] {
+        let tree = assert_window_tree(cx);
+        let row = tree.find(Role::Button, &format!("Open draft Nord {style}")).unwrap();
+        assert!(row.value.as_deref().unwrap().contains("Suggestion"));
+    }
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty());
+        assert_eq!(s.design.as_ref().unwrap().name, "foam");
+    });
+    keys(cx, "enter");
+    click(cx, "Keep editing");
+    keys(cx, "ctrl-s");
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-shift-c");
+    selected(cx, "A · Nord Honey · Dark");
+    keys(cx, "right");
+    selected(cx, "B · Nord Clay · Dark");
+    keys(cx, "ctrl-b down enter");
+    selected(cx, "B · Nord Rosewood · Dark");
+    keys(cx, "escape ctrl-b down enter");
+    keys(cx, "ctrl-shift-c");
+    selected(cx, "A · Nord Clay · Dark");
+    keys(cx, "right");
+    selected(cx, "B · Nord Honey · Dark");
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert!(store.appearance_history().unwrap().is_empty());
+    assert_eq!(drafts::open_draft(&paths, "anchor").unwrap().name, "foam");
+}
+
+#[gpui::test]
+fn dismissing_protects_working_edits_and_keeps_independently_saved_drafts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-shift-b home ctrl-shift-d");
+    assert_eq!(drafts::summaries(&paths).unwrap().len(), 3);
+    keys(cx, "enter");
+    keys(cx, "ctrl-a b a y ctrl-b down");
+    click(cx, "Dismiss suggestions…");
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty() && s.error);
+        assert_eq!(s.design.as_ref().unwrap().name, "bay");
+        assert!(s.message.contains("Save"), "{}", s.message);
+    });
+    keys(cx, "ctrl-s");
+    keys(cx, "ctrl-b home");
+    click(cx, "Dismiss suggestions…");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Dismiss 2 suggestions?")
+            .is_some()
+    );
+    keys(cx, "escape");
+    assert_eq!(drafts::summaries(&paths).unwrap().len(), 3);
+    cx.update(|_, cx| assert_eq!(studio.read(cx).design.as_ref().unwrap().name, "bay"));
+    keys(cx, "ctrl-b home enter");
+    cx.update(|_, cx| {
+        let draft = studio.read(cx).design.as_ref().unwrap();
+        assert!(draft.saved().unwrap().info.suggestion.is_some());
+    });
+    click(cx, "Dismiss suggestions…");
+    keys(cx, "tab enter");
+    let rows = drafts::summaries(&paths).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].info.name, "bay");
+    assert!(rows[0].info.suggestion.is_none());
+    cx.update(|_, cx| assert!(studio.read(cx).design.is_none()));
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn applying_a_suggestion_waits_for_confirmation_and_notice_of_a_desktop_change(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    drafts::suggest(&paths, Some("nord")).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    click(cx, "Apply draft…");
+    let question = "Add “Nord Honey” to Themes and apply it?";
+    assert!(assert_window_tree(cx).find(Role::Group, question).is_some());
+    keys(cx, "ctrl-shift-d ctrl-shift-e ctrl-s ctrl-2 ctrl-n ctrl-o enter");
+    assert!(!cx.did_prompt_for_paths());
+    assert!(assert_window_tree(cx).find(Role::Group, question).is_none());
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert!(store.get_theme("nord-honey").is_none());
+    keys(cx, "ctrl-shift-a");
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keys(cx, "tab enter");
+    assert!(store.get_theme("nord-honey").is_none());
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.error && s.message.contains("appearance changed"), "{}", s.message);
+    });
+    keys(cx, "ctrl-shift-a");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Group, question).is_some());
+    let detail = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("Studio Mode"))
+        .unwrap();
+    assert!(detail.name.contains("Manrope") && detail.name.contains("IBM Plex Mono"));
+    click(cx, "Apply draft");
+    let saved = appearance::get(&paths).unwrap();
+    assert!(saved.studio);
+    assert_eq!(saved.theme_id, "nord-honey");
+    assert_eq!(saved.revision, 2);
+    assert_eq!(store.appearance_history().unwrap().len(), 2);
+    assert_eq!(drafts::summaries(&paths).unwrap().len(), 3);
+    cx.update(|_, cx| assert!(!studio.read(cx).error));
+}
+
+#[gpui::test]
+fn compact_alternatives_keep_all_decisions_reachable_and_can_be_read_by_keyboard(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{Size, Weight};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            s.palette.contrast = crowbar_theme::accessibility::ContrastMode::High;
+            cx.notify();
+        });
+    });
+    keys(cx, "f11");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    keys(cx, "ctrl-shift-b home");
+    click(cx, "Three warmer versions");
+    keys(cx, "enter");
+    click(cx, "Apply draft…");
+    keys(cx, "end");
+    click(cx, "Cancel");
+    keys(cx, "ctrl-b down");
+    click(cx, "Dismiss suggestions…");
+    keys(cx, "end");
+    click(cx, "Dismiss");
+    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+}

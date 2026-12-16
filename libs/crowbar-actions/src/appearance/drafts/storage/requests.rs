@@ -97,7 +97,7 @@ pub(in crate::appearance::drafts) fn publish(
     let random = file.path().file_name().unwrap_or_default().as_encoded_bytes();
     let key = format!("{:x}", Sha256::digest(random))[..24].to_owned();
     let records: [_; 3] = std::array::from_fn(|i| {
-        let info = drafts[i].info(draft_id(&key, i), 1, Some(key.clone()));
+        let info = DraftInfo::new(&drafts[i], draft_id(&key, i), 1, Some(key.clone()));
         Record::new(&drafts[i], info, Vec::new())
     });
     if records.iter().any(|r| !temporary(&root, &r.design.id)) {
