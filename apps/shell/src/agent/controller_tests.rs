@@ -1090,7 +1090,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
             c,
             AgentCommand::FetchEfforts {
                 instance: Some(id),
-                model,
+                model, ..
             } if id == "inst-b" && model == "b/model-1"
         )),
         "expected FetchEfforts scoped to inst-b, got {effects:?}"
@@ -4049,6 +4049,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
 
     assert!(
         inst_effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+            scope: ctrl.state().catalog_scope(),
             instance: Some("acp-1".into()),
             refresh: false,
         })),
@@ -4056,6 +4057,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
     );
     assert!(
         !inst_effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+            scope: ctrl.state().catalog_scope(),
             instance: Some("claude-off".into()),
             refresh: false,
         })),
@@ -4254,6 +4256,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
     assert!(!ctrl.state().has_instance_offer("second"));
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+            scope: ctrl.state().catalog_scope(),
             instance: Some("second".into()),
             refresh: false,
         })),
@@ -4850,6 +4853,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
     assert!(!ctrl.state().has_efforts_for("shared/model"));
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+            scope: ctrl.state().catalog_scope(),
             instance: Some("b".into()),
             model: "shared/model".into(),
         })),
@@ -7615,7 +7619,11 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
 
     let mut oc_offer = sample_offer();
     oc_offer.instance = Some("opencode".into());
-    let _ = ctrl.handle_event(AgentEvent::Offer(oc_offer));
+    let _ = ctrl.handle_event(AgentEvent::Catalog {
+        scope: ctrl.state().catalog_scope(),
+        instance: Some("opencode".into()),
+        reply: Box::new(AgentEvent::Offer(oc_offer)),
+    });
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model opencode:acme/large".into()));
     let effects = ctrl.handle_intent(AgentIntent::Enter);

@@ -6,7 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 
 #[derive(Default)]
-pub(super) struct Transcripts {
+pub(super) struct ScrollState {
+    pub(super) list: super::thread_list::Navigation,
     pub(super) active: Reading,
     pub(super) beside: Reading,
     pub(super) composer_focused: bool,

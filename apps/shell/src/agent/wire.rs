@@ -280,7 +280,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
     match event {
         WireEvent::PromptSuggestion { thread, turn, text } => Some(AgentEvent::PromptSuggestion { thread, turn, text }),
         WireEvent::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
-        WireEvent::Models(offer) => Some(AgentEvent::Offer(offer)),
+        WireEvent::Models(offer) => Some(AgentEvent::HomeOffer(offer)),
         WireEvent::FreeModels {
             instance,
             enabled,

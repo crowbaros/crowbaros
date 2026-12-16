@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, TaskParent, TaskSummary};
+use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, ProjectSummary, TaskParent, TaskSummary};
 use serde::Serialize;
 mod events;
 mod models;
@@ -13,9 +13,9 @@ mod snapshot_tests;
 mod test_support;
 
 use super::types::{
-    CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, PendingMoveWire, RequestView,
-    ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn, TurnState, WaitWire, request_view,
-    share_request_view,
+    CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, PendingMoveWire,
+    RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn, TurnState, WaitWire,
+    request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 
@@ -180,6 +180,16 @@ impl ThreadInstanceState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct WorkingFolder {
+    #[serde(rename = "cwd", skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip)]
+    project: Option<ProjectSummary>,
+    #[serde(skip)]
+    chosen: bool,
+}
+
 /// The shell's held state for the Agent drawer and mark.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentState {
@@ -241,8 +251,8 @@ pub(crate) struct AgentState {
     missing_model: Option<String>,
     thread: Option<String>,
     title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cwd: Option<String>,
+    #[serde(flatten)]
+    cwd: WorkingFolder,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_turn: Option<u64>,
     turns: Vec<Turn>,
@@ -512,13 +522,22 @@ impl AgentState {
     /// Lever is connected with a harness, no Model source has been chosen yet,
     /// and there are no existing threads to read.
     pub(crate) fn needs_model_choice(&self) -> bool {
-        self.connected && !self.no_harness && !self.models_chosen && self.turns.is_empty() && self.threads.is_empty()
+        !self.cwd.chosen
+            && self.connected
+            && !self.no_harness
+            && !self.models_chosen
+            && self.turns.is_empty()
+            && self.threads.is_empty()
     }
 
     /// First-run card: either no harness is ready (`needs_model_choice`) or no
     /// harness instance is switched on (`no_harness`) with no threads yet.
     pub(crate) fn needs_first_run_card(&self) -> bool {
-        self.connected && self.turns.is_empty() && self.threads.is_empty() && (self.no_harness || !self.models_chosen)
+        !self.cwd.chosen
+            && self.connected
+            && self.turns.is_empty()
+            && self.threads.is_empty()
+            && (self.no_harness || !self.models_chosen)
     }
 
     /// Enabled harness instances in Lever's configured order.
@@ -564,7 +583,9 @@ impl AgentState {
                 InstanceState::NotSignedIn => {
                     let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
                     let has_offer_models = self.offer_models(target_id).is_some_and(|m| !m.is_empty());
-                    (!free_hosted && !has_offer_models).then_some(InstanceUnusable::NotSignedIn { name })
+                    let can_check_folder = self.cwd.project.is_some() && !self.offer_known;
+                    (!free_hosted && !has_offer_models && !can_check_folder)
+                        .then_some(InstanceUnusable::NotSignedIn { name })
                 }
                 InstanceState::Locked => Some(InstanceUnusable::Locked { name }),
                 InstanceState::UnsupportedVersion => Some(InstanceUnusable::UnsupportedVersion { name }),
@@ -715,20 +736,23 @@ impl AgentState {
     }
 
     /// Restores a saved unsent new-thread draft's harness instance and Model selection.
-    pub(crate) fn restore_new_thread_pick(&mut self, instance: Option<&str>, model: Option<&str>) {
+    pub(crate) fn restore_new_thread_pick(
+        &mut self,
+        instance: Option<&str>,
+        model: Option<&str>,
+        mode: Option<String>,
+        effort: Option<String>,
+    ) {
         if self.thread.is_some() {
             return;
         }
-        match (instance, model) {
-            (Some(inst), Some(m)) => {
-                let _ = self.pick_instance_model(inst, m);
-            }
-            (None, Some(m)) => {
-                let _ = self.pick_model(m);
-            }
-            (Some(inst), None) => self.select_draft_instance(inst, None),
-            (None, None) => {}
+        if let Some(instance) = instance {
+            self.select_draft_instance(instance, model);
+        } else {
+            self.pending_model = model.map(str::to_owned);
         }
+        self.pending_mode = mode;
+        self.pending_effort = effort;
     }
 
     /// The person picked a Model from a specific enabled harness instance.
@@ -946,7 +970,7 @@ impl AgentState {
         }
         let prev_active = self.active_instance().map(str::to_string);
         self.thread = Some(resumed.thread);
-        self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
+        self.set_cwd((!resumed.cwd.is_empty()).then_some(resumed.cwd));
         self.thread_instance = ThreadInstanceState {
             suggestion: resumed.suggestion,
             awaiting_history: false,
@@ -999,7 +1023,7 @@ impl AgentState {
     fn clear_thread(&mut self) {
         self.thread = None;
         self.title = None;
-        self.cwd = None;
+        self.set_cwd(None);
         self.thread_instance.clear();
         self.thread_harness_name = None;
         self.model = None;
@@ -1103,8 +1127,72 @@ impl AgentState {
         self.title.as_deref()
     }
 
+    pub(crate) fn draft_problem(&self) -> Option<String> {
+        if !self.destination_chosen() || !self.offer_known {
+            return None;
+        }
+        if let Some(model) = &self.pending_model
+            && (self.offer_unsupported || !self.models.iter().any(|m| &m.id == model))
+        {
+            return Some(format!(
+                "Model {model} is unavailable in this folder. Choose another Model or change the destination."
+            ));
+        }
+        if let Some(mode) = &self.pending_mode
+            && !self.picker_modes().contains(&mode.as_str())
+        {
+            return Some(format!(
+                "Mode {mode} is unavailable in this folder. Choose another mode or change the destination."
+            ));
+        }
+        if let Some(effort) = &self.pending_effort
+            && let Some(model) = self.shown_model()
+            && self
+                .efforts_for(&model)
+                .is_some_and(|options| !options.iter().any(|option| &option.id == effort))
+        {
+            return Some(format!(
+                "Model {model} does not offer {effort} effort in this folder. Choose another effort, Model or destination."
+            ));
+        }
+        None
+    }
+
+    pub(crate) fn draft_project(&self) -> Option<&ProjectSummary> {
+        self.cwd.project.as_ref()
+    }
+
+    pub(crate) fn destination_chosen(&self) -> bool {
+        self.cwd.chosen
+    }
+
+    pub(crate) fn choose_destination(&mut self, project: Option<ProjectSummary>) {
+        self.set_cwd(project.as_ref().map(|p| p.primary.clone()));
+        self.cwd.chosen = true;
+        self.cwd.project = project;
+        self.error = None;
+        self.missing_model = None;
+    }
+
+    pub(crate) fn catalog_scope(&self) -> CatalogScope {
+        CatalogScope {
+            cwd: self.cwd.path.clone(),
+            epoch: self.catalog_epoch,
+        }
+    }
+
+    fn set_cwd(&mut self, cwd: Option<String>) {
+        if self.cwd.path != cwd {
+            self.forget_folder_catalog();
+        }
+        self.cwd = WorkingFolder {
+            path: cwd,
+            ..Default::default()
+        };
+    }
+
     pub(crate) fn cwd(&self) -> Option<&str> {
-        self.cwd.as_deref()
+        self.cwd.path.as_deref()
     }
 
     pub(crate) fn suggestion(&self) -> Option<&crowbar_protocol::lever::PromptSuggestion> {

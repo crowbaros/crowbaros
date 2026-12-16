@@ -4,11 +4,12 @@ use std::collections::HashSet;
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
 use crate::agent::state::AgentState;
-use crate::agent::types::AgentCommand;
+use crate::agent::types::{AgentCommand, CatalogScope};
 
 #[derive(Debug)]
 pub(super) struct CatalogFetches {
     seen_catalog_epoch: u64,
+    checking_start: Option<CatalogScope>,
     asked_offer: bool,
     asked_instances: bool,
     asked_instance_offers: HashSet<String>,
@@ -22,6 +23,7 @@ impl CatalogFetches {
     pub(super) fn new(seen_catalog_epoch: u64) -> Self {
         Self {
             seen_catalog_epoch,
+            checking_start: None,
             asked_offer: false,
             asked_instances: false,
             asked_instance_offers: HashSet::new(),
@@ -79,6 +81,7 @@ impl CatalogFetches {
             self.asked_offer = true;
             if state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                    scope: state.catalog_scope(),
                     instance: state.active_instance().map(str::to_string),
                     refresh: false,
                 }));
@@ -95,6 +98,7 @@ impl CatalogFetches {
             let inst = state.active_instance().map(str::to_string);
             if self.asked_efforts.insert((inst.clone(), model.clone())) {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                    scope: state.catalog_scope(),
                     instance: inst,
                     model,
                 }));
@@ -121,6 +125,7 @@ impl CatalogFetches {
         for inst_id in extra_instances {
             self.asked_instance_offers.insert(inst_id.clone());
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                scope: state.catalog_scope(),
                 instance: Some(inst_id),
                 refresh: false,
             }));
@@ -177,17 +182,63 @@ impl CatalogFetches {
         }
     }
 
+    pub(super) fn cancel_start(&mut self) {
+        self.checking_start = None;
+    }
+
+    pub(super) fn resume_start(&mut self, scope: &CatalogScope) -> bool {
+        self.checking_start.take().as_ref() == Some(scope)
+    }
+
+    pub(super) fn check_start(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) -> bool {
+        self.checking_start = Some(state.catalog_scope());
+        if !state.offer_known() {
+            if !state.modes_loading() && state.ask_offer() {
+                self.asked_offer = true;
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                    scope: state.catalog_scope(),
+                    instance: state.active_instance().map(str::to_owned),
+                    refresh: false,
+                }));
+            }
+            return true;
+        }
+        if state.new_thread_effort().is_some()
+            && let Some(model) = state.shown_model()
+            && !state.has_efforts_for(&model)
+        {
+            let instance = state.active_instance().map(str::to_owned);
+            if self.ask_efforts_once(instance.clone(), model.clone()) {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                    scope: state.catalog_scope(),
+                    instance,
+                    model,
+                }));
+            }
+            return true;
+        }
+        self.cancel_start();
+        false
+    }
+
+    pub(super) fn failed_check(&mut self) {
+        self.cancel_start();
+        self.asked_efforts.clear();
+    }
+
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         if state.configured()
             && !self.asked_offer
             && state.connected()
             && state.harness_started()
+            && !state.loading()
             && state.active_instance_enabled()
             && !state.offer_known()
         {
             self.asked_offer = true;
             if state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                    scope: state.catalog_scope(),
                     instance: state.active_instance().map(str::to_string),
                     refresh: false,
                 }));
@@ -212,6 +263,7 @@ impl CatalogFetches {
                         self.asked_offer = true;
                         if state.ask_offer() {
                             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                                scope: state.catalog_scope(),
                                 instance: state.active_instance().map(str::to_string),
                                 refresh: false,
                             }));
@@ -222,6 +274,7 @@ impl CatalogFetches {
                     let inst = state.active_instance().map(str::to_string);
                     if self.asked_efforts.insert((inst.clone(), model.clone())) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                            scope: state.catalog_scope(),
                             instance: inst,
                             model: model.clone(),
                         }));

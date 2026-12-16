@@ -355,8 +355,11 @@ pub(crate) fn draft_row(
         })
         .unwrap_or_else(|| harness.name.clone());
     ThreadRow {
-        project: "No project".to_string(),
-        has_project: false,
+        project: draft
+            .project
+            .as_ref()
+            .map_or_else(|| "No project".to_string(), |p| p.name.clone()),
+        has_project: draft.project.is_some(),
         title: draft.title(),
         stand: Stand::Draft,
         model,
@@ -1104,6 +1107,10 @@ mod tests {
         assert!(row.name().contains("Draft"));
 
         let unsent = UnsentThreadDraft {
+            project: None,
+            mode: None,
+            effort: None,
+            destination_chosen: false,
             id: "draft:1".into(),
             text: "  First line of draft\nsecond line".into(),
             fallback_title: None,

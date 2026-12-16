@@ -500,6 +500,14 @@ impl Composer {
             self.unsent_threads.insert(
                 0,
                 UnsentThreadDraft {
+                    destination_chosen: self.active_unsent.as_deref() == Some(id) && state.destination_chosen(),
+                    project: self
+                        .active_unsent
+                        .as_deref()
+                        .filter(|key| *key == id)
+                        .and_then(|_| state.draft_project().cloned()),
+                    effort: state.new_thread_effort(),
+                    mode: state.pending_mode().map(str::to_owned),
                     id: id.to_string(),
                     text,
                     fallback_title,
@@ -646,6 +654,10 @@ impl Composer {
                 .find(|d| d.id == id)
                 .and_then(|d| d.fallback_title.clone());
             let entry = UnsentThreadDraft {
+                destination_chosen: state.destination_chosen(),
+                project: state.draft_project().cloned(),
+                effort: state.new_thread_effort(),
+                mode: state.pending_mode().map(str::to_owned),
                 id: id.clone(),
                 text: text.to_string(),
                 fallback_title,
@@ -732,6 +744,10 @@ impl Composer {
         if let Some(entry) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
             entry.instance = state.active_instance().map(str::to_string);
             entry.model = state.new_thread_model();
+            entry.destination_chosen = state.destination_chosen();
+            entry.project = state.draft_project().cloned();
+            entry.effort = state.new_thread_effort();
+            entry.mode = state.pending_mode().map(str::to_owned);
         }
     }
 

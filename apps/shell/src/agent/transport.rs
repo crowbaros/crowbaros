@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error};
+use super::types::{
+    AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error,
+};
 use super::wire::{
     MAX_FRAME, SURFACE_VERSION, agent_event_of_event, agent_event_of_reply, decode_server_message,
     frame_error_to_anyhow, read_agent_event, resumed_from_wire, status_from_wire,
@@ -43,6 +45,7 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            project: None,
             thread,
             instance: None,
             text,
@@ -127,6 +130,56 @@ pub(super) fn start_with_options(
     start_with_stream_clone(path, events, init_deadline, state_path, UnixStream::try_clone)
 }
 
+fn catalog_reply(path: &Path, request: &ClientRequest) -> Option<AgentEvent> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut stream = FramedStream::from_stream(UnixStream::connect(path).ok()?, MAX_FRAME);
+    stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
+    stream.write_frame_before(request, deadline).ok()?;
+    let reply = read_reply(
+        &mut stream,
+        |stream| {
+            let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
+            decode_server_message(&bytes)
+                .map_err(NoReply::Invalid)?
+                .ok_or(NoReply::Other(None))
+        },
+        |_, _| Ok(()),
+    )
+    .ok()?;
+    match reply {
+        Reply::Models(_) | Reply::Efforts { .. } | Reply::Error { .. } => agent_event_of_reply(reply),
+        _ => None,
+    }
+}
+
+fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> mpsc::Sender<(CatalogScope, ClientRequest)> {
+    let (tx, rx) = mpsc::channel::<(CatalogScope, ClientRequest)>();
+    std::thread::spawn(move || {
+        for (scope, request) in rx {
+            let instance = match &request {
+                ClientRequest::Models { instance, .. } | ClientRequest::Efforts { instance, .. } => instance.clone(),
+                _ => continue,
+            };
+            let reply = catalog_reply(&path, &request).unwrap_or_else(|| AgentEvent::Error {
+                code: DISCONNECTED.into(),
+                message: "Could not check choices for this folder. Try again.".into(),
+                request: None,
+            });
+            if events
+                .send(AgentEvent::Catalog {
+                    scope,
+                    instance,
+                    reply: Box::new(reply),
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    tx
+}
+
 pub(super) fn start_with_stream_clone(
     path: PathBuf,
     events: Sender<AgentEvent>,
@@ -139,6 +192,7 @@ pub(super) fn start_with_stream_clone(
     let initial_thread = load_saved_thread(state_path.as_deref());
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
+    let catalog = catalog_requests(path.clone(), events.clone());
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -234,6 +288,7 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::Send {
+                    project,
                     thread,
                     instance,
                     text,
@@ -244,10 +299,10 @@ pub(super) fn start_with_stream_clone(
                     images,
                     documents,
                 } => ClientRequest::Send {
-                    project: None,
+                    cwd: project.as_ref().map(|p| p.primary.clone()),
+                    project: project.map(|p| p.id),
                     thread,
                     text,
-                    cwd: None,
                     instance,
                     mode,
                     model,
@@ -267,11 +322,15 @@ pub(super) fn start_with_stream_clone(
                     instance,
                 },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
-                AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts {
-                    instance,
-                    model,
-                    cwd: None,
-                },
+                AgentCommand::FetchEfforts { instance, model, scope } => {
+                    let request = ClientRequest::Efforts {
+                        instance,
+                        model,
+                        cwd: scope.cwd.clone(),
+                    };
+                    let _ = catalog.send((scope, request));
+                    continue;
+                }
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
                 AgentCommand::Answer {
                     thread,
@@ -321,12 +380,20 @@ pub(super) fn start_with_stream_clone(
                     enabled,
                 },
                 AgentCommand::FetchInstances => ClientRequest::Instances,
-                AgentCommand::FetchModes { instance, refresh } => ClientRequest::Models {
+                AgentCommand::FetchModes {
                     instance,
-                    cwd: None,
                     refresh,
-                    include_hidden: false,
-                },
+                    scope,
+                } => {
+                    let request = ClientRequest::Models {
+                        instance,
+                        cwd: scope.cwd.clone(),
+                        refresh,
+                        include_hidden: false,
+                    };
+                    let _ = catalog.send((scope, request));
+                    continue;
+                }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
                 AgentCommand::StopAll => ClientRequest::StopAll,
                 AgentCommand::RefreshStatus => ClientRequest::Status,

@@ -352,3 +352,253 @@ fn interrupted_navigation_cannot_confirm_the_previous_folder_after_reconnecting(
         |cmd| matches!(cmd, AgentCommand::OpenProject {path, create: false} if path == "/work/B")
     ));
 }
+
+fn project_controller() -> AgentController {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
+        Some("/home/person".into()),
+    ));
+    ctrl
+}
+
+fn catalog(scope: crate::agent::types::CatalogScope, reply: AgentEvent) -> AgentEvent {
+    AgentEvent::Catalog {
+        scope,
+        instance: Some("opencode".into()),
+        reply: Box::new(reply),
+    }
+}
+
+fn effort(level: &str) -> AgentEvent {
+    AgentEvent::Efforts {
+        instance: Some("opencode".into()),
+        model: "acme/large".into(),
+        efforts: vec![EffortInfo {
+            id: level.into(),
+            name: level.into(),
+        }],
+    }
+}
+
+fn retarget(ctrl: &mut AgentController, project: Option<&str>) -> Vec<AgentEffect> {
+    act(ctrl, ThreadAction::FindDestination { new_thread: false });
+    act(ctrl, ThreadAction::SetDestination(project.map(str::to_owned)))
+}
+
+fn no_start(effects: &[AgentEffect]) {
+    assert!(!has_command(effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Send { .. }
+            | AgentCommand::MakeProject { .. }
+            | AgentCommand::ChooseProject { .. }
+            | AgentCommand::Stop { .. }
+            | AgentCommand::StopAll
+    )));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::SendWithShare { .. } | AgentEffect::ResumeAndSend { .. }))
+    );
+}
+
+#[test]
+fn retargeting_keeps_the_composer_and_rejects_old_choices_and_delayed_replies() {
+    use crate::agent::slash::Run;
+    let mut ctrl = project_controller();
+    let start = act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    no_start(&start);
+    assert!(start.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    let first = ctrl.state().catalog_scope();
+    assert_eq!(first.cwd.as_deref(), Some("/work/Books"));
+    assert!(has_command(
+        &start,
+        |c| matches!(c,AgentCommand::FetchModes{scope,..} if *scope==first)
+    ));
+    ctrl.handle_event(catalog(first.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "excerpt".into(),
+        markdown: "excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: "source".into(),
+    });
+    let pick = ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    assert!(has_command(
+        &pick,
+        |c| matches!(c,AgentCommand::FetchEfforts{scope,model,..} if *scope==first && model=="acme/large")
+    ));
+    ctrl.handle_event(catalog(first.clone(), effort("high")));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    let before = ctrl.render_snapshot();
+    let changed = retarget(&mut ctrl, Some("two"));
+    no_start(&changed);
+    let second = ctrl.state().catalog_scope();
+    assert_eq!(second.cwd.as_deref(), Some("/other/Books"));
+    assert!(has_command(
+        &changed,
+        |c| matches!(c,AgentCommand::FetchModes {scope,..} if *scope==second)
+    ));
+    assert!(changed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert_eq!(ctrl.render_snapshot().active_unsent, before.active_unsent);
+    assert_eq!(ctrl.render_snapshot().staged_quotes, before.staged_quotes);
+    assert_eq!(ctrl.current_draft(), "Read this");
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("high"));
+    assert_eq!(ctrl.state().pending_mode(), Some("full-access"));
+    assert!(!ctrl.state().offer_known());
+    assert!(!ctrl.state().has_efforts_for("acme/large"));
+    ctrl.handle_event(AgentEvent::HomeOffer(sample_offer()));
+    ctrl.handle_event(catalog(first.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_event(catalog(first, effort("high")));
+    assert!(!ctrl.state().offer_known());
+    assert!(!ctrl.state().has_efforts_for("acme/large"));
+    let mut incompatible = sample_offer();
+    incompatible.models.truncate(1);
+    ctrl.handle_event(catalog(second.clone(), AgentEvent::Offer(incompatible)));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(
+        ctrl.state()
+            .error()
+            .is_some_and(|e| e.contains("acme/large") && e.contains("folder"))
+    );
+    assert_eq!(ctrl.current_draft(), "Read this");
+    ctrl.handle_event(catalog(second.clone(), AgentEvent::Offer(sample_offer())));
+    let checking = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&checking);
+    assert!(has_command(
+        &checking,
+        |c| matches!(c,AgentCommand::FetchEfforts{scope,model,..} if *scope==second && model=="acme/large")
+    ));
+    no_start(&ctrl.handle_event(catalog(second.clone(), effort("low"))));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("high")));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("low".into())));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &sent,
+        |c| matches!(c,AgentCommand::Send{thread:None,project:Some(p),text,model:Some(model),effort:Some(effort),mode:Some(mode),..}
+        if p.id=="two" && p.primary=="/other/Books" && text.contains("Read this") && text.contains("excerpt") && model=="acme/large" && effort=="low" && mode=="full-access")
+    ));
+    ctrl.handle_event(AgentEvent::Error {
+        code: "project-error".into(),
+        message: "This project folder is missing or moved. Check its location.".into(),
+        request: None,
+    });
+    assert!(!ctrl.state().sending());
+    assert_eq!(ctrl.current_draft(), "Read this");
+    assert_eq!(ctrl.render_snapshot().staged_quotes, before.staged_quotes);
+    assert_eq!(ctrl.state().cwd(), Some("/other/Books"));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("folder")));
+    assert!(has_command(
+        &ctrl.handle_intent(AgentIntent::Enter),
+        |c| matches!(c,AgentCommand::Send{project:Some(p),..} if p.id=="two")
+    ));
+}
+
+#[test]
+fn a_pending_first_send_never_sends_an_edit_a_retarget_or_anything_after_stop() {
+    for interruption in ["edit", "retarget", "stop", "close", "disconnect", "removed"] {
+        let mut ctrl = project_controller();
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        let scope = ctrl.state().catalog_scope();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Original".into()));
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        match interruption {
+            "edit" => ctrl.handle_intent(AgentIntent::DraftChanged("Edited".into())),
+            "retarget" => retarget(&mut ctrl, Some("two")),
+            "stop" => ctrl.handle_intent(AgentIntent::StopAllFromCompositor),
+            "close" => ctrl.handle_intent(AgentIntent::DrawerClosed),
+            "disconnect" => ctrl.handle_event(AgentEvent::Disconnected),
+            "removed" => ctrl.handle_event(AgentEvent::Projects(vec![], None)),
+            _ => unreachable!(),
+        };
+        no_start(&ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer()))));
+        assert!(!ctrl.state().sending());
+        if interruption == "close" {
+            no_start(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+        }
+        assert_eq!(
+            ctrl.current_draft(),
+            if interruption == "edit" { "Edited" } else { "Original" }
+        );
+        if interruption == "removed" {
+            assert!(
+                ctrl.state()
+                    .error()
+                    .is_some_and(|e| e.contains("project folder changed"))
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unavailable_destination_keeps_the_draft_through_retry_and_ignores_a_late_failure() {
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Continue".into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let error = AgentEvent::Error {
+        code: "project-error".into(),
+        message: "The project folder is missing. Check its location.".into(),
+        request: None,
+    };
+    no_start(&ctrl.handle_event(catalog(scope.clone(), error.clone())));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("folder is missing")));
+    assert_eq!(ctrl.current_draft(), "Continue");
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &retry,
+        |c| matches!(c,AgentCommand::FetchModes{scope:s,..} if s==&scope)
+    ));
+    let start = ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+    assert!(has_command(
+        &start,
+        |c| matches!(c,AgentCommand::Send {thread:None,project:Some(project),text,..} if project.id=="one" && text=="Continue")
+    ));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "first".into(),
+        turn: 1,
+    });
+    assert!(ctrl.current_draft().is_empty());
+    assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    assert!(ctrl.state().draft_project().is_none());
+    act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.state().cwd(), None);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Outside".into()));
+    let outside = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &outside,
+        |c| matches!(c,AgentCommand::Send {thread:None,project:None,text,..} if text=="Outside")
+    ));
+    ctrl.handle_event(catalog(scope, error));
+    assert!(ctrl.state().sending());
+    assert!(ctrl.state().error().is_none());
+}
+
+#[test]
+fn restored_drafts_keep_their_folder_and_an_offline_project_needs_no_model() {
+    let mut ctrl = project_controller();
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let opened = act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(!has_command(&opened, |c| matches!(
+        c,
+        AgentCommand::FetchModes { .. } | AgentCommand::FetchEfforts { .. }
+    )));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Offline notes".into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let first = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    assert!(ctrl.current_draft().is_empty());
+    assert!(!ctrl.state().is_busy());
+    act(&mut ctrl, ThreadAction::OpenDraft(first));
+    assert_eq!(ctrl.current_draft(), "Offline notes");
+    assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    no_start(&retarget(&mut ctrl, None));
+    assert_eq!(ctrl.state().cwd(), None);
+    assert_eq!(ctrl.current_draft(), "Offline notes");
+}

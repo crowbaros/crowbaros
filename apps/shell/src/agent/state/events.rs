@@ -73,7 +73,7 @@ impl AgentState {
                     self.thread_instance.parent = selected.parent.clone();
                     self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
                     if !selected.cwd.is_empty() {
-                        self.cwd = Some(selected.cwd.clone());
+                        self.set_cwd(Some(selected.cwd.clone()));
                     }
                     if selected.model.is_some() {
                         self.model = selected.model.clone();
@@ -312,6 +312,8 @@ impl AgentState {
                     self.pending_instance = None;
                 }
                 self.thread = Some(thread);
+                self.cwd.project = None;
+                self.cwd.chosen = false;
                 self.active_turn = Some(turn);
                 self.error = None;
                 self.missing_model = None;
@@ -699,9 +701,9 @@ impl AgentState {
                 }
                 let prev_active = self.active_instance().map(str::to_string);
                 if let Some(cwd) = cwd
-                    && self.cwd.as_deref() != Some(cwd.as_str())
+                    && self.cwd() != Some(cwd.as_str())
                 {
-                    self.cwd = Some(cwd);
+                    self.set_cwd(Some(cwd));
                     changed = true;
                 }
                 let mut instance_changed = false;
@@ -772,7 +774,7 @@ impl AgentState {
                     summary.cwd.clone_from(&cwd);
                 }
                 if self.thread.as_deref() == Some(thread.as_str()) {
-                    self.cwd = Some(cwd);
+                    self.set_cwd(Some(cwd));
                 }
                 true
             }
@@ -791,7 +793,26 @@ impl AgentState {
                 self.default_mode = Some(mode);
                 true
             }
-            AgentEvent::Offer(offer) => {
+            AgentEvent::Catalog { scope, instance, reply } => {
+                if self.catalog_scope() != scope || !self.connected {
+                    return false;
+                }
+                match *reply {
+                    AgentEvent::Error { message, .. } => {
+                        if instance.is_some() && instance.as_deref() != self.active_instance() {
+                            return false;
+                        }
+                        self.modes_loading = false;
+                        self.modes_error = Some(message.clone());
+                        if self.destination_chosen() {
+                            self.error = Some(message);
+                        }
+                        true
+                    }
+                    event => self.apply_event(event, drawer_up),
+                }
+            }
+            AgentEvent::HomeOffer(offer) | AgentEvent::Offer(offer) => {
                 self.remember_model_names(&offer);
                 if let Some(ref offer_inst) = offer.instance
                     && let Some(active) = self.active_instance()
@@ -817,7 +838,8 @@ impl AgentState {
                 let prev_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
                 self.offer_instance = offer.instance;
                 self.modes = offer.modes;
-                if !self.configured_access(self.active_instance())
+                if !self.destination_chosen()
+                    && !self.configured_access(self.active_instance())
                     && !self.modes.is_empty()
                     && self
                         .pending_mode

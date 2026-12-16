@@ -283,7 +283,7 @@ fn a_short_drawer_keeps_the_keyboard_row_visible_when_entering_and_leaving_long_
             );
             assert!(bounds.size.height >= px(24.), "{control}: {bounds:?}");
             if control != "project-use-folder" {
-                let area = v.project_scroll.bounds();
+                let area = v.project_row.scroll.bounds();
                 assert!(
                     bounds.top() >= area.top() && bounds.bottom() <= area.bottom(),
                     "{control}: {bounds:?} inside {area:?}"
@@ -436,4 +436,104 @@ fn a_folder_check_still_in_flight_keeps_creation_disabled(cx: &mut TestAppContex
     assert!(!disabled(win));
     win.simulate_keystrokes("enter");
     assert!(model.read_with(win, |m, _| m.agent.project().saving));
+}
+
+#[gpui::test]
+fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Button, "New thread in Books"));
+    assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
+    click_drawer_control(&view, win, "project-heading:one");
+    assert!(has(win, Role::Button, "Inspect project Books, /work/Books"));
+    click_drawer_control(&view, win, "project-heading:one");
+    assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
+    click_drawer_control(&view, win, "new-thread-in:one");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("a");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
+        assert_eq!(m.agent.current_draft(), "a");
+        assert!(m.agent.state().thread().is_none());
+    });
+    win.simulate_keystrokes("ctrl-l right");
+    assert!(has(win, Role::Button, "Inspect project Books, /work/Books"));
+    win.simulate_keystrokes("left");
+    assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
+    assert!(has(win, Role::Button, "New thread in Books"));
+    win.simulate_keystrokes("ctrl-shift-n");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("b");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
+        assert_eq!(m.agent.current_draft(), "b");
+        assert_eq!(m.agent.render_snapshot().unsent_threads.len(), 2);
+    });
+    win.simulate_keystrokes("ctrl-l down down down enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("c");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+        assert_eq!(m.agent.current_draft(), "c");
+    });
+    win.simulate_keystrokes("ctrl-n");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), None);
+        assert!(m.agent.current_draft().is_empty());
+    });
+    assert!(has(win, Role::Button, "Change destination, No project, home folder"));
+}
+
+#[gpui::test]
+fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., true, cx));
+    win.simulate_resize(size(px(1080.), px(800.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    deliver(&view, win, projects());
+    assert!(has(win, Role::Button, "New thread in Books"));
+    win.simulate_input("Keep this");
+    click_drawer_control(&view, win, "draft-destination");
+    win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
+    win.simulate_input("/OTHER");
+    assert!(has(win, Role::Button, "Books, /other/Books"));
+    assert!(!has(win, Role::Button, "Books, /work/Books"));
+    win.simulate_keystrokes("enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_input(" text");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+        assert_eq!(m.agent.current_draft(), "Keep this text");
+    });
+    win.simulate_keystrokes("ctrl-shift-p");
+    win.simulate_input("books");
+    assert!(has(win, Role::Button, "Books, /other/Books"));
+    assert!(has(win, Role::Button, "Books, /work/Books"));
+    click_drawer_control(&view, win, "destination:one");
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().cwd(), Some("/work/Books")));
+    win.simulate_keystrokes("ctrl-shift-p");
+    click_drawer_control(&view, win, "destination:none");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), None);
+        assert_eq!(m.agent.current_draft(), "Keep this text");
+    });
+    win.simulate_keystrokes("ctrl-shift-n");
+    assert!(has(win, Role::Dialog, "New thread in…"));
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Keep this text"
+    );
 }

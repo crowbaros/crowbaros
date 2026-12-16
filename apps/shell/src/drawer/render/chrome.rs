@@ -839,7 +839,7 @@ impl AgentSurface {
 
     /// The list of threads beside the thread, when the drawer is wide.
     pub(super) fn sidebar(
-        &self,
+        &mut self,
         controller: &AgentRenderSnapshot,
         mark: ImageSource,
         width: f32,
@@ -856,6 +856,7 @@ impl AgentSurface {
         };
         let mut list = div()
             .id("agent-sidebar")
+            .track_scroll(&self.navigation().sidebar)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
