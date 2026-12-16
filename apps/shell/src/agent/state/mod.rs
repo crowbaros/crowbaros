@@ -777,7 +777,7 @@ impl AgentState {
         if switched {
             self.on_instance_switch();
         }
-        self.apply_draft_offer(instance, model, switched);
+        self.apply_draft_offer(instance, model, switched, self.destination_chosen());
     }
 
     fn on_instance_switch(&mut self) {

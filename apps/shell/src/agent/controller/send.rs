@@ -343,7 +343,7 @@ impl AgentController {
         if self.state.needs_first_run_card() {
             return;
         }
-        if self.state.draft_project().is_some() && (self.project.browse_loading || self.project.saving) {
+        if self.state.draft_project().is_some() && (self.project().browse_loading || self.project().saving) {
             self.refuse("Wait for the folder check to finish, then send again.".into(), effects);
             return;
         }

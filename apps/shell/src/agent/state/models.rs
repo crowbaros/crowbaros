@@ -202,12 +202,12 @@ impl AgentState {
         self.thread_commands.as_deref().unwrap_or(&self.commands)
     }
 
-    pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool) {
+    pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool, keep_mode: bool) {
         if let Some(offer) = self.instance_offers.get(instance).cloned() {
             self.offer_instance = Some(instance.to_string());
             self.models = offer.models;
             self.modes = offer.modes;
-            if !self.destination_chosen()
+            if !keep_mode
                 && model.is_some()
                 && !self.modes.is_empty()
                 && self

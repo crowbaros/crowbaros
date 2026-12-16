@@ -1017,9 +1017,12 @@ historical behavior evidence, not a current Fedora workflow.
   keeps its text and attachments. The header counts threads working in
   the same folder. Opening a project draft starts no harness. Asking
   for choices or sending checks the Models, modes and effort levels for
-  that folder. A change of destination rechecks the choices. If the
-  folder or a choice is unavailable, the draft stays open. Correct the
-  choice, select another destination or try sending again.
+  that folder. Changing the destination cancels the old lookup and
+  checks the choices again. Picking a replacement Model on the same
+  harness keeps the access mode you chose. If the folder or a choice is
+  unavailable, the draft stays open. Correct the choice, select another
+  destination or try sending again. If the folder picker is still
+  waiting for a listing, let it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
   When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
