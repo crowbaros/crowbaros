@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shared actions for theme, wallpaper, Studio Mode and reduced motion.
 
+pub mod drafts;
 mod favorites;
 mod ghostty;
 mod history;

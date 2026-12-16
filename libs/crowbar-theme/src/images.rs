@@ -26,6 +26,19 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
+/// A single local filename with an extension that matches the picture's bytes.
+pub fn picture_name(path: &Path, bytes: &[u8]) -> Result<String, String> {
+    let format = image::guess_format(bytes).map_err(|_| "Choose a PNG, JPEG, WebP, GIF, BMP or TIFF image.")?;
+    let extension = format.extensions_str().first().ok_or("Unsupported image format.")?;
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("picture");
+    let name = format!("{stem}.{extension}");
+    if crate::validate_filename(&name).is_ok() && !name.chars().any(char::is_control) {
+        Ok(name)
+    } else {
+        Ok(format!("picture.{extension}"))
+    }
+}
+
 /// Verify a wallpaper that the shell will load from its own assets.
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > MAX_FILE {

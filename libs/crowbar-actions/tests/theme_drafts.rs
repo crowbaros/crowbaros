@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT
+use crowbar_actions::appearance::{
+    AppearancePaths,
+    drafts::{Draft, open_draft, save_draft},
+};
+use crowbar_theme::{Appearance, extract::Study};
+
+#[test]
+fn a_named_blank_design_round_trips_without_joining_the_catalog_or_changing_the_desktop() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let store = paths.theme_store();
+    let before = store.list_themes();
+    let mut design = Draft::blank();
+    design.name = "Sail Cloth".into();
+    design.variant = Appearance::Light;
+    design.study = Study::Muted;
+    let accent = design.samples()[2];
+    design.accent = accent;
+    let saved = save_draft(&paths, &design).unwrap();
+    assert_eq!(saved.id(), Some("sail-cloth"));
+    assert_eq!(saved.revision(), 1);
+    let reopened = open_draft(&paths, "sail-cloth").unwrap();
+    assert_eq!(reopened.name, "Sail Cloth");
+    assert_eq!(reopened.study, Study::Muted);
+    assert_eq!(reopened.variant, Appearance::Light);
+    assert_eq!(reopened.accent, accent);
+    assert_eq!(reopened.colors(), design.colors());
+    assert_eq!(reopened.samples(), design.samples());
+    assert_eq!(reopened.revision(), 1);
+    assert_eq!(store.list_themes(), before);
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert!(!store.appearance_directory().exists());
+}
+
+#[test]
+fn the_draft_identity_survives_renames_and_only_the_opened_revision_can_be_edited() {
+    use crowbar_actions::ErrorKind;
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut design = Draft::blank();
+    for invalid in ["", "..", "💛", "Field/Day", "two\nlines", &"x".repeat(81)] {
+        design.name = invalid.into();
+        assert_eq!(save_draft(&paths, &design).unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+    design.name = "Nord".into();
+    assert_eq!(save_draft(&paths, &design).unwrap_err().kind, ErrorKind::Conflict);
+    design.name = "Harbor".into();
+    let mut first = save_draft(&paths, &design).unwrap();
+    let mut second = open_draft(&paths, "harbor").unwrap();
+    assert_eq!(save_draft(&paths, &design).unwrap_err().kind, ErrorKind::Conflict);
+    design.name = "Sea Glass".into();
+    save_draft(&paths, &design).unwrap();
+    first.name = "sea-glass".into();
+    assert_eq!(save_draft(&paths, &first).unwrap_err().kind, ErrorKind::Conflict);
+    first.name = "Port".into();
+    first.study = Study::Vivid;
+    let saved = save_draft(&paths, &first).unwrap();
+    assert_eq!(saved.id(), Some("harbor"));
+    assert_eq!(saved.revision(), 2);
+    second.study = Study::Monochrome;
+    assert_eq!(save_draft(&paths, &second).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(second.name, "Harbor");
+    assert_eq!(second.study, Study::Monochrome);
+    design.name = "PORT".into();
+    assert_eq!(save_draft(&paths, &design).unwrap_err().kind, ErrorKind::Conflict);
+    let reopened = open_draft(&paths, "harbor").unwrap();
+    assert_eq!(reopened.name, "Port");
+    assert_eq!(reopened.study, Study::Vivid);
+    assert_eq!(reopened.revision(), 2);
+    assert!(open_draft(&paths, "../harbor").is_err());
+}
+
+#[cfg(test)]
+fn image(path: &std::path::Path, a: [u8; 3], b: [u8; 3]) {
+    let mut bitmap = b"BM".to_vec();
+    for word in [66_u32, 0, 54, 40, 3, 1] {
+        bitmap.extend_from_slice(&word.to_le_bytes());
+    }
+    bitmap.extend_from_slice(&[1, 0, 24, 0]);
+    bitmap.extend_from_slice(&[0; 24]);
+    for [r, g, b] in [a, b, a] {
+        bitmap.extend_from_slice(&[b, g, r]);
+    }
+    bitmap.extend_from_slice(&[0; 3]);
+    std::fs::write(path, bitmap).unwrap();
+}
+
+#[test]
+fn the_private_copy_keeps_the_chosen_sample_and_first_wallpaper_after_the_originals_move() {
+    use crowbar_actions::appearance::drafts::PictureUse;
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let source = home.path().join("Sea Glass.bmp");
+    let second = home.path().join("Sun.bmp");
+    image(&source, [20, 176, 200], [17, 68, 236]);
+    image(&second, [231, 176, 109], [0, 0, 0]);
+    let mut draft = Draft::blank();
+    draft.name = "Harbor".into();
+    draft.picture(&source, PictureUse::Study).unwrap();
+    assert_eq!(draft.accent.rgb(), 0x14b0c8);
+    assert_eq!(draft.samples()[1].rgb(), 0x1144ec);
+    draft.accent = draft.samples()[1];
+    draft.study = Study::Vivid;
+    draft.variant = Appearance::Light;
+    draft.picture(&second, PictureUse::Add).unwrap();
+    assert_eq!(draft.selected(), Some(1));
+    assert_eq!(draft.accent.rgb(), 0x1144ec);
+    let mut saved = save_draft(&paths, &draft).unwrap();
+    std::fs::remove_file(&source).unwrap();
+    std::fs::remove_file(&second).unwrap();
+    let reopened = open_draft(&paths, "harbor").unwrap();
+    assert_eq!(reopened.pictures().len(), 2);
+    assert_eq!(reopened.selected(), Some(1));
+    assert_eq!(reopened.pictures()[0].preview(), draft.pictures()[0].preview());
+    assert_eq!(reopened.colors(), Study::Vivid.palette(0x1144ec, Appearance::Light));
+    assert_eq!(reopened.samples(), draft.samples());
+    saved.select(0).unwrap();
+    let edited = save_draft(&paths, &saved).unwrap();
+    assert_eq!(edited.revision(), 2);
+    let mut reopened = open_draft(&paths, "harbor").unwrap();
+    assert_eq!(reopened.selected(), Some(0));
+    reopened.remove(1).unwrap();
+    reopened.remove(0).unwrap();
+    assert_eq!(reopened.selected(), None);
+    assert_eq!(reopened.colors(), draft.colors());
+    save_draft(&paths, &reopened).unwrap();
+    assert!(open_draft(&paths, "harbor").unwrap().pictures().is_empty());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}
+
+#[test]
+fn a_duplicate_preserves_authored_roles_and_cannot_overwrite_or_apply_its_source() {
+    use crowbar_actions::appearance::{apply_theme, save_custom_theme};
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let store = paths.theme_store();
+    let wallpaper = home.path().join("Wake.bmp");
+    image(&wallpaper, [24, 16, 21], [76, 131, 207]);
+    let colors = crowbar_theme::builtin::nord().colors;
+    let original = save_custom_theme(&paths, "Estuary", colors.clone(), Appearance::Dark, &[wallpaper], false).unwrap();
+    let active = apply_theme(&paths, "estuary", None).unwrap();
+    let mut copy = Draft::duplicate(&paths, "estuary").unwrap();
+    assert_eq!(copy.name, "Estuary copy");
+    assert_eq!(copy.colors(), colors);
+    assert_eq!(copy.pictures().len(), 1);
+    assert_eq!(copy.accent.rgb(), colors.accent);
+    copy.name = "Estuary".into();
+    assert!(save_draft(&paths, &copy).is_err());
+    copy.name = "Night Port".into();
+    copy.variant = Appearance::Light;
+    assert_ne!(copy.colors(), colors);
+    save_draft(&paths, &copy).unwrap();
+    let mut reopened = open_draft(&paths, "night-port").unwrap();
+    assert_eq!(reopened.colors(), copy.colors());
+    reopened.variant = Appearance::Dark;
+    assert_eq!(reopened.colors(), colors);
+    reopened.accent = reopened.samples()[1];
+    assert_ne!(reopened.colors(), colors);
+    save_draft(&paths, &reopened).unwrap();
+    assert_eq!(store.get_theme("estuary").unwrap(), original);
+    assert_eq!(store.load_active(), active);
+    assert!(store.get_theme("night-port").is_none());
+}
+
+#[test]
+fn unsupported_linked_and_changed_sources_leave_the_last_save_and_the_working_copy_intact() {
+    use crowbar_actions::appearance::drafts::PictureUse;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let path = home.path().join("blue.bmp");
+    let link = home.path().join("link.bmp");
+    let bad = home.path().join("broken.png");
+    let huge = home.path().join("large.png");
+    image(&path, [0, 0, 125], [201, 0, 0]);
+    symlink(&path, &link).unwrap();
+    fs::write(&bad, b"not an image").unwrap();
+    fs::File::create(&huge).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+    let mut draft = Draft::blank();
+    draft.name = "Noon".into();
+    draft.picture(&path, PictureUse::Study).unwrap();
+    let mut saved = save_draft(&paths, &draft).unwrap();
+    for rejected in [
+        &link,
+        &bad,
+        &huge,
+        &home.path().join("missing"),
+        &home.path().to_owned(),
+    ] {
+        assert!(saved.picture(rejected, PictureUse::Study).is_err());
+        assert_eq!(saved.colors(), draft.colors());
+        assert_eq!(saved.pictures()[0].preview(), draft.pictures()[0].preview());
+    }
+    assert!(saved.picture(&path, PictureUse::Add).is_err());
+    image(&path, [21, 166, 88], [23, 47, 235]);
+    saved.picture(&path, PictureUse::Study).unwrap();
+    image(&path, [23, 47, 235], [0, 0, 0]);
+    let error = save_draft(&paths, &saved).unwrap_err();
+    assert!(error.to_string().contains("changed"));
+    assert_eq!(saved.accent.rgb(), 0x15a658);
+    assert_eq!(open_draft(&paths, "noon").unwrap().accent.rgb(), 0x00007d);
+    let folder = paths.config_dir().join("theme-drafts/noon");
+    let file = folder.join("draft.json");
+    let record = fs::read_to_string(&file).unwrap();
+    assert!(!record.contains(home.path().to_str().unwrap()));
+    assert_eq!(folder.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    let mut data: serde_json::Value = serde_json::from_str(&record).unwrap();
+    data["assets"][0]["name"] = serde_json::json!("../blue.bmp");
+    fs::write(&file, data.to_string()).unwrap();
+    assert!(open_draft(&paths, "noon").is_err());
+    fs::write(&file, &record).unwrap();
+    fs::write(folder.join("0/blue.bmp"), fs::read(&path).unwrap()).unwrap();
+    assert!(open_draft(&paths, "noon").is_err());
+}

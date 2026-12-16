@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT
+//! Private editable designs, independent of installed themes and the live appearance.
+
+mod pictures;
+mod storage;
+
+pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
+
+pub use storage::{open_draft, save_draft};
+
+use crate::{ActionError, appearance::AppearancePaths};
+use crowbar_theme::{Appearance, ThemeColors, extract::Study, personalization::Accent, rgb_components};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftInfo {
+    pub id: String,
+    pub revision: u64,
+    pub name: String,
+    pub variant: Appearance,
+    pub study: Study,
+    pub accent: Accent,
+    pub samples: Vec<Accent>,
+    pub pictures: usize,
+    pub selected: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Original {
+    variant: Appearance,
+    colors: ThemeColors,
+}
+
+fn sample(rgb: u32) -> Accent {
+    let (r, g, b) = rgb_components(rgb);
+    Accent::from_rgb(r, g, b)
+}
+
+#[derive(Clone, Debug)]
+pub struct Draft {
+    original: Option<Original>,
+    saved: Option<DraftInfo>,
+    pub name: String,
+    pub variant: Appearance,
+    pub study: Study,
+    pub accent: Accent,
+    samples: Vec<Accent>,
+    pictures: Vec<Picture>,
+    selected: usize,
+}
+
+impl Draft {
+    pub fn blank() -> Self {
+        let samples = [
+            (73, 215, 232),
+            (102, 158, 255),
+            (159, 124, 242),
+            (220, 107, 152),
+            (234, 116, 71),
+            (231, 181, 75),
+            (83, 186, 132),
+            (141, 161, 178),
+        ]
+        .map(|(r, g, b)| Accent::from_rgb(r, g, b));
+        Self {
+            original: None,
+            saved: None,
+            name: String::new(),
+            variant: Appearance::Dark,
+            study: Study::Natural,
+            accent: samples[0],
+            samples: samples.into(),
+            pictures: Vec::new(),
+            selected: 0,
+        }
+    }
+
+    /// Copy the catalog variant's own palette and artwork, independent of desktop overrides.
+    pub fn duplicate(paths: &AppearancePaths, id: &str) -> Result<Self, ActionError> {
+        let store = paths.theme_store();
+        let theme = store
+            .get_theme(id)
+            .ok_or_else(|| ActionError::unavailable("Theme not found."))?;
+        let mut pictures = Vec::new();
+        for name in &theme.backgrounds {
+            let path = store
+                .resolve_background_path(&theme, Some(name))
+                .ok_or_else(|| ActionError::unavailable("A picture is missing from this theme."))?;
+            pictures.push(Picture::from_theme(&path, name.clone())?);
+        }
+        let colors = theme.colors;
+        let mut samples = Vec::new();
+        for color in [
+            colors.accent,
+            colors.focus,
+            colors.success,
+            colors.warning,
+            colors.danger,
+        ]
+        .into_iter()
+        .chain(colors.ansi)
+        {
+            let accent = sample(color);
+            if !samples.contains(&accent) {
+                samples.push(accent);
+            }
+            if samples.len() == 8 {
+                break;
+            }
+        }
+        let mut name = theme.name;
+        while name.len() > 75 {
+            name.pop();
+        }
+        name.push_str(" copy");
+        Ok(Self {
+            saved: None,
+            name,
+            variant: theme.appearance,
+            study: Study::Natural,
+            accent: sample(colors.accent),
+            original: Some(Original {
+                variant: theme.appearance,
+                colors,
+            }),
+            samples,
+            pictures,
+            selected: 0,
+        })
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.saved.as_ref().map(|info| info.id.as_str())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.saved.as_ref().map_or(0, |info| info.revision)
+    }
+
+    pub fn samples(&self) -> &[Accent] {
+        &self.samples
+    }
+
+    pub fn colors(&self) -> ThemeColors {
+        if let Some(original) = &self.original
+            && self.study == Study::Natural
+            && self.variant == original.variant
+            && self.accent.rgb() == original.colors.accent
+        {
+            return original.colors.clone();
+        }
+        self.study.palette(self.accent.rgb(), self.variant)
+    }
+}
