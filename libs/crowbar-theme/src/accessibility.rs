@@ -3,7 +3,7 @@
 use crate::{
     Appearance, ThemeColors, builtin,
     color::selection_background,
-    contrast_ratio, ensure_contrast,
+    contrast_ratio, ensure_contrast, mix,
     personalization::{Accent, Field, Resolved, Source},
     preferences::AppearancePreferences,
     style::{StyleSettings, SurfaceStyle},
@@ -167,17 +167,28 @@ fn ink(initial: u32, surfaces: &[u32], minimum: f64) -> Option<u32> {
         .then_some(candidate)
 }
 
+fn focus_ink(initial: u32, surfaces: &[u32]) -> Option<u32> {
+    let readable = |focus| {
+        surfaces.iter().all(|&ground| {
+            contrast_ratio(focus, ground) >= 4.5 && contrast_ratio(focus, selection_background(ground, focus)) >= 4.5
+        })
+    };
+    if readable(initial) {
+        return Some(initial);
+    }
+    (1..=255)
+        .flat_map(|step| [0, 0xffffff].map(|end| mix(initial, end, f64::from(step) / 255.)))
+        .find(|&candidate| readable(candidate))
+}
+
 fn repair(mut colors: ThemeColors) -> Option<ThemeColors> {
     let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
     colors.line = ink(colors.line, &surfaces, 3.)?;
     colors.accent = ink(colors.accent, &surfaces, 4.5)?;
     colors.on_accent = ensure_contrast(colors.on_accent, colors.accent, 4.5);
-    colors.focus = ink(colors.focus, &surfaces, 4.5)?;
+    colors.focus = focus_ink(colors.focus, &surfaces)?;
     let rows = surfaces.map(|ground| [ground, selection_background(ground, colors.focus)]);
     let rows = rows.as_flattened();
-    if rows.iter().any(|&bg| contrast_ratio(colors.focus, bg) < 4.5) {
-        return None;
-    }
     colors.text = ink(colors.text, rows, 4.5)?;
     colors.muted = ink(colors.muted, rows, 4.5)?;
     colors.danger = ink(colors.danger, rows, 4.5)?;

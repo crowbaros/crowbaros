@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{ContrastWarning, Result, json::Field};
-use crate::{ThemeColors, contrast_ratio, parse_hex};
+use crate::{ThemeColors, color::selection_background, contrast_ratio, parse_hex};
 use serde::Deserialize;
 
 pub(super) const ROLES: &[&str] = &[
@@ -50,7 +50,7 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
         if ratio < minimum {
             warnings.push(ContrastWarning {
                 path: colors.child(role),
-                against: colors.child(background),
+                against: background.to_owned(),
                 ratio,
                 minimum,
             });
@@ -61,20 +61,31 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
         ("surface", palette.surface),
         ("surface_elevated", palette.surface_elevated),
     ] {
+        let selected = selection_background(bg, palette.focus);
+        let surface = colors.child(surface);
+        let selection = format!("{surface} (selection)");
         for (role, fg) in [
             ("text", palette.text),
             ("muted", palette.muted),
-            ("accent", palette.accent),
             ("danger", palette.danger),
             ("warning", palette.warning),
             ("success", palette.success),
         ] {
-            pair(role, fg, surface, bg, 4.5);
+            pair(role, fg, &surface, bg, 4.5);
+            pair(role, fg, &selection, selected, 4.5);
         }
-        pair("focus", palette.focus, surface, bg, 3.0);
-        pair("line", palette.line, surface, bg, 3.0);
+        pair("accent", palette.accent, &surface, bg, 4.5);
+        pair("focus", palette.focus, &surface, bg, 3.0);
+        pair("focus", palette.focus, &selection, selected, 3.0);
+        pair("line", palette.line, &surface, bg, 3.0);
     }
-    pair("on_accent", palette.on_accent, "accent", palette.accent, 4.5);
+    pair(
+        "on_accent",
+        palette.on_accent,
+        &colors.child("accent"),
+        palette.accent,
+        4.5,
+    );
     Ok(palette)
 }
 

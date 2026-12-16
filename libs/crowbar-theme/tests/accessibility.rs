@@ -223,3 +223,54 @@ fn high_contrast_has_readable_selections_and_boundaries_in_every_tone() {
         }
     }
 }
+
+#[test]
+fn a_dim_focus_on_a_selected_row_can_be_repaired_without_replacing_the_private_design() {
+    use crowbar_theme::{accessibility::ContrastMode, preferences::AppearancePreferences};
+    let mut colors = builtin::nullkeel_dark().colors;
+    colors.canvas = 0x130d10;
+    colors.focus = 0x939393;
+    let bg = colors.surface_elevated;
+    assert!(contrast_ratio(colors.focus, bg) >= 4.5);
+    assert!(contrast_ratio(colors.focus, review::selection(&colors, bg)) < 4.5);
+    let live = AppearancePreferences::default().display_colors(Appearance::Dark, &colors, Default::default());
+    assert_eq!(live.contrast, ContrastMode::Adjusted);
+    assert_eq!(live.colors.canvas, colors.canvas);
+    assert_ne!(live.colors.focus, colors.focus);
+    for bg in [colors.canvas, colors.surface, colors.surface_elevated] {
+        assert!(contrast_ratio(live.colors.focus, review::selection(&live.colors, bg)) >= 4.5);
+    }
+    colors.focus = live.colors.focus;
+    assert_eq!(live.colors, colors);
+}
+
+#[test]
+fn a_protected_value_outranks_high_contrast_and_keeps_the_lower_choice() {
+    use crowbar_theme::{
+        personalization::{Field, Source},
+        preferences::AppearancePreferences,
+    };
+    let prefs = AppearancePreferences {
+        high_contrast: true,
+        studio: true,
+        ..Default::default()
+    };
+    let accent = Field {
+        protected: Some("#ffeeaa".parse().unwrap()),
+        locked: Some("#91d2ff".parse().unwrap()),
+        ..Default::default()
+    };
+    let displayed = prefs.display_colors(Appearance::Light, &builtin::nord().colors, accent);
+    assert_eq!(displayed.accent.choice_source, Source::Locked);
+    assert_eq!(displayed.accent.source, Source::Protected);
+    assert_eq!(displayed.colors.accent, 0xffeeaa);
+    assert_eq!(displayed.accent.choice.rgb(), 0x91d2ff);
+    readable(&displayed.colors);
+    let motion = prefs.motion(Field {
+        protected: Some(false),
+        app: Some(true),
+        ..Default::default()
+    });
+    assert_eq!(motion.source, Source::Protected);
+    assert!(!motion.value && motion.choice);
+}

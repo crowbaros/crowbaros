@@ -504,3 +504,28 @@ fn standalone_defaults_can_supply_required_fields_but_cannot_hide_bad_input() {
         rejected(check(&theme), path);
     }
 }
+
+#[test]
+fn validation_reports_a_muted_label_that_fails_only_on_the_composited_selection() {
+    let mut source = harbor();
+    let colors = &mut source["variants"]["dark"]["colors"];
+    colors["muted"] = json!("#a0a0a0");
+    let c: crate::ThemeColors = serde_json::from_value(colors.clone()).unwrap();
+    let plain = c.surface_elevated;
+    let selected = crate::color::selection_background(plain, c.focus);
+    let ratio = crate::contrast_ratio(c.muted, selected);
+    assert!(crate::contrast_ratio(c.muted, plain) >= 4.5 && ratio < 4.5);
+    let report = check(&source).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.path == "variants.dark.colors.muted"
+                && warning.against == "variants.dark.colors.surface_elevated (selection)"
+                && (warning.ratio - ratio).abs() < 1e-9
+                && (warning.minimum - 4.5).abs() < 1e-9),
+        "{:?}",
+        report.warnings
+    );
+    assert!(report.warnings.iter().all(|w| w.against.ends_with(" (selection)")));
+}
