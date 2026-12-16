@@ -563,3 +563,47 @@ fn a_restored_palette_cannot_mask_changed_artwork_or_a_lock() {
     assert!(!saved.unchanged());
     assert!(open_draft(&paths, "cove").unwrap().unchanged());
 }
+
+#[test]
+fn comparing_working_and_saved_tones_never_reopens_artwork_or_edits_either_draft() {
+    use crowbar_actions::appearance::drafts::{ColorChange, PictureUse, summaries};
+    use crowbar_theme::{color::Rgb, editing::Role};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut work = Draft::duplicate(&paths, "nullkeel-dark").unwrap();
+    work.name = "Breakwater".into();
+    work.change_color(ColorChange::Set {
+        role: Role::Keyword,
+        value: Rgb::from_color(0xcc8844),
+    })
+    .unwrap();
+    work.change_color(ColorChange::Companion {}).unwrap();
+    let source = home.path().join("Harbor.bmp");
+    image(&source, [12, 104, 238], [34, 88, 145]);
+    work.picture(&source, PictureUse::Add).unwrap();
+    let mut work = save_draft(&paths, &work).unwrap();
+    let rows = summaries(&paths).unwrap();
+    let saved = &rows[0];
+    assert_eq!(work.saved(), Some(saved));
+    assert_eq!(work.variant, Appearance::Light);
+    std::fs::remove_dir_all(paths.config_dir().join("theme-drafts")).unwrap();
+    for tone in Appearance::ALL {
+        let mut expected = work.clone();
+        expected.variant = tone;
+        assert_eq!(work.colors_for(tone), expected.colors());
+        assert_eq!(saved.colors_for(tone), expected.colors());
+        assert!(work.unchanged());
+    }
+    work.change_color(ColorChange::Set {
+        role: Role::Ansi15,
+        value: Rgb::from_color(0xaeddee),
+    })
+    .unwrap();
+    assert_ne!(work.colors(), saved.colors_for(work.variant));
+    assert_eq!(work.saved(), Some(saved));
+    assert!(!work.unchanged());
+    assert_eq!(saved.info.variant, work.variant);
+    assert_eq!(work.revision(), 1);
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}

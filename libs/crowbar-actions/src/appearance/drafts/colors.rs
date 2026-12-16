@@ -24,7 +24,8 @@ pub enum ColorChange {
 
 impl Draft {
     pub fn correction(&self) -> Option<ColorPlan> {
-        self.plan.correction(self.variant, |plan| self.colors_with(plan))
+        self.plan
+            .correction(self.variant, |plan| self.colors_with(self.variant, plan))
     }
 
     pub fn change_color(&mut self, change: ColorChange) -> Result<(), ActionError> {
@@ -67,16 +68,23 @@ pub struct ColorReport {
 }
 
 impl DraftSummary {
+    /// Resolve a saved tone from the manifest alone, including linked colors and overrides.
+    pub fn colors_for(&self, tone: Appearance) -> crowbar_theme::ThemeColors {
+        self.colors_with(tone, &self.plan)
+    }
+
+    fn colors_with(&self, tone: Appearance, plan: &ColorPlan) -> crowbar_theme::ThemeColors {
+        plan.palette(
+            tone,
+            self.info.study,
+            self.info.accent,
+            self.original.as_ref().map(Original::palette),
+        )
+    }
+
     pub(super) fn report(&self) -> ColorReport {
         let tone = self.info.variant;
-        let resolve = |plan: &ColorPlan| {
-            plan.palette(
-                tone,
-                self.info.study,
-                self.info.accent,
-                self.original.as_ref().map(Original::palette),
-            )
-        };
+        let resolve = |plan: &ColorPlan| self.colors_with(tone, plan);
         let colors = resolve(&self.plan);
         let preview = self.plan.correction(tone, resolve).as_ref().map(resolve);
         let roles = Role::ALL
