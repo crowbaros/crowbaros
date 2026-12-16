@@ -1,11 +1,8 @@
 use super::copies::{self, CopyPage};
-use super::{
-    DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, directory_identity, expand_tilde_candidate, list_subdirectories,
-};
-use crowbar_protocol::lever::{DirEntry, DirListing, ProjectCopy, ProjectCopyStatus};
+use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
+use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, ProjectCopy, ProjectCopyStatus};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -131,7 +128,7 @@ impl Folder {
         }
         Ok(Self {
             path: name.to_string(),
-            identity: directory_identity(metadata.dev(), metadata.ino(), metadata.created().ok()),
+            identity: DirectoryIdentity::from(&metadata).0,
         })
     }
 
@@ -386,6 +383,7 @@ pub(crate) enum FolderJob {
     },
     Open {
         path: String,
+        expected_identity: Option<DirectoryIdentity>,
         project: Option<String>,
         reserved: Vec<Folder>,
     },
@@ -430,9 +428,20 @@ impl FolderJob {
             Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
             Self::Open {
                 path,
+                expected_identity,
                 project,
                 reserved,
-            } => CheckedFolders::Opened(Folder::open(&path, home, &reserved)?, project),
+            } => {
+                let folder = Folder::open(&path, home, &reserved)?;
+                if let Some(expected) = expected_identity
+                    && (folder.path != path || folder.identity != expected.0)
+                {
+                    return Err(ProjectError::Filesystem(
+                        "The cloned folder moved or was replaced. Restore it here and try again, or go back to choose a folder.".into(),
+                    ));
+                }
+                CheckedFolders::Opened(folder, project)
+            }
             Self::Choose { thread, cwd, project } => CheckedFolders::Choice {
                 thread,
                 folders: Folder::ancestors(&cwd),

@@ -189,7 +189,8 @@ fn shell_search_project_and_path_fields_never_request_spelling(cx: &mut TestAppC
             v.filter_input.clone(),
             v.picker_search.clone(),
             v.project_name_input.clone(),
-            v.project_folder_input.clone(),
+            v.clone_fields().remote.clone(),
+            v.clone_fields().destination.clone(),
             v.rename_input.clone(),
         ]
     });

@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: MIT
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, DirEntry, DirListing};
+use crate::agent::types::{AgentCommand, CloneJob, DirEntry, DirListing};
+use crowbar_actions::git::ClonedRepository;
+use crowbar_protocol::launcher::GitCloneArgs;
 use crowbar_protocol::lever::ProjectSummary;
 use std::sync::Arc;
+
+mod clone;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CloneStep {
+    Edit(String),
+    Review(GitCloneArgs),
+    Running(CloneJob),
+    Cloned(ClonedRepository),
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ProjectPanel {
@@ -13,6 +25,7 @@ pub(crate) enum ProjectPanel {
         new_thread: bool,
     },
     Add,
+    Clone(CloneStep),
     Inspect(String),
     Choose {
         thread: String,
@@ -65,14 +78,24 @@ impl ProjectFormState {
         self.close();
         self.panel = panel;
         self.place = self.making().then(|| "~/Projects".into());
-        self.folder = self.place.clone().unwrap_or_else(|| "~".into());
+        let cloning = matches!(self.panel, ProjectPanel::Clone(_));
+        self.folder = if cloning {
+            String::new()
+        } else {
+            self.place.clone().unwrap_or_else(|| "~".into())
+        };
         effects.push(AgentEffect::SetProjectNameText(String::new()));
         effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
         effects.push(AgentEffect::ProjectFormOpened);
-        effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+        effects.push(AgentEffect::Focus(if cloning {
+            FocusTarget::ProjectRemote
+        } else {
+            FocusTarget::ProjectName
+        }));
     }
 
     pub(crate) fn close(&mut self) -> bool {
+        self.cancel_clone();
         let was_open = self.is_open();
         *self = Self {
             saved: std::mem::take(&mut self.saved),
@@ -112,7 +135,11 @@ impl ProjectFormState {
                 let Some(path) = path.filter(|p| Some(p) == self.browse_dir.as_ref()) else {
                     return;
                 };
-                AgentCommand::OpenProject { path, create: false }
+                AgentCommand::OpenProject {
+                    path,
+                    create: false,
+                    expected_identity: None,
+                }
             }
             ProjectPanel::Add => {
                 let (Some(name), Some(place)) = (name, self.place.as_deref()) else {
@@ -121,6 +148,7 @@ impl ProjectFormState {
                 AgentCommand::OpenProject {
                     path: join_project_place(place, &name),
                     create: true,
+                    expected_identity: None,
                 }
             }
             ProjectPanel::Inspect(id) if self.get(id).is_some() && self.browse_open => {
@@ -194,6 +222,12 @@ impl ProjectFormState {
     }
 
     pub(super) fn folder_changed(&mut self, state: &mut AgentState, folder: String, effects: &mut Vec<AgentEffect>) {
+        if matches!(
+            self.panel,
+            ProjectPanel::Clone(CloneStep::Review(_) | CloneStep::Running(_) | CloneStep::Cloned(_))
+        ) {
+            return;
+        }
         let changed = folder != self.folder;
         self.folder.clone_from(&folder);
         if changed {

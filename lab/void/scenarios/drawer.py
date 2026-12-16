@@ -53,12 +53,25 @@ def completed(view):
 def project_fixture(stub, root):
     stub.session.python(f"""
 from pathlib import Path
+import os
 import subprocess
 root = Path({root!r})
 repo = root / 'CrowbarOS'
 (repo / 'src/ui').mkdir(parents=True)
-subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+git = ['git', '-c', 'user.name=Books', '-c', 'user.email=books@example.org', '-c', 'core.hooksPath=/dev/null']
+env = dict(PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+subprocess.run([*git, 'init', '--template=', '-q', str(repo)], env=env, check=True)
 (repo / 'src/ui/drawer.txt').write_text('CrowbarOS drawer')
+(repo / 'setup').write_text('#!/bin/sh\\ntouch ran-setup\\n')
+(repo / 'setup').chmod(0o755)
+subprocess.run([*git, 'add', '.'], cwd=repo, env=env, check=True)
+subprocess.run([*git, 'commit', '-qm', 'First page'], cwd=repo, env=env, check=True)
+blocked = root / 'Wait.git'
+subprocess.run([*git, 'init', '--bare', '--template=', '-q', str(blocked)], env=env, check=True)
+(blocked / 'config').unlink()
+os.mkfifo(blocked / 'config')
+(root / 'Occupied').mkdir()
+(root / 'Occupied/keep.txt').write_text('Leave this file alone')
 for folder in ('Manuscript', 'other/Manuscript'):
     (root / folder / 'Chapters').mkdir(parents=True)
     (root / folder / 'Chapters/one.txt').write_text(folder)
@@ -78,6 +91,47 @@ for path in sorted(root.rglob('*')):
     digest = path.readlink() if path.is_symlink() else hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ''
     print(path.relative_to(root), stat.st_mode, stat.st_mtime_ns, digest)
 """, stub.person)
+
+
+def clone_files(stub, target):
+    return stub.session.python(f"""
+from pathlib import Path
+import os
+import stat
+
+def private(folder):
+    info = folder.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+
+target = Path({target!r})
+staging = list(target.parent.glob('.crowbar-clone-*'))
+if staging and (len(staging) != 1 or not private(staging[0]) or target.exists()):
+    print('unexpected staging')
+elif staging:
+    source = bytes(Path({stub.tmp!r}) / 'Folders/Wait.git')
+    for command in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            args = command.read_bytes().split(b'\\0')
+        except OSError:
+            continue
+        if args[0].endswith(b'git-upload-pack') and args[1:2] == [source]:
+            print('cloning')
+            break
+    else:
+        print('staging')
+elif target.is_symlink():
+    print('link')
+elif not target.exists():
+    print('absent')
+elif not private(target):
+    print('not private')
+elif ((target / '.git/HEAD').is_file() and (target / 'setup').is_file()
+      and not (target / 'ran-setup').exists()
+      and (target / 'src/ui/drawer.txt').read_text() == 'CrowbarOS drawer'):
+    print('cloned')
+else:
+    print('unexpected')
+""", stub.person).strip()
 
 
 def saved_projects(projects):
@@ -177,7 +231,62 @@ def exercise_projects(stub, first):
     wait_control('project:' + catalog[book][0])
     wait_control('project:' + catalog[other][0])
     listing = frame(session, '01f-projects', previous=destination, min_canvas=0.32)
+    target = stub.home + '/Projects/Reading'
+
+    def review(remote, destination=None):
+        click('project-clone-remote')
+        session.key('ctrl', 'a')
+        session.type(remote)
+        if destination:
+            session.key('tab')
+            session.key('ctrl', 'a')
+            session.type(destination)
+        session.key('ret')
+        wait_control('project-clone-confirm')
+
+    def unchanged(reason):
+        view = wait_control('project-clone-error')
+        projects = view.get('projects', [])
+        session.check(reason, len(projects) == len(catalog) and saved_projects(projects) == catalog
+                      and clone_files(stub, target) == 'absent' and not stub.stub_requests())
+
+    click('project-source:clone')
+    review(root + '/Wait.git', target)
     session.key('esc')
+    wait_control('project-clone-review')
+    session.check('backing out of review leaves the destination untouched', clone_files(stub, target) == 'absent')
+    session.key('ret')
+    wait_control('project-clone-confirm')
+    session.key('ctrl', 'ret')
+    session.wait('Git is reading the test repository in the person’s private staging folder',
+                 lambda: clone_files(stub, target) == 'cloning')
+    click('project-clone-cancel')
+    unchanged('cancelling the running clone leaves no folder or project')
+    cancelled = frame(session, '01f1-cancelled', previous=listing, min_canvas=0.32)
+    review(repo, root + '/Occupied')
+    click('project-clone-confirm')
+    unchanged('an occupied destination creates no project')
+    occupied = frame(session, '01f2-occupied', previous=cancelled, min_canvas=0.32)
+    review(root + '/Missing', target)
+    session.key('ctrl', 'ret')
+    unchanged('a failed clone leaves no destination, staging folder or project')
+    failed = frame(session, '01f3-failed', previous=occupied, min_canvas=0.32)
+    review(repo)
+    preview = frame(session, '01f4-review', previous=failed)
+    session.check('review shows the retry before Git creates anything', clone_files(stub, target) == 'absent')
+    click('project-clone-confirm')
+    saved = details(target)
+    cloned = saved_projects(saved)
+    session.check('retry opens exactly one project with the cloned folder as its primary folder',
+                  len(saved) == len(cloned) == len(catalog) + 1 and target in cloned
+                  and cloned[target][1:] == ('Reading', []) and cloned[target][0] not in {p[0] for p in catalog.values()}
+                  and all(cloned.get(path) == entry for path, entry in catalog.items()))
+    session.check('the person owns the 0700 checkout, can read the committed files and ran no supplied action',
+                  clone_files(stub, target) == 'cloned')
+    session.check('cloning preserves the source and all existing files, including the occupied folder',
+                  project_files(stub, root) == before)
+    opened = frame(session, '01f5-cloned', previous=preview)
+    click('project-close')
     wait_control('add-project')
     session.check('Lever has started no harness for the project list or folder changes',
                   stub.lever_surface({'op': 'status'})['harness_started'] is False and not stub.stub_requests())
@@ -186,12 +295,12 @@ def exercise_projects(stub, first):
                  lambda: drawer_reached_lever_idle(session.agent_view()))
     restored = session.wait('Lever answers the project list after restart',
                             lambda: stub.lever_surface({'op': 'projects'}).get('projects'))
-    session.check('Lever restores the four empty projects with the same folders and identities',
-                  len(restored) == len(saved) and saved_projects(restored) == catalog and not stub.stub_requests())
+    session.check('Lever restores all five projects with the same folders and identities',
+                  len(restored) == len(saved) and saved_projects(restored) == cloned and not stub.stub_requests())
     session.key('ctrl', 'p')
     click('project:' + catalog[book][0])
     details(book, [drawings])
-    restored = frame(session, '01g-restored', previous=listing)
+    restored = frame(session, '01g-restored', previous=opened)
     click('project-close')
     wait_control('open-lever-settings')
     return restored
@@ -320,7 +429,8 @@ def exercise_project_starts(stub, terminal):
     plus = 'new-thread-in:' + project
     stub.write_opencode_cfg(include_spare=True, folder=repo)
     session.key('meta_l', 'spc')
-    session.wait('the drawer returns to the home thread', lambda: completed(session.agent_view()))
+    home_thread = session.wait('the drawer returns to the home thread',
+                               lambda: (v := session.agent_view()) and completed(v) and v['state']['thread'])
 
     def click(control):
         stub.click_control(control, click=session.click)
@@ -365,6 +475,14 @@ def exercise_project_starts(stub, terminal):
     offers = ('stub/stub-1', 'spare/spare-1')
     listing()
     folded = frame(session, '10-folded')
+    checkout = stub.home + '/Projects/Reading'
+    click('new-thread-in:' + catalog[checkout][0])
+    fresh = draft(checkout)
+    session.check('the cloned project opens an empty draft without sending or creating a thread',
+                  [t['thread'] for t in fresh['state']['threads']] == [home_thread]
+                  and len(first_messages(stub.stub_requests())) == 1)
+    frame(session, '10a-checkout', previous=folded)
+    listing()
     click(plus)
     draft(repo)
     session.type('/model spare')

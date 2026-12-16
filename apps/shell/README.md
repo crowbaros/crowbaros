@@ -917,6 +917,11 @@ historical behavior evidence, not a current Fedora workflow.
   `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
   `project-name`, `confirm-make-project`, `project-dir:<path>`,
   `project-use-folder`, `choose-project:<id>` and `choose-project:none`.
+  `project-source:clone` opens `project-clone-remote` and
+  `project-clone-destination`. The steps offer `project-clone-review`,
+  `project-clone-edit`, `project-clone-confirm`, `project-clone-cancel`,
+  `project-clone-error` and `project-clone-open`. Control IDs carry no
+  remote or other input from the form.
   When there are saved projects, `projects` holds their IDs, names, primary
   paths and any additional folders. While the picker shows a project’s
   folders, `inspected_project` holds its ID. A control scrolled out of view
@@ -1004,6 +1009,27 @@ historical behavior evidence, not a current Fedora workflow.
   **Create folder** asks for a name and shows the destination under
   `~/Projects` before Enter confirms creation. Escape goes back one step.
   The close button or a click outside the picker closes it.
+- **Clone a Git repository** accepts an HTTPS or Git SSH address without
+  credentials, or an absolute local path. The field hides an incomplete
+  or invalid address. Tab moves to the suggested folder under home.
+  Enter a different path starting with `/` or `~/` to put the clone
+  elsewhere. The parent folder must exist and the destination must be new.
+  **Review clone** or Enter shows the remote and full destination.
+  Use Page Up and Page Down to read long paths. **Edit** or Escape
+  returns to the form. **Clone and open** or `Ctrl+Enter` asks the
+  [launcher service](../../base/launcher/README.md#cloning-a-repository)
+  to run the [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository)
+  as the person. The checkout is private.
+  **Cancel clone** or Escape stops Git. A cancellation or failure keeps
+  the fields for another attempt. On success the drawer opens the saved
+  project at its primary folder. If Git finished before cancellation,
+  the folder stays on disk and **Open project** is optional. If Lever
+  could not open the checkout, **Open project** or Enter retries that
+  step without running Git again. If Lever disconnected, wait for the
+  button to become available. If the checkout moved or another folder
+  took its place, Lever leaves both alone.
+  Restore the checkout to the destination and retry, or press Escape
+  and choose **Open folder** to open it elsewhere.
 - **New thread in** followed by the project name is the **+** beside
   that name. Press it even on a folded heading to type straight into a
   draft in the project's primary folder. Pressing the name folds or

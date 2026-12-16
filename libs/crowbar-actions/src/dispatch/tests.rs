@@ -376,6 +376,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     let windows = SocketWindows::disabled();
     let socket = PathBuf::from("/nonexistent/root-helper");
     let ctx = DispatchContext {
+        cancelled: &|| false,
         appearance_paths: None,
         input_paths: None,
         spelling_paths: None,
@@ -465,6 +466,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
     let fulcrum = SocketFulcrumBridge::disabled();
     let socket = PathBuf::from("/nonexistent/root-helper");
     let ctx = DispatchContext {
+        cancelled: &|| false,
         appearance_paths: None,
         input_paths: None,
         spelling_paths: None,

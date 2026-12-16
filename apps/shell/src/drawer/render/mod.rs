@@ -1000,6 +1000,29 @@ impl Render for AgentSurface {
                                 item.activate(this, w, cx);
                             }
                         }
+                        (ProjectStep::Clone, "enter") if !event.is_held => {
+                            use agent::controller::{CloneStep, ProjectPanel};
+                            match &this.model.read(cx).agent.project().panel {
+                                ProjectPanel::Clone(CloneStep::Edit(_))
+                                    if plain && this.clone_fields().can_review(w, cx) =>
+                                {
+                                    this.action(ThreadAction::ReviewClone, w, cx);
+                                }
+                                ProjectPanel::Clone(CloneStep::Review(_))
+                                    if modifiers.control
+                                        && !modifiers.shift
+                                        && !modifiers.alt
+                                        && !modifiers.platform =>
+                                {
+                                    this.action(ThreadAction::ConfirmClone, w, cx);
+                                }
+                                ProjectPanel::Clone(CloneStep::Cloned(_)) if plain => {
+                                    this.action(ThreadAction::OpenClone, w, cx);
+                                }
+                                _ => {}
+                            }
+                        }
+                        (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_clone(key, cx),
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
                         _ => taken = false,
                     }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod clone;
+
 use super::*;
 use crate::agent::controller::ProjectPanel;
 use crowbar_protocol::lever::ProjectSummary;
@@ -65,7 +67,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
     let open = act(&mut ctrl, use_dir("/work/Books"));
     assert!(has_command(
         &open,
-        |cmd| matches!(cmd, AgentCommand::OpenProject {path, create: false} if path == "/work/Books")
+        |cmd| matches!(cmd, AgentCommand::OpenProject { path, create: false, expected_identity: None } if path == "/work/Books")
     ));
     assert!(ctrl.project().saving);
     assert!(!has_command(&act(&mut ctrl, use_dir("/work/Books")), |_| true));
@@ -113,7 +115,7 @@ fn creating_a_project_is_explicit_and_a_refusal_never_takes_over_the_draft() {
     let create = act(&mut ctrl, ThreadAction::ConfirmMakeProject);
     assert!(has_command(
         &create,
-        |cmd| matches!(cmd, AgentCommand::OpenProject { path, create: true } if path == "~/Projects/Books")
+        |cmd| matches!(cmd, AgentCommand::OpenProject { path, create: true, expected_identity: None } if path == "~/Projects/Books")
     ));
     assert!(!ctrl.state().is_busy());
     ctrl.handle_event(AgentEvent::Error {
@@ -349,7 +351,7 @@ fn interrupted_navigation_cannot_confirm_the_previous_folder_after_reconnecting(
     ctrl.handle_event(listing("/work/B", None));
     assert!(has_command(
         &act(&mut ctrl, ThreadAction::UseProjectFolder("/work/B".into())),
-        |cmd| matches!(cmd, AgentCommand::OpenProject {path, create: false} if path == "/work/B")
+        |cmd| matches!(cmd, AgentCommand::OpenProject { path, create: false, expected_identity: None } if path == "/work/B")
     ));
 }
 

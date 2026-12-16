@@ -15,6 +15,7 @@ pub mod dispatch;
 pub mod displays;
 pub mod error;
 pub mod fulcrum;
+pub mod git;
 pub mod input;
 pub mod iwd;
 pub mod meminfo;

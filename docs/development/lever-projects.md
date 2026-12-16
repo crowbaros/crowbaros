@@ -29,7 +29,10 @@ In the [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop),
 project opens a draft in its primary folder. Change the destination in
 the draft header before sending. The first message starts an independent
 thread there, even while another thread works in that folder.
-**Add project** opens or creates a folder before the first message.
+**Add project** opens a folder, creates one
+or [clones a Git repository](../../libs/crowbar-actions/README.md#clone-a-git-repository)
+before the first message. Review the remote and destination before cloning.
+The drawer opens the completed checkout as an ordinary project.
 [Lever remembers the project](../../lever/README.md#projects-open-project-add-project-folder-choose-project)
 and recognizes work in its folders. **Make a project** can move an
 existing thread and prepare a [session handoff](../../lever/README.md#make-project).

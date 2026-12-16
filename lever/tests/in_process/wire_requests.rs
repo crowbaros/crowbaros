@@ -229,6 +229,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             key: "draft".into(),
         }),
         ClientRequest::OpenProject {
+            expected_identity: None,
             path: folder.display().to_string(),
             create: false,
         },

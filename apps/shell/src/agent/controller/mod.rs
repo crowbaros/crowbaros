@@ -38,7 +38,7 @@ pub(crate) use fetches::should_reset_offer_on_menu_close;
 #[cfg(test)]
 pub(crate) use project::browse_start_path;
 pub(crate) use project::{
-    ProjectFormState, ProjectPanel, display_folder_path, join_project_place, validate_project_form,
+    CloneStep, ProjectFormState, ProjectPanel, display_folder_path, join_project_place, validate_project_form,
 };
 use shares::Shares;
 use slash_menu::SlashMenu;

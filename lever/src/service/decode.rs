@@ -1271,10 +1271,12 @@ mod tests {
                 key: "draft".into(),
             }),
             ClientRequest::OpenProject {
+                expected_identity: None,
                 path: "~/book".into(),
                 create: true,
             },
             ClientRequest::OpenProject {
+                expected_identity: None,
                 path: "~/book".into(),
                 create: false,
             },

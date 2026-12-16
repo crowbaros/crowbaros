@@ -307,6 +307,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                     reserved: reserved.clone(),
                 },
                 FolderJob::Open {
+                    expected_identity: None,
                     path: path.into(),
                     project: None,
                     reserved: reserved.clone(),
@@ -519,6 +520,7 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
     std::os::unix::fs::symlink(&home, home.join("link")).unwrap();
     for path in ["~", "~/link"] {
         let job = FolderJob::Open {
+            expected_identity: None,
             path: path.into(),
             reserved: Vec::new(),
             project: None,

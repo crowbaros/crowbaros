@@ -42,6 +42,10 @@ pub(crate) fn split_flag(arg: &str) -> (&str, Option<&str>) {
 
 pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     match id {
+        ActionId::GitClone => match flags {
+            [remote, destination] => Ok(json!({"remote": remote, "destination": destination})),
+            _ => Err(ActionError::invalid_input("Provide a remote and a destination folder.")),
+        },
         ActionId::AppearanceGet
         | ActionId::AppearanceSync
         | ActionId::AppearanceReset

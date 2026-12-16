@@ -162,6 +162,12 @@ pub(crate) enum ThreadAction {
     },
     Archive,
     AddProject,
+    CloneProject,
+    ReviewClone,
+    ConfirmClone,
+    EditClone,
+    CancelClone,
+    OpenClone,
     InspectProject(String),
     AskChooseProject,
     ChooseProject(Option<String>),
@@ -628,6 +634,7 @@ pub(crate) enum FocusTarget {
     Surface,
     Composer,
     ProjectName,
+    ProjectRemote,
     ProjectFolder,
 }
 
@@ -654,6 +661,7 @@ pub(crate) enum AgentIntent {
     DraftChanged(String),
     AcceptSuggestion(String),
     ProjectNameChanged(String),
+    ProjectRemoteChanged(String),
     ProjectFolderChanged(String),
     Enter,
     TakeMenuRow,
@@ -829,6 +837,7 @@ pub(crate) enum RootOp {
 /// runtime and GPUI view to carry out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEffect {
+    CloneRepository(super::super::types::CloneJob),
     SendLeverCommand(AgentCommand),
     /// Grants a human-verified Share in Fulcrum.
     GrantShare(ShareGrant),

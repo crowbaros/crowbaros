@@ -162,11 +162,42 @@ class FocusedDrawer(unittest.TestCase):
         stub = agent_threads.StubModelSession(self.session)
         self.session.python.side_effect = lambda code, user: subprocess.check_output([sys.executable, '-c', code], text=True)
         with tempfile.TemporaryDirectory() as tmp:
+            stub.tmp = tmp
             root = Path(tmp) / 'Folders'
             drawer.project_fixture(stub, str(root))
             self.assertTrue((root / 'CrowbarOS/.git/HEAD').is_file())
             self.assertEqual((root / 'Alias').resolve(), root / 'Manuscript')
+            self.assertTrue((root / 'Wait.git/config').is_fifo())
             before = drawer.project_files(stub, str(root))
+            target = Path(tmp) / 'home/Projects/Reading'
+            target.parent.mkdir(parents=True)
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'absent')
+            target.mkdir(mode=0o700)
+            subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '-q', '--no-local', '--template=',
+                            str(root / 'CrowbarOS'), str(target)], check=True, env=dict(
+                                PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null'))
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'cloned')
+            self.assertEqual(self.session.python.call_args.args[1], stub.person)
+            target.chmod(0o755)
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'not private')
+            target.chmod(0o700)
+            with patch.object(self.session, 'python', side_effect=lambda code, user: subprocess.check_output(
+                    [sys.executable, '-c', 'import os\nos.geteuid = lambda: -1\n' + code], text=True)):
+                self.assertEqual(drawer.clone_files(stub, str(target)), 'not private')
+            (target / 'ran-setup').touch()
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'unexpected')
+            target.rename(target.parent / '.crowbar-clone-leftover')
+            (target.parent / '.crowbar-clone-leftover').chmod(0o755)
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'unexpected staging')
+            (target.parent / '.crowbar-clone-leftover').chmod(0o700)
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'staging')
+            with subprocess.Popen(['git-upload-pack', str(root / 'Wait.git')], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as upload:
+                try:
+                    self.assertEqual(drawer.clone_files(stub, str(target)), 'cloning')
+                finally:
+                    upload.kill()
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'staging')
             self.assertEqual(drawer.project_files(stub, str(root)), before)
             (root / 'CrowbarOS/src/ui/drawer.txt').write_text('changed')
             after = drawer.project_files(stub, str(root))
@@ -176,7 +207,8 @@ class FocusedDrawer(unittest.TestCase):
             self.assertNotEqual(after, drawer.project_files(stub, str(root)))
 
     def drive_projects(self, *, duplicate=False, changed=False, restarted=True, early=False, harness=False,
-                       selected='book', started=False):
+                       selected='book', started=False, duplicate_clone=False, cancelled='absent', failed='absent',
+                       checkout='cloned', occupied_changed=False, premature=False):
         session = self.session
         stub = agent_threads.StubModelSession(session)
         stub.stub_requests = Mock(return_value=[])
@@ -193,8 +225,15 @@ class FocusedDrawer(unittest.TestCase):
         alias = [*two, dict(plain, id='alias', primary=root + '/Alias')] if duplicate else two
         three = [*two, dict(plain, id='second', primary=other)]
         four = [*three, dict(id='new', name='drawer-proj', primary=created)]
-        stub.lever_surface = Mock(side_effect=[{'harness_started': started}, {'projects': four[::-1] if restarted else three}])
-        session.python.side_effect = ['', 'same', 'different' if changed else 'same']
+        target = stub.home + '/Projects/Reading'
+        clone = dict(id='clone', name='Reading', primary=target)
+        five = [*four, clone]
+        if duplicate_clone:
+            five.append(dict(clone, id='extra'))
+        stub.lever_surface = Mock(side_effect=[{'harness_started': started}, {'projects': five[::-1] if restarted else four}])
+        session.python.side_effect = ['', 'same', 'different' if changed else 'same',
+                                      'absent', 'cloning', cancelled, 'absent', failed, 'cloned' if premature else 'absent',
+                                      checkout, 'different' if occupied_changed else 'same']
         session.guest.ssh.side_effect = [Mock(returncode=1 if early else 0), Mock(returncode=0)]
         idle = dict(configured=True, connected=True, lever_version='1', harness_started=harness,
                     no_harness=False, model=None, models_chosen=False, turns=[], threads=[], mark='idle')
@@ -212,6 +251,9 @@ class FocusedDrawer(unittest.TestCase):
         choose = view('project-source:folder')
         use = view('project-use-folder')
         close = view('project-close')
+        remote = view('project-clone-remote')
+        confirm = view('project-clone-confirm')
+        error = view('project-clone-error', four)
         session.agent_view.side_effect = [
             choose, *go(repo + '/src/ui', repo), view('project-dir:' + root), details([repository]),
             choose, *go(book, book + '/Chapters'), use, details([repository, plain]),
@@ -219,8 +261,11 @@ class FocusedDrawer(unittest.TestCase):
             close, view('add-project'), choose, *go(root + '/Alias', book + '/Chapters'), details(alias, 'book'),
             choose, *go(other, other + '/Chapters'), details(three),
             view('project-source:new'), view('project-name'), details(four),
-            view('project:book'), view('project:second'), view('add-project'), view('add-project'),
-            view('project:book'), details(four, selected), close, view('open-lever-settings'),
+            view('project:book'), view('project:second'), view('project-source:clone'),
+            remote, confirm, view('project-clone-review'), confirm, view('project-clone-cancel'), error,
+            remote, confirm, confirm, error, remote, confirm, error, remote, confirm, confirm, details(five),
+            close, view('add-project'), view('add-project'),
+            view('project:book'), details(five, selected), close, view('open-lever-settings'),
         ]
 
         def wait(name, probe, **kwargs):
@@ -237,12 +282,33 @@ class FocusedDrawer(unittest.TestCase):
         self.assertIn(call('ctrl', 'ret'), session.key.call_args_list)
         self.assertIn(call('ctrl', 'p'), session.key.call_args_list)
         self.assertEqual(session.type.call_args_list, [call(repo + '/src/ui'), call(book), call(art),
-                                                      call(root + '/Alias'), call(other), call('drawer-proj')])
+                                                      call(root + '/Alias'), call(other), call('drawer-proj'),
+                                                      call(root + '/Wait.git'), call(target), call(repo), call(root + '/Occupied'),
+                                                      call(root + '/Missing'), call(target), call(repo)])
         return [c.args[1] for c in capture.call_args_list]
 
     def test_the_project_walkthrough_uses_both_keys_and_pointer_before_the_first_message(self):
         self.assertEqual(self.drive_projects(), ['01a-add', '01b-repository', '01c-folder', '01d-folders',
-                                                 '01e-create', '01f-projects', '01g-restored'])
+                                                 '01e-create', '01f-projects', '01f1-cancelled', '01f2-occupied',
+                                                 '01f3-failed', '01f4-review', '01f5-cloned', '01g-restored'])
+
+    def test_the_walkthrough_rejects_a_partial_or_premature_checkout(self):
+        with self.assertRaisesRegex(AssertionError, 'cancelling the running clone'):
+            self.drive_projects(cancelled='staging')
+        with self.assertRaisesRegex(AssertionError, 'a failed clone'):
+            self.drive_projects(failed='staging')
+        with self.assertRaisesRegex(AssertionError, 'before Git creates anything'):
+            self.drive_projects(premature=True)
+
+    def test_the_walkthrough_rejects_a_duplicate_clone_or_changed_files(self):
+        with self.assertRaisesRegex(AssertionError, 'exactly one project'):
+            self.drive_projects(duplicate_clone=True)
+        with self.assertRaisesRegex(AssertionError, 'ran no supplied action'):
+            self.drive_projects(checkout='unexpected')
+        with self.assertRaisesRegex(AssertionError, 'person owns the 0700 checkout'):
+            self.drive_projects(checkout='not private')
+        with self.assertRaisesRegex(AssertionError, 'including the occupied folder'):
+            self.drive_projects(occupied_changed=True)
 
     def test_the_walkthrough_rejects_an_alias_duplicate(self):
         with self.assertRaisesRegex(AssertionError, 'opening an alias'):
@@ -257,7 +323,7 @@ class FocusedDrawer(unittest.TestCase):
             self.drive_projects(changed=True)
 
     def test_the_walkthrough_rejects_a_missing_project_after_restart(self):
-        with self.assertRaisesRegex(AssertionError, 'restores the four empty projects'):
+        with self.assertRaisesRegex(AssertionError, 'restores all five projects'):
             self.drive_projects(restarted=False)
 
     def test_the_walkthrough_rejects_creating_the_folder_before_confirmation(self):
@@ -333,15 +399,17 @@ class FocusedDrawer(unittest.TestCase):
         stub = agent_threads.StubModelSession(s)
         root = stub.tmp + '/Folders'
         repo, book, other = root + '/CrowbarOS', root + '/Manuscript', root + '/other/Manuscript'
+        checkout = stub.home + '/Projects/Reading'
         projects = [dict(id=key, name=Path(path).name, primary=path)
-                    for key, path in [('book', book), ('repo', repo), ('other', other)]]
+                    for key, path in [('book', book), ('repo', repo), ('other', other), ('clone', checkout)]]
         stub.lever_surface = Mock(return_value=dict(projects=projects))
         stub.write_opencode_cfg = Mock()
         anchor = 'project-hold original'
         messages = [anchor] + [f'project-pwd-check child-{index}' for index in range(3)]
         original = dict(thread='0', working=True)
         starts = [dict(has_tools=True, prompt=m, model='spare-1', effort='high', decision='tool_call') for m in messages]
-        stub.stub_requests = Mock(side_effect=[[dict(has_tools=True, prompt=drawer.DRAFT)], starts[:1], starts])
+        sent = [dict(has_tools=True, prompt=drawer.DRAFT)]
+        stub.stub_requests = Mock(side_effect=[sent, sent, starts[:1], starts])
         models = [dict(id='stub/stub-1'), dict(id='spare/spare-1')]
 
         def view(*controls, draft='', **state):
@@ -359,9 +427,11 @@ class FocusedDrawer(unittest.TestCase):
             thread = dict(thread=str(i), cwd=repo, project='repo')
             return view(thread=str(i), turns=[turn], threads=[thread, original] if i else [thread])
 
-        listed = view('new-thread-in:repo', 'thread:0', 'new-thread', list_view=True)
+        listed = view('new-thread-in:repo', 'new-thread-in:clone', 'thread:0', 'new-thread', list_view=True)
         home = view('copy:md-1', thread='home', turns=[dict(state=dict(kind='done'))])
-        views = [home, listed, listed, view('draft-destination', cwd=repo, models=models),
+        fresh = view('draft-destination', cwd=checkout, models=[], threads=[dict(thread='home')])
+        views = [home, listed, listed, fresh,
+                 listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
                  dict(view(pending_model='spare/spare-1', draft='/effort '), list=dict(items=['choice:high', 'choice:low'])),
                  dict(view(), list=dict(items=['choice:high'])), view(pending_model='spare/spare-1', pending_effort='high'),
@@ -392,7 +462,7 @@ class FocusedDrawer(unittest.TestCase):
         with patch.object(drawer, 'frame') as capture:
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
-                         ['10-folded', '11-project', '12-model', '13-unavailable', '14-working',
+                         ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable', '14-working',
                           '15-concurrent', '16-complete', '17-no-project', '18-closed'])
         self.assertEqual(s.key.call_args_list.count(call('down')), 3)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)

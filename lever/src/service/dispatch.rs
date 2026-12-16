@@ -342,9 +342,13 @@ impl Service {
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
             ClientRequest::CancelProjectCopy(request) => self.cancel_project_copy(&request),
-            ClientRequest::OpenProject { path, create } => self.handle_open_project(peer_id, path, create, None),
+            ClientRequest::OpenProject {
+                path,
+                create,
+                expected_identity,
+            } => self.handle_open_project(peer_id, path, create, expected_identity, None),
             ClientRequest::AddProjectFolder { project, path } => {
-                self.handle_open_project(peer_id, path, false, Some(project))
+                self.handle_open_project(peer_id, path, false, None, Some(project))
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),

@@ -325,7 +325,15 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
                 AgentCommand::MarkUnread { thread, unread: false } => ClientRequest::Seen { thread },
                 AgentCommand::Transcript { thread } => ClientRequest::Transcript { thread },
-                AgentCommand::OpenProject { path, create } => ClientRequest::OpenProject { path, create },
+                AgentCommand::OpenProject {
+                    path,
+                    create,
+                    expected_identity,
+                } => ClientRequest::OpenProject {
+                    path,
+                    create,
+                    expected_identity,
+                },
                 AgentCommand::AddProjectFolder { project, path } => ClientRequest::AddProjectFolder { project, path },
                 AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
                 AgentCommand::MakeProject {

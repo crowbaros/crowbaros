@@ -287,13 +287,12 @@ that takes no other program's word for who is asking.
   [`policy.rs`](../compositor/src/policy.rs) is the one table that says which
   identity is offered which global.
 - **The shell is apart from the person.** It cannot read or write the
-  person's home, so the launcher service, which runs as the person, saves and
-  reads the person's settings for it, opens files in
-  their default app, runs the file chooser portal, and inspects private
-  attachment paths (metadata only for documents, magic-verified bytes for real
-  images). The root helper
-  refuses the shell's account, so the shell reaches power acts through the
-  launcher service.
+  person's home. The launcher service runs as the person. It reads and
+  saves settings for the shell, opens files in their default app, clones
+  repositories, runs the file chooser portal and inspects private attachment
+  paths (metadata only for documents, magic-verified bytes for real images).
+  The root helper refuses the shell's account, so the shell reaches power
+  acts through the launcher service.
 - **The Model is not part of what CrowbarOS trusts.**
 
 ### An act as root
@@ -864,6 +863,19 @@ today from the deliveries that establish these guarantees.
   and first turn together before launch.
   Reconcile retries by request identity. Publish changes to authorized clients.
   Opening a draft, project or saved record starts no harness session.
+- **Cloning and opening are separate operations.** The drawer confirms the
+  remote and destination together. A shell worker sends them over the
+  [launcher service's shell socket](../base/launcher/README.md#cloning-a-repository).
+  The launcher runs the [Git action](../libs/crowbar-actions/README.md#clone-a-git-repository)
+  as the person, who owns both the private staging folder and the checkout.
+  Closing the write half cancels work until publication. Only a successful
+  reply to the current attempt lets the drawer open the reviewed destination
+  through Lever's `open-project` with creation off. The action takes the
+  directory identity from the private checkout before publication. The
+  launcher returns it to the shell, which supplies it on the first open
+  and every retry. Lever's folder worker verifies the reviewed path and
+  identity before registration. A moved or replaced checkout needs a
+  deliberate choice. The remote stays out of the project definition.
 - **The local record serves navigation.** Persist independent drafts and
   their staged material privately, distinct from sent turns, queues and
   live shares. Acknowledge a send before retiring its draft. After a
@@ -1252,9 +1264,9 @@ record.
   them prints breaks its reader, and the reader's tests know only the text
   they were written against. The check that gives each program an owner
   reads names, so it cannot tell when a program changes what it prints.
-- **The shell cannot reach the person's files.** It runs as an account of its own. The cost: every
-  act of the shell's on the person's settings, a screenshot, or the wallpaper
-  is a request to the launcher service.
+- **The shell cannot reach the person's files.** It runs as an account of its own.
+  The shell asks the launcher service to act on the person's settings, save
+  screenshots, read the wallpaper and clone repositories.
 - **The helpers are one binary.** The root helper shares the snapshot and
   password code with `crowbar-snapshots` and the unlock helper in one
   process image, with no second program, lockfile, or CI job. The cost: the

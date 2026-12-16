@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Client, Session, Ticket, stale};
-use crate::{InFlight, WriteLocks, person_state, sys::Account};
+use crate::{InFlight, WriteLocks, disconnected, person_state, sys::Account};
 use crowbar_actions::{
     ActionError, ErrorKind,
     appearance::{self, AppearanceError, AppearancePaths, ThemeTrial},
@@ -142,17 +142,6 @@ fn reviewed_tile(
         return Err(stale());
     }
     Ok(choice)
-}
-
-fn disconnected(stream: &UnixStream) -> bool {
-    let mut fds = [PollFd::new(stream, PollFlags::IN)];
-    loop {
-        match poll(&mut fds, Some(&Timespec::default())) {
-            Err(Errno::INTR) => continue,
-            Ok(0) => return false,
-            _ => return true,
-        }
-    }
 }
 
 impl Trials {

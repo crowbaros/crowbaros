@@ -11,6 +11,21 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn an_open_project_request_can_omit_the_checkout_identity_but_cannot_silently_lose_it() {
+    let mut wire = json!({"op":"open-project","path":"/work/Book"});
+    let ordinary: ClientRequest = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(ordinary).unwrap(), wire);
+    wire["expected_identity"] = json!("2:8:42");
+    let checkout: ClientRequest = serde_json::from_value(wire.clone()).unwrap();
+    assert!(!format!("{checkout:?}").contains("2:8:42"));
+    assert_eq!(serde_json::to_value(checkout).unwrap(), wire);
+    for invalid in [Value::Null, json!(false), json!("")] {
+        wire["expected_identity"] = invalid;
+        assert!(serde_json::from_value::<ClientRequest>(wire.clone()).is_err());
+    }
+}
+
+#[test]
 fn desktop_window_carries_the_thread_that_opened_it_and_old_json_still_parses() {
     let old: DesktopWindow =
         serde_json::from_value(json!({ "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 })).unwrap();

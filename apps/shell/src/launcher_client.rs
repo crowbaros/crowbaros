@@ -5,6 +5,7 @@
 //! defines, which the launcher service reads, and reads the replies that
 //! module defines, which the launcher service writes.
 
+pub(crate) mod git;
 pub(crate) mod spelling;
 pub(crate) mod switcher;
 pub(crate) mod watch;

@@ -6,11 +6,9 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{
-    CheckedFolders, Folder, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget, directory_identity,
-};
+use crate::project::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, ProjectDelegation};
+use crowbar_protocol::lever::{ClientRequest, DirectoryIdentity, ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -219,7 +217,7 @@ fn resolve(
         }
         Some(ReviewFolder {
             cwd: cwd.into_os_string().into_string().ok()?,
-            identity: directory_identity(project.dev(), project.ino(), project.created().ok()),
+            identity: DirectoryIdentity::from(&project).0,
         })
     } else {
         None
@@ -558,21 +556,6 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
-
-    #[test]
-    fn a_recycled_directory_inode_with_a_new_creation_time_has_another_identity() {
-        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-        let second = first + Duration::from_nanos(1);
-        assert_ne!(
-            directory_identity(2, 8, Some(first)),
-            directory_identity(2, 8, Some(second))
-        );
-        assert_ne!(directory_identity(2, 8, Some(first)), directory_identity(2, 8, None));
-        assert_ne!(directory_identity(2, 8, None), directory_identity(3, 8, None));
-        assert_ne!(directory_identity(2, 8, None), directory_identity(2, 9, None));
-    }
-
     #[test]
     fn a_slow_folder_has_a_deadline_and_cannot_block_unrelated_matches() {
         let start = Instant::now();

@@ -4,15 +4,15 @@ mod stage;
 #[cfg(test)]
 mod tests;
 
-use super::{ProjectError, directory_identity};
+use super::ProjectError;
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
-    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, ProjectCopy, ProjectCopyStatus,
+    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, ProjectCopy,
+    ProjectCopyStatus,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -100,7 +100,7 @@ pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
 }
 
 fn identity(meta: &Metadata) -> String {
-    directory_identity(meta.dev(), meta.ino(), meta.created().ok())
+    DirectoryIdentity::from(meta).0
 }
 
 fn open_folder(path: &Path) -> io::Result<File> {
