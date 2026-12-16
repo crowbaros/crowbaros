@@ -146,7 +146,8 @@ through Dark, Light and Warm Paper without editing the draft.
 The two sides scroll together through the same 17 [scenes](#review-scenes).
 Use the wheel, Up and Down, Page Up and Page Down, Home or End.
 In a narrow window you see one side at a time. Switch between them to
-compare the same part of a scene.
+compare the same part of a scene. Changing sides keeps your place even
+when one draft has unsaved edits.
 
 ![Dark and light versions of the same notification and Agent thread.](docs/assets/compare-scenes.webp)
 
@@ -159,15 +160,17 @@ role. **Same colors** refers to the palette. Pictures can still differ.
 The values beside the arrows come from the designs. The examples use
 readable colors and follow [high contrast](docs/assets/compare-compact.webp)
 and Studio Mode. In a small window, hover over the role for the scene
-name and both hex values. A screen reader announces the same details.
+name and both hex values. The status label includes those details for
+screen readers.
 
 ### Try a saved side
 
 Choose **Try A on desktop** or **Try B on desktop** (Ctrl+T). The shell
 and participating apps show the chosen tone for up to two minutes.
 The desktop keeps a pinned photo and honors your personal locks.
-An unsaved side stays in the simulator. Return to the editor and save it
-if you want to try it on the desktop.
+An unsaved side stays in the simulator. In a narrow window the toolbar
+shows a save reminder in place of **Try**. Return to the editor and save
+the draft if you want to try it on the desktop.
 
 ![A light draft on the desktop with Cancel desktop preview focused above the comparison.](docs/assets/compare-trial.webp)
 

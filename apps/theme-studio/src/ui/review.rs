@@ -147,6 +147,7 @@ pub(super) fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette, mark: Option<I
                 .gap_1()
                 .px_3()
                 .py_2()
+                .when(narrow, Styled::py_1)
                 .rounded_t(px(RADIUS_CARD - 1.))
                 .bg(rgb(c.surface))
                 .text_color(rgb(title))

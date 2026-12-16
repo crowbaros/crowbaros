@@ -338,6 +338,66 @@ fn switching_between_unsaved_work_and_its_save_keeps_the_last_scene_in_view(cx: 
 }
 
 #[gpui::test]
+fn compact_save_guidance_keeps_the_same_scene_area_on_both_sides(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, pair);
+    keys(cx, "escape ctrl-l ctrl-shift-c");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for width in [213., 339., 340., 459., 460., 540., 679.] {
+        cx.simulate_resize(size(px(width), px(133.)));
+        keys(cx, "left");
+        let tree = assert_window_tree(cx);
+        let hint = tree
+            .find(Role::Status, "Save draft to try A on the desktop.")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let contrast = tree.find(Role::Status, "High contrast").unwrap().bounds.unwrap();
+        let tone = tree.find(Role::Button, "Change tone for A").unwrap().bounds.unwrap();
+        let expand = tree
+            .find(Role::Button, "Exit full screen")
+            .unwrap()
+            .bounds
+            .unwrap_or_else(|| panic!("Full screen hidden at {width}: {tone:?} {hint:?} {contrast:?}"));
+        assert!(
+            tone.x1 <= hint.x0
+                && hint.x1 <= contrast.x0
+                && contrast.x1 <= expand.x0
+                && expand.x1 <= f64::from(width) * scale,
+            "{width}: {tone:?} {hint:?} {contrast:?} {expand:?}"
+        );
+        let working = cx.debug_bounds("Comparison viewport").unwrap();
+        keys(cx, "right");
+        let saved = cx.debug_bounds("Comparison viewport").unwrap();
+        assert_eq!(working, saved, "scene area at {width}");
+        assert!(working.size.height >= px(43.), "{working:?}");
+    }
+}
+
+#[gpui::test]
+fn compact_background_examples_reveal_the_ground_below_the_scene_title(cx: &mut TestAppContext) {
+    let (_dir, cx) = compact_pair(cx, pair);
+    for (action, name) in [("right ctrl-l", "Canvas"), ("n n", "Elevated")] {
+        keys(cx, action);
+        status(cx, name);
+        let viewport = cx.debug_bounds("Comparison viewport").unwrap();
+        let mark = cx.debug_bounds("Compared sample").unwrap();
+        cx.update(|w, _| {
+            let scale = w.scale_factor();
+            let center = mark.center().scale(scale);
+            let quads = w.painted_quads();
+            let header = quads
+                .iter()
+                .find(|q| {
+                    q.bounds.contains(&center) && q.corner_radii.top_left.0 > 0. && q.corner_radii.bottom_left.0 == 0.
+                })
+                .expect("marked header");
+            let shown = viewport.bottom().scale(scale).0 - header.bounds.bottom().0;
+            assert!(shown >= 8. * scale, "{name} background only shows {shown} pixels");
+        });
+    }
+}
+
+#[gpui::test]
 fn compact_comparison_names_the_display_override_and_keeps_offline_help_in_view(cx: &mut TestAppContext) {
     let (_dir, cx) = compact_pair(cx, pair);
     status(cx, "High contrast");

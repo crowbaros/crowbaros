@@ -50,14 +50,9 @@ impl Comparison {
                 note
             };
             bar = bar.child(
-                div()
-                    .id("compare-display")
-                    .role(Role::Status)
+                view.notice("compare-display", tiny)
                     .aria_label(note)
                     .aria_description("Samples follow display settings. Color differences use the draft values.")
-                    .text_color(rgb(palette.muted))
-                    .text_size(palette.interface.px(if tiny { 10. } else { 12. }))
-                    .when(tiny, |d| d.line_height(px(13.)).text_center())
                     .child(visible),
             );
         }
@@ -100,6 +95,15 @@ impl View<'_> {
         .h(px(28.))
     }
 
+    fn notice(&self, id: &'static str, tiny: bool) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::Status)
+            .text_color(rgb(self.palette.muted))
+            .text_size(self.palette.interface.px(if tiny { 10. } else { 12. }))
+            .when(tiny, |d| d.line_height(px(13.)).text_center())
+    }
+
     fn toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
         let c = self.comparison;
         let compact = w.viewport_size().width < px(680.);
@@ -137,6 +141,20 @@ impl View<'_> {
                     .aria_keyshortcuts("Control+L")
                     .when(compact, |b| b.w(px(28.)).px_0())
                     .tooltip(move |w, cx| Tooltip::new(format!("{tone} · Ctrl+L")).build(w, cx)),
+            );
+        }
+        if compact && !c.enabled(Command::Try) {
+            let wrap = w.viewport_size().width < px(460.);
+            let hint = format!("Save draft to try {side} on the desktop.");
+            return bar.child(
+                self.notice("compare-save", wrap)
+                    .aria_label(hint.clone())
+                    .child(if wrap {
+                        format!("Save to\ntry {side}")
+                    } else {
+                        format!("Save draft to try {side}")
+                    })
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
             );
         }
         let (short, name) = if c.trial.is_some() {
@@ -454,7 +472,7 @@ impl View<'_> {
         if c.trial.is_none() {
             content = content.child(self.differences(w, cx));
         }
-        if let Some(message) = c.status() {
+        if let Some(message) = c.status().filter(|_| dual || c.enabled(Command::Try)) {
             content = content.child(
                 div()
                     .id("compare-message")
