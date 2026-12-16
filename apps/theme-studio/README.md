@@ -1,37 +1,69 @@
 # Theme Studio
 
-Theme Studio creates a desktop palette from an image, or applies an installed
-theme. The shell's palette button opens the Quick Theme Switcher for everyday
-changes and background cycling.
+Create a theme, save a draft and come back to it later. A draft stays
+private. **Save as new theme…** adds a separate copy to the theme
+library. Only **Apply** switches the desktop.
 
-Start with **Choose image…** (Ctrl+O) to open Files. Pick an accent from
-the picture and choose **Dark** or **Light** (Ctrl+L). The sample desktop
-shows the selected wallpaper and the draft palette. **Change image…**
-replaces that picture and extracts a new palette. **Add image…**
-(Ctrl+Shift+O) keeps the palette and adds a wallpaper, up to 16. Select
-a thumbnail to make it the first wallpaper. Scroll the row or use Tab
-to reach more pictures. Removing a picture keeps the palette.
+## Start a draft
 
-Give the theme an unused name and choose **Save & apply** (Ctrl+S).
-Theme Studio checks the source files again before saving. If one has
-changed, choose it again. Canceling the picker or choosing an unreadable
-image leaves the draft intact.
+- Choose **Start blank** (Ctrl+N) to work without a picture.
+- Open **Themes** (Ctrl+Shift+B), select a design and choose **Duplicate**
+  (Ctrl+D). The copy starts with the theme's own colors and wallpapers.
+  Your desktop adjustments stay separate.
+- Use **Choose image…** (Ctrl+O), drop one picture from Files into
+  the editor, or select one picture in [Files](../files/README.md) and
+  choose **Create theme…** (Ctrl+Shift+P).
 
-![A dark draft with Rain delay selected from six wallpapers](docs/assets/create.webp)
+![A draft with three wallpapers, four color studies and a separate Save draft button.](docs/assets/create.webp)
 
-Use Up, Down, Home and End in **Installed themes** to browse. Enter or
-a click applies a theme. Ctrl+R refreshes the list. The × next to a
-personal theme opens a confirmation with Cancel focused. Deleting the
-active theme restores the system design with the same ID, or Nullkeel
-Dark if no such design exists. Its wallpaper replaces the removed theme's
-pixels.
+Pick a color from the circles under **Accent**. The chip and hex value
+above them show the resulting accent after the study and readability
+adjustments. Try **Natural** for the picture's colors, **Muted** for less
+saturation, **Vivid** for a stronger accent or **Monochrome** for shades
+of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
+**Light** and **Paper** set the tone. Ctrl+L switches between dark and light.
 
-Tab and Shift+Tab move through controls. Enter or Space activates a
-button. Closing an unsaved draft with Ctrl+Q or the window controls
-offers **Keep editing** or **Discard & close**. Escape keeps the draft.
+**Change image…** replaces the selected picture and extracts new colors.
+**Add image…** (Ctrl+Shift+O) keeps the colors and adds a wallpaper, up to
+16. Select a thumbnail to make it the first wallpaper. Scroll the row or
+use Tab to reach more pictures. Removing a picture keeps the palette.
+
+## Save and reopen
+
+1. Enter an unused **Draft name** and choose **Save draft** (Ctrl+S).
+   Theme Studio checks the pictures again and copies them into the private
+   draft. Once it's saved you can move the originals.
+2. Open **Drafts** (Ctrl+B). Use Up, Down, Home and End to browse. Click
+   a draft or press Enter to open it. Ctrl+R refreshes the library.
+3. To use a saved draft on the desktop, choose **Save as new theme…**
+   (Ctrl+Shift+S). Review the name and choose **Save theme**. The new
+   design is selected in **Themes**. Choose **Apply** when you want it
+   on the desktop. Editing the draft again leaves that copy alone.
+
+If a name is in use, type a different one and retry. If another window
+has saved the draft, **Edit a copy** keeps your working choices under a
+new name. You can also reopen the saved draft. If a picture has changed,
+choose it again before saving. Canceling the picker or choosing an
+unreadable image leaves your work in place.
+
+In a narrow window, use **Library** to browse themes and drafts. Escape
+returns to the editor. F11 enters or leaves full screen. Tab and Shift+Tab
+move through controls. Enter or Space activates a button. Shift+Page Up
+and Shift+Page Down scroll the editor. Closing the window (Ctrl+Q) or
+opening another design asks before discarding unsaved edits. **Keep
+editing** and Escape return to the draft.
+
+![The compact close prompt keeps both choices visible with large bold text.](docs/assets/draft-close.webp)
+
+To remove a personal theme, select it in **Themes** and choose the trash
+icon. Cancel has focus first. Removing the active design reveals the
+installed theme with the same ID or falls back to Nullkeel Dark. The
+separate draft stays in **Drafts**.
+
+## Pictures and contrast
 
 PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF are supported. Decoding rejects
-special files, files over 64 MiB, and images over 40 megapixels; wallpapers are
+links, special files, files over 64 MiB and images over 40 megapixels. Wallpapers are
 normalized to at most 4,194,304 pixels. Transparent pixels do not vote for
 colors. Extraction uses deterministic, alpha-weighted dominant colors. Text,
 muted text, and accent/status foregrounds reach 4.5:1 on the generated
@@ -44,7 +76,7 @@ Studio Settings updates the preview without editing your draft. **Review
 scenes** measures the original palette even while an access preference
 changes the controls around it.
 
-![The original dark swatches keep their colors beside a light preview in high contrast.](docs/assets/contrast-preview.webp)
+![The desktop preview follows high contrast while the color studies keep their original swatches.](docs/assets/contrast-preview.webp)
 
 Bundles live in `/usr/share/crowbaros/themes/` or
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`). Applying
@@ -58,17 +90,26 @@ If an app needs attention, the window and the command report the saved
 choice and name the app. Run [`crowbar appearance sync`](../../libs/crowbar-actions/README.md#retrying-application-settings)
 to repair settings without repeating the edit.
 
-The window and the headless commands apply a theme and cycle its background
-through `crowbar_actions::appearance::apply_theme` and `cycle_background`,
-the functions Base's launcher calls for the shell's theme switcher.
-Theme Studio hands them the directories of its own theme store, so they write
-where it lists and saves.
+[Draft commands](../../libs/crowbar-actions/README.md#editable-theme-drafts)
+use the same images, studies and private revisions as the editor. Drafts
+live under `$XDG_CONFIG_HOME/crowbaros/theme-drafts/`. Keep this folder
+private. It contains copies of the original pictures, including any
+metadata. Drafts are separate from the installed themes and desktop history.
 
-Save and Delete share the [appearance lock](../../libs/crowbar-actions/README.md#concurrent-edits).
-The editor and `--extract` check every copied
-image before adding the design. The editor also applies it. The command
-leaves the active choice alone. If a different choice wins during
-conversion, review it before trying again.
+Saving a personal theme and deleting one use the same
+[appearance lock](../../libs/crowbar-actions/README.md#concurrent-edits)
+as other catalog writers. If the design or the effect of deleting it
+changes during confirmation, review it again. The saved theme uses the
+selected picture first, followed by the others in their existing order.
+
+## Open a picture
+
+```sh
+crowbaros-theme-studio --open "$HOME/Pictures/morning.png"
+```
+
+The desktop entry accepts one local file. An ordinary launch opens the
+start screen. Opening a picture creates an unsaved draft in a new window.
 
 ## Review scenes
 
@@ -181,7 +222,8 @@ crowbaros-theme-studio --extract /path/to/image.png 'Ocean' dark /path/to/second
 crowbaros-theme-studio --apply-theme ocean
 ```
 
-`--extract` saves without applying. Every command returns nonzero on failure.
+`--extract` creates a personal theme without applying it. To save an editable
+draft instead, use `crowbar theme create`. Every command returns nonzero on failure.
 A build with `--no-default-features` supports the same commands without GPUI.
 Image decoding and persistence run as the person. The shell receives bounded
 pixels and palette metadata through Base's launcher service and never opens

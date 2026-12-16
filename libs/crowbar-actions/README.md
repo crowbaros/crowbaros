@@ -1041,6 +1041,52 @@ when they update app settings. The `warnings` field lists any problems.
 | `write-failed` | Check the app's settings directory and retry. |
 | `reload-failed` | Restart Ghostty or retry with the session bus available. |
 
+### Editable theme drafts
+
+Use [Theme Studio](../../apps/theme-studio/README.md) or `crowbar theme`
+to make a private design. Creating, editing and saving a draft leave
+the active appearance and its history alone.
+
+```sh
+crowbar theme create "Sea Glass" --variant light --accent '#103b64'
+crowbar theme drafts --json
+crowbar theme edit sea-glass --expected-revision 1 --study muted
+crowbar theme save sea-glass --expected-revision 2 --name "Sea Mist"
+crowbar theme create "Sea Mist copy" --from sea-mist
+```
+
+- `theme create NAME` starts blank, with `--from ID` to duplicate a
+  catalog design, or with `--image PATH` to study a picture. Use an
+  unused name of up to 80 UTF-8 bytes including an ASCII letter or
+  digit. No path separators, consecutive periods or control characters.
+  The initial ID stays fixed across renames. A new draft starts at
+  revision 1.
+- `theme drafts` returns up to 128 summaries in `drafts`. Pass
+  `--offset` with a non-null `next_offset` to continue. Each record
+  includes the ID, revision, name, variant, study, source accent,
+  samples, picture count and selected zero-based index (null when
+  empty). It omits personal paths and pixels.
+- `theme edit ID` accepts `--name` and at most one picture operation.
+  `--image PATH` replaces the selected picture and extracts new colors.
+  `--add PATH` keeps the palette and selects the new wallpaper.
+  `--select INDEX` and `--remove INDEX` count from zero. Each draft
+  holds up to 16 pictures. Use absolute local paths in JSON input.
+  Terminal arguments also accept relative paths.
+- Both creation and editing take `--variant dark|light|warm-paper`,
+  `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`.
+  A supplied accent wins over extraction. The same input, study,
+  variant and accent give the same palette offline.
+- `theme save ID` puts an independent copy in the personal catalog.
+  The selected wallpaper comes first. The draft stays editable at its
+  existing revision. Omit `--name` to use the draft's name. Choose
+  another name if it is already in the catalog. Use `theme apply`
+  separately to switch the desktop.
+
+Both `edit` and `save` require `--expected-revision` from the draft you
+reviewed. A conflict leaves the newer version untouched. Check
+`theme drafts` before retrying. These revision numbers belong to each
+draft and are independent of `appearance get`.
+
 ### Themes and backgrounds
 
 `appearance set` accepts the three built-in theme and wallpaper choices.

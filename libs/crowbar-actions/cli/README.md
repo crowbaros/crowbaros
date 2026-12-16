@@ -20,6 +20,10 @@ the library cannot do without depending on the engine itself.
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.
 
+[Draft commands](../README.md#editable-theme-drafts) share private designs
+with Theme Studio. Use `crowbar theme drafts --json` to read the ID and
+revision for the next edit or catalog save.
+
 ## Build and test
 
 ```sh

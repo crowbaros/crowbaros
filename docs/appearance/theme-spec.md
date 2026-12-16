@@ -19,6 +19,13 @@ the validator accepts today.
 
 ## A complete theme
 
+The [private working draft](architecture.md#editable-drafts) has its
+own format. **Save as new theme…** writes a single-variant v1 catalog
+bundle with a complete palette and any selected artwork. A duplicate
+copies the chosen variant. The v2 family manifest and its other variants
+stay untouched. Keep private draft folders and their original picture
+copies out of shared packages.
+
 A folder with a UTF-8 `theme.json` and a complete palette suffices. This
 example defines one variant without images, downloads or dependencies.
 
