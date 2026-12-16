@@ -247,7 +247,7 @@ impl Store {
         if agent {
             current.check_agent_choice()?;
             let allowed = match owners.as_slice() {
-                [] => current.owner.is_none() || (destination.created && current.cwd != destination.cwd),
+                [] => destination.created && current.cwd != destination.cwd,
                 [one] => registered && current.owner.as_ref() == Some(one),
                 _ => false,
             };

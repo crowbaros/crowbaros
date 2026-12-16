@@ -216,9 +216,12 @@ pub(crate) fn ensure_project_dir(path: &Path) -> Result<bool, ProjectError> {
                     path.display()
                 )));
             }
-            std::fs::create_dir_all(path).map_err(|e| {
-                ProjectError::Filesystem(format!("Could not create project folder {}: {e}", path.display()))
-            })?;
+            let failed =
+                |e| ProjectError::Filesystem(format!("Could not create project folder {}: {e}", path.display()));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(failed)?;
+            }
+            std::fs::create_dir(path).map_err(failed)?;
             Ok(true)
         }
         Err(err) => Err(ProjectError::Filesystem(format!(

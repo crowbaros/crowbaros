@@ -105,6 +105,10 @@ struct History {
 
 impl History {
     fn start() -> Self {
+        Self::with_caller_in("Current")
+    }
+
+    fn with_caller_in(folder: &str) -> Self {
         let dir = TempDir::new();
         let nested = dir.0.join("Manual/Pictures");
         let alias = dir.0.join("Current");
@@ -118,7 +122,9 @@ impl History {
             drive_init_and_session(&mut svc, &handle, &mut log, &thread, name, "ask-first");
             thread
         };
-        let caller = start(&alias, "Caller");
+        let caller_dir = dir.0.join(folder);
+        std::fs::create_dir_all(&caller_dir).unwrap();
+        let caller = start(&caller_dir, "Caller");
         let target = start(&nested, "Private draft");
         let (auth, token) = mcp_credentials(&handle, &caller);
         let db = Connection::open(path).unwrap();
@@ -347,6 +353,39 @@ fn making_a_redirected_alias_a_project_cannot_replace_the_chosen_owner() {
 }
 
 #[test]
+fn make_project_leaves_existing_unregistered_folders_to_the_person() {
+    for (caller, path) in [("Work", "Manual"), ("Current", "Current"), ("Work", "Manual/Pictures")] {
+        let mut h = History::with_caller_in(caller);
+        h.check_hidden();
+        let before = h.person(json!({"op":"list"}));
+        let reply = h.make_project(path);
+        assert_eq!(reply["ok"], false, "{caller} {path} {reply}");
+        assert_eq!(h.person(json!({"op":"projects"}))["projects"], json!([]));
+        assert_eq!(h.person(json!({"op":"list"})), before);
+        h.check_hidden();
+        assert!(h.handle.take_calls().is_empty());
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
+fn make_project_cannot_register_a_parent_of_another_project() {
+    let mut h = History::with_caller_in("Work");
+    let root = h.dir.0.join("Manual/Pictures");
+    let project = h.project(json!({"op":"open-project","path":root}));
+    h.matched("project_choices IS NULL");
+    h.check_hidden();
+    let projects = h.person(json!({"op":"projects"}));
+    let before = h.person(json!({"op":"list"}));
+    assert_eq!(h.make_project("Manual")["ok"], false);
+    assert_eq!(h.person(json!({"op":"projects"})), projects);
+    assert_eq!(h.person(json!({"op":"list"})), before);
+    assert_eq!(projects["projects"][0]["id"], project);
+    h.check_hidden();
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn make_project_cannot_join_an_unrelated_project_or_choose_between_its_nested_roots() {
     let mut h = History::start();
     let shelf = h.dir.0.join("Shelf");
@@ -394,10 +433,10 @@ fn make_project_checks_the_bridge_token_even_when_the_harness_names_a_live_sessi
 }
 
 #[test]
-fn making_a_project_during_a_turn_retires_the_old_session_even_in_the_same_folder() {
+fn making_a_new_project_during_a_turn_retires_the_old_session() {
     let mut h = History::start();
     h.check_hidden();
-    let made = h.make_project("Current");
+    let made = h.make_project("New");
     assert_eq!(made["ok"], true, "{made}");
     for (tool, args) in [
         ("list_threads", json!({})),

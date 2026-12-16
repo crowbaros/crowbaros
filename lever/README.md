@@ -882,9 +882,9 @@ ACP today:
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
   The ordinary tools include `make_project(name, place?)` (main thread
-  only; subagents are refused), which creates
-  `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
-  existing directory as-is) and ties the calling thread to it; read-only
+  only). It creates `~/Projects/<name>` or `<place>/<name>`
+  and ties the calling thread to it. An existing folder must already
+  belong only to this thread's project. Other tools include read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention/minimized,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
@@ -1633,10 +1633,11 @@ work during a live turn and follow the calling thread's current project.
   projects. You may still see the saved project name. An alias keeps the
   same folder limits. Choosing a project leaves delegation restrictions
   on enclosing folders in force.
-- The Agent's `make_project` can create a new project or use a folder
-  that belongs only to its current project. Only you can resolve an
-  overlap, change an explicit **No project** choice or move the thread
-  into another saved project. An inferred match stays open to rechecking.
+- The Agent's `make_project` can create a new folder or reuse one
+  that belongs only to its current project. Only you can make an
+  existing folder a project, resolve an overlap, change an explicit
+  **No project** choice or move the thread into another saved project.
+  An inferred match stays open to rechecking.
 - Lever checks both ends before counting or paging the list and before
   returning a title, excerpt, message or activity. It checks again on
   each request, even with a saved ID, cursor or text offset. Archiving or
