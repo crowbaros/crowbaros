@@ -6,7 +6,7 @@ use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, refusal_about};
-use super::{SendCaller, SendClient, Service};
+use super::{RequestSender, SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
@@ -23,7 +23,7 @@ pub(super) struct PeerState {
     surface_peers: HashSet<u64>,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
-    request_peer: Option<PeerProcess>,
+    request_sender: Option<RequestSender>,
     /// The `seq` of the last event Lever sent.
     event_seq: std::cell::Cell<u64>,
 }
@@ -71,16 +71,8 @@ impl PeerState {
         std::mem::take(&mut self.pending_broadcasts)
     }
 
-    fn set_request_peer(&mut self, peer: Option<PeerProcess>) {
-        self.request_peer = peer;
-    }
-
-    fn clear_request_peer(&mut self) {
-        self.request_peer = None;
-    }
-
-    pub(super) fn request_peer(&self) -> Option<PeerProcess> {
-        self.request_peer
+    pub(super) fn request_sender(&self) -> Option<&RequestSender> {
+        self.request_sender.as_ref()
     }
 }
 
@@ -96,9 +88,22 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> wire::RequestOutcome {
-        self.peers.set_request_peer(peer);
+        let sender = self.classify_sender(peer);
+        self.answer_request_as(peer_id, is_person, is_tool, sender, value, log)
+    }
+
+    pub(super) fn answer_request_as(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        is_tool: bool,
+        sender: RequestSender,
+        value: &Value,
+        log: &mut Log,
+    ) -> wire::RequestOutcome {
+        self.peers.request_sender = Some(sender);
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
-        self.peers.clear_request_peer();
+        self.peers.request_sender = None;
         outcome.broadcasts.extend(self.drain_queues(log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
@@ -136,9 +141,6 @@ impl Service {
             if !taken_from_a_client(op, is_person) {
                 return error_outcome(ErrorCode::Unsupported, "This request is not supported.");
             }
-            if matches!(op, "waits" | "end-wait") {
-                self.load_later_waits(log);
-            }
         }
 
         let request = decode::request(op, value);
@@ -169,6 +171,47 @@ impl Service {
         }
     }
 
+    fn refuse_thread_history(&self, request: &ClientRequest) -> Option<wire::RequestOutcome> {
+        match request {
+            ClientRequest::Answer { .. } | ClientRequest::AnswerShare { .. } => Some(error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can answer a request.",
+            )),
+            ClientRequest::Send {
+                thread: Some(target), ..
+            } if matches!(self.peers.request_sender(), Some(RequestSender::Thread(owner)) if owner == target)
+                && self.recorded().agent_history_access(target, target).is_some() =>
+            {
+                None
+            }
+            ClientRequest::List { .. }
+            | ClientRequest::Watch
+            | ClientRequest::Waits { .. }
+            | ClientRequest::EndWait { .. }
+            | ClientRequest::Resume { .. }
+            | ClientRequest::ReadTurns { .. }
+            | ClientRequest::ReadText { .. }
+            | ClientRequest::ReadAttachment { .. }
+            | ClientRequest::Tasks { .. }
+            | ClientRequest::Transcript { .. }
+            | ClientRequest::ReviewTargets { .. }
+            | ClientRequest::Commands { thread: Some(_), .. }
+            | ClientRequest::Send { .. }
+            | ClientRequest::Unqueue { .. }
+            | ClientRequest::Archive { .. }
+            | ClientRequest::Delete { .. }
+            | ClientRequest::Rename { .. }
+            | ClientRequest::RegenerateTitle { .. }
+            | ClientRequest::MarkUnread { .. }
+            | ClientRequest::Seen { .. }
+            | ClientRequest::SetModel { .. }
+            | ClientRequest::SetEffort { .. }
+            | ClientRequest::Stop { .. }
+            | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
+            _ => None,
+        }
+    }
+
     fn handle(
         &mut self,
         peer_id: u64,
@@ -181,7 +224,7 @@ impl Service {
         if matches!(
             request,
             ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
-        ) && (from_thread || self.peers.request_peer().is_none())
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage project copies.");
         }
@@ -197,6 +240,12 @@ impl Service {
             )
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage projects.");
+        }
+        if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
+            return refusal;
+        }
+        if matches!(request, ClientRequest::Waits { .. } | ClientRequest::EndWait { .. }) {
+            self.load_later_waits(log);
         }
         if from_thread
             && matches!(

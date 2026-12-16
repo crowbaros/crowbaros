@@ -1955,6 +1955,19 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
             "default_model": "a/m1",
             "turns": [
                 {
+                    "match": "Check manuscript",
+                    "steps": [{ "kind": "text", "text": "Only in the book.\nA blue heron\nKeep this private." }]
+                },
+                {
+                    "match": "Quote this",
+                    "steps": [
+                        { "kind": "text", "text": "[Manuscript](crowbar-thread://REPLACE_BOOK_ID)" },
+                        { "kind": "mcp_call", "id": "book", "tool": "read_thread",
+                          "arguments": { "thread_id": "REPLACE_BOOK_ID", "view": "activity", "turn": 1 },
+                          "reply": "\nBOOK={mcp_result}" }
+                    ]
+                },
+                {
                     "match": "Seed other thread",
                     "steps": [{ "kind": "text", "text": "Other thread answer zeta-99." }]
                 },
@@ -1998,9 +2011,10 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
         }),
     );
 
+    let log = dir.0.join("captured.jsonl");
     let cfg = json!({
         "version": 1,
-        "instances": [acp_instance("acp-a", "ACP A", &script, None)]
+        "instances": [acp_instance("acp-a", "ACP A", &script, Some(&log))]
     });
     let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
     let mut peer = handshake(&lever.person);
@@ -2010,9 +2024,21 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
             .is_some_and(|arr| arr.iter().any(|i| i["id"] == "acp-a" && i["state"] == "ready"))
     });
 
+    let book = dir.0.join("Manuscript");
+    let code = dir.0.join("CrowbarOS");
+    for path in [&book, &code] {
+        std::fs::create_dir(path).unwrap();
+        let opened = ask_lever(&mut peer, json!({"op":"open-project","path":path}));
+        assert_eq!(opened["reply"], "project-saved", "{opened}");
+    }
+    let (book_tid, _) = send_req(
+        &mut peer,
+        &json!({"op":"send","cwd":book,"instance":"acp-a","text":"Check manuscript"}),
+    );
+    let _ = turn_events(&mut peer, &book_tid, 1);
     let (other_tid, _) = send_req(
         &mut peer,
-        &json!({ "op": "send", "thread": null, "instance": "acp-a", "text": "Seed other thread" }),
+        &json!({ "op": "send", "thread": null, "cwd": code, "instance": "acp-a", "text": "Seed other thread" }),
     );
     assert_eq!(
         text_of(&turn_events(&mut peer, &other_tid, 1)),
@@ -2021,18 +2047,26 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
 
     let updated_script = std::fs::read_to_string(&script)
         .unwrap()
-        .replace("REPLACE_OTHER_ID", &other_tid);
+        .replace("REPLACE_OTHER_ID", &other_tid)
+        .replace("REPLACE_BOOK_ID", &book_tid);
     std::fs::write(&script, updated_script).unwrap();
 
     let (main_tid, _) = send_req(
         &mut peer,
-        &json!({ "op": "send", "thread": null, "instance": "acp-a", "text": "Seed turn 1" }),
+        &json!({ "op": "send", "thread": null, "cwd": code, "instance": "acp-a", "text": "Seed turn 1" }),
     );
     assert_eq!(
         text_of(&turn_events(&mut peer, &main_tid, 1)),
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     );
 
+    let mut drawer = handshake(&lever.surface);
+    wait_until("folder recognition on all three threads", || {
+        let list = ask_lever(&mut drawer, json!({"op":"list"}));
+        list["threads"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 3 && rows.iter().all(|r| r["project"].is_string()))
+    });
     let (_, t2) = send_req(
         &mut peer,
         &json!({ "op": "send", "thread": main_tid, "text": "Inspect via MCP" }),
@@ -2042,6 +2076,7 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
         ans2.contains(&other_tid) && ans2.contains(&main_tid),
         "list_threads must list both threads: {ans2}"
     );
+    assert!(!ans2.contains(&book_tid) && !ans2.contains("Manuscript"), "{ans2}");
     assert!(
         ans2.contains("FGHIJK"),
         "text_offset=5, max_chars=6 must slice answer: {ans2}"
@@ -2060,6 +2095,24 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
         ans3.contains("Other thread answer zeta-99."),
         "cross-thread read_thread must return the other thread's turns: {ans3}"
     );
+
+    let answer = ask_lever(
+        &mut drawer,
+        json!({"op":"read-text","thread":book_tid,"turn":1,"text":"answer","offset":0}),
+    );
+    let quote = answer["slice"].as_str().unwrap().lines().nth(1).unwrap();
+    let message = format!("Quote this\n\n> {quote}");
+    let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":main_tid,"text":message}));
+    let response = text_of(&turn_events(&mut peer, &main_tid, turn));
+    assert!(response.contains(&format!("crowbar-thread://{book_tid}")), "{response}");
+    assert!(response.contains("BOOK=This thread is unavailable."), "{response}");
+    let prompts = stub_prompts(&log);
+    let selected = prompts.last().unwrap();
+    assert!(selected.contains("> A blue heron"), "{selected}");
+    for private in ["Only in the book.", "Keep this private.", "Check manuscript", &book_tid] {
+        assert!(!selected.contains(private), "{selected}");
+    }
+    assert!(!response.contains(quote), "{response}");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

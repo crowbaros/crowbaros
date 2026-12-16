@@ -135,6 +135,13 @@ pub struct HarnessPollFd {
     pub stdin_fd: Option<RawFd>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RequestSender {
+    Person,
+    Thread(String),
+    Unknown,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SendCaller {
     Person,
@@ -479,14 +486,20 @@ impl Service {
             .collect()
     }
 
-    /// Whether the request in hand came from inside a thread's control group:
-    /// from the Agent, not the person.
-    fn request_from_thread(&self) -> bool {
-        self.peers.request_peer().is_some_and(|peer| {
-            sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
-                self.cgroups.thread_id_for_pid(peer.pid).is_some()
-            })
+    fn classify_sender(&self, peer: Option<crate::channel::PeerProcess>) -> RequestSender {
+        let Some(peer) = peer else {
+            return RequestSender::Unknown;
+        };
+        request_sender(peer.start_time, crate::sys::start_time(peer.pid), || {
+            self.cgroups.thread_id_for_pid(peer.pid)
         })
+    }
+
+    fn request_from_thread(&self) -> bool {
+        matches!(
+            self.peers.request_sender(),
+            Some(RequestSender::Thread(_) | RequestSender::Unknown)
+        )
     }
 
     /// The Share cards that wait, and what the threads were shown, with the
@@ -989,31 +1002,34 @@ impl Service {
     }
 }
 
-/// Whether a message's sender counts as a thread's, not the person's: it is
-/// in a thread's control group, or it is not the process that connected any
-/// more (it is gone, or its ID is another's now), and so cannot be told from
-/// a thread's. Such a sender lifts no hold.
-fn sender_is_a_thread(
+fn request_sender(
     started_at_connect: Option<u64>,
     started_now: Option<u64>,
-    in_thread: impl FnOnce() -> bool,
-) -> bool {
+    owner: impl FnOnce() -> Option<String>,
+) -> RequestSender {
     match (started_at_connect, started_now) {
-        (Some(then), Some(now)) if then == now => in_thread(),
-        _ => true,
+        (Some(then), Some(now)) if then == now => owner().map_or(RequestSender::Person, RequestSender::Thread),
+        _ => RequestSender::Unknown,
     }
 }
 
 #[cfg(test)]
 mod sender_tests {
-    use super::sender_is_a_thread;
+    use super::{RequestSender, request_sender};
 
     #[test]
     fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
-        assert!(!sender_is_a_thread(Some(7), Some(7), || false));
-        assert!(sender_is_a_thread(Some(7), Some(7), || true));
-        assert!(sender_is_a_thread(Some(7), None, || false));
-        assert!(sender_is_a_thread(Some(7), Some(9), || false));
-        assert!(sender_is_a_thread(None, Some(7), || false));
+        assert_eq!(request_sender(Some(7), Some(7), || None), RequestSender::Person);
+        assert_eq!(
+            request_sender(Some(7), Some(7), || Some("work".into())),
+            RequestSender::Thread("work".into())
+        );
+        for (then, now) in [(Some(7), None), (Some(7), Some(9)), (None, Some(7))] {
+            assert_eq!(request_sender(then, now, || None), RequestSender::Unknown);
+            assert_eq!(
+                request_sender(then, now, || Some("work".into())),
+                RequestSender::Unknown
+            );
+        }
     }
 }

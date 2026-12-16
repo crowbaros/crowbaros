@@ -632,7 +632,7 @@ impl Service {
                             queued: queued.id.clone(),
                         }.into()
                     },
-                    subscribe: Some(thread_id.to_string()),
+                    subscribe: queued.from_person.then(|| thread_id.to_string()),
                 })
                 .into_iter()
                 .collect(),
@@ -791,7 +791,7 @@ impl Service {
                         turn: pending.turn,
                     }
                     .into(),
-                    subscribe: Some(thread_id.clone()),
+                    subscribe: (pending.caller == SendCaller::Person).then(|| thread_id.clone()),
                 })
                 .into_iter()
                 .collect(),

@@ -25,7 +25,7 @@ use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
     TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// A thread's record as it is to be read: what the store holds, with the
@@ -83,6 +83,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         self.store.reserved_project_folders()
+    }
+
+    pub(super) fn agent_project_folders(&self, thread: &str) -> Result<BTreeSet<String>, ProjectError> {
+        self.store.agent_project_folders(thread)
     }
 
     pub(super) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
@@ -600,18 +604,27 @@ impl<'a> Recorded<'a> {
                 .any(|w| w.thread_id == thread && !w.resolving)
     }
 
-    /// Executes the `read_thread` MCP tool against the thread store.
-    pub(super) fn read_thread_mcp(
-        &self,
-        calling_thread_id: &str,
-        arguments: &serde_json::Value,
-    ) -> Result<String, String> {
-        crate::thread_read::read_thread(self.store, calling_thread_id, arguments)
+    pub(super) fn read_thread_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
+        crate::thread_read::read_thread(
+            self.store,
+            caller,
+            arguments,
+            crate::thread_read::MAX_THREAD_READ_BYTES,
+            |from, to| self.agent_history_access(from, to),
+        )
     }
 
-    /// Executes the `list_threads` MCP tool against the thread store.
-    pub(super) fn list_threads_mcp(&self, arguments: &serde_json::Value) -> Result<String, String> {
-        crate::thread_read::list_threads(self.store, arguments)
+    pub(super) fn list_threads_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
+        self.agent_history_access(caller, caller)
+            .ok_or(crate::thread_read::UNAVAILABLE)?;
+        let unavailable = self.turns.unavailable_history();
+        crate::thread_read::list_threads(
+            self.store,
+            caller,
+            &unavailable,
+            arguments,
+            crate::thread_read::MAX_LIST_THREADS_BYTES,
+        )
     }
 
     pub(super) fn turn_references(&self, thread: &str) -> Option<Vec<String>> {
@@ -1562,20 +1575,18 @@ impl<'a> Recorder<'a> {
         destination: &PreparedProject,
         meta: &ThreadMeta,
         old_session: Option<&str>,
-    ) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
-        let projects = self.store.move_thread_to_project(
+    ) -> Result<(Vec<crowbar_protocol::lever::ProjectSummary>, bool), ProjectError> {
+        let (projects, reset) = self.store.move_thread_to_project(
             thread_id,
             destination,
             meta.latest_turn.is_some(),
             old_session,
             unix_now(),
         )?;
-        if meta.cwd != destination.cwd
-            && let Some(active) = self.turns.working_turn_mut(thread_id)
-        {
+        if reset && let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.handoff_pending = false;
         }
-        Ok(projects)
+        Ok((projects, reset))
     }
 
     /// Notes that the harness took the history a thread's turn handed it,

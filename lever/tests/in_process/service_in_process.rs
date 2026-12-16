@@ -3,6 +3,7 @@
 
 mod bridge_reviews;
 mod copies;
+mod history;
 mod review_returns;
 mod wait_thread;
 
@@ -13056,14 +13057,11 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
-    let from_thread = crowbar_lever::channel::PeerProcess {
-        pid: std::process::id(),
-        start_time: Some(1),
-    };
-    let out = svc.handle_request_from(2, false, false, Some(from_thread), &send, &mut log);
+    let out = svc.handle_thread_request(2, false, &tid, &send, &mut log);
     assert!(out.reply.is_none(), "the reply waits on the capture");
     let eff = wait_capture(&mut svc, &mut log);
     let sent = eff.replies.iter().find(|r| r.peer_id == 2).expect("the send's reply");
+    assert!(sent.subscribe.is_none());
     assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
     assert_eq!(
         first_wait_held(&mut svc, &mut log),
@@ -13082,15 +13080,10 @@ fn thread_send_after_stop(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, St
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "session", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     stop_with_hourly_wait(&mut svc, &mut log, &db_path, &tid);
-    let sender = crowbar_lever::channel::PeerProcess {
-        pid: std::process::id(),
-        start_time: Some(1),
-    };
     let send = json!({"op":"send", "thread":tid, "text":"from a thread"});
-    let reply = svc
-        .handle_request_from(2, true, false, Some(sender), &send, &mut log)
-        .reply
-        .unwrap();
+    let out = svc.handle_thread_request(2, true, &tid, &send, &mut log);
+    assert!(out.subscribe.is_none());
+    let reply = out.reply.unwrap();
     assert_eq!(reply["reply"], "sent", "{reply}");
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
     (svc, handle, log, tid)
@@ -13126,17 +13119,17 @@ fn a_threads_message_cannot_release_the_hold_on_harness_requests() {
 
 #[test]
 fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
-    let sender = crowbar_lever::channel::PeerProcess {
-        pid: std::process::id(),
-        start_time: Some(1),
-    };
-    for peer in [Some(sender), None] {
+    for person in [false, true] {
         for expected in ["steered", "queued", "error"] {
             for stopped in [false, true] {
                 let dir = TempDir::new();
                 let (mut svc, handle, mut log, tid) = thread_send_after_stop(&dir);
                 let send = json!({ "op": "send", "thread": tid, "text": "continue" });
-                let out = svc.handle_request_from(3, true, false, peer, &send, &mut log);
+                let out = if person {
+                    svc.handle_request(3, true, false, &send, &mut log)
+                } else {
+                    svc.handle_thread_request(3, true, &tid, &send, &mut log)
+                };
                 assert!(out.reply.is_none());
                 let steer = handle
                     .take_calls()
@@ -13161,7 +13154,10 @@ fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
                 let effects = svc.on_harness_readable(&mut log);
                 let reply = effects.replies.iter().find(|r| r.peer_id == 3).unwrap();
                 assert_eq!(reply.message["reply"], expected);
-                let lifted = peer.is_none() && !stopped && expected != "error";
+                if !person {
+                    assert!(reply.subscribe.is_none());
+                }
+                let lifted = person && !stopped && expected != "error";
                 assert_eq!(first_wait_held(&mut svc, &mut log).is_null(), lifted);
                 assert_eq!(
                     effects
@@ -13204,11 +13200,7 @@ fn a_send_that_waits_for_history_and_then_a_capture_keeps_the_original_caller() 
         "op": "send", "thread": tid, "text": "look at the screen",
         "shares": [{ "kind": "display", "scope": "once", "target": "Virtual-1" }]
     });
-    let from_thread = crowbar_lever::channel::PeerProcess {
-        pid: std::process::id(),
-        start_time: Some(1),
-    };
-    let out = svc.handle_request_from(2, false, false, Some(from_thread), &send, &mut log);
+    let out = svc.handle_thread_request(2, false, &tid, &send, &mut log);
     assert!(out.reply.is_none(), "the reply waits on history");
     drive_harness_start(&mut svc, &mut log, &tid);
     handle.push_event(HarnessEvent::Initialized);
@@ -13227,6 +13219,7 @@ fn a_send_that_waits_for_history_and_then_a_capture_keeps_the_original_caller() 
     assert!(svc.on_harness_readable(&mut log).replies.is_empty());
     let eff = wait_capture(&mut svc, &mut log);
     let sent = eff.replies.iter().find(|r| r.peer_id == 2).expect("the send's reply");
+    assert!(sent.subscribe.is_none());
     assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
     assert_eq!(
         first_wait_held(&mut svc, &mut log),
@@ -13271,15 +13264,10 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     svc.on_wake(&mut log);
 
-    let from_thread = crowbar_lever::channel::PeerProcess {
-        pid: std::process::id(),
-        start_time: Some(1),
-    };
-    let out = svc.handle_request_from(
+    let out = svc.handle_thread_request(
         2,
         true,
-        false,
-        Some(from_thread),
+        "t-0123456789ad",
         &json!({ "op": "send", "thread": "t-0123456789ad", "text": "set it again" }),
         &mut log,
     );
@@ -14772,6 +14760,11 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
             .reply
             .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1))
     };
+    let outer = ask(json!({"op":"open-project","path":root}));
+    let inner = ask(json!({"op":"open-project","path":alias}));
+    assert_eq!(outer["reply"], "project-saved");
+    assert_eq!(inner["reply"], "project-saved");
+    assert_ne!(outer["project"], inner["project"]);
     let sent = ask(json!({"op":"send","text":"work","cwd":alias,"mode":"full-access"}));
     let thread = sent["thread"].as_str().unwrap();
     let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":other});
@@ -17121,15 +17114,14 @@ fn suggestions_require_a_person_for_direct_and_queued_messages() {
             if !queued {
                 finish_turn(&mut svc, &handle, &mut log, thread, 1);
             }
-            let sender = (!person).then_some(crowbar_lever::channel::PeerProcess {
-                pid: std::process::id(),
-                start_time: Some(1),
-            });
             let send = json!({"op":"send","thread":thread,"text":"Second message"});
-            let reply = svc
-                .handle_request_from(2, true, false, sender, &send, &mut log)
-                .reply
-                .unwrap();
+            let outcome = if person {
+                svc.handle_request(2, true, false, &send, &mut log)
+            } else {
+                svc.handle_thread_request(2, true, thread, &send, &mut log)
+            };
+            assert_eq!(outcome.subscribe.as_deref(), person.then_some(thread));
+            let reply = outcome.reply.unwrap();
             assert_eq!(reply["reply"], if queued { "queued" } else { "sent" });
             if queued {
                 finish_turn(&mut svc, &handle, &mut log, thread, 1);

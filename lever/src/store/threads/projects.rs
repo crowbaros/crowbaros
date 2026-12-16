@@ -1,7 +1,7 @@
 mod copies;
 
-use super::{HistoryAccess, Store};
-use crate::project::{Folder, PreparedProject, ProjectError};
+use super::{HistoryAccess, Store, ThreadSummary};
+use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
 use crate::sys;
 use crowbar_protocol::lever::ProjectSummary;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -89,7 +89,10 @@ fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<
     Ok(id)
 }
 
-fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, ProjectError> {
+fn candidates<'a>(
+    conn: &Connection,
+    folders: impl IntoIterator<Item = &'a Folder>,
+) -> Result<Vec<String>, ProjectError> {
     let mut matches = BTreeSet::new();
     let mut query = conn.prepare_cached("SELECT project FROM project_folders WHERE identity=?1 AND path=?2")?;
     for folder in folders {
@@ -101,7 +104,108 @@ fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, Proj
     Ok(matches.into_iter().collect())
 }
 
+fn saved_working_folders(conn: &Connection) -> Result<BTreeSet<String>, ProjectError> {
+    let mut query = conn.prepare_cached("SELECT DISTINCT cwd FROM threads")?;
+    let paths = query.query_map([], |row| row.get(0))?;
+    Ok(paths.collect::<rusqlite::Result<_>>()?)
+}
+
+struct Membership {
+    cwd: String,
+    owner: Option<String>,
+    choices: Option<String>,
+    state: String,
+}
+
+impl Membership {
+    fn read(conn: &Connection, thread: &str) -> Result<Self, ProjectError> {
+        Ok(conn.query_row(
+            "SELECT cwd,project_id,project_choices,project_state FROM threads WHERE id=?1",
+            [thread],
+            |r| {
+                Ok(Self {
+                    cwd: r.get(0)?,
+                    owner: r.get(1)?,
+                    choices: r.get(2)?,
+                    state: r.get(3)?,
+                })
+            },
+        )?)
+    }
+
+    fn check_agent_choice(&self) -> Result<(), ProjectError> {
+        let settled = match self.state.as_str() {
+            "matched" => true,
+            "chosen" => self.owner.is_some(),
+            "pending" => self.owner.is_none(),
+            _ => false,
+        };
+        if settled && self.choices.is_none() {
+            Ok(())
+        } else {
+            Err(ProjectError::needs_choice())
+        }
+    }
+}
+
+const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
+    SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
+                      THEN t.project_id END AS project
+      FROM threads t
+     WHERE t.archived=0
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
+       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
+)
+SELECT t.id, c.project FROM eligible c, eligible t
+ WHERE c.id=?1 AND (c.id=t.id OR (c.project=t.project AND c.project<>''
+    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))";
+
 impl Store {
+    pub(crate) fn agent_history_access(&self, caller: &str, target: &str) -> rusqlite::Result<Option<HistoryAccess>> {
+        self.conn
+            .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2"))?
+            .query_row(params![caller, target], |row| {
+                if caller == target {
+                    Ok(HistoryAccess::OwnThread)
+                } else {
+                    row.get(1).map(HistoryAccess::Project)
+                }
+            })
+            .optional()
+    }
+
+    pub(crate) fn agent_history_page(
+        &self,
+        caller: &str,
+        unavailable: &[&str],
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<ThreadSummary>, usize), String> {
+        let excluded = serde_json::to_string(unavailable).map_err(|e| e.to_string())?;
+        let visible = format!(
+            "{AGENT_HISTORY} AND t.id NOT IN (SELECT value FROM json_each(?2))
+                             AND c.id NOT IN (SELECT value FROM json_each(?2))"
+        );
+        let total: i64 = self
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM ({visible})"),
+                params![caller, excluded],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not count visible threads: {e}"))?;
+        let page = self.thread_summaries(
+            &format!("t.id IN (SELECT id FROM ({visible}))"),
+            params![
+                caller,
+                excluded,
+                limit as i64,
+                i64::try_from(offset).unwrap_or(i64::MAX)
+            ],
+        )?;
+        Ok((page, total as usize))
+    }
+
     pub(crate) fn starting_project(
         &self,
         requested: Option<&str>,
@@ -137,33 +241,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(crate) fn agent_history_access(&self, caller: &str, target: &str) -> rusqlite::Result<Option<HistoryAccess>> {
-        self.conn
-            .prepare_cached(
-                "WITH eligible AS NOT MATERIALIZED (
-                SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
-                                  THEN t.project_id END AS project
-                  FROM threads t
-                 WHERE t.archived=0
-                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
-             )
-             SELECT c.project FROM eligible c, eligible t WHERE c.id=?1 AND t.id=?2
-               AND (c.id=t.id OR (c.project=t.project AND c.project<>''
-                    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))",
-            )?
-            .query_row(params![caller, target], |row| {
-                if caller == target {
-                    Ok(HistoryAccess::OwnThread)
-                } else {
-                    row.get(0).map(HistoryAccess::Project)
-                }
-            })
-            .optional()
-    }
-
     pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
         projects(&self.conn)
+    }
+
+    pub(crate) fn agent_project_folders(&self, thread: &str) -> Result<BTreeSet<String>, ProjectError> {
+        Membership::read(&self.conn, thread)?.check_agent_choice()?;
+        saved_working_folders(&self.conn)
     }
 
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
@@ -185,26 +269,49 @@ impl Store {
         needs_handoff: bool,
         old_session: Option<&str>,
         now: i64,
-    ) -> Result<Vec<ProjectSummary>, ProjectError> {
+    ) -> Result<(Vec<ProjectSummary>, bool), ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
-        let owners = candidates(&tx, std::slice::from_ref(&destination.folder))?;
-        let (project, choices, state) = if owners.len() > 1 {
+        let current = Membership::read(&tx, thread)?;
+        let registered = !candidates(&tx, [&destination.folder])?.is_empty();
+        let owners = candidates(&tx, std::iter::once(&destination.folder).chain(&destination.enclosing))?;
+        let agent = destination.maker.is_agent();
+        if let ProjectMaker::Agent { working_folders } = &destination.maker {
+            current.check_agent_choice()?;
+            if !registered && (!destination.created || !saved_working_folders(&tx)?.is_subset(working_folders)) {
+                return Err(ProjectError::Invalid(
+                    "Ask the person to open the folder as a project.".into(),
+                ));
+            }
+            let allowed = match owners.as_slice() {
+                [] => destination.created && current.cwd != destination.cwd,
+                [one] => registered && current.owner.as_ref() == Some(one),
+                _ => false,
+            };
+            if !allowed {
+                return Err(ProjectError::needs_choice());
+            }
+        }
+        let (project, choices, next_state) = if registered && owners.len() > 1 {
             (None, Some(owners.join(",")), "matched")
         } else {
-            (Some(register(&tx, &destination.folder, None)?), None, "chosen")
+            let project = register(&tx, &destination.folder, None)?;
+            let chosen = !agent || (current.state == "chosen" && current.owner.as_ref() == Some(&project));
+            (Some(project), None, if chosen { "chosen" } else { "matched" })
         };
-        let cwd: String = tx.query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))?;
-        if cwd != destination.cwd {
+        let changed = current.owner != project || current.choices != choices;
+        let first_project = !agent && !registered && current.owner.is_none() && current.choices.is_none();
+        let reset = current.cwd != destination.cwd || (changed && !first_project);
+        if reset {
             self.change_project_session(thread, &destination.cwd, needs_handoff, old_session, now)
                 .map_err(ProjectError::Storage)?;
         }
         tx.execute(
             "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4 WHERE id=?1",
-            params![thread, state, project, choices],
+            params![thread, next_state, project, choices],
         )?;
         let saved = projects(&tx)?;
         tx.commit()?;
-        Ok(saved)
+        Ok((saved, reset))
     }
 
     pub(crate) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
@@ -266,8 +373,9 @@ impl Store {
                 params![project, choices, cwd],
             )? != 0;
             tx.execute(
-                "UPDATE threads SET project_state='matched' WHERE cwd=?1 AND project_state='pending'",
-                [&cwd],
+                "UPDATE threads SET project_state=CASE WHEN project_id IS NULL OR project_id=?2
+                     THEN 'matched' ELSE 'unavailable' END WHERE cwd=?1 AND project_state='pending'",
+                params![cwd, project],
             )?;
         }
         tx.commit()?;
