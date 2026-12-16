@@ -110,7 +110,7 @@ impl AgentSurface {
                     "clone-review",
                     "Review clone",
                     ThreadAction::ReviewClone,
-                    available && !proj.browse_loading && checked.is_ok(),
+                    !proj.saving && !proj.browse_loading && checked.is_ok(),
                     p,
                     cx,
                 ));

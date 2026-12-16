@@ -281,6 +281,14 @@ fn clone_review_offers_confirmation_only_when_lever_is_available(cx: &mut TestAp
     );
     win.simulate_keystrokes("ctrl-p down down enter");
     win.simulate_input("https://example.org/Book.git");
+    apply_event(&view, win, AgentEvent::Disconnected);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, review) = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Review clone"))
+        .unwrap();
+    assert!(!review.is_disabled());
     win.simulate_keystrokes("enter");
     let check = |win: &mut VisualTestContext, enabled: bool| {
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -294,6 +302,8 @@ fn clone_review_offers_confirmation_only_when_lever_is_available(cx: &mut TestAp
         assert_eq!(has(win, Role::Label, "Ctrl+Enter clone · Esc edit"), enabled);
         assert_eq!(has(win, Role::Label, "Esc edit"), !enabled);
     };
+    check(win, false);
+    apply_event(&view, win, connected_before_first_model());
     check(win, true);
     apply_event(&view, win, AgentEvent::Disconnected);
     check(win, false);
