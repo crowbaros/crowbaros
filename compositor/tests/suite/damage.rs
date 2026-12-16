@@ -494,6 +494,41 @@ fn a_stable_viewport_copies_and_draws_only_the_changed_buffer_pixels() {
 }
 
 #[test]
+fn one_buffer_pixel_reaches_every_filtered_pixel_on_a_fractional_output() {
+    use super::viewporter::{set_destination, viewport};
+
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_output_scale(state.outputs()[0].number, 150).unwrap());
+    let mut client = compositor.app();
+    let size = (80, 50);
+    let red = 0xffff_0000;
+    let window = client.open_toplevel("scaled", "test.scaled", size, red).unwrap();
+    let view = viewport(&mut client, window.surface);
+    set_destination(&mut client, view, (161, 101));
+    client
+        .request(
+            window.surface,
+            fulcrum_wire::protocol::wayland::wl_surface::Request::Commit,
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    let Some((before, _, _)) = next_frame(&compositor) else {
+        return;
+    };
+
+    let patch = Rect::new(76, 48, 1, 1);
+    let buffer = client
+        .painted_buffer(size, |x, y| if patch.contains(x, y) { 0xff00_ff00 } else { red })
+        .unwrap();
+    commit_patch(&mut client, window.surface, &buffer, patch);
+    let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+    assert_eq!(damage.len(), 1);
+    assert!(damage[0].width < 16 && damage[0].height < 16, "{damage:?}");
+    assert!(before.pixels.iter().zip(&whole.pixels).filter(|(a, b)| a != b).count() > 1);
+    assert!(same(&drawn, &whole));
+}
+
+#[test]
 fn a_viewport_refreshes_the_whole_window_on_buffer_resize_or_mixed_damage() {
     use super::viewporter::{set_destination, viewport};
     use fulcrum_wire::protocol::wayland::wl_surface;
