@@ -360,6 +360,10 @@ jobs:
       - name: Prepare GPUI
         run: python3 third_party/gpui/packaging/prepare-gpui.py
 
+      - name: Clear workspace builds before refreshing the Interface cache
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != ''
+        run: cargo clean --workspace --locked
+
       - name: Align file times with cached build
         run: |
           old=@946684800
