@@ -36,7 +36,7 @@ pub fn preview_background(
     let source = store
         .resolve_background_path(theme, Some(name))
         .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
-    BackgroundPreview::file(&source)
+    BackgroundPreview::catalog(&source)
 }
 
 /// Preview committed pixels or an explicit built-in wallpaper, independently of the catalog.

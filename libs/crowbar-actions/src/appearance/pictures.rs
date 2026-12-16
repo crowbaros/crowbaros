@@ -16,7 +16,7 @@ use std::{
     io::Read,
     os::unix::fs::{FileExt, MetadataExt},
     path::Path,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 #[derive(Clone, Debug)]
@@ -63,6 +63,25 @@ pub(super) fn read_background(path: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
+static CATALOG: LazyLock<images::CatalogImages> = LazyLock::new(Default::default);
+
+pub(super) fn catalog_pixels(path: &Path, bytes: Vec<u8>) -> Result<([u8; 32], Vec<u8>), ActionError> {
+    if artwork::is_recipe(path) {
+        return Ok((Sha256::digest(&bytes).into(), bundled_pixels(path, bytes)?));
+    }
+    CATALOG
+        .with_pixels(bytes, |digest, image| {
+            encode(
+                WallpaperOrigin::Bundled,
+                image.width(),
+                image.height(),
+                image.as_bytes(),
+            )
+            .map(|pixels| (digest, pixels))
+        })
+        .map_err(ActionError::invalid_input)?
+}
+
 pub(super) fn bundled_pixels(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, ActionError> {
     if artwork::is_recipe(path) {
         let recipe = Recipe::decode(&bytes).map_err(ActionError::invalid_input)?;
@@ -96,6 +115,24 @@ impl std::fmt::Debug for BackgroundPreview {
 }
 
 impl BackgroundPreview {
+    pub(super) fn catalog(source: &Path) -> Result<Self, ActionError> {
+        if artwork::is_recipe(source) {
+            return Self::file(source);
+        }
+        let bytes = images::read(source).map_err(ActionError::io)?;
+        CATALOG
+            .with_pixels(bytes, |digest, image| {
+                let picture = images::thumbnail_of(image);
+                Self {
+                    width: picture.width(),
+                    height: picture.height(),
+                    rgba: picture.into_raw(),
+                    digest,
+                }
+            })
+            .map_err(ActionError::invalid_input)
+    }
+
     pub(super) fn file(source: &Path) -> Result<Self, ActionError> {
         Self::background(source, read_background(source).map_err(ActionError::io)?).map(|(preview, _)| preview)
     }
