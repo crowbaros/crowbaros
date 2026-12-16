@@ -16,7 +16,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Nine `drawer-*.png` frames, keyboard focus, draft and thread checks |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Sixteen `drawer-*.png` frames, projects, keyboard focus, draft and thread checks |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
@@ -159,20 +159,29 @@ lab/void/desktop_check.py --only drawer
 
 The [scenario](scenarios/drawer.py) opens a terminal with Super+Enter
 and gives it a purple background to distinguish it from the drawer.
-After the first summon it configures OpenCode in the guest to use a local
-scripted Model. Lever and OpenCode run for real. No sign-in is needed.
+Before setting up a Model it opens a repository and ordinary folders,
+reopens one through a symbolic link, and restarts Lever. Then it configures
+OpenCode in the guest to use a local scripted Model. Lever and OpenCode run
+for real. No sign-in is needed.
 Open `drawer-*.png` in order in the printed run directory.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Super+Space, then the lab refreshes the Model list | 01 → 02 | The Lever Settings card gives way to the message box. Check the Model, mode and Send control. |
+| Super+Space, Ctrl+P | 01 → 01a | The first summon offers Add project alongside the Lever Settings card. Open folder and Create folder are separate choices. |
+| Enter, type the repository subfolder, Enter | 01b | The picker offers the CrowbarOS repository above the parent folder. Enter visits the repository and Ctrl+Enter opens it. |
+| Open Manuscript, then Add folder and choose Drawings | 01c → 01d | The current folder is clear before confirmation. Check the primary and additional paths. |
+| Reopen through an alias, open the other Manuscript, then choose Create folder | 01e → 01f | The destination is visible before Enter. Check the two Manuscript paths and the single entry for the original folder. |
+| Restart Lever, Ctrl+P, click the original Manuscript | 01g | Both folders are still present. No thread or Model has started. |
+| Close the picker, then the lab refreshes the Model list | 02 | The message box has the keyboard. Check the Model, mode and Send control. |
 | Type `please`, Shift+Enter, `show-markdown` | 03 | Both lines fit above the controls. Nothing has been sent. |
 | Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
 | Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
 | Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
 
-Pair the frames with `results.json`. The check reads the shell's controls,
-compares pixels on the right and verifies the message reached the stub.
+Pair the frames with `results.json`. The check reads the shell’s controls,
+compares pixels on the right, checks the fixture files and saved project
+IDs, and verifies that the one message reached the stub in a thread at
+home with no project.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
 Use the full desktop check for requests, locking, two displays and recovery.

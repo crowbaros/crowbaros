@@ -1,4 +1,7 @@
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
 
@@ -69,7 +72,7 @@ class FocusedDrawer(unittest.TestCase):
             self.assertEqual(stub.port, '1234')
         self.session.as_app.assert_not_called()
 
-    def drive(self, *, sends=1, reopened='one', leave=True, late=False):
+    def drive(self, *, sends=1, reopened='one', leave=True, late=False, project=None):
         session = self.session
         programs = ['crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-launcher']
         built = {name: f'digest-{name}' for name in programs}
@@ -97,7 +100,7 @@ class FocusedDrawer(unittest.TestCase):
         draft = view('send', drawer.DRAFT)
         away = dict(drawer_up=False)
         empty = view('send', thread=None, list_view=False) if leave else answer('one')
-        row = view('thread:one', list_view=True)
+        row = view('thread:one', list_view=True, threads=[dict(thread='one', cwd='/home/person', project=project)])
         session.agent_view.side_effect = [
             view('open-lever-settings'), view('send', models=[{'id': 'stub/stub-1'}]),
             draft, away, draft, answer('one'), empty, row, row, answer(reopened), view('close'), away,
@@ -109,11 +112,12 @@ class FocusedDrawer(unittest.TestCase):
         sent = [dict(has_tools=False)] + [request] * sends
         stub.stub_requests = Mock(side_effect=[[], sent, sent + [request] if late else sent])
         with patch.object(drawer, 'frame') as capture, patch.object(drawer, 'StubModelSession') as factory, \
-                patch.object(desktop_check, 'unlock_desktop') as unlock:
+                patch.object(drawer, 'exercise_projects') as projects, patch.object(desktop_check, 'unlock_desktop') as unlock:
             factory.return_value.__enter__.return_value = stub
             desktop_check.ONLY['drawer'](session, built)
         session.run.assert_called_once_with('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
         unlock.assert_called_once_with(session)
+        projects.assert_called_once_with(stub, capture.return_value)
         factory.assert_called_once_with(session, seed_clipboard=False)
         stub.write_opencode_cfg.assert_called_once_with(include_spare=False)
         return [c.args[1] for c in capture.call_args_list]
@@ -145,3 +149,121 @@ class FocusedDrawer(unittest.TestCase):
     def test_a_thread_left_open_cannot_prove_that_the_row_reopens_it(self):
         with self.assertRaisesRegex(AssertionError, 'empty composer'):
             self.drive(leave=False)
+
+    def test_the_first_message_stays_outside_projects(self):
+        with self.assertRaisesRegex(AssertionError, 'at home without a project'):
+            self.drive(project='books')
+
+    def test_the_project_fixture_includes_a_real_repository_and_detects_changes_to_files_and_links(self):
+        stub = agent_threads.StubModelSession(self.session)
+        self.session.python.side_effect = lambda code, user: subprocess.check_output([sys.executable, '-c', code], text=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'Folders'
+            drawer.project_fixture(stub, str(root))
+            self.assertTrue((root / 'CrowbarOS/.git/HEAD').is_file())
+            self.assertEqual((root / 'Alias').resolve(), root / 'Manuscript')
+            before = drawer.project_files(stub, str(root))
+            self.assertEqual(drawer.project_files(stub, str(root)), before)
+            (root / 'CrowbarOS/src/ui/drawer.txt').write_text('changed')
+            after = drawer.project_files(stub, str(root))
+            self.assertNotEqual(before, after)
+            (root / 'Alias').unlink()
+            (root / 'Alias').symlink_to(root / 'other/Manuscript')
+            self.assertNotEqual(after, drawer.project_files(stub, str(root)))
+
+    def drive_projects(self, *, duplicate=False, changed=False, restarted=True, early=False, harness=False,
+                       selected='book', started=False):
+        session = self.session
+        stub = agent_threads.StubModelSession(session)
+        stub.stub_requests = Mock(return_value=[])
+        root = stub.tmp + '/Folders'
+        repo = root + '/CrowbarOS'
+        book = root + '/Manuscript'
+        art = root + '/Drawings'
+        other = root + '/other/Manuscript'
+        created = stub.home + '/Projects/drawer-proj'
+        repository = dict(id='repo', name='CrowbarOS', primary=repo)
+        plain = dict(id='book', name='Manuscript', primary=book)
+        extended = dict(plain, folders=[art])
+        two = [repository, extended]
+        alias = [*two, dict(plain, id='alias', primary=root + '/Alias')] if duplicate else two
+        three = [*two, dict(plain, id='second', primary=other)]
+        four = [*three, dict(id='new', name='drawer-proj', primary=created)]
+        stub.lever_surface = Mock(side_effect=[{'harness_started': started}, {'projects': four[::-1] if restarted else three}])
+        session.python.side_effect = ['', 'same', 'different' if changed else 'same']
+        session.guest.ssh.side_effect = [Mock(returncode=1 if early else 0), Mock(returncode=0)]
+        idle = dict(configured=True, connected=True, lever_version='1', harness_started=harness,
+                    no_harness=False, model=None, models_chosen=False, turns=[], threads=[], mark='idle')
+
+        def view(control, projects=()):
+            return dict(drawer_up=True, state=idle, projects=projects,
+                        controls=[dict(id=control, x=910, y=130, w=100, h=40)])
+
+        def go(path, listed):
+            return [view('project-use-folder'), view('project-dir:' + path), view('project-dir:' + listed)]
+
+        def details(projects, selected=None):
+            return dict(view('project-source:add-folder', projects), inspected_project=selected or projects[-1]['id'])
+
+        choose = view('project-source:folder')
+        use = view('project-use-folder')
+        close = view('project-close')
+        session.agent_view.side_effect = [
+            choose, *go(repo + '/src/ui', repo), view('project-dir:' + root), details([repository]),
+            choose, *go(book, book + '/Chapters'), use, details([repository, plain]),
+            view('project-source:add-folder'), *go(art, art + '/Sketches'), use, details(two),
+            close, view('add-project'), choose, *go(root + '/Alias', book + '/Chapters'), details(alias, 'book'),
+            choose, *go(other, other + '/Chapters'), details(three),
+            view('project-source:new'), view('project-name'), details(four),
+            view('project:book'), view('project:second'), view('add-project'), view('add-project'),
+            view('project:book'), details(four, selected), close, view('open-lever-settings'),
+        ]
+
+        def wait(name, probe, **kwargs):
+            value = probe()
+            self.assertTrue(value, name)
+            return value
+
+        session.wait.side_effect = wait
+        with patch.object(drawer, 'frame') as capture:
+            drawer.exercise_projects(stub, 'first')
+        session.run.assert_called_once_with('sv restart /var/service/crowbar-lever')
+        self.assertEqual(stub.lever_surface.call_args_list, [call({'op': 'status'}), call({'op': 'projects'})])
+        session.click_v1.assert_not_called()
+        self.assertIn(call('ctrl', 'ret'), session.key.call_args_list)
+        self.assertIn(call('ctrl', 'p'), session.key.call_args_list)
+        self.assertEqual(session.type.call_args_list, [call(repo + '/src/ui'), call(book), call(art),
+                                                      call(root + '/Alias'), call(other), call('drawer-proj')])
+        return [c.args[1] for c in capture.call_args_list]
+
+    def test_the_project_walkthrough_uses_both_keys_and_pointer_before_the_first_message(self):
+        self.assertEqual(self.drive_projects(), ['01a-add', '01b-repository', '01c-folder', '01d-folders',
+                                                 '01e-create', '01f-projects', '01g-restored'])
+
+    def test_the_walkthrough_rejects_an_alias_duplicate(self):
+        with self.assertRaisesRegex(AssertionError, 'opening an alias'):
+            self.drive_projects(duplicate=True)
+
+    def test_the_walkthrough_checks_which_same_named_project_reopened(self):
+        with self.assertRaisesRegex(AssertionError, 'shows its saved folders'):
+            self.drive_projects(selected='second')
+
+    def test_the_walkthrough_rejects_a_changed_fixture(self):
+        with self.assertRaisesRegex(AssertionError, 'preserves the files'):
+            self.drive_projects(changed=True)
+
+    def test_the_walkthrough_rejects_a_missing_project_after_restart(self):
+        with self.assertRaisesRegex(AssertionError, 'restores the four empty projects'):
+            self.drive_projects(restarted=False)
+
+    def test_the_walkthrough_rejects_creating_the_folder_before_confirmation(self):
+        with self.assertRaisesRegex(AssertionError, 'before confirmation'):
+            self.drive_projects(early=True)
+
+    def test_the_walkthrough_rejects_a_harness_started_by_opening_a_folder(self):
+        with self.assertRaisesRegex(AssertionError, 'leave the harness idle'):
+            self.drive_projects(harness=True)
+
+    def test_the_walkthrough_asks_lever_even_when_the_drawer_still_reports_idle(self):
+        with self.assertRaisesRegex(AssertionError, 'Lever has started no harness'):
+            self.drive_projects(started=True)

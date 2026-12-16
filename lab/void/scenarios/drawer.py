@@ -6,7 +6,7 @@ from scenarios.agent_threads import StubModelSession
 DRAFT = 'please\nshow-markdown'
 
 
-def frame(session, stage, *, previous=None, terminal=None):
+def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50):
     name = 'drawer-' + stage
     candidate = None
 
@@ -18,7 +18,7 @@ def frame(session, stage, *, previous=None, terminal=None):
             raise AssertionError(f'{name}.png expected 1280 × 960, got {width} × {height}')
         right = [row[853 * 3:] for row in rows[24:]]
         canvas = canvas_fraction(right, 'dark')
-        visible = 0.50 < canvas < 0.99 if terminal is None else canvas < 0.01
+        visible = min_canvas < canvas < 0.99 if terminal is None else canvas < 0.01
         if not visible or (previous is not None and not frames_differ(previous, right, channels=1500)):
             candidate = None
             return None
@@ -48,6 +48,153 @@ def completed(view):
             and any(c['id'].startswith('copy:md-') for c in view['controls']))
 
 
+def project_fixture(stub, root):
+    stub.session.python(f"""
+from pathlib import Path
+import subprocess
+root = Path({root!r})
+repo = root / 'CrowbarOS'
+(repo / 'src/ui').mkdir(parents=True)
+subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+(repo / 'src/ui/drawer.txt').write_text('CrowbarOS drawer')
+for folder in ('Manuscript', 'other/Manuscript'):
+    (root / folder / 'Chapters').mkdir(parents=True)
+    (root / folder / 'Chapters/one.txt').write_text(folder)
+(root / 'Drawings/Sketches').mkdir(parents=True)
+(root / 'Drawings/Sketches/map.txt').write_text('Chapter map')
+(root / 'Alias').symlink_to(root / 'Manuscript')
+""", stub.person)
+
+
+def project_files(stub, root):
+    return stub.session.python(f"""
+from pathlib import Path
+import hashlib
+root = Path({root!r})
+for path in sorted(root.rglob('*')):
+    stat = path.lstat()
+    digest = path.readlink() if path.is_symlink() else hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ''
+    print(path.relative_to(root), stat.st_mode, stat.st_mtime_ns, digest)
+""", stub.person)
+
+
+def saved_projects(projects):
+    return {p['primary']: (p['id'], p['name'], p.get('folders', [])) for p in projects}
+
+
+def exercise_projects(stub, first):
+    session = stub.session
+    root = stub.tmp + '/Folders'
+    project_fixture(stub, root)
+    before = project_files(stub, root)
+    repo = root + '/CrowbarOS'
+    book = root + '/Manuscript'
+    drawings = root + '/Drawings'
+    other = root + '/other/Manuscript'
+    new = stub.home + '/Projects/drawer-proj'
+
+    def wait_control(*names):
+        return session.wait(f'the drawer offers {names}',
+                            lambda: (v := session.agent_view()) and v['drawer_up']
+                            and any(stub.control(v, name) for name in names) and v)
+
+    def click(name):
+        stub.click_control(name, click=session.click)
+
+    def go(path, *listed):
+        wait_control('project-use-folder')
+        session.type(path)
+        wait_control('project-dir:' + path)
+        session.key('ret')
+        wait_control(*('project-dir:' + folder for folder in listed))
+
+    def details(primary, folders=()):
+        view = session.wait('the project shows its saved folders',
+                            lambda: (v := session.agent_view()) and stub.control(v, 'project-source:add-folder')
+                            and any(p['id'] == v.get('inspected_project') and p['primary'] == primary
+                                    and p.get('folders', []) == list(folders) for p in v.get('projects', [])) and v)
+        session.check('project changes leave the harness idle and create no thread',
+                      drawer_reached_lever_idle(view) and not view['state'].get('thread')
+                      and not view['state'].get('threads') and not stub.stub_requests())
+        return view['projects']
+
+    session.key('ctrl', 'p')
+    wait_control('project-source:folder')
+    choices = frame(session, '01a-add', previous=first)
+    session.key('ret')
+    go(repo + '/src/ui', repo)
+    suggestion = frame(session, '01b-repository', previous=choices)
+    session.key('ret')
+    wait_control('project-dir:' + root)
+    session.key('ctrl', 'ret')
+    details(repo)
+    session.key('esc')
+    click('project-source:folder')
+    go(book, book + '/Chapters')
+    folder = frame(session, '01c-folder', previous=suggestion)
+    click('project-use-folder')
+    details(book)
+    click('project-source:add-folder')
+    go(drawings, drawings + '/Sketches')
+    click('project-use-folder')
+    extended = details(book, [drawings])
+    folders = frame(session, '01d-folders', previous=folder)
+    click('project-close')
+    click('add-project')
+    click('project-source:folder')
+    go(root + '/Alias', root + '/Alias/Chapters', book + '/Chapters')
+    session.key('ctrl', 'ret')
+    reopened = details(book, [drawings])
+    session.check('opening an alias returns to the same project and keeps its additional folder',
+                  len(reopened) == len(extended) == 2 and saved_projects(reopened) == saved_projects(extended))
+    session.key('esc')
+    click('project-source:folder')
+    go(other, other + '/Chapters')
+    session.key('ctrl', 'ret')
+    details(other)
+    session.key('esc')
+    wait_control('project-source:new')
+    session.key('down')
+    session.key('ret')
+    wait_control('project-name')
+    session.type('drawer-proj')
+    destination = frame(session, '01e-create', previous=folders)
+    session.check('the new folder does not exist before confirmation',
+                  session.guest.ssh(f'test ! -e {new}', check=False).returncode == 0)
+    session.key('ret')
+    saved = details(new)
+    catalog = saved_projects(saved)
+    session.check('only explicit confirmation creates the new empty folder',
+                  session.guest.ssh(f'test -d {new} && test -z "$(ls -A {new})"', check=False).returncode == 0)
+    session.check('the two Manuscript projects have separate identities and paths',
+                  len(saved) == len(catalog) == 4 and catalog[book][0] != catalog[other][0]
+                  and catalog[book][1] == catalog[other][1] == 'Manuscript')
+    session.check('opening the folders and repository preserves the files, directories and alias',
+                  bool(before) and project_files(stub, root) == before)
+    session.key('esc')
+    wait_control('project:' + catalog[book][0])
+    wait_control('project:' + catalog[other][0])
+    listing = frame(session, '01f-projects', previous=destination, min_canvas=0.32)
+    session.key('esc')
+    wait_control('add-project')
+    session.check('Lever has started no harness for the project list or folder changes',
+                  stub.lever_surface({'op': 'status'})['harness_started'] is False and not stub.stub_requests())
+    session.run('sv restart /var/service/crowbar-lever')
+    session.wait('the drawer reaches idle Lever again after restart',
+                 lambda: drawer_reached_lever_idle(session.agent_view()))
+    restored = session.wait('Lever answers the project list after restart',
+                            lambda: stub.lever_surface({'op': 'projects'}).get('projects'))
+    session.check('Lever restores the four empty projects with the same folders and identities',
+                  len(restored) == len(saved) and saved_projects(restored) == catalog and not stub.stub_requests())
+    session.key('ctrl', 'p')
+    click('project:' + catalog[book][0])
+    details(book, [drawings])
+    restored = frame(session, '01g-restored', previous=listing)
+    click('project-close')
+    wait_control('open-lever-settings')
+    return restored
+
+
 def run(session):
     with StubModelSession(session, seed_clipboard=False) as stub:
         exercise(stub)
@@ -66,7 +213,7 @@ def exercise(stub):
                          and stub.control(v, 'open-lever-settings') and v)
     session.check('the first summon offers Lever Settings without a composer',
                   first['state'].get('models_chosen') is False and not stub.control(first, 'send'))
-    card = frame(session, '01-first')
+    card = exercise_projects(stub, frame(session, '01-first'))
 
     stub.write_opencode_cfg(include_spare=False)
     stub.refresh_lever_models()
@@ -124,8 +271,11 @@ def send_and_reopen(stub, draft):
                  and stub.control(v, 'send'))
     session.key('ctrl', 'l')
     row = 'thread:' + thread
-    session.wait('Ctrl+L lists the completed thread', lambda: (v := session.agent_view())
-                 and v['state']['list_view'] and stub.control(v, row))
+    listed = session.wait('Ctrl+L lists the completed thread', lambda: (v := session.agent_view())
+                          and v['state']['list_view'] and stub.control(v, row) and v)
+    session.check('an ordinary question still starts at home without a project',
+                  any(t['thread'] == thread and t.get('cwd') == stub.home and not t.get('project')
+                      and not t.get('project_choices') for t in listed['state']['threads']))
     listing = frame(session, '07-list', previous=answer)
     stub.click_control(row, click=session.click)
     opened = session.wait('clicking the row opens the answer',
