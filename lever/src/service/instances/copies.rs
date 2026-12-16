@@ -30,7 +30,7 @@ pub(super) struct PendingCopy {
 
 impl Drop for PendingCopy {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel();
     }
 }
 
@@ -57,8 +57,12 @@ impl PendingCopy {
 }
 
 impl Service {
-    pub(in super::super) fn copying_project(&self, project: &str) -> bool {
-        self.instances.copies.iter().any(|job| job.request.project == project)
+    pub(in super::super) fn pending_copy_key(&self, project: &str) -> Option<&str> {
+        self.instances
+            .copies
+            .iter()
+            .find(|job| job.request.project == project)
+            .map(|job| job.request.key.as_str())
     }
 
     pub(in super::super) fn cancel_copy(&self, project: &str, key: &str) -> bool {
@@ -108,7 +112,9 @@ impl Service {
                     tx.send(Step::Prepared(copy, permit))
                         .map_err(|_| ProjectError::Cancelled)?;
                     signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
-                    answer.recv().unwrap_or(Err(ProjectError::Cancelled))
+                    answer
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or(Err(ProjectError::Cancelled))
                 });
                 let _ = tx.send(Step::Finished(result));
                 drop(signal);
@@ -133,7 +139,7 @@ impl Service {
         self.instances
             .copies
             .iter()
-            .filter(|job| job.peer.is_some() && job.saved.is_none())
+            .filter(|job| job.peer.is_some())
             .map(|job| job.deadline.saturating_duration_since(Instant::now()))
             .min()
     }
@@ -143,12 +149,16 @@ impl Service {
         let mut pending = std::mem::take(&mut self.instances.copies);
         pending.retain_mut(|job| {
             if job.deadline <= Instant::now()
-                && job.cancel()
                 && let Some(peer_id) = job.peer.take()
             {
+                let message = if job.cancel() {
+                    copies::TIMEOUT
+                } else {
+                    "The copy is taking longer than expected to save. Check the project's copies before retrying."
+                };
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(ErrorCode::ProjectError, copies::TIMEOUT),
+                    message: error_reply(ErrorCode::ProjectError, message),
                     subscribe: None,
                 });
             }

@@ -1,10 +1,18 @@
 pub(crate) mod copies;
 mod folders;
 
-pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget, directory_identity};
+pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget, check_root};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
+    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
+        None => format!("{device}:{inode}"),
+    }
+}
 
 /// The default parent directory under the person's home for new projects.
 pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";

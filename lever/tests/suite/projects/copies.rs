@@ -204,6 +204,7 @@ fn an_additional_folder_obeys_explicit_sensitive_generated_ignore_and_link_exclu
     );
     let copy = create(&mut peer, &request);
     assert_eq!(copy["source"]["path"], json!(art));
+    assert_eq!(copy["requested_exclusions"], json!(["private"]));
     let path = working(&copy);
     for name in [
         "original",
@@ -414,6 +415,7 @@ fn clean_choices_read_packed_local_objects_without_running_project_code_or_fetch
         let request = json!({"op":"create-project-copy","project":project,"start":start,"key":start.to_string()});
         let copy = create(&mut peer, &request);
         assert_eq!(copy["start"], start);
+        assert_eq!(excluded(&copy, "git-metadata"), 1);
         assert_eq!(copy["git"]["source_branch"], branch);
         assert_eq!(copy["git"]["base_revision"], revision.as_str());
         assert_eq!(copy["git"]["source_revision"], revision.as_str());
@@ -428,6 +430,7 @@ fn clean_choices_read_packed_local_objects_without_running_project_code_or_fetch
         assert!(!path.join("untracked").exists());
         assert!(!path.join("ran").exists());
         assert!(!path.join(".git/hooks/post-checkout").exists());
+        assert!(!path.join(".git/lever-source").exists());
         let private = fs::read_to_string(path.join(".git/config")).unwrap();
         for setting in ["hooksPath", "filter", "remote", "nonexistent", "setup"] {
             assert!(!private.contains(setting));
@@ -561,4 +564,176 @@ fn a_bad_or_unavailable_revision_and_conflicting_branch_never_fall_back_to_the_o
     assert_eq!(git(working(&copy), &["show", "HEAD:extra"]), "unique");
     assert!(!source.join("extra").exists());
     assert_eq!(git(&source, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn git_metadata_links_and_alternates_do_not_redirect_a_copy_to_another_location() {
+    for name in ["HEAD", "index", "objects", "loose", "pack", "alternates", "gitdir"] {
+        let dir = TempDir::new();
+        let source = dir.0.join("Book");
+        let head = repo(&source);
+        let gitdir = source.join(".git");
+        let elsewhere = dir.0.join("other");
+        match name {
+            "alternates" => {
+                fs::write(gitdir.join("objects/info/alternates"), "/nonexistent\n").unwrap();
+            }
+            "gitdir" => {
+                fs::rename(&gitdir, &elsewhere).unwrap();
+                fs::write(&gitdir, format!("gitdir: {}\n", elsewhere.display())).unwrap();
+            }
+            _ => {
+                let path = match name {
+                    "loose" => gitdir.join("objects").join(&head[..2]).join(&head[2..]),
+                    "pack" => {
+                        git(&source, &["gc", "--quiet"]);
+                        gitdir.join("objects/pack")
+                    }
+                    _ => gitdir.join(name),
+                };
+                fs::rename(&path, &elsewhere).unwrap();
+                symlink(&elsewhere, &path).unwrap();
+            }
+        }
+        let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &source);
+        let reply = ask_lever(
+            &mut peer,
+            json!({"op":"create-project-copy","project":project,"key":"draft"}),
+        );
+        assert_eq!(reply["code"], "project-error", "{name}: {reply}");
+        assert!(listed(&mut peer, &project).is_empty());
+        assert_eq!(fs::read_dir(lever.state.join("copies")).unwrap().count(), 0);
+        assert_eq!(fs::read(source.join("text")).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn conflicts_and_incomplete_indexes_require_a_deliberate_clean_start() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    git(&source, &["switch", "-c", "other"]);
+    fs::write(source.join("text"), "one").unwrap();
+    git(&source, &["commit", "-am", "other"]);
+    git(&source, &["switch", "main"]);
+    fs::write(source.join("text"), "two").unwrap();
+    git(&source, &["commit", "-am", "main"]);
+    assert!(!git_output(&source, &["merge", "other"]).status.success());
+    let index = fs::read(source.join(".git/index")).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let current = json!({"op":"create-project-copy","project":project,"key":"draft"});
+    assert_eq!(ask_lever(&mut peer, current.clone())["code"], "project-error");
+    assert!(listed(&mut peer, &project).is_empty());
+    let mut clean = current.clone();
+    clean["start"] = json!({"revision":"HEAD"});
+    let copy = create(&mut peer, &clean);
+    assert_eq!(fs::read(working(&copy).join("text")).unwrap(), b"two");
+    assert_eq!(fs::read(source.join(".git/index")).unwrap(), index);
+    git(&source, &["merge", "--abort"]);
+    fs::write(source.join("idea"), "unfinished").unwrap();
+    git(&source, &["add", "--intent-to-add", "idea"]);
+    let current = json!({"op":"create-project-copy","project":project,"key":"unfinished"});
+    assert_eq!(ask_lever(&mut peer, current)["code"], "project-error");
+    assert_eq!(listed(&mut peer, &project).len(), 1);
+}
+
+#[test]
+fn a_repository_without_a_commit_keeps_staged_and_untracked_work() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-b", "main"]);
+    fs::write(source.join("idea"), "initial").unwrap();
+    git(&source, &["add", "idea"]);
+    fs::write(source.join("idea"), "edited").unwrap();
+    fs::write(source.join("note"), "untracked").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"current"}),
+    );
+    assert!(copy["git"]["source_revision"].is_null() && copy["git"]["base_revision"].is_null());
+    assert_eq!(copy["git"]["source_branch"], "main");
+    assert_eq!(git(working(&copy), &["show", ":idea"]), "initial");
+    assert_eq!(
+        git(working(&copy), &["status", "--porcelain"]),
+        git(&source, &["status", "--porcelain"])
+    );
+    assert_eq!(
+        ask_lever(
+            &mut peer,
+            json!({"op":"create-project-copy","project":project,"key":"clean","start":{"revision":"HEAD"}})
+        )["code"],
+        "invalid-request"
+    );
+}
+
+#[test]
+fn private_directories_and_git_administration_cannot_be_selected_as_ordinary_source_folders() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let secret = home.join(".ssh/nested");
+    let source = dir.0.join("Book");
+    let bare = dir.0.join("Archive.git");
+    fs::create_dir_all(&secret).unwrap();
+    fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    repo(&source);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    for folder in [&home, &secret, &lever.state, &source.join(".git/objects"), &bare] {
+        let project = open(&mut peer, folder);
+        let reply = ask_lever(
+            &mut peer,
+            json!({"op":"create-project-copy","project":project,"key":"protected"}),
+        );
+        assert_eq!(reply["reply"], "error", "{folder:?}: {reply}");
+        assert!(listed(&mut peer, &project).is_empty());
+    }
+    fs::rename(&bare, source.join("archive")).unwrap();
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"work"}),
+    );
+    assert_eq!(excluded(&copy, "git-metadata"), 2);
+    assert!(!working(&copy).join("archive").exists());
+}
+
+#[test]
+fn tracked_files_below_ignored_directories_survive_and_an_index_lock_stops_only_current_work() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::create_dir_all(source.join("old/figures")).unwrap();
+    fs::write(source.join("old/figures/one"), "image").unwrap();
+    git(&source, &["add", "old"]);
+    git(&source, &["commit", "-m", "old image"]);
+    fs::write(source.join(".gitignore"), "old/\n").unwrap();
+    fs::write(source.join("old/figures/one"), "edited").unwrap();
+    fs::write(source.join("old/figures/two"), "ignored").unwrap();
+    let lock = source.join(".git/index.lock");
+    fs::write(&lock, "pending").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let current = json!({"op":"create-project-copy","project":project,"key":"current"});
+    assert_eq!(ask_lever(&mut peer, current.clone())["code"], "project-error");
+    let clean = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"clean","start":{"revision":"HEAD"}}),
+    );
+    assert_eq!(fs::read(working(&clean).join("old/figures/one")).unwrap(), b"image");
+    assert_eq!(fs::read(&lock).unwrap(), b"pending");
+    fs::remove_file(lock).unwrap();
+    let copy = create(&mut peer, &current);
+    assert_eq!(fs::read(working(&copy).join("old/figures/one")).unwrap(), b"edited");
+    assert!(!working(&copy).join("old/figures/two").exists());
+    assert_eq!(excluded(&copy, "ignored"), 1);
 }

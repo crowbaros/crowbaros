@@ -103,7 +103,11 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn project_copies(&self, query: &ProjectCopies) -> Result<CopyPage, ProjectError> {
+    pub(crate) fn project_copies(
+        &self,
+        query: &ProjectCopies,
+        pending: Option<&str>,
+    ) -> Result<CopyPage, ProjectError> {
         if !self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
             [&query.project],
@@ -114,8 +118,8 @@ impl Store {
         let sequence = |id: &str| -> Result<i64, ProjectError> {
             self.conn
                 .query_row(
-                    "SELECT sequence FROM project_copies WHERE project=?1 AND id=?2",
-                    params![query.project, id],
+                    "SELECT sequence FROM project_copies WHERE project=?1 AND id=?2 AND request_key IS NOT ?3",
+                    params![query.project, id, pending],
                     |row| row.get(0),
                 )
                 .optional()?
@@ -133,10 +137,10 @@ impl Store {
             ),
         };
         let mut statement = self.conn.prepare(
-            "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3
+            "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3 AND request_key IS NOT ?5
              ORDER BY sequence DESC LIMIT ?4",
         )?;
-        let mut rows = statement.query(params![query.project, lower, upper, PAGE_SIZE as i64 + 1])?;
+        let mut rows = statement.query(params![query.project, lower, upper, PAGE_SIZE as i64 + 1, pending])?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next()? {
             copies.push(read_copy(&row.get::<_, String>(0)?)?);

@@ -1,5 +1,5 @@
 use super::copies::{self, CopyPage};
-use super::{DEFAULT_PROJECTS_DIR, ProjectError, expand_tilde_candidate, list_subdirectories};
+use super::{DEFAULT_PROJECTS_DIR, ProjectError, directory_identity, expand_tilde_candidate, list_subdirectories};
 use crowbar_protocol::lever::{DirEntry, DirListing, ProjectCopy, ProjectCopyStatus};
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,19 +7,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
     pub(crate) path: String,
     pub(crate) identity: String,
-}
-
-pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
-    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
-        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
-        None => format!("{device}:{inode}"),
-    }
 }
 
 fn checked_text(path: &Path) -> Result<&str, ProjectError> {
@@ -28,7 +20,7 @@ fn checked_text(path: &Path) -> Result<&str, ProjectError> {
         .ok_or_else(|| ProjectError::Invalid("Choose a folder with a displayable path.".into()))
 }
 
-fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
+pub(crate) fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
     if real.parent().is_none() || real == home || home.canonicalize().is_ok_and(|path| real == path) {
         return Err(ProjectError::Filesystem(
             "Choose a project folder other than home or the filesystem root.".into(),

@@ -19,7 +19,7 @@ impl Service {
         if let Err(error) = copies::validate(&request) {
             return error_outcome(error.code(), error.message());
         }
-        if self.copying_project(&request.project) {
+        if self.pending_copy_key(&request.project).is_some() {
             return error_outcome(ErrorCode::Working, "This project already has a copy in progress.");
         }
         match self.recorded().copy_plan(&request) {
@@ -30,13 +30,8 @@ impl Service {
     }
 
     pub(super) fn list_project_copies(&mut self, peer: u64, request: ProjectCopies) -> RequestOutcome {
-        if self.copying_project(&request.project) {
-            return error_outcome(
-                ErrorCode::Working,
-                "This project has a copy in progress. Check again shortly.",
-            );
-        }
-        match self.recorded().project_copies(&request) {
+        let pending = self.pending_copy_key(&request.project);
+        match self.recorded().project_copies(&request, pending) {
             Ok(page) => self.check_folders(peer, FolderJob::InspectCopies(page)),
             Err(error) => error_outcome(error.code(), error.message()),
         }

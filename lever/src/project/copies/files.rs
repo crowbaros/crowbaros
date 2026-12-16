@@ -18,10 +18,14 @@ const READ_FILE: OFlags = OFlags::RDONLY
 pub(super) fn add_ignores(progress: &mut Progress<'_>, root: &Path, rules: &str) -> Result<()> {
     let mut builder = GitignoreBuilder::new(root);
     let bad = || failure("Could not check this folder's ignore rules. Review them before copying.");
-    if rules.lines().count() > 2048 || rules.len() > IGNORE_BYTES as usize {
+    progress.ignore_bytes += rules.len();
+    if rules.len() > IGNORE_BYTES as usize || progress.ignore_bytes > 1024 * 1024 || rules.lines().count() > 2048 {
         return Err(bad());
     }
     for line in rules.lines() {
+        if line.len() > super::MAX_PATH {
+            return Err(bad());
+        }
         builder.add_line(None, line).map_err(|_| bad())?;
     }
     progress.ignores.push(builder.build().map_err(|_| bad())?);
@@ -34,7 +38,7 @@ fn read_ignores(progress: &mut Progress<'_>, dir: &File, root: &Path) -> Result<
         Err(Errno::NOENT) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink != 1 {
         return Ok(());
     }
     let (file, meta) = open_entry(dir, OsStr::new(".gitignore"), READ_FILE, &stat)?;
@@ -132,7 +136,27 @@ fn copy_file(progress: &mut Progress<'_>, mut source: File, before: &Metadata, m
 }
 
 pub(super) fn copy_current(root: &File, dest: &File, progress: &mut Progress<'_>) -> Result<()> {
+    if git_metadata(root)? {
+        return Err(failure(
+            "This looks like Git metadata. Choose a working folder to copy.",
+        ));
+    }
     visit(root, dest, Path::new(""), false, progress)
+}
+
+fn git_metadata(dir: &File) -> Result<bool> {
+    for (name, expected) in [
+        ("HEAD", FileType::RegularFile),
+        ("objects", FileType::Directory),
+        ("refs", FileType::Directory),
+    ] {
+        match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == expected => {}
+            Ok(_) | Err(Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
 }
 
 fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, progress: &mut Progress<'_>) -> Result<()> {
@@ -153,7 +177,13 @@ fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, prog
         let stat = statat(source, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
         let skip = parent_ignored || ignored(progress, &path, kind == FileType::Directory);
-        if skip && !progress.tracked.contains(&path) {
+        if skip
+            && !progress
+                .tracked
+                .range(path.clone()..)
+                .next()
+                .is_some_and(|p| p.starts_with(&path))
+        {
             progress.skip(&path, CopyExclusion::Ignored);
             continue;
         }
@@ -164,6 +194,10 @@ fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, prog
         match kind {
             FileType::Directory => {
                 let (child, _) = open_entry(source, name, DIRECTORY, &stat)?;
+                if git_metadata(&child)? {
+                    progress.skip(&path, CopyExclusion::GitMetadata);
+                    continue;
+                }
                 let target = new_folder(dest, name)?;
                 visit(&child, &target, &path, skip, progress)?;
             }

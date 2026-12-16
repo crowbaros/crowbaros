@@ -1,6 +1,8 @@
 mod files;
 mod git;
 mod stage;
+#[cfg(test)]
+mod tests;
 
 use super::{ProjectError, directory_identity};
 use crowbar_fs::open_dir_beneath_nofollow;
@@ -11,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,6 +24,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_PATH: usize = 4096;
+const MAX_PATH_BYTES: usize = 32 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, ProjectError>;
 
@@ -137,14 +140,19 @@ pub(crate) fn create(
     progress.check()?;
     let root = verify(&source)?;
     let path = Path::new(&source.path);
-    let state = state.canonicalize()?;
+    let state = std::path::absolute(state)?;
     if path.starts_with(&state)
         || state.starts_with(path)
         || std::env::home_dir().as_deref() == Some(path)
-        || path.components().any(|part| part == Component::Normal(".git".as_ref()))
+        || path.ancestors().any(|part| {
+            matches!(
+                progress.reason(part),
+                Some(CopyExclusion::GitMetadata | CopyExclusion::Sensitive)
+            )
+        })
     {
         return Err(invalid(
-            "Choose a project folder separate from home, Git metadata and Lever's state.",
+            "Choose a folder separate from home, Git metadata, sensitive files and Lever's state.",
         ));
     }
     let id = format!("c-{}", crate::sys::random_hex(12));
@@ -169,6 +177,7 @@ pub(crate) fn create(
             .as_secs() as i64,
         files: progress.files,
         bytes: progress.bytes,
+        requested_exclusions: request.exclude.clone(),
         exclusions: progress.exclusions(),
     };
     save(Box::new(copy))?;
@@ -182,6 +191,8 @@ struct Progress<'a> {
     cancel: &'a AtomicBool,
     deadline: Instant,
     entries: usize,
+    path_bytes: usize,
+    ignore_bytes: usize,
     files: u64,
     bytes: u64,
     remaining: u64,
@@ -198,6 +209,8 @@ impl<'a> Progress<'a> {
             cancel,
             deadline,
             entries: 0,
+            path_bytes: 0,
+            ignore_bytes: 0,
             files: 0,
             bytes: 0,
             remaining: MAX_BYTES,
@@ -221,7 +234,12 @@ impl<'a> Progress<'a> {
     fn visit(&mut self, path: &Path) -> Result<()> {
         self.check()?;
         self.entries += 1;
-        if self.entries > MAX_ENTRIES || path.components().count() > MAX_DEPTH || path.as_os_str().len() > MAX_PATH {
+        self.path_bytes += path.as_os_str().len();
+        if self.entries > MAX_ENTRIES
+            || self.path_bytes > MAX_PATH_BYTES
+            || path.components().count() > MAX_DEPTH
+            || path.as_os_str().len() > MAX_PATH
+        {
             return Err(failure(
                 "This folder has too many entries or is too deep. Exclude some folders and try again.",
             ));
@@ -263,6 +281,7 @@ impl<'a> Progress<'a> {
         } else if matches!(
             name,
             b".env"
+                | b".envrc"
                 | b".ssh"
                 | b".aws"
                 | b".gnupg"
@@ -276,9 +295,14 @@ impl<'a> Progress<'a> {
                 | b"id_ecdsa"
                 | b"credentials"
                 | b"credentials.json"
+                | b"credentials.toml"
+                | b".secret"
                 | b"secrets"
                 | b".secrets"
                 | b"secrets.json"
+                | b"secrets.toml"
+                | b"secrets.yaml"
+                | b"secrets.yml"
                 | b".kube"
                 | b".docker"
         ) || name.starts_with(b".env.")
@@ -302,6 +326,7 @@ impl<'a> Progress<'a> {
                 | b".pytest_cache"
                 | b".next"
                 | b".gradle"
+                | b".terraform"
                 | b".lab"
         ) || name.ends_with(b".pyc")
         {

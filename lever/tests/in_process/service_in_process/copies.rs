@@ -118,3 +118,37 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     assert_eq!(fs::read_dir(copies).unwrap().count(), 1);
     assert_eq!(handle.spawns(), 0);
 }
+
+#[test]
+fn listing_a_project_during_a_copy_returns_the_previously_published_work() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&state, full_capabilities(), None);
+    let project = open(&mut svc, &mut log, &root);
+    let start = |key: &str| json!({"op":"create-project-copy","project":project,"key":key});
+    let list = json!({"op":"project-copies","project":project});
+    assert!(request(&mut svc, &mut log, 1, &start("first")).is_none());
+    let first = project_reply(&mut svc, &mut log, 1)["copy"].clone();
+    assert!(request(&mut svc, &mut log, 1, &start("second")).is_none());
+    assert!(request(&mut svc, &mut log, 2, &list).is_none());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut replies = Vec::new();
+    while replies.len() < 2 {
+        replies.extend(svc.on_wake(&mut log).replies);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let page = &replies.iter().find(|r| r.peer_id == 2).unwrap().message;
+    assert_eq!(
+        page["copies"],
+        json!([{"copy":first,"source_available":true,"working_available":true}])
+    );
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 1).unwrap().message["copy"]["key"],
+        "second"
+    );
+    assert!(request(&mut svc, &mut log, 2, &list).is_none());
+    let done = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(done["copies"].as_array().unwrap().len(), 2);
+    assert_eq!(handle.spawns(), 0);
+}

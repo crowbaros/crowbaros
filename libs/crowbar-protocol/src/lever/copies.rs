@@ -55,6 +55,8 @@ pub struct ProjectCopy {
     pub created_at: i64,
     pub files: u64,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requested_exclusions: Vec<String>,
     pub exclusions: Vec<CopyExclusions>,
 }
 

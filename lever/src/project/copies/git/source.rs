@@ -1,7 +1,8 @@
 use super::super::stage::pinned;
 use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, files, invalid, open_folder, text};
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
-use git2::{Branch, Index, Odb, Oid, Reference, Repository};
+use git2::{Branch, Index, Oid, Reference};
+use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 
@@ -10,18 +11,18 @@ const MAX_INDEX: u64 = 32 * 1024 * 1024;
 
 pub(super) struct GitSource {
     admin: PathBuf,
-    common: PathBuf,
+    pub(super) common: PathBuf,
     pub(super) branch: Option<String>,
     pub(super) revision: Option<Oid>,
-    pub(super) repository: Repository,
     objects: File,
+    index: Option<Metadata>,
 }
 
 fn bad_git() -> super::ProjectError {
     failure("Could not verify the Git metadata for this folder. Check the repository and its worktree.")
 }
 
-fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
+pub(super) fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
     let relative = path.strip_prefix("/").map_err(|_| bad_git())?;
     match open_regular_beneath_nofollow(Path::new("/"), relative, Some(limit)) {
         Ok((file, meta)) if meta.nlink() == 1 => Ok(Some(file)),
@@ -165,36 +166,48 @@ impl GitSource {
                 "This repository uses an external Git object store. Choose a self-contained repository.",
             ));
         }
-        let db = Odb::new()?;
-        db.add_disk_alternate(pinned(&objects).to_str().ok_or_else(bad_git)?)?;
-        let repository = Repository::from_odb(db)?;
+        let index = if *start == CopyStart::Current {
+            if file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some() {
+                return Err(failure(
+                    "Git is updating the index. Wait for it to finish or choose a clean revision.",
+                ));
+            }
+            file_at(&admin.join("index"), MAX_INDEX)?
+                .map(|file| file.metadata())
+                .transpose()?
+        } else {
+            None
+        };
         Ok(Some(Self {
             admin,
             common,
             branch: source_branch,
             revision,
-            repository,
             objects,
+            index,
         }))
     }
 
-    pub(super) fn index(&self, progress: &mut Progress<'_>) -> Result<Option<(File, Index)>> {
+    pub(super) fn index(&self, progress: &mut Progress<'_>) -> Result<Option<Index>> {
         if let Some(exclude) = read(&self.common.join("info/exclude"), files::IGNORE_BYTES)? {
             files::add_ignores(progress, Path::new(""), &exclude)?;
         }
         let Some(file) = file_at(&self.admin.join("index"), MAX_INDEX)? else {
-            if self.revision.is_some() {
+            if self.revision.is_some() || self.index.is_some() {
                 return Err(failure(
                     "The current Git index is missing. Check the worktree or choose a clean revision.",
                 ));
             }
             return Ok(None);
         };
+        if self.index.as_ref().map(index_stamp) != Some(index_stamp(&file.metadata()?)) {
+            return Err(bad_git());
+        }
         let index = Index::open(&pinned(&file))?;
         if index.has_conflicts() {
             return Err(failure("Resolve the Git conflicts or choose a clean revision."));
         }
-        Ok(Some((file, index)))
+        Ok(Some(index))
     }
 
     pub(super) fn recheck(&self, root: &Path, start: &CopyStart, branch: &str) -> Result<()> {
@@ -203,6 +216,7 @@ impl GitSource {
             || self.common != current.common
             || self.branch != current.branch
             || self.revision != current.revision
+            || self.index.as_ref().map(index_stamp) != current.index.as_ref().map(index_stamp)
             || super::super::identity(&self.objects.metadata()?) != super::super::identity(&current.objects.metadata()?)
         {
             return Err(failure(
@@ -211,4 +225,8 @@ impl GitSource {
         }
         Ok(())
     }
+}
+
+fn index_stamp(meta: &Metadata) -> (u64, u64, i64, i64, u64) {
+    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len())
 }

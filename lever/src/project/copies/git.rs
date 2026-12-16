@@ -1,3 +1,4 @@
+mod objects;
 mod source;
 
 use super::{
@@ -8,6 +9,7 @@ use git2::{
     Index, IndexEntry, IndexEntryExtendedFlag, IndexTime, ObjectType, Odb, Oid, Repository, RepositoryInitOptions,
     Signature,
 };
+use objects::Objects;
 use source::GitSource;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -55,13 +57,23 @@ fn check_object(odb: &Odb<'_>, id: Oid, expected: ObjectType) -> Result<u64> {
 }
 
 struct Snapshot<'a> {
-    source: &'a Repository,
+    source: &'a Objects,
     from: Odb<'a>,
     to: Odb<'a>,
     index: Index,
+    remaining_metadata: u64,
 }
 
 impl Snapshot<'_> {
+    fn metadata(&mut self, id: Oid, kind: ObjectType) -> Result<()> {
+        let bytes = check_object(&self.from, id, kind)?;
+        self.remaining_metadata = self
+            .remaining_metadata
+            .checked_sub(bytes)
+            .ok_or_else(|| failure("This Git revision has too much metadata to copy."))?;
+        Ok(())
+    }
+
     fn file(
         &mut self,
         progress: &mut Progress<'_>,
@@ -84,6 +96,7 @@ impl Snapshot<'_> {
             _ => return Err(failure("Unsupported Git file type. Check the source before copying.")),
         }
         if output.is_some() || !self.to.exists(id) {
+            let _file = self.source.pin(id)?;
             let size = check_object(&self.from, id, ObjectType::Blob)?;
             progress.charge(size)?;
             let object = self.from.read(id)?;
@@ -105,8 +118,9 @@ impl Snapshot<'_> {
     }
 
     fn tree(&mut self, progress: &mut Progress<'_>, id: Oid, relative: &Path, output: Option<&File>) -> Result<()> {
-        check_object(&self.from, id, ObjectType::Tree)?;
-        let tree = self.source.find_tree(id)?;
+        let _file = self.source.pin(id)?;
+        self.metadata(id, ObjectType::Tree)?;
+        let tree = self.source.repository.find_tree(id)?;
         for item in &tree {
             let name = item.name_bytes();
             if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') {
@@ -132,8 +146,9 @@ impl Snapshot<'_> {
     }
 
     fn base(&mut self, progress: &mut Progress<'_>, dest: &Repository, id: Oid, output: Option<&File>) -> Result<Oid> {
-        check_object(&self.from, id, ObjectType::Commit)?;
-        let commit = self.source.find_commit(id)?;
+        let _file = self.source.pin(id)?;
+        self.metadata(id, ObjectType::Commit)?;
+        let commit = self.source.repository.find_commit(id)?;
         self.tree(progress, commit.tree_id(), Path::new(""), output)?;
         let tree = self.index.write_tree_to(dest)?;
         if tree == commit.tree_id() {
@@ -174,11 +189,7 @@ impl Snapshot<'_> {
             progress.visit(path)?;
             if !progress.excluded(path) {
                 self.file(progress, path, item.id, item.mode, None)?;
-                for parent in path.ancestors() {
-                    if !progress.tracked.insert(parent.to_owned()) {
-                        break;
-                    }
-                }
+                progress.tracked.insert(path.to_owned());
             }
         }
         Ok(())
@@ -206,6 +217,7 @@ pub(super) fn prepare(
         }
         return Ok(None);
     };
+    progress.skip(Path::new(".git"), CopyExclusion::GitMetadata);
     let reference = format!("refs/heads/{branch}");
     let mut options = RepositoryInitOptions::new();
     options
@@ -215,11 +227,13 @@ pub(super) fn prepare(
         .mkdir(false)
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
+    let objects = Objects::open(&source, dest, progress)?;
     let mut snapshot = Snapshot {
-        source: &source.repository,
-        from: source.repository.odb()?,
+        source: &objects,
+        from: objects.repository.odb()?,
         to: repository.odb()?,
         index: repository.index()?,
+        remaining_metadata: 32 * 1024 * 1024,
     };
     let current = request.start == CopyStart::Current;
     let base = if let Some(revision) = source.revision {
@@ -230,12 +244,14 @@ pub(super) fn prepare(
         None
     };
     if current {
-        if let Some((_file, index)) = source.index(progress)? {
+        if let Some(index) = source.index(progress)? {
             snapshot.staged(progress, &index)?;
         }
         files::copy_current(root, dest, progress)?;
     }
     snapshot.index.write()?;
+    drop(snapshot);
+    objects.close()?;
     source.recheck(path, &request.start, &branch)?;
     Ok(Some(CopyGit {
         branch,

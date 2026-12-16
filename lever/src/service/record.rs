@@ -61,8 +61,12 @@ impl<'a> Recorded<'a> {
         self.store.copy_plan(request)
     }
 
-    pub(super) fn project_copies(&self, query: &ProjectCopies) -> Result<CopyPage, ProjectError> {
-        self.store.project_copies(query)
+    pub(super) fn project_copies(
+        &self,
+        query: &ProjectCopies,
+        pending: Option<&str>,
+    ) -> Result<CopyPage, ProjectError> {
+        self.store.project_copies(query, pending)
     }
 
     pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
