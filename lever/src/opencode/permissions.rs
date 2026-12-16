@@ -195,6 +195,7 @@ fn ask_first_permission_for_with_actions(
     for tool in [
         crate::mcp::TOOL_MAKE_PROJECT,
         crate::mcp::TOOL_LAUNCH_THREAD,
+        crate::mcp::TOOL_UPDATE_PROJECT,
         crate::mcp::TOOL_DELEGATE,
         crate::mcp::TOOL_CANCEL_TASK,
         crate::mcp::TOOL_SEND_THREAD,

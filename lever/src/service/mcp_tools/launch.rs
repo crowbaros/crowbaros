@@ -2,20 +2,19 @@ mod request;
 mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
-use super::super::decode::MainCaller;
 use super::super::instances::{LaunchCallerFolder, ProjectCheck, ProjectResult, ReviewFolders};
 use super::super::turns::RequestTarget;
+use super::caller::{STALE, Source};
 use super::{
     Confirmation, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
 use crate::project::FolderFingerprint;
 use crate::store::{CopyLaunch, LaunchProject, LaunchRecord, NewRequest};
-use crowbar_protocol::lever::{AccessMode, LaunchThread, ProjectCopy, ThreadCopy, WriteScope};
+use crowbar_protocol::lever::{LaunchThread, ProjectCopy, ThreadCopy};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use workspace::Workspace;
 
-const STALE: &str = "Launching a thread requires the live main session and its current access.";
 const CHANGED: &str = "The project, folder or settings changed. Check the destination and try again.";
 const MAX_LAUNCHES: usize = 8;
 
@@ -44,52 +43,6 @@ fn respond(mut outcome: RequestOutcome, bridge: bool) -> RequestOutcome {
         });
     }
     outcome
-}
-
-pub(in super::super) struct Source {
-    thread: String,
-    caller: Box<MainCaller>,
-    identity: Option<FolderFingerprint>,
-    cwd: String,
-    mode: String,
-}
-
-impl Source {
-    fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
-        let stale = || error_outcome(ErrorCode::Unauthorized, STALE);
-        let thread = &self.thread;
-        let active = service.turns.working_turn(thread).ok_or_else(stale)?;
-        let harness = service.thread_harness(thread).ok_or_else(stale)?;
-        if active.cwd != self.cwd || self.caller.live_main_mode(service, thread).as_ref() != Some(&self.mode) {
-            return Err(stale());
-        }
-        if self.identity.is_none()
-            && harness.review_process_cwd().is_none()
-            && service
-                .recorded()
-                .stored_project(thread, &self.cwd)
-                .map_err(request::project_error)?
-                .is_some()
-        {
-            return Err(refused(
-                "The calling session started before its project folder was checked. Try again in the next turn.",
-            ));
-        }
-        let access = AccessMode::parse(&self.mode);
-        if self.mode == "plan" || harness.is_planning() || access.is_some_and(|m| m.writes == WriteScope::ReadOnly) {
-            return Err(error_outcome(
-                ErrorCode::InvalidMode,
-                "Plan and read-only sessions cannot launch threads.",
-            ));
-        }
-        match self.mode.as_str() {
-            "ask-first" | "accept-edits" | "auto" => Ok(true),
-            "full-access" => Ok(harness.bridge_requires_confirmation() == Some(true)),
-            "unrestricted" if harness.bridge_requires_confirmation() == Some(false) => Ok(false),
-            _ if access.is_some() => Ok(true),
-            _ => Err(stale()),
-        }
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -211,18 +164,8 @@ impl PendingLaunch {
 
 impl Service {
     pub(super) fn launch_from_bridge(&mut self, peer: u64, thread: String, call: &McpCall<'_>) -> RequestOutcome {
-        let Some(caller) = self.claim_main_call(&thread, call, None) else {
+        let Some(source) = self.main_source(thread, call) else {
             return respond(error_outcome(ErrorCode::Unauthorized, STALE), true);
-        };
-        let Some(active) = self.turns.working_turn(&thread) else {
-            return respond(refused(STALE), true);
-        };
-        let source = Source {
-            identity: self.session_catalog_folder(&thread),
-            thread,
-            caller,
-            cwd: active.cwd.clone(),
-            mode: active.mode.clone(),
         };
         let Some(args) = crate::mcp::parse_launch(call.arguments) else {
             return respond(

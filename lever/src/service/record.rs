@@ -12,6 +12,7 @@ use super::wire::{
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
+use crate::project::actions::ActionProject;
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::store::{
@@ -149,6 +150,41 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.store.draft_settled(key)
+    }
+
+    pub(super) fn action_project(&self, id: &str) -> Result<ActionProject, ProjectError> {
+        self.store.action_project(id)
+    }
+
+    pub(super) fn action_copy(
+        &self,
+        project: &str,
+        path: &str,
+        pending: Option<&str>,
+    ) -> Result<ProjectCopy, ProjectError> {
+        self.store.action_copy(project, path, pending)
+    }
+
+    pub(super) fn project_page(
+        &self,
+        request: &crowbar_protocol::lever::ListProjects,
+        owner: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<Vec<(String, usize)>, ProjectError> {
+        let mut rows = self
+            .store
+            .project_page(request, owner.map(|(_, project)| project), limit)?;
+        if let Some((caller, _)) = owner
+            && let Some((_, count)) = rows.first_mut()
+        {
+            let unavailable = self.turns.unavailable_history();
+            *count = self
+                .store
+                .agent_history_page(caller, &unavailable, 0, 0)
+                .map_err(ProjectError::Storage)?
+                .1;
+        }
+        Ok(rows)
     }
 
     pub(super) fn launch_project(
@@ -928,6 +964,14 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn begin_launch(&self, launch: crate::store::LaunchRecord<'_>) -> Result<(), String> {
         self.store.begin_launch(launch, unix_now())
+    }
+
+    pub(super) fn save_action_project(
+        &self,
+        expected: &ActionProject,
+        next: &ActionProject,
+    ) -> Result<Vec<ProjectSummary>, ProjectError> {
+        self.store.save_action_project(expected, next)
     }
 
     pub(super) fn save_project_start(&self, change: &SetProjectStart) -> Result<Vec<ProjectSummary>, ProjectError> {

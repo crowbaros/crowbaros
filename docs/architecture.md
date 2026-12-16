@@ -983,6 +983,17 @@ today from the deliveries that establish these guarantees.
   at launch with its receipt for the live check at the first message.
   Preferences grant no authority and cannot change existing threads or
   the limits on assignments.
+- **Project definitions belong to Lever.** The person's
+  [project operations](../lever/README.md#list-projects-and-update-project)
+  and the Agent's tools share the same project record and validation.
+  Schema 35 adds the pin, named actions and local setup grants to the
+  project. A revision covers the registered folders, preferences, actions
+  and grants. Check the revision on replacement and compare the whole
+  record in the write transaction. A folder check runs off the loop and
+  covers the caller and each affected destination, including enclosing
+  restrictions. A main session can propose an action. Only the person
+  can trust its exact command for a managed copy. Bind the grant to the
+  source and copy identities as well as their paths.
 - **The local record serves navigation.** The shell writes independent
   drafts and staged material atomically in its private state directory.
   Save explicit choices separately from inherited defaults. Keep live

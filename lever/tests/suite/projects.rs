@@ -1,5 +1,6 @@
 //! Project promotion (make-project), list-dirs, thread-history handoff, retired-session deletion, and MCP routing.
 
+mod actions;
 pub(crate) mod copies;
 mod folders;
 mod starts;

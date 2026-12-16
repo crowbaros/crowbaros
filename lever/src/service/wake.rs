@@ -193,6 +193,10 @@ impl Service {
                     effects.extend(self.apply_probe_answer(&HarnessKey::Probe(instance), answer, log));
                     continue;
                 }
+                ProjectCheck::Actions(_) => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_project_action(peer, result.actions, log)
+                }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
                 ProjectCheck::Launch { folders, .. } => {

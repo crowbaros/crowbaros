@@ -35,7 +35,7 @@ pub(crate) enum CopyPlan {
     Existing(Box<ProjectCopy>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct CopyPage {
     pub(crate) copies: Vec<ProjectCopy>,
     pub(crate) before: Option<String>,

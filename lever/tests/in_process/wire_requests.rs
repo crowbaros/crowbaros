@@ -58,6 +58,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
+        | ClientRequest::ListProjects(_)
+        | ClientRequest::UpdateProject(_)
         | ClientRequest::Projects { .. }
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
@@ -231,6 +233,16 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::MarkUnread { thread: thread() },
         ClientRequest::Seen { thread: thread() },
         ClientRequest::Transcript { thread: thread() },
+        ClientRequest::ListProjects(Default::default()),
+        ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
+            project: "p-book".into(),
+            expected_revision: None,
+            name: Some("Book".into()),
+            pinned: Some(true),
+            defaults: None,
+            scripts: Some(Vec::new()),
+            trusted_setup: None,
+        }),
         ClientRequest::Projects { watch: true },
         ClientRequest::CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy {
             project: "p-book".into(),

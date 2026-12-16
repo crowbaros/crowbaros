@@ -860,6 +860,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         | "launch_thread"
                         | "send_thread"
                         | "stop_thread"
+                        | "update_project"
                 ) {
                     callback(ctx, "PreToolUse", input);
                 }

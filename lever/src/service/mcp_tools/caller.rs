@@ -1,8 +1,10 @@
 use super::super::RequestSender;
 use super::super::decode::{MainCaller, MainProof};
 use super::super::turns::TurnDispatch;
-use super::{HarnessKey, McpCall, Service};
+use super::{ErrorCode, HarnessKey, McpCall, RequestOutcome, Service, error_outcome};
 use crowbar_protocol::lever::{AccessMode, WriteScope};
+
+pub(super) const STALE: &str = "This action requires the live main session and its current access.";
 
 impl MainCaller {
     pub(super) fn live_main_mode(&self, service: &Service, thread: &str) -> Option<String> {
@@ -163,5 +165,66 @@ impl Service {
             return None;
         }
         Some(caller)
+    }
+}
+
+pub(in super::super) struct Source {
+    pub(super) thread: String,
+    pub(super) caller: Box<MainCaller>,
+    pub(super) identity: Option<crate::project::FolderFingerprint>,
+    pub(super) cwd: String,
+    pub(super) mode: String,
+}
+
+impl Source {
+    pub(super) fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
+        let stale = || error_outcome(ErrorCode::Unauthorized, STALE);
+        let thread = &self.thread;
+        let active = service.turns.working_turn(thread).ok_or_else(stale)?;
+        let harness = service.thread_harness(thread).ok_or_else(stale)?;
+        if active.cwd != self.cwd || self.caller.live_main_mode(service, thread).as_ref() != Some(&self.mode) {
+            return Err(stale());
+        }
+        if self.identity.is_none()
+            && harness.review_process_cwd().is_none()
+            && service
+                .recorded()
+                .stored_project(thread, &self.cwd)
+                .map_err(|error| error_outcome(error.code(), "Could not verify the calling project."))?
+                .is_some()
+        {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "The calling session started before its project folder was checked. Try again in the next turn.",
+            ));
+        }
+        let access = AccessMode::parse(&self.mode);
+        if self.mode == "plan" || harness.is_planning() || access.is_some_and(|m| m.writes == WriteScope::ReadOnly) {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "Plan and read-only sessions cannot launch threads or change or run project actions.",
+            ));
+        }
+        match self.mode.as_str() {
+            "ask-first" | "accept-edits" | "auto" => Ok(true),
+            "full-access" => Ok(harness.bridge_requires_confirmation() == Some(true)),
+            "unrestricted" if harness.bridge_requires_confirmation() == Some(false) => Ok(false),
+            _ if access.is_some() => Ok(true),
+            _ => Err(stale()),
+        }
+    }
+}
+
+impl Service {
+    pub(super) fn main_source(&mut self, thread: String, call: &McpCall<'_>) -> Option<Source> {
+        let caller = self.claim_main_call(&thread, call, None)?;
+        let active = self.turns.working_turn(&thread)?;
+        Some(Source {
+            identity: self.session_catalog_folder(&thread),
+            thread,
+            caller,
+            cwd: active.cwd.clone(),
+            mode: active.mode.clone(),
+        })
     }
 }

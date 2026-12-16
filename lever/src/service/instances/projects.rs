@@ -1,5 +1,7 @@
+mod actions;
 mod copies;
 
+pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 pub(in crate::service) use copies::CopyCompletion;
 pub(super) use copies::PendingCopy;
 
@@ -224,6 +226,7 @@ pub(in super::super) enum ProjectCheck {
     },
     Make(Box<ProjectMove>),
     Folders(FolderJob),
+    Actions(Box<ActionFolders>),
     Launch {
         source: Option<LaunchCallerFolder>,
         copy: Option<Box<ProjectCopy>>,
@@ -296,6 +299,7 @@ impl ProjectCheck {
             | Self::Catalog { .. }
             | Self::Probe { .. }
             | Self::Scope { .. }
+            | Self::Actions(_)
             | Self::Folders(_)
             | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
@@ -452,6 +456,7 @@ fn resolve(
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
@@ -647,10 +652,14 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn project_revision(&self) -> u64 {
+        self.instances.settings.project_revision()
+    }
+
     pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
         ReviewFolders {
             cwd,
-            revision: self.instances.settings.project_revision(),
+            revision: self.project_revision(),
             rules: self.project_delegation().to_vec(),
         }
     }
@@ -770,6 +779,10 @@ impl Service {
             ProjectCheck::Folders(job) => Some(job.clone()),
             _ => None,
         };
+        let actions = match &mut check {
+            ProjectCheck::Actions(job) => Some((std::mem::take(job), self.instances.settings.check_on_worker())),
+            _ => None,
+        };
         let target = match &check {
             ProjectCheck::Make(request) => {
                 let maker = if request.caller.is_some() {
@@ -835,6 +848,7 @@ impl Service {
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let folders_result = job.map(|job| job.run(&home));
+                let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
                     target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
                 let observation = cwd
@@ -874,6 +888,7 @@ impl Service {
                     })
                     .unwrap_or_default();
                 let _ = tx.send(ProjectResult {
+                    actions,
                     destination,
                     prepared,
                     source,

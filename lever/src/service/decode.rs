@@ -234,6 +234,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
+        | ClientRequest::ListProjects(_)
+        | ClientRequest::UpdateProject(_)
         | ClientRequest::Projects { .. }
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
@@ -646,6 +648,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::ReadAttachment {
                 thread: thread.to_string(),
                 id: id.to_string(),
+            }
+        }
+        "list-projects" | "update-project" => {
+            if !crate::mcp::valid_project_arguments(value) {
+                return refused("Omit project options you have not chosen.");
+            }
+            match serde_json::from_value(value.clone()) {
+                Ok(request) => request,
+                Err(_) => return refused("Check the project choices and action definitions."),
             }
         }
         "create-project-copy" | "project-copies" | "cancel-project-copy" => {
@@ -1399,6 +1410,16 @@ mod tests {
             ClientRequest::Seen { thread: thread() },
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
+            ClientRequest::ListProjects(Default::default()),
+            ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
+                project: "p-book".into(),
+                expected_revision: None,
+                name: Some("Book".into()),
+                pinned: Some(true),
+                defaults: None,
+                scripts: Some(Vec::new()),
+                trusted_setup: None,
+            }),
             ClientRequest::Projects { watch: true },
             ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {
                 project: "p-book".into(),

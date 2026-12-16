@@ -1055,6 +1055,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "read-changes"
                     | "set-project-start"
                     | "launch-thread"
+                    | "list-projects"
+                    | "update-project"
             )
         })
         .collect();

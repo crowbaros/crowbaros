@@ -3141,6 +3141,83 @@ cannot enable a disabled harness or grant an allowance. Delegation still
 requires the instance and every enclosing folder to allow it. Starting
 with project preferences leaves the person's global last pick alone.
 
+#### `list-projects` and `update-project`
+
+The person and the drawer can look up project details, including named
+actions, without a Model. A thread uses `list_projects` through the
+Crowbar bridge. It sees only its verified project, with the same
+[thread count boundary](#who-can-read-a-thread) as `list_threads`.
+An unassigned thread sees an empty list. An assignment has no general
+project lookup. A harness helper can look up a project when it has
+the same discovery access as the thread.
+
+```json
+{"op":"list-projects","search":"Book","pinned_only":true,"limit":8}
+```
+
+A search with no matches returns an empty page.
+
+```json
+{"reply":"project-list","projects":[]}
+```
+
+All fields after `op` are optional. Search matches part of a name,
+ID or registered path. The page has 8 projects by default, up to 16.
+Pass the returned `cursor` with the same filters to continue.
+Pinned projects come first, then the ones with the most recent activity.
+Each entry in the `project-list` reply's `projects` has an `id`, a
+`revision`, a `name`, the primary `path`, additional `folders`, `pinned`,
+`defaults`, `default_workspace`, `scripts`, `thread_count`, `exists_on_disk`
+and `is_git_repo`. The Git flag checks for a local Git marker. The
+`copies` field lists verified destinations on the newest page of managed
+copies. Use `copies_before` as `before` with [`project-copies`](#create-project-copy-project-copies-cancel-project-copy)
+for earlier pages. Only the person sees `trusted_setup`.
+
+```json
+{"op":"update-project","project":"p-book","name":"Book","pinned":true,"scripts":[{"id":"pdf","name":"Build PDF","command":"make pdf","run_on_copy_create":false}]}
+```
+
+Use the ID or an exact, unique name. Only the fields supplied change.
+The reply includes the project's ID and its new revision.
+
+```json
+{"reply":"project-updated","project":"p-book","revision":"<revision>"}
+```
+
+A [project watcher](#projects-open-project-add-project-folder-choose-project) receives the latest summaries and can
+read the details again. Give the revision from discovery as
+`expected_revision` to guard an edit. Lever requires it to replace
+existing actions, set `defaults` or change setup trust. The person's
+`defaults` field follows [`set-project-start`](#set-project-start),
+including its checks on advertised choices and access.
+
+`scripts` replaces the complete list. Include the entries to keep.
+Use up to 16 actions and 12 KiB of definitions in total. Each needs a
+distinct `id`, a `name` and a single-line shell `command` of up to 4 KiB.
+An `icon` is optional. An optional `folder` selects a registered project
+folder. Omit it for the primary folder. Keep secrets out of commands.
+Opening a folder, copying files and saving a definition run nothing.
+Lever reads definitions from its own store. It never imports commands
+from the project's files on its own.
+
+Only a verified main session can call `update_project`. A plan or
+read-only session cannot edit a project. Ask first, Accept edits and
+Auto need a one-time decision on the actual changes. Full access can
+edit directly when the harness confirms that access. Lever checks the
+caller, project, saved choices, folders and access again after approval.
+An Agent can suggest setup with `run_on_copy_create`. Only the person can
+choose starting preferences or grant setup trust.
+
+```json
+{"op":"update-project","project":"p-book","expected_revision":"<revision>","trusted_setup":[{"script_id":"pdf","command":"make pdf","copy_path":"/work/copies/c-book"}]}
+```
+
+Review the saved command and the actual managed copy first. Send the
+complete set of trusted pairs separately from definitions. An empty
+list revokes them all. Editing an action revokes its trust, even if
+the edit is later reversed. Another copy or a replacement at the same
+path needs its own review.
+
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 
 A client on the person or surface socket can prepare a writable copy

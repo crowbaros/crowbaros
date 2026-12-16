@@ -268,6 +268,8 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "is_false")]
         watch: bool,
     },
+    ListProjects(super::ListProjects),
+    UpdateProject(super::UpdateProject),
     SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
@@ -544,6 +546,11 @@ pub enum Reply {
         #[serde(default)]
         home: Option<String>,
         projects: Vec<ProjectSummary>,
+    },
+    ProjectList(super::ProjectPage),
+    ProjectUpdated {
+        project: String,
+        revision: String,
     },
     ProjectCopy {
         copy: Box<ProjectCopy>,

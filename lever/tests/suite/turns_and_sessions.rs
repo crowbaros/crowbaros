@@ -710,6 +710,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "efforts",
                 "launch-thread",
                 "list",
+                "list-projects",
+                "update-project",
                 "make-project",
                 "models",
                 "promote",
@@ -763,6 +765,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "ok",
                 "project-copy",
                 "project-copies",
+                "project-list",
+                "project-updated",
                 "project-made",
                 "project-saved",
                 "queued",
@@ -1284,6 +1288,16 @@ fn lever_speaks_every_message_documented_in_readme() {
         }
     }
     record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
+    let example = |op: &str| blocks.iter().find(|block| block["op"] == op).unwrap().clone();
+    let mut update = example("update-project");
+    update["project"] = opened["project"].clone();
+    let saved = ask_lever(&mut person, update);
+    assert_eq!(saved["reply"], "project-updated", "{saved}");
+    let listed = ask_lever(&mut person, example("list-projects"));
+    assert_eq!(listed["projects"][0]["revision"], saved["revision"]);
+    assert_eq!(listed["projects"][0]["scripts"][0]["name"], "Build PDF");
+    record(saved, &mut seen_replies, &mut seen_events);
+    record(listed, &mut seen_replies, &mut seen_events);
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     assert_eq!(seen_reply_names, doc_replies);

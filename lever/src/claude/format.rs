@@ -279,6 +279,7 @@ pub(crate) fn format_tool_call(
                 | mcp::TOOL_LIST_THREADS
                 | mcp::TOOL_WAIT_THREAD
                 | mcp::TOOL_LIST_HARNESSES
+                | mcp::TOOL_LIST_PROJECTS
         ) {
             "read"
         } else {
@@ -286,6 +287,8 @@ pub(crate) fn format_tool_call(
         };
         let detail = if tool == mcp::TOOL_LAUNCH_THREAD {
             Some(mcp::launch_request_detail(input))
+        } else if tool == mcp::TOOL_UPDATE_PROJECT {
+            Some(mcp::project_request_detail(tool, input))
         } else if tool == mcp::TOOL_MAKE_PROJECT {
             mcp::format_make_project_detail(input, home)
         } else {

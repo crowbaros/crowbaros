@@ -1,6 +1,8 @@
 //! End-to-end CI integration tests for Lever's Claude Code adapter
 //! (`crowbar-lever` driving `crowbar-stub-claude`).
 
+mod project_actions;
+
 use crate::common;
 
 use common::fake_fulcrum::FakeFulcrum;

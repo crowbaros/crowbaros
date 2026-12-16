@@ -21,6 +21,8 @@ pub const TOOL_PREFIX: &str = concat!(server_name!(), "_");
 /// `mcp__crowbar__zoom`.
 pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", server_name!(), "__");
 
+pub const TOOL_LIST_PROJECTS: &str = "list_projects";
+pub const TOOL_UPDATE_PROJECT: &str = "update_project";
 pub const TOOL_LAUNCH_THREAD: &str = "launch_thread";
 pub const TOOL_REVIEW_TARGETS: &str = "review_targets";
 pub const TOOL_DELEGATE: &str = "delegate";
@@ -163,6 +165,8 @@ mod tests {
     #[test]
     fn a_built_in_tool_keeps_the_name_harnesses_were_given() {
         let names = [
+            (TOOL_LIST_PROJECTS, "list_projects"),
+            (TOOL_UPDATE_PROJECT, "update_project"),
             (TOOL_LAUNCH_THREAD, "launch_thread"),
             (TOOL_REVIEW_TARGETS, "review_targets"),
             (TOOL_DELEGATE, "delegate"),

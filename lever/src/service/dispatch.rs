@@ -247,10 +247,17 @@ impl Service {
         }
         if matches!(
             request,
-            ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
+            ClientRequest::ListProjects(_)
+                | ClientRequest::UpdateProject(_)
+                | ClientRequest::CreateProjectCopy(_)
+                | ClientRequest::ProjectCopies(_)
+                | ClientRequest::CancelProjectCopy(_)
         ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
-            return error_outcome(ErrorCode::Unauthorized, "Only the person can manage project copies.");
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can use project controls on this socket.",
+            );
         }
         if matches!(request, ClientRequest::SetProjectStart(_))
             && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
@@ -373,6 +380,8 @@ impl Service {
                 place,
                 path,
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
+            ClientRequest::ListProjects(query) => self.person_list_projects(peer_id, query),
+            ClientRequest::UpdateProject(change) => self.person_update_project(peer_id, change),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
