@@ -47,6 +47,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal through Base's launcher service.
     TerminalLaunch(Result<(), String>),
+    FolderLaunch(u64, Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the
     /// compositor unlocked, or why not.
     Unlock(Result<(), String>),
@@ -133,6 +134,7 @@ impl From<crate::launcher_client::Event> for Event {
             Launched::AgentLaunch(result) => Event::AgentLaunch(result),
             Launched::SettingsLaunch(result) => Event::SettingsLaunch(result),
             Launched::TerminalLaunch(result) => Event::TerminalLaunch(result),
+            Launched::FolderLaunch(request, result) => Event::FolderLaunch(request, result),
         }
     }
 }

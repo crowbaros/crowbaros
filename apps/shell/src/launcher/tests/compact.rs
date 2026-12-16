@@ -66,7 +66,7 @@ fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppC
         fits(&mut view, w, h);
         let tree = crowbar_ui::assert_window_tree(&mut view);
         let selected = tree.find(Role::ListBoxOption, "App 07").unwrap();
-        let input = tree.find(Role::TextInput, "Search applications").unwrap();
+        let input = tree.find(Role::TextInput, "Search apps and projects").unwrap();
         let footer = view.debug_bounds("Applications footer").unwrap();
         let scale = f64::from(view.update(|w, _| w.scale_factor()));
         let row = selected.bounds.unwrap();
@@ -83,7 +83,7 @@ fn a_small_calculator_and_an_empty_search_keep_their_actions_in_view(cx: &mut Te
     view.simulate_input("missing");
     fits(&mut view, 213., 133.);
     let empty = crowbar_ui::assert_window_tree(&mut view);
-    assert!(empty.find(Role::Status, "No applications found").is_some());
+    assert!(empty.find(Role::Status, "No results found").is_some());
     let clear = control_center(&mut view, Role::Button, "Clear search");
     view.simulate_click(clear, Default::default());
     view.simulate_input("7+");

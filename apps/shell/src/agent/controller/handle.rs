@@ -935,6 +935,11 @@ impl AgentController {
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::NotifyDrawer);
             }
+            AgentIntent::FolderLaunchResult(request, result) => {
+                if self.project.folder_opened(request, result) {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::SignInLaunchResult(result) => {
                 if let Err(error) = result {
                     self.state.sign_in_launch_failed(error);

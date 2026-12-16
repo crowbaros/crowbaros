@@ -61,9 +61,9 @@ impl Layout {
 
     pub(super) fn placeholder(self) -> &'static str {
         if self.width < 286. {
-            "Search apps…"
+            "Search…"
         } else {
-            "Search applications…"
+            "Search apps and projects…"
         }
     }
 
@@ -240,6 +240,9 @@ impl Launcher {
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
+            .when(app.id.starts_with(crate::catalog::PROJECT_PREFIX), |d| {
+                d.aria_description(app.description.clone())
+            })
             .when(pinned, |d| d.aria_description("In Dock"))
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
@@ -586,7 +589,7 @@ impl Render for Launcher {
                 div()
                     .id("launcher-empty")
                     .role(Role::Status)
-                    .aria_label("No applications found")
+                    .aria_label("No results found")
                     .flex()
                     .items_center()
                     .rounded(px(8.))
@@ -594,10 +597,10 @@ impl Render for Launcher {
                     .h(px(layout.result_height(54.)))
                     .px(px(if layout.compact { 8. } else { 12. }))
                     .font_weight(p.interface.emphasis())
-                    .child("No applications found"),
+                    .child("No results found"),
             );
         } else {
-            body = body.role(Role::ListBox).aria_label("Applications");
+            body = body.role(Role::ListBox).aria_label("Apps and projects");
             body = body.children(
                 (page.offset..self.matches.len())
                     .take(layout.rows)

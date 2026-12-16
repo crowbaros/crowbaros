@@ -643,7 +643,7 @@ impl AppsDesktop {
             &gio,
             format!(
                 "#!/bin/sh\n\
-                 {{ echo \"args=$*\"; echo \"display=$WAYLAND_DISPLAY\"; echo \"thread=$CROWBAR_THREAD_ID\"; \
+                 {{ echo \"args=$*\"; echo \"cwd=$PWD\"; echo \"display=$WAYLAND_DISPLAY\"; echo \"thread=$CROWBAR_THREAD_ID\"; \
                  echo \"pid=$$\"; echo \"pgid=$(cut -d' ' -f5 /proc/$$/stat)\"; }} > {}\n",
                 gio_out.display()
             ),
@@ -681,9 +681,13 @@ impl AppsDesktop {
 
     /// `crowbar apps start` with these arguments, as the person.
     fn command(&self, args: &[&str]) -> Command {
+        self.app_action("start", args)
+    }
+
+    fn app_action(&self, act: &str, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
         cmd.arg("apps")
-            .arg("start")
+            .arg(act)
             .args(args)
             .env_clear()
             .env("HOME", &self.dir.0)
@@ -813,4 +817,92 @@ fn the_persons_apps_start_goes_through_the_launcher_and_has_no_agents_workspace(
     assert!(message.contains("thread"), "{message}");
     assert_eq!(desktop.launches().len(), 1);
     assert!(!desktop.gio_out.exists());
+}
+
+#[test]
+fn folder_actions_keep_a_threads_windows_on_its_socket_and_use_its_chosen_folder() {
+    for app in ["files", "terminal"] {
+        let desktop = AppsDesktop::new(app);
+        let folder = desktop.dir.0.join("Notes & sources");
+        fs::create_dir(&folder).unwrap();
+        let name = if app == "files" {
+            "com.crowbaros.Files.desktop"
+        } else {
+            "foot.desktop"
+        };
+        let entry = desktop.desktop.with_file_name(name);
+        fs::copy(&desktop.desktop, &entry).unwrap();
+        let socket = desktop.dir.0.join("thread");
+        let peer = Peer::start(&socket, Script::Done(Vec::new()));
+        let out = desktop
+            .app_action("open-folder", &[app, folder.to_str().unwrap(), "--json"])
+            .env("CROWBAR_THREAD_ID", "t-7")
+            .env("WAYLAND_DISPLAY", &socket)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!({"app":app, "path":folder, "for":"agent"})
+        );
+        assert_eq!(peer.requests(), ["starting_app", "destroy"]);
+        let ran = desktop.gio_run().unwrap();
+        assert_eq!(line(&ran, "display"), socket.to_str().unwrap());
+        assert_eq!(line(&ran, "thread"), "t-7");
+        if app == "terminal" {
+            assert_eq!(line(&ran, "cwd"), folder.to_str().unwrap());
+            assert_eq!(line(&ran, "args"), format!("launch {}", entry.display()));
+        } else {
+            assert_eq!(
+                line(&ran, "args"),
+                format!("launch -- {} {}", entry.display(), folder.display())
+            );
+        }
+        assert!(desktop.launches().is_empty());
+    }
+}
+
+#[test]
+fn only_an_explicit_person_launch_reaches_the_persons_socket_from_a_thread() {
+    let desktop = AppsDesktop::new("folder-person");
+    let folder = desktop.dir.0.join("Book");
+    fs::create_dir(&folder).unwrap();
+    let socket = desktop.dir.0.join("thread");
+    let peer = Peer::start(&socket, Script::Done(Vec::new()));
+    let input = json!({"app":"terminal","path":folder,"for":"person"}).to_string();
+    let command = || {
+        let mut cmd = desktop.app_action("open-folder", &["--input", &input, "--json"]);
+        cmd.env("CROWBAR_THREAD_ID", "t-4");
+        cmd
+    };
+    let no_socket = command().output().unwrap();
+    assert_eq!(json_error(&no_socket).0, "unavailable");
+    assert!(desktop.launches().is_empty());
+    let out = command().env("WAYLAND_DISPLAY", &socket).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(peer.requests(), ["starting_app", "destroy"]);
+    let launches = desktop.launches();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0]["op"], "open_folder");
+    assert_eq!(launches[0]["folder"]["app"], "terminal");
+    assert_eq!(launches[0]["folder"]["path"], folder.to_str().unwrap());
+    assert!(launches[0]["folder"]["identity"].is_string());
+    assert!(!desktop.gio_out.exists());
+    let ordinary = desktop
+        .app_action("open-folder", &["files", folder.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(ordinary.status.success());
+    assert_eq!(desktop.launches()[1]["folder"]["app"], "files");
+    for args in [
+        vec!["files", folder.to_str().unwrap(), "--for", "agent"],
+        vec!["files", "relative"],
+        vec!["editor", folder.to_str().unwrap()],
+        vec!["terminal", desktop.desktop.to_str().unwrap()],
+        vec!["terminal", folder.to_str().unwrap(), "--command", "pwd"],
+    ] {
+        let failed = desktop.app_action("open-folder", &args).output().unwrap();
+        assert!(!failed.status.success());
+    }
+    assert_eq!(desktop.launches().len(), 2);
 }

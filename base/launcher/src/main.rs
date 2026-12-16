@@ -215,6 +215,22 @@ fn run_launch_request(
     Ok(done())
 }
 
+fn run_folder_request(
+    folder: &crowbar_protocol::launcher::FolderLaunch,
+    person: &Account,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
+    let programs = terminal::for_person(person);
+    let locale = app::system_locale(Path::new(app::LOCALE));
+    let launch = programs.prepare(folder, app::app_path(person).as_ref(), &locale)?;
+    let mut command = app::launch_command(&launch.desktop, &launch.args, person);
+    if let Some(dir) = launch.directory {
+        command.current_dir(&dir).env("PWD", dir);
+    }
+    runner.launch(&mut command)?;
+    Ok(done())
+}
+
 fn dispatch(
     request: Request,
     payload: &mut impl Read,
@@ -332,8 +348,9 @@ fn dispatch(
             &app::app_path(person),
         )),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        Request::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         Request::OpenTerminal {} => {
-            let entry = terminal::entry(&terminal::Places::for_person(person), &app::app_path(person))?;
+            let entry = terminal::entry(&terminal::for_person(person), &app::app_path(person))?;
             runner.launch(&mut app::launch_command(&entry, &[], person))?;
             Ok(done())
         }
@@ -483,6 +500,7 @@ fn dispatch_person(
             Err("A theme trial needs a connection".into())
         }
         PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        PersonRequest::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         PersonRequest::SaveDrawerPlace { fraction, popped } => {
             let _guard = WriteLocks::lock(&writes.drawer_place);
             person_state::save_drawer_place(person, fraction, popped)
@@ -1279,6 +1297,65 @@ mod tests {
         let bus = format!("unix:path=/run/user/{}/bus", crate::sys::uid());
         assert!(launched.env.contains(&("DBUS_SESSION_BUS_ADDRESS".into(), Some(bus))));
         assert_eq!(launched.cwd.as_deref(), Some(home.path()));
+    }
+
+    #[test]
+    fn a_folder_launch_checks_its_saved_identity_and_uses_the_chosen_terminal_without_a_command() {
+        use std::os::unix::fs::symlink;
+
+        let home = Home::new();
+        let alex = person(home.path());
+        let folder = home.path().join("A book & its notes");
+        std::fs::create_dir(&folder).unwrap();
+        let entry = home.path().join(".local/share/applications/my-terminal.desktop");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        let installed = "[Desktop Entry]\nType=Application\nName=My terminal\nExec=my-terminal\n";
+        std::fs::write(&entry, installed).unwrap();
+        std::fs::write(
+            home.path().join(".config/mimeapps.list"),
+            "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\n",
+        )
+        .unwrap();
+        let identity = crowbar_protocol::lever::DirectoryIdentity::from(&folder.metadata().unwrap());
+        let line = format!(
+            "{}\n",
+            json!({"op":"open_folder","folder":{"path":folder,"identity":identity,"app":"terminal"}})
+        );
+        let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &alex);
+        assert_eq!(reply, json!({"ok":true}));
+        assert_eq!(ran.len(), 1);
+        assert_eq!(ran[0].args, ["launch", entry.to_str().unwrap()]);
+        assert_eq!(ran[0].cwd.as_deref(), Some(folder.as_path()));
+        assert!(
+            ran[0]
+                .env
+                .contains(&("WAYLAND_DISPLAY".into(), Some("wayland-0".into())))
+        );
+        let mut runner = FakeRunner::new();
+        assert_eq!(
+            answer_person(alex.uid, &mut line.as_bytes(), &alex, &mut runner),
+            json!({"ok":true})
+        );
+        assert_eq!(runner.launched[0].cwd, Some(folder.clone()));
+        let refused = || {
+            let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &alex);
+            assert_eq!(reply["ok"], false);
+            assert!(ran.is_empty());
+        };
+        for fixed in ["Path=/tmp", "DBusActivatable=true"] {
+            std::fs::write(&entry, format!("{installed}{fixed}\n")).unwrap();
+            refused();
+        }
+        std::fs::write(&entry, installed).unwrap();
+        let moved = home.path().join("Moved");
+        std::fs::rename(&folder, &moved).unwrap();
+        refused();
+        assert!(!folder.exists());
+        symlink(&moved, &folder).unwrap();
+        refused();
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        refused();
     }
 
     #[test]

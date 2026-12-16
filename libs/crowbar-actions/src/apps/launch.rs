@@ -100,7 +100,11 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
         desktop: desktop_str.to_owned(),
         args: args.to_vec(),
     };
-    let encoded_len = serde_json::to_vec(&request)
+    request_launch(socket, &request)
+}
+
+pub(super) fn request_launch(socket: &Path, request: &PersonRequest) -> Result<(), ActionError> {
+    let encoded_len = serde_json::to_vec(request)
         .map_err(|e| ActionError::internal(e.to_string()))?
         .len()
         + 1;
@@ -111,7 +115,7 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     }
     let reply: Value = line_exchange_with_timeouts(
         socket,
-        &request,
+        request,
         launcher::MAX_REPLY_BYTES,
         LAUNCH_READ_TIMEOUT,
         LAUNCH_WRITE_TIMEOUT,
@@ -135,6 +139,18 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     }
 }
 
+impl<'a> Launch<'a> {
+    pub(super) fn at(launcher_socket: &'a Path, windows: &'a dyn windows::WindowsPort) -> Self {
+        Self {
+            launcher_socket,
+            windows,
+            gio: Path::new("gio"),
+            apps_output: Path::new(APPS_OUTPUT),
+            apps_log: Path::new(APPS_LOG),
+        }
+    }
+}
+
 /// Starts an app by its desktop entry ID as the caller in the environment
 /// ([`Caller::from_env`]) asks, using the caller's XDG directories and
 /// current working directory.
@@ -149,13 +165,7 @@ pub fn start(args: &AppsStartArgs) -> Result<AppStartResult, ActionError> {
         &system_application_dirs(),
         &current_locale(),
         &cwd,
-        &Launch {
-            launcher_socket: &default_launcher_socket_path(),
-            windows: &windows,
-            gio: Path::new("gio"),
-            apps_output: Path::new(APPS_OUTPUT),
-            apps_log: Path::new(APPS_LOG),
-        },
+        &Launch::at(&default_launcher_socket_path(), &windows),
     )
 }
 
@@ -176,13 +186,7 @@ pub(crate) fn start_with(
         system_dirs,
         locale,
         cwd,
-        &Launch {
-            launcher_socket: socket,
-            windows: &windows,
-            gio: Path::new("gio"),
-            apps_output: Path::new(APPS_OUTPUT),
-            apps_log: Path::new(APPS_LOG),
-        },
+        &Launch::at(socket, &windows),
     )
 }
 
@@ -201,27 +205,13 @@ pub fn start_as(
     cwd: &Path,
     launch: &Launch<'_>,
 ) -> Result<AppStartResult, ActionError> {
-    let started_for = match (caller, args.start_for) {
-        (Caller::Thread { .. }, None) => StartFor::Agent,
-        (_, Some(start_for)) => start_for,
-        (Caller::Person, None) => StartFor::Person,
-    };
-    if *caller == Caller::Person && started_for == StartFor::Agent {
-        return Err(ActionError::invalid_input(
-            "Only a thread has an Agent's workspace to start an app in. Leave out 'for' to start your own app.",
-        ));
-    }
+    let started_for = start_for(caller, args.start_for)?;
     let (entry, launch_args) = resolve_start(args, personal_dir, system_dirs, locale, cwd)?;
 
-    if let Caller::Thread { .. } = caller {
-        match launch.windows.perform(&WindowOp::StartingApp)? {
-            windows::Answer::Done(()) => {}
-            windows::Answer::Refused(refusal) => return Err(windows::refusal_error(refusal)),
-        }
-    }
+    notify_start(caller, launch.windows)?;
     match (caller, started_for) {
         (Caller::Thread { id, socket }, StartFor::Agent) => {
-            launch_for_thread(launch, &entry.path, &launch_args, id, socket)?;
+            launch_for_thread(launch, &entry.path, &launch_args, None, id, socket)?;
         }
         _ => launch_desktop_at(launch.launcher_socket, &entry.path, &launch_args)?,
     }
@@ -231,6 +221,30 @@ pub fn start_as(
         started: true,
         started_for,
     })
+}
+
+pub(super) fn start_for(caller: &Caller, requested: Option<StartFor>) -> Result<StartFor, ActionError> {
+    let started_for = match (caller, requested) {
+        (Caller::Thread { .. }, None) => StartFor::Agent,
+        (_, Some(start_for)) => start_for,
+        (Caller::Person, None) => StartFor::Person,
+    };
+    if *caller == Caller::Person && started_for == StartFor::Agent {
+        return Err(ActionError::invalid_input(
+            "Only a thread has an Agent's workspace to start an app in. Leave out 'for' to start your own app.",
+        ));
+    }
+    Ok(started_for)
+}
+
+pub(super) fn notify_start(caller: &Caller, windows: &dyn windows::WindowsPort) -> Result<(), ActionError> {
+    if let Caller::Thread { .. } = caller {
+        match windows.perform(&WindowOp::StartingApp)? {
+            windows::Answer::Done(()) => {}
+            windows::Answer::Refused(refusal) => return Err(windows::refusal_error(refusal)),
+        }
+    }
+    Ok(())
 }
 
 /// Checks `apps start`'s arguments and finds the desktop entry, returning it
@@ -313,10 +327,11 @@ fn resolve_start(
 /// call, and in this process's control group, which is the thread's. Its
 /// output goes to the apps' pipe, or nowhere where nothing reads it.
 /// Waits for `gio` to finish, as it does once the app has started.
-fn launch_for_thread(
+pub(super) fn launch_for_thread(
     launch: &Launch<'_>,
     desktop: &Path,
     args: &[String],
+    directory: Option<&Path>,
     thread: &str,
     socket: &Path,
 ) -> Result<(), ActionError> {
@@ -338,7 +353,9 @@ fn launch_for_thread(
         .env("WAYLAND_DISPLAY", socket)
         .stdin(Stdio::null())
         .process_group(0);
-    if let Some(home) = env::var_os("HOME").filter(|home| Path::new(home).is_absolute()) {
+    if let Some(directory) = directory {
+        command.current_dir(directory).env("PWD", directory);
+    } else if let Some(home) = env::var_os("HOME").filter(|home| Path::new(home).is_absolute()) {
         command.current_dir(home);
     }
     let mut mark = None;

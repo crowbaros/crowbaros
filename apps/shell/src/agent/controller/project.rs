@@ -39,6 +39,8 @@ pub(crate) struct ProjectFormState {
     pub(crate) saved: Arc<[ProjectSummary]>,
     pub(crate) panel: ProjectPanel,
     pub(crate) saving: bool,
+    pub(crate) opening_folder: bool,
+    pub(crate) folder_request: u64,
     pub(crate) name: String,
     pub(crate) folder: String,
     /// Parent place (`~/Projects`, `~/Code`, `~`, etc.) while the folder field
@@ -101,10 +103,55 @@ impl ProjectFormState {
             saved: std::mem::take(&mut self.saved),
             browse_home: self.browse_home.take(),
             saving: self.saving,
+            folder_request: self.folder_request,
             browse_loading: self.browse_loading,
             ..Self::default()
         };
         was_open
+    }
+
+    pub(super) fn open_folder(
+        &mut self,
+        project: String,
+        index: usize,
+        path: String,
+        app: crowbar_protocol::launcher::FolderApp,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if self.saving
+            || self.browse_open
+            || self.opening_folder
+            || self.panel != ProjectPanel::Inspect(project.clone())
+        {
+            return;
+        }
+        let Some(identity) = self.get(&project).and_then(|p| {
+            std::iter::once(&p.primary)
+                .chain(&p.folders)
+                .nth(index)
+                .filter(|current| **current == path)
+                .and_then(|current| p.folder_identities.get(current))
+                .cloned()
+        }) else {
+            self.error = Some("This folder is unavailable. Check the project’s folders.".into());
+            return;
+        };
+        self.error = None;
+        self.opening_folder = true;
+        self.folder_request += 1;
+        effects.push(AgentEffect::OpenFolder(
+            self.folder_request,
+            crowbar_protocol::launcher::FolderLaunch { app, path, identity },
+        ));
+    }
+
+    pub(super) fn folder_opened(&mut self, request: u64, result: Result<(), String>) -> bool {
+        if !self.opening_folder || request != self.folder_request {
+            return false;
+        }
+        self.opening_folder = false;
+        self.error = result.err();
+        true
     }
 
     pub(super) fn confirm(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {

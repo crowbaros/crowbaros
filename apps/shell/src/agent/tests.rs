@@ -4278,6 +4278,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
             id: "book".into(),
             name: "Book".into(),
             primary: "/work/Book".into(),
+            folder_identities: Default::default(),
             folders: vec![],
         })),
         thread: None,

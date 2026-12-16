@@ -64,6 +64,9 @@ conventions:
        thread's Agent's workspace; with `for: "person"` (`--for person`), the
        person's app on the person's workspace. Called by the person, it starts
        the person's app. See [Apps](#apps) below.
+     - `apps open-folder` (`mutates: true`, `needs_root: false`) opens an
+       absolute directory in Files or a terminal. It uses the same `for`
+       choices and keyboard protection as `apps start`.
    - [`git clone`](#clone-a-git-repository) (`mutates: true`,
      `needs_root: false`) checks out a repository into a new folder.
    - Input actions:
@@ -513,6 +516,14 @@ of the caller as the person, with no root and no ask:
   and unparseable `xbps-query` output reports `corrupt-state` (exit `6`).
 
 ## Apps
+
+Use `crowbar apps open-folder files "/work/Book notes"` to see a folder
+or `crowbar apps open-folder terminal "/work/Book notes"` to start the
+chosen terminal there. The input accepts an app, a full path and an
+optional `for`. It accepts no terminal command. The result names the app,
+the resolved path and whose app started. A thread uses `--for person`
+only when opening the folder on the person's desktop. Opening a folder
+grants no access to a window's contents.
 
 `apps start` ([`src/apps/`](src/apps/mod.rs), #612) starts a desktop entry for
 whoever calls it, and its `for` input says whose app it is:

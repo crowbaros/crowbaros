@@ -409,6 +409,22 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::AppsOpenFolder => {
+            if let Ok(opened) = serde_json::from_value::<apps::OpenFolderResult>(output.clone()) {
+                let name = match opened.app {
+                    apps::FolderApp::Files => "Files",
+                    apps::FolderApp::Terminal => "the terminal",
+                };
+                let workspace = if opened.started_for == apps::StartFor::Agent {
+                    " in this thread's Agent's workspace"
+                } else {
+                    ""
+                };
+                format!("Opened {} with {name}{workspace}.", opened.path)
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
         ActionId::AppsStart => {
             if let Ok(started) = serde_json::from_value::<AppStartResult>(output.clone()) {
                 match started.started_for {

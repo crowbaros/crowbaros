@@ -59,7 +59,17 @@ pub(crate) struct Launcher {
     _subscription: Subscription,
 }
 
-fn with_screenshot(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
+fn entries(mut apps: Vec<AppEntry>, model: &Model) -> Vec<AppEntry> {
+    let projects = &model.agent.project().saved;
+    apps.extend(projects.iter().map(|project| AppEntry {
+        id: format!("{}{id}", catalog::PROJECT_PREFIX, id = project.id),
+        name: crate::drawer::rows::project_name(project, projects),
+        description: format!("Project · {}", project.primary),
+        keywords: project.folders.join(" "),
+        path: project.primary.clone().into(),
+        wm_class: String::new(),
+        icon_name: "folder".into(),
+    }));
     apps.push(AppEntry {
         id: "crowbaros:screenshot".into(),
         name: "Screenshot".into(),
@@ -84,7 +94,7 @@ impl Popover for Launcher {
 
 impl Launcher {
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
-        self.apps = with_screenshot(apps);
+        self.apps = entries(apps, self.model.read(cx));
         self.query.clear();
         self.rank();
         self.selected = 0;
@@ -116,7 +126,7 @@ impl Launcher {
     }
 
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
-        let apps = with_screenshot(apps);
+        let apps = entries(apps, self.model.read(cx));
         if apps != self.apps {
             let selected = self.selected_app().map(|app| app.id.clone());
             self.apps = apps;
@@ -282,6 +292,29 @@ impl Launcher {
                 return;
             }
             let m = self.model.read(cx);
+            if let Some(id) = app.id.strip_prefix(catalog::PROJECT_PREFIX) {
+                if !m
+                    .agent
+                    .project()
+                    .get(id)
+                    .is_some_and(|p| std::path::Path::new(&p.primary) == app.path)
+                {
+                    self.error = Some("This project changed. Choose it again.".into());
+                    cx.notify();
+                    return;
+                }
+                if !m.agent.can_open_project_panel() {
+                    self.error = Some("Projects are unavailable. Check the Agent drawer.".into());
+                    cx.notify();
+                    return;
+                }
+                let id = id.to_owned();
+                let output = m.displays.first().cloned().unwrap_or_default();
+                let width = window.viewport_size().width.into();
+                self.close(window, cx);
+                crate::drawer::open_project(&self.model, id, output, width, cx);
+                return;
+            }
             if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
                 let address = client.address.clone();
                 let compositor = m.compositor.clone();
@@ -307,8 +340,15 @@ fn pinnable(app: &AppEntry) -> bool {
     crowbar_protocol::launcher::is_dock_pin_id(&app.id)
 }
 
+pub(crate) fn refresh_entries(model: &Entity<Model>, cx: &mut App) {
+    if let Some(w) = model.read(cx).popover::<Launcher>() {
+        let apps = model.read(cx).apps.clone();
+        let _ = w.update(cx, |v, _, cx| v.set_apps(apps, cx));
+    }
+}
+
 fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow::Result<WindowHandle<Launcher>> {
-    let apps = model.read(cx).apps.clone();
+    let apps = entries(model.read(cx).apps.clone(), model.read(cx));
     let model_for_view = model.clone();
     let window = cx.open_window(
         layer(
@@ -324,7 +364,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
             let layout = view::Layout::fit(w.viewport_size());
             let input = cx.new(|cx| {
                 TextInput::new(layout.placeholder(), 1024, cx)
-                    .with_aria_label("Search applications")
+                    .with_aria_label("Search apps and projects")
                     .with_style(TextInputStyle::Bare)
                     .with_text_size(15.)
                     .with_line_height(22.)
@@ -355,7 +395,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     menu_focus: cx.focus_handle(),
                     model: model_for_view,
                     input,
-                    apps: with_screenshot(apps),
+                    apps,
                     query: String::new(),
                     selected: 0,
                     scroll_rows: 0.,

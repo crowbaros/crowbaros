@@ -274,6 +274,21 @@ impl GitCloneArgs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderApp {
+    Files,
+    Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderLaunch {
+    pub app: FolderApp,
+    pub path: String,
+    pub identity: crate::lever::DirectoryIdentity,
+}
+
 /// One request on the shell's socket. `op` names it, and a field it does not
 /// name is refused. The reply is a [`Reply`] of the type each request names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -466,6 +481,10 @@ pub enum Request {
         #[serde(serialize_with = "serialize_power_act", deserialize_with = "deserialize_power_act")]
         action: PowerAct,
     },
+    OpenFolder {
+        #[serde(deserialize_with = "object")]
+        folder: FolderLaunch,
+    },
 }
 
 /// One request on the person's socket. `op` names it, and a field it does
@@ -498,6 +517,10 @@ pub enum PersonRequest {
         fraction: Option<f64>,
         /// Whether the surface is a window of its own.
         popped: bool,
+    },
+    OpenFolder {
+        #[serde(deserialize_with = "object")]
+        folder: FolderLaunch,
     },
 }
 
@@ -1088,7 +1111,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 41;
+    const REQUEST_VARIANTS: usize = 42;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1133,14 +1156,29 @@ mod tests {
             Request::ChangeSpelling { .. } => 39,
             Request::CloneRepository { .. } => 40,
             Request::OpenTerminal {} => 0,
+            Request::OpenFolder { .. } => 41,
         }
     }
 
     const FOOT: &str = "/usr/share/applications/foot.desktop";
     const REVISION: &str = "abababababababababababababababab";
 
+    fn selected_folder() -> FolderLaunch {
+        FolderLaunch {
+            app: FolderApp::Terminal,
+            path: "/work/Notes".into(),
+            identity: crate::lever::DirectoryIdentity("1:42".into()),
+        }
+    }
+
     fn requests_and_their_lines() -> Vec<(Request, Value)> {
         vec![
+            (
+                Request::OpenFolder {
+                    folder: selected_folder(),
+                },
+                json!({"op":"open_folder","folder":{"app":"terminal","path":"/work/Notes","identity":"1:42"}}),
+            ),
             (
                 Request::ThemeTrial {
                     command: TrialCommand::Current {},
@@ -1362,6 +1400,12 @@ mod tests {
     fn person_requests_and_their_lines() -> Vec<(PersonRequest, Value)> {
         vec![
             (
+                PersonRequest::OpenFolder {
+                    folder: selected_folder(),
+                },
+                json!({"op":"open_folder","folder":{"app":"terminal","path":"/work/Notes","identity":"1:42"}}),
+            ),
+            (
                 PersonRequest::ThemeTrial {
                     command: TrialCommand::Current {},
                 },
@@ -1426,6 +1470,7 @@ mod tests {
                 PersonRequest::ThemeTrial { command } => Request::ThemeTrial { command },
                 PersonRequest::WatchThemeTrial {} => continue,
                 PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
+                PersonRequest::OpenFolder { folder } => Request::OpenFolder { folder },
                 PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
             };
             assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
@@ -1616,6 +1661,9 @@ mod tests {
         }
         for line in [
             json!({"op": "run", "command": "sh"}),
+            json!({"op":"open_folder","folder":{"app":"terminal","path":"/work/Notes"}}),
+            json!({"op":"open_folder","folder":{"app":"files","path":"/work/Notes","identity":"1:42","command":"pwd"}}),
+            json!({"op":"open_folder","folder":{"app":"editor","path":"/work/Notes","identity":"1:42"}}),
             json!({"desktop": FOOT}),
             json!({"op": "launch", "desktop": FOOT, "uid": 0}),
             json!({"op": "launch", "desktop": 1}),
@@ -1632,14 +1680,30 @@ mod tests {
     }
 
     #[test]
-    fn the_persons_socket_shares_only_launch_drawer_place_and_theme_trials_with_the_shell() {
+    fn both_sockets_require_a_folder_object_with_a_saved_identity() {
+        for folder in [
+            json!(["terminal", "/work/Notes", "1:42"]),
+            json!({"app":"files","path":"/work/Notes","identity":""}),
+            json!({"app":"terminal","path":"/work/Notes","identity":null}),
+        ] {
+            let line = json!({"op":"open_folder","folder":folder});
+            assert!(serde_json::from_value::<Request>(line.clone()).is_err());
+            assert!(serde_json::from_value::<PersonRequest>(line).is_err());
+        }
+    }
+
+    #[test]
+    fn the_persons_socket_shares_only_launches_drawer_place_and_theme_trials_with_the_shell() {
         for (request, line) in requests_and_their_lines() {
             let read = serde_json::from_value::<PersonRequest>(line.clone());
             assert_eq!(
                 read.is_ok(),
                 matches!(
                     request,
-                    Request::Launch { .. } | Request::SaveDrawerPlace { .. } | Request::ThemeTrial { .. }
+                    Request::Launch { .. }
+                        | Request::OpenFolder { .. }
+                        | Request::SaveDrawerPlace { .. }
+                        | Request::ThemeTrial { .. }
                 ),
                 "{line}"
             );

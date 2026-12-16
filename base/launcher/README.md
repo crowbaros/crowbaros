@@ -56,9 +56,20 @@ desktop environment and outside the thread's control group. The person socket
 lives in the person's private runtime directory (`0700` directory, `0600`
 socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
 64 KiB per line (`crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES`), and serves
-`launch`, `save_drawer_place`, `theme_trial` and `watch_theme_trial`.
+`launch`, `open_folder`, `save_drawer_place`, `theme_trial` and `watch_theme_trial`.
 When `gio launch` fails, the refusal carries the bounded line
 `gio` itself wrote to the apps' log, so callers see what went wrong.
+
+## Open a folder
+
+Both sockets accept `open_folder` with a `folder` containing `app` (`files` or `terminal`), `path`
+and `identity`. The shell supplies the folder Lever saved. The launcher's
+account checks the current path and directory identity before starting
+anything. An unavailable or replaced folder leaves the request refused.
+Files receives the path as one argument through its installed desktop
+entry. The default terminal starts with the folder as its working directory
+and no command. An entry that sets its own directory or delegates startup
+to D-Bus cannot be used for this request.
 
 ## Application settings at sign-in
 

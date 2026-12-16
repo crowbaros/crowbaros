@@ -172,8 +172,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 drawer::sync_mark_overlay(model, cx);
             }
             Event::Agent(agent_event) => {
+                let projects = matches!(*agent_event, agent::AgentEvent::Projects(..));
                 if drawer::handle_agent_event(model, *agent_event, cx) {
                     refresh = true;
+                }
+                if projects {
+                    launcher::refresh_entries(model, cx);
                 }
             }
             Event::AsksWaiting(threads) => {
@@ -297,6 +301,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::FolderLaunch(request, result) => {
+                let effects = model.update(cx, |m, _| {
+                    m.agent.handle_intent(AgentIntent::FolderLaunchResult(request, result))
+                });
+                refresh |= drawer::apply_effects_from_app(model, effects, cx);
+            }
             Event::TerminalLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL terminal launched=true"),
                 Err(error) => log::warn!("SHELL terminal launched=false error={error}"),
@@ -316,10 +326,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 for image in gone {
                     cx.drop_image(image, None);
                 }
-                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
-                    let apps = model.read(cx).apps.clone();
-                    let _ = w.update(cx, |v, _, cx| v.set_apps(apps, cx));
-                }
+                launcher::refresh_entries(model, cx);
                 refresh = true;
             }
             Event::Launch(result) => {

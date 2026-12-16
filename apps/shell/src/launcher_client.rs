@@ -50,6 +50,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal.
     TerminalLaunch(Result<(), String>),
+    FolderLaunch(u64, Result<(), String>),
 }
 
 pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
@@ -533,6 +534,26 @@ impl LauncherClient {
         });
     }
 
+    pub(crate) fn open_folder(
+        &self,
+        request: u64,
+        folder: wire::FolderLaunch,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+    ) {
+        let socket = self.socket.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = compositor.launching() {
+                log::warn!("Launching: {e}");
+            }
+            let result = socket
+                .as_deref()
+                .ok_or_else(|| "No launcher service".to_string())
+                .and_then(|socket| crowbar_actions::apps::open_folder_at(socket, folder).map_err(|e| e.message));
+            let _ = tx.send(Event::FolderLaunch(request, result));
+        });
+    }
+
     /// Starts the person's default terminal through the launcher service,
     /// which reads which it is from their `mimeapps.list`.
     pub(crate) fn open_terminal(&self, compositor: CompositorClient, tx: Sender<Event>) {
@@ -654,6 +675,10 @@ mod tests {
                 ),
                 (json!({"op":"power","action":"suspend"}), json!({"ok":true})),
                 (json!({"op":"open_terminal"}), json!({"ok":true})),
+                (
+                    json!({"op":"open_folder","folder":{"app":"files","path":"/docs","identity":"1:3"}}),
+                    json!({"ok":false,"error":"Folder moved"}),
+                ),
             ];
             for (expected, reply) in expectations {
                 let (stream, _) = listener.accept().unwrap();
@@ -683,8 +708,21 @@ mod tests {
         assert_eq!(audio.sink_name, "Speakers");
         client.power_action(PowerAct::Sleep).unwrap();
         let (tx, rx) = crate::channel::channel();
-        client.open_terminal(CompositorClient::disconnected(), tx);
+        client.open_terminal(CompositorClient::disconnected(), tx.clone());
         assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+        client.open_folder(
+            7,
+            wire::FolderLaunch {
+                app: wire::FolderApp::Files,
+                path: "/docs".into(),
+                identity: crowbar_protocol::lever::DirectoryIdentity("1:3".into()),
+            },
+            CompositorClient::disconnected(),
+            tx,
+        );
+        assert!(
+            matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Err(message))) if message.contains("Folder moved"))
+        );
 
         peer.join().unwrap();
     }

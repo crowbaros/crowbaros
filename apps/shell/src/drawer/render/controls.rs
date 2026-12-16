@@ -61,6 +61,15 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::CancelClone => "project-clone-cancel".into(),
         ThreadAction::OpenClone => "project-clone-open".into(),
         ThreadAction::InspectProject(id) => format!("project:{id}"),
+        ThreadAction::OpenProjectFolder {
+            project, index, app, ..
+        } => {
+            let app = match app {
+                crowbar_protocol::launcher::FolderApp::Files => "files",
+                crowbar_protocol::launcher::FolderApp::Terminal => "terminal",
+            };
+            format!("project-{app}:{project}:{index}")
+        }
         ThreadAction::AskChooseProject => "choose-project".into(),
         ThreadAction::ChooseProject(id) => format!("choose-project:{}", id.as_deref().unwrap_or("none")),
         ThreadAction::AskMakeProject => "make-project".into(),

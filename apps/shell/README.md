@@ -283,6 +283,11 @@ historical behavior evidence, not a current Fedora workflow.
   won't fit, hover over the ellipsis to check whether the app is pinned.
   [Search at 300%](docs/assets/launcher-compact.webp) ·
   [Dock action at 300%](docs/assets/launcher-dock-compact.webp)
+- Search by project name or by any of its folder paths. Click the project
+  or press Enter to inspect it in the Agent drawer. Opening this menu
+  keeps the selected thread and draft. Choose **New thread in** the
+  project or **Open in Files** or **Open terminal here** for the folder
+  shown under the action. Use Up, Down and Enter for the same actions.
 - Type a calculation in the search field. Click the result or press Enter
   to copy it. Start with `=` to treat the input as an expression.
   [Launcher in One Light](docs/assets/launcher.webp) ·
@@ -998,6 +1003,8 @@ historical behavior evidence, not a current Fedora workflow.
   primary path so two projects named alike can be told apart. Open an
   entry to see its folders or choose **Add folder** to include another
   existing folder. The project stays in the list when it has no threads.
+  In a thread with a project, press the project name or `Ctrl+Shift+P`
+  to open that project's menu.
 - **Open folder** starts at home. Type part of a folder name to narrow the
   list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
   Inside a repository, the picker also offers the repository root. Up and

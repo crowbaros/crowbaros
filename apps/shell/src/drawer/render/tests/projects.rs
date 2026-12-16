@@ -611,3 +611,42 @@ fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(c
         "Keep this text"
     );
 }
+
+#[gpui::test]
+fn project_folder_controls_expose_both_locations_to_keyboard_and_pointer(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_input("Keep me");
+    win.simulate_keystrokes("ctrl-p down down down enter");
+    for path in ["/work/Books", "/docs"] {
+        for name in ["Open in Files", "Open terminal here"] {
+            assert!(has(win, Role::Button, &format!("{name}, {path}")));
+        }
+    }
+    win.simulate_keystrokes("up enter");
+    model.read_with(win, |m, _| {
+        assert!(m.agent.project().error.is_some());
+        assert!(!m.agent.project().opening_folder);
+        assert_eq!(m.agent.current_draft(), "Keep me");
+    });
+    win.simulate_keystrokes("escape down down down enter");
+    click_drawer_control(&view, win, "project-files:one:0");
+    assert!(model.read_with(win, |m, _| m.agent.project().error.is_some()));
+    click_drawer_control(&view, win, "project-new-thread:one");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "one");
+        assert_eq!(m.agent.current_draft(), "");
+        assert!(
+            m.agent
+                .render_snapshot()
+                .unsent_threads
+                .iter()
+                .any(|row| row.text == "Keep me")
+        );
+    });
+}

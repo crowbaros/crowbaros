@@ -169,6 +169,12 @@ pub(crate) enum ThreadAction {
     CancelClone,
     OpenClone,
     InspectProject(String),
+    OpenProjectFolder {
+        project: String,
+        index: usize,
+        path: String,
+        app: crowbar_protocol::launcher::FolderApp,
+    },
     AskChooseProject,
     ChooseProject(Option<String>),
     AskMakeProject,
@@ -718,6 +724,7 @@ pub(crate) enum AgentIntent {
     /// A pick made in that picker. What the message box holds stays.
     Pick(Run),
     SignInLaunchResult(Result<(), String>),
+    FolderLaunchResult(u64, Result<(), String>),
     /// Fulcrum reported the current set of live thread Allowances.
     #[cfg(any(test, feature = "gallery"))]
     SharesChanged(Vec<ShareAllowance>),
@@ -883,6 +890,7 @@ pub(crate) enum AgentEffect {
         answer: String,
     },
     LaunchSignIn(Option<String>),
+    OpenFolder(u64, crowbar_protocol::launcher::FolderLaunch),
     LaunchSettings {
         page: Option<String>,
     },

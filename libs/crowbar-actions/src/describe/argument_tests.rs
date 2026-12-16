@@ -56,6 +56,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
+        ActionId::AppsOpenFolder => args_type::<crate::apps::OpenFolderArgs>(),
         ActionId::GitClone => args_type::<GitCloneArgs>(),
         ActionId::SpellingGet => args_type::<SpellingGetArgs>(),
         ActionId::SpellingSet => args_type::<SpellingSetArgs>(),

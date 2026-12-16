@@ -180,6 +180,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar apps list [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::AppsOpenFolder => format!(
+            "Usage: crowbar apps open-folder <files|terminal> <path> [--for <agent|person>] [--json]\n       crowbar apps open-folder --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::AppsStart => format!(
             "Usage: crowbar apps start <id> [file-or-link ...] [--for <agent|person>] [--json]\n\
              \x20      crowbar apps start --id <id> [--file <path>]... [--link <uri>] [--for <agent|person>] [--json] [--input <json|->]\n\n{}\n",

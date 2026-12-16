@@ -951,7 +951,12 @@ impl Render for AgentSurface {
                     let action = if modifiers.shift && state.thread().is_none() && !state.list_view() {
                         ThreadAction::FindDestination { new_thread: false }
                     } else if modifiers.shift {
-                        ThreadAction::AskChooseProject
+                        state
+                            .threads()
+                            .iter()
+                            .find(|t| !state.list_view() && state.thread() == Some(t.thread.as_str()))
+                            .and_then(|t| t.project.clone())
+                            .map_or(ThreadAction::AskChooseProject, ThreadAction::InspectProject)
                     } else {
                         ThreadAction::AddProject
                     };

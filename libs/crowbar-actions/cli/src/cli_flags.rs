@@ -408,6 +408,12 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::AppsOpenFolder => match flags {
+            [app, path] => Ok(json!({"app":app, "path":path})),
+            [app, path, flag, owner] if flag == "--for" => Ok(json!({"app":app, "path":path, "for":owner})),
+            [app, path, flag] if flag.starts_with("--for=") => Ok(json!({"app":app, "path":path, "for":&flag[6..]})),
+            _ => Err(ActionError::invalid_input(super::action_help(id).trim_end())),
+        },
         ActionId::AppsStart => {
             let mut app_id: Option<String> = None;
             let mut files: Vec<String> = Vec::new();

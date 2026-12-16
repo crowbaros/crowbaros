@@ -45,11 +45,14 @@ impl From<actions_apps::DesktopEntry> for AppEntry {
     }
 }
 
+pub(crate) const PROJECT_PREFIX: &str = "crowbaros:project/";
+
 impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
     pub(crate) fn builtin_icon(&self) -> Option<Icon> {
         match self.id.as_str() {
+            id if id.starts_with(PROJECT_PREFIX) => Some(Icon::Folder),
             "chromium.desktop" => Some(Icon::Browser),
             "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => Some(Icon::Terminal),
             id => Icon::native(id),

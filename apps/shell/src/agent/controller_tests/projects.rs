@@ -10,6 +10,7 @@ fn saved(id: &str, primary: &str) -> ProjectSummary {
         id: id.into(),
         name: "Books".into(),
         primary: primary.into(),
+        folder_identities: Default::default(),
         folders: vec![],
     }
 }
@@ -892,4 +893,82 @@ fn a_project_draft_does_not_fall_back_to_another_harness_after_a_disconnect_or_r
         &effects,
         |c| matches!(c,AgentCommand::Send{project:Some(p),thread:None,instance:Some(id),..} if id=="opencode" && p.id=="one")
     ));
+}
+
+#[test]
+fn folder_actions_only_launch_the_inspected_location_and_leave_other_drafts_and_replies_alone() {
+    use crowbar_protocol::launcher::{FolderApp, FolderLaunch};
+    use crowbar_protocol::lever::DirectoryIdentity;
+
+    let mut ctrl = project_controller();
+    let mut books = saved("one", "/work/Books");
+    books.folders.push("/docs".into());
+    books.folder_identities = [
+        ("/work/Books".into(), DirectoryIdentity("1:2".into())),
+        ("/docs".into(), DirectoryIdentity("1:3".into())),
+    ]
+    .into();
+    ctrl.handle_event(AgentEvent::Projects(vec![books, saved("two", "/other/Books")], None));
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Hold this thought".into()));
+    let before = ctrl.render_snapshot();
+    let launch = |app, index, path: &str| ThreadAction::OpenProjectFolder {
+        project: "one".into(),
+        index,
+        path: path.into(),
+        app,
+    };
+    let files = launch(FolderApp::Files, 0, "/work/Books");
+    let terminal = launch(FolderApp::Terminal, 1, "/docs");
+    let launches = |effects: &[AgentEffect]| {
+        no_start(effects);
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                AgentEffect::OpenFolder(request, folder) => Some((*request, folder.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(launches(&act(&mut ctrl, files.clone())).is_empty());
+    act(&mut ctrl, ThreadAction::InspectProject("one".into()));
+    for stale in [
+        launch(FolderApp::Files, 1, "/work/Books"),
+        launch(FolderApp::Files, 0, "/other/Books"),
+    ] {
+        assert!(launches(&act(&mut ctrl, stale)).is_empty());
+        assert!(ctrl.project().error.is_some());
+    }
+    let first = launches(&act(&mut ctrl, files.clone()));
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0].1,
+        FolderLaunch {
+            app: FolderApp::Files,
+            path: "/work/Books".into(),
+            identity: DirectoryIdentity("1:2".into())
+        }
+    );
+    assert!(ctrl.project().opening_folder);
+    assert!(launches(&act(&mut ctrl, files)).is_empty());
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    act(&mut ctrl, ThreadAction::InspectProject("one".into()));
+    let second = launches(&act(&mut ctrl, terminal));
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0].1,
+        FolderLaunch {
+            app: FolderApp::Terminal,
+            path: "/docs".into(),
+            identity: DirectoryIdentity("1:3".into())
+        }
+    );
+    ctrl.handle_intent(AgentIntent::FolderLaunchResult(first[0].0, Err("Stale".into())));
+    assert!(ctrl.project().opening_folder && ctrl.project().error.is_none());
+    ctrl.handle_intent(AgentIntent::FolderLaunchResult(second[0].0, Err("Moved".into())));
+    assert_eq!(ctrl.project().error.as_deref(), Some("Moved"));
+    assert!(!ctrl.project().opening_folder);
+    assert_eq!(ctrl.current_draft(), "Hold this thought");
+    assert_eq!(ctrl.render_snapshot().active_unsent, before.active_unsent);
+    assert_eq!(ctrl.state().draft_project().unwrap().id, "two");
 }

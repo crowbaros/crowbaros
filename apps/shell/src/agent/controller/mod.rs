@@ -172,6 +172,15 @@ impl AgentController {
         self.composer.ignored.entry(key).or_default().clone()
     }
 
+    pub(crate) fn can_open_project_panel(&self) -> bool {
+        self.state.connected()
+            && !self.state.is_busy()
+            && !self.project.saving
+            && !self.confirm_delete()
+            && !self.confirm_promotion()
+            && self.state.task_parent().is_none()
+    }
+
     pub(crate) fn project_form_open(&self) -> bool {
         self.project.is_open()
     }
