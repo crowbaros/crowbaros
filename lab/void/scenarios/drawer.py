@@ -476,7 +476,7 @@ def exercise_project_starts(stub, terminal):
     folded = frame(session, '10-folded')
     checkout = stub.home + '/Projects/Reading'
     click('new-thread-in:' + catalog[checkout][0])
-    fresh = draft(checkout, models=('stub/stub-1',))
+    fresh = draft(checkout)
     session.check('the cloned project opens an empty draft without sending or creating a thread',
                   len(fresh['state']['threads']) == 1 and len(first_messages(stub.stub_requests())) == 1)
     frame(session, '10a-checkout', previous=folded)
