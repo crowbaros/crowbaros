@@ -145,7 +145,7 @@ fn turn(
 ) -> Result<TurnOutcome> {
     let req = build_send_request(
         thread.as_deref(),
-        crate::connection::current_cwd(),
+        thread.is_none().then(crate::connection::current_cwd).transpose()?,
         instance,
         model,
         mode,

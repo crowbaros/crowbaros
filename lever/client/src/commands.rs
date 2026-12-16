@@ -280,7 +280,7 @@ pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result
 pub(crate) fn modes(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Models {
         instance: instance.map(str::to_string),
-        cwd: crate::connection::current_cwd(),
+        cwd: Some(crate::connection::current_cwd()?),
         refresh: true,
         include_hidden: false,
     })?;
@@ -321,7 +321,7 @@ pub(crate) fn modes(lever: &mut Connection, instance: Option<&str>) -> Result<En
 pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Models {
         instance: instance.map(str::to_string),
-        cwd: crate::connection::current_cwd(),
+        cwd: Some(crate::connection::current_cwd()?),
         refresh: false,
         include_hidden: false,
     })?;
@@ -566,7 +566,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
 /// `crowbar-agent efforts [--harness ID] M`: list the effort levels of a Model.
 pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Efforts {
-        cwd: crate::connection::current_cwd(),
+        cwd: Some(crate::connection::current_cwd()?),
         instance: instance.map(str::to_string),
         model: model.to_string(),
     })?;

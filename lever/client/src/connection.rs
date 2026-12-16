@@ -428,11 +428,16 @@ pub(crate) fn mock_lever(
     (Connection::over(ours, quiet.as_raw_fd()), handle, [quiet, kept])
 }
 
-pub(crate) fn current_cwd() -> Option<String> {
+pub(crate) fn current_cwd() -> Result<String> {
     std::env::current_dir()
         .ok()
         .filter(|p| p.is_absolute())
-        .and_then(|p| p.to_str().map(str::to_string))
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .ok_or_else(|| {
+            Error::other(
+                "Cannot use the current folder. Choose an available folder with a readable path and try again.",
+            )
+        })
 }
 
 #[cfg(test)]
