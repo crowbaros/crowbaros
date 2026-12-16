@@ -789,3 +789,53 @@ fn narrow_editors_scroll_to_focused_controls_and_keep_close_choices_visible(cx: 
         cx.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn the_shortest_studio_offers_full_screen_without_losing_the_draft(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.size = Size::Large;
+            s.palette.interface.weight = Weight::Bold;
+            cx.notify();
+        });
+    });
+    cx.simulate_resize(size(px(209.), px(27.)));
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    let full = tree.find(Role::Button, "Full screen").unwrap();
+    let scale = cx.update(|w, _| w.scale_factor());
+    assert!(full.bounds.unwrap().height() >= 22. * f64::from(scale));
+    cx.simulate_click(full.center_logical(scale).unwrap(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|w, _| w.is_fullscreen()));
+    cx.simulate_resize(size(px(213.), px(133.)));
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Exit full screen").is_some());
+    cx.simulate_keystrokes("ctrl-n g a l e ctrl-3 f11");
+    cx.run_until_parked();
+    assert!(!cx.update(|w, _| w.is_fullscreen()));
+    cx.simulate_resize(size(px(209.), px(27.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("f11");
+    cx.simulate_resize(size(px(213.), px(133.)));
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(w.is_fullscreen());
+        assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
+        assert_eq!(s.name.read(cx).value().as_str(), "gale");
+        assert_eq!(s.design.as_ref().unwrap().study, super::Study::Vivid);
+        assert!(s.draft.is_dirty());
+    });
+    cx.simulate_keystrokes("ctrl-q tab");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Discard & close").unwrap().bounds.is_some());
+}

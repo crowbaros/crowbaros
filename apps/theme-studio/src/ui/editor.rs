@@ -561,6 +561,48 @@ impl Studio {
         )
     }
 
+    fn screen_button(&self, single: bool, w: &Window) -> Stateful<Div> {
+        let (label, name) = if w.is_fullscreen() {
+            ("Exit", "Exit full screen")
+        } else {
+            ("Expand", "Full screen")
+        };
+        crowbar_ui::action_button(
+            "studio-fullscreen",
+            &self.fullscreen,
+            label,
+            self.palette,
+            w,
+            if single {
+                crowbar_ui::ButtonVariant::Primary
+            } else {
+                crowbar_ui::ButtonVariant::Ghost
+            },
+            true,
+            |w, _| w.toggle_fullscreen(),
+        )
+        .aria_label(name)
+        .aria_keyshortcuts("F11")
+        .px_2()
+        .h(px(26.))
+        .tooltip(move |w, cx| Tooltip::new(format!("{name} · F11")).build(w, cx))
+    }
+
+    fn single_row(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        if !self.fullscreen.is_focused(w) {
+            self.compact_focus = w.focused(cx);
+            self.fullscreen.focus(w, cx);
+        }
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .px_1()
+            .gap_1()
+            .child(div().flex_1().min_w_0().truncate().child("Theme Studio"))
+            .child(self.screen_button(true, w))
+    }
+
     pub(super) fn editor(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let body = div()
@@ -613,6 +655,10 @@ impl Render for Studio {
         let p = self.palette;
         let width = w.viewport_size().width;
         let short = w.viewport_size().height < px(260.);
+        let single = w.viewport_size().height < px(115.);
+        if !single && let Some(focus) = self.compact_focus.take() {
+            focus.focus(w, cx);
+        }
         let sidebar = width >= px(if p.interface.px(12.) > px(12.) { 824. } else { 764. });
         if sidebar != self.library.sidebar {
             self.library.sidebar = sidebar;
@@ -705,7 +751,12 @@ impl Render for Studio {
                 );
             }
         }
-        let (title, content) = if minimal {
+        if short || w.is_fullscreen() {
+            toolbar = toolbar.child(self.screen_button(false, w));
+        }
+        let (title, content) = if single {
+            ("Theme Studio".into(), self.single_row(w, cx).into_any_element())
+        } else if minimal {
             (
                 "Theme Studio".into(),
                 div()
@@ -729,7 +780,12 @@ impl Render for Studio {
             .text_color(rgb(p.text))
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
+            .when(w.is_fullscreen(), |d| d.py(px(2.)))
             .key_context("ThemeStudio")
+            .on_action(cx.listener(|_, _: &super::FullScreen, w, cx| {
+                w.toggle_fullscreen();
+                cx.notify();
+            }))
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Study), w, cx)))
             .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Add), w, cx)))
@@ -789,7 +845,7 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|s, _: &Tab, w, cx| s.tab(false, w, cx)))
             .on_action(cx.listener(|s, _: &BackTab, w, cx| s.tab(true, w, cx)))
-            .when(!minimal && !(short && back), |root| {
+            .when(!single && !minimal && !(short && back), |root| {
                 let controls = window_controls(p, w, {
                     let entity = cx.weak_entity();
                     move |w, cx| {
@@ -806,7 +862,9 @@ impl Render for Studio {
                             .flex_none()
                             .px_1()
                             .bg(rgb(p.surface))
-                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .when(width >= px(300.), |d| {
+                                d.child(div().flex_1().min_w_0().truncate().child(title))
+                            })
                             .child(toolbar),
                     )
                 } else {

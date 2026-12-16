@@ -34,6 +34,7 @@ actions!(
         Tab,
         BackTab,
         CancelClose,
+        FullScreen,
         ChooseImage,
         AddImage,
         SaveDraft,
@@ -127,6 +128,8 @@ struct Studio {
     artwork_scroll: ScrollHandle,
     editor_scroll: ScrollHandle,
     library_focus: FocusHandle,
+    fullscreen: FocusHandle,
+    compact_focus: Option<FocusHandle>,
     browsing: bool,
     name: Entity<InputState>,
     theme_name: Entity<InputState>,
@@ -192,6 +195,8 @@ impl Studio {
             artwork_scroll: ScrollHandle::new(),
             editor_scroll: ScrollHandle::new(),
             library_focus: cx.focus_handle(),
+            fullscreen: cx.focus_handle().tab_stop(true),
+            compact_focus: None,
             browsing: false,
             name,
             theme_name,
@@ -661,6 +666,7 @@ pub(crate) fn run(initial: Option<PathBuf>) -> std::process::ExitCode {
 fn init(cx: &mut App) {
     bootstrap_component_app(cx);
     cx.bind_keys([
+        KeyBinding::new("f11", FullScreen, Some("ThemeStudio")),
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
