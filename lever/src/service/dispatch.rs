@@ -230,7 +230,7 @@ impl Service {
         if matches!(
             request,
             ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
-        ) && (from_thread || self.peers.request_peer().is_none())
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage project copies.");
         }
