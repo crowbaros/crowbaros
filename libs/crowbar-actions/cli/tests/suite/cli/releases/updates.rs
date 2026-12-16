@@ -249,3 +249,36 @@ fn mixed_proposals_and_unknown_fields_never_accept_an_update() {
         true
     );
 }
+
+#[test]
+fn successive_reviews_retain_a_remembered_picture_across_desktop_recovery() {
+    let home = TempHome::new("reset-release");
+    let original = release(&home, "1.0.0", "#8edced", &["bay", "shore"]);
+    let second = release(&home, "2.0.0", "#ffb454", &["cloud", "shore"]);
+    let third = release(&home, "3.0.0", "#ffd280", &["cove", "shore"]);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    success(&home, &["theme", "apply", "harbor", "shore.png", "--json"]);
+    let accept_release = |path: &str| {
+        let proposed = review(&home, path);
+        assert!(
+            proposed["changes"].to_string().contains("Keep wallpaper shore.png"),
+            "{proposed}"
+        );
+        accept(&home, path, &proposed);
+    };
+    accept_release(second.to_str().unwrap());
+    accept_release(third.to_str().unwrap());
+    success(&home, &["appearance", "reset", "--json"]);
+    let rollback = review(&home, "--rollback");
+    assert!(
+        rollback["changes"].to_string().contains("Keep wallpaper shore.png"),
+        "{rollback}"
+    );
+    let fresh = success(&home, &["theme", "apply", "harbor", "--json"]);
+    assert_eq!(fresh["selected_background"], "shore.png");
+    let explicit = success(&home, &["theme", "apply", "harbor", "cove.png", "--json"]);
+    assert_eq!(explicit["selected_background"], "cove.png");
+    success(&home, &["theme", "apply", "nord", "--json"]);
+    let returned = success(&home, &["theme", "apply", "harbor", "--json"]);
+    assert_eq!(returned["selected_background"], "cove.png");
+}
