@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
-const GENERATORS: [(CommandKind, &str); 4] = [
+
+type Generator = (CommandKind, &'static str);
+
+const GENERATORS: [Generator; 4] = [
     (CommandKind::Skill, "imagegen"),
     (CommandKind::Slash, "imagegen"),
     (CommandKind::Skill, "generate-image"),
@@ -179,7 +182,7 @@ impl ArtworkResult {
             Self::NoModel => "No Model is available for this request.",
             Self::AskAgent => "Ask the Agent in a thread to check for image generation.",
             Self::Unknown => {
-                "The harness is ambiguous or its commands are unconfirmed. If you know your harness kind, pass it with --harness."
+                "The harness is ambiguous or its commands are unconfirmed. If you know your harness kind and left it out, pass it with --harness."
             }
             Self::Unsupported => "No image generator is listed.",
             Self::Offered { offer } => {
@@ -207,13 +210,21 @@ fn offer_id(thread: &str, instance: &HarnessInfo, kind: CommandKind, name: &str)
     Ok(format!("{:x}", Sha256::digest(identity)))
 }
 
-fn matches_instance(offer: &str, thread: &str, instance: &HarnessInfo) -> Result<bool, FrameError> {
-    for (kind, name) in GENERATORS {
+fn generators_for_offer(
+    expected: Option<&str>,
+    thread: &str,
+    instance: &HarnessInfo,
+) -> Result<&'static [Generator], FrameError> {
+    let Some(offer) = expected else {
+        return Ok(&GENERATORS);
+    };
+    for generator in &GENERATORS {
+        let (kind, name) = *generator;
         if offer_id(thread, instance, kind, name)? == offer {
-            return Ok(true);
+            return Ok(std::slice::from_ref(generator));
         }
     }
-    Ok(false)
+    Ok(&[])
 }
 
 fn offer_within(
@@ -274,9 +285,8 @@ fn check(
     if !ready(active) {
         return Ok(Status::Unavailable);
     }
-    if let Some(offer) = expected
-        && !matches_instance(offer, thread, active)?
-    {
+    let generators = generators_for_offer(expected, thread, active)?;
+    if generators.is_empty() {
         return Ok(Status::Unknown);
     }
     let Reply::Commands {
@@ -296,7 +306,7 @@ fn check(
     }
     let Some(generator) = commands
         .iter()
-        .find(|cmd| GENERATORS.contains(&(cmd.kind, cmd.name.as_str())))
+        .find(|cmd| generators.contains(&(cmd.kind, cmd.name.as_str())))
     else {
         return Ok(Status::Unsupported);
     };

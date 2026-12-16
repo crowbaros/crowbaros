@@ -135,7 +135,10 @@ fn the_agent_can_identify_its_harness_kind_but_never_guess_between_instances() {
     let hint = run(&replies[..1], &["theme", "artwork"]);
     assert!(hint.status.success());
     let text = String::from_utf8(hint.stdout).unwrap();
-    assert!(text.contains("--harness") && text.contains("Generate"), "{text}");
+    assert!(
+        text.contains("left it out") && text.contains("--harness") && text.contains("Generate"),
+        "{text}"
+    );
     let result = success(&run(&replies, &check));
     assert_eq!(result["status"], "offered");
     let offer = result["offer"].as_str().unwrap();
@@ -305,6 +308,37 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
     rejected(&send(&available()[..1], &"0".repeat(64)), ErrorKind::Conflict);
     assert!(!home.xdg_config.exists());
     assert_eq!(success(&send(&available(), &offer))["status"], "review");
+}
+
+#[test]
+fn a_return_requires_the_offered_generator_in_any_list_position() {
+    let home = TempHome::new("art-order");
+    let image = result_image(&home);
+    let call = |replies: &[Value], args: Value| {
+        invoke(
+            &home,
+            Some("current"),
+            replies,
+            &["theme", "artwork", "--input", &args.to_string(), "--json"],
+        )
+    };
+    let mut initial = available();
+    let second = json!({"kind":"slash","name":"generate-image"});
+    initial[1]["commands"].as_array_mut().unwrap().push(second.clone());
+    let offer = success(&call(&initial, json!({})));
+    let returned = json!({"returned":{"offer":offer["offer"],"image":image}});
+    let mut reordered = initial.clone();
+    reordered[1]["commands"].as_array_mut().unwrap().reverse();
+    let mut withdrawn = available();
+    withdrawn[1]["commands"] = json!([second]);
+    let stale = [initial.clone(), initial.clone(), withdrawn].concat();
+    rejected(&call(&stale, returned.clone()), ErrorKind::Conflict);
+    assert_eq!(
+        success(&home.run(&["theme", "drafts", "--json"], None))["drafts"],
+        json!([])
+    );
+    let checks = [reordered.clone(), initial, reordered].concat();
+    assert_eq!(success(&call(&checks, returned))["status"], "review");
 }
 
 #[test]

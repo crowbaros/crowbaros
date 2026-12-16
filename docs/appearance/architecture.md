@@ -664,7 +664,8 @@ action computes the possible digests locally for the thread hint and
 the instance reported by Lever. Two generator names and two command
 types give four possibilities. If none matches, the action stops, since
 a lookup could start discovery on a different harness. If one matches,
-the action checks the actual listing against the offer.
+the action checks that the same command name and type still appear
+in the listing, in any order.
 
 A return checks the offer before and after the same bounded picture
 import as a local study. The draft store copies the bytes under a generic
