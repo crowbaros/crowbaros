@@ -16,6 +16,7 @@ pub mod generators;
 pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
+mod json;
 pub mod personalization;
 pub mod preferences;
 #[cfg(feature = "procedural")]

@@ -29,6 +29,7 @@ impl PictureFile {
     pub(super) fn open(root: &Path, name: &Path) -> Result<Self, crowbar_fs::ReadError> {
         let recipe = artwork::is_recipe(name);
         let limit = if recipe {
+            crowbar_fs::refuse_symlink_ancestors(root)?;
             artwork::MAX_RECIPE_BYTES
         } else {
             images::MAX_FILE

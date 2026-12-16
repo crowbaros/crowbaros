@@ -187,3 +187,22 @@ fn changed_and_oversized_recipes_cannot_replace_reviewed_art_or_reach_the_deskto
     assert!(Draft::duplicate(&paths, "foam").is_err());
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+#[test]
+fn a_linked_recipe_directory_cannot_be_read_by_duplicating_a_personal_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+    let mut work = draft();
+    work.use_wallpaper(&render(&work, 13), None).unwrap();
+    let saved = save_draft(&paths, &work).unwrap();
+    save_as_theme(&paths, &saved, "Foam").unwrap();
+    let store = paths.theme_store();
+    let themes = store.user_themes_dir();
+    let actual = dir.path().join("moved");
+    fs::rename(&themes, &actual).unwrap();
+    std::os::unix::fs::symlink(&actual, &themes).unwrap();
+    let theme = store.get_theme("foam").unwrap();
+    assert!(appearance::preview_background(&paths, &theme, &theme.backgrounds[0]).is_err());
+    assert!(Draft::duplicate(&paths, "foam").is_err());
+    assert!(store.saved_appearance().unwrap().is_none());
+}

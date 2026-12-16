@@ -165,3 +165,40 @@ fn a_study_has_a_static_frame_budget_and_cancels_during_every_painter() {
         assert_eq!(recipe.render(1, 1, &|| false).unwrap().len(), 4);
     }
 }
+
+#[test]
+fn recipe_fields_require_names_a_supported_version_and_six_digit_hex_swatches() {
+    let recipe = study(Generator::Landscape);
+    let original = serde_json::to_value(recipe).unwrap();
+    let settings = &original["settings"];
+    let colors = &original["colors"];
+    let mut invalid = vec![
+        json!([1, settings, colors]),
+        json!({"version":1,"settings":["landscape",104729,"right","medium","medium"],"colors":colors}),
+        json!({"version":1,"settings":settings,"colors":["#123456","#fffaaa","#222222","#00ff00","#ff0000","#0000ff"]}),
+        json!({"version":2,"settings":settings,"colors":colors}),
+    ];
+    for color in ["abc123", " #123456", "#abc", "#000011\n"] {
+        let mut value = original.clone();
+        value["colors"]["blue"] = json!(color);
+        invalid.push(value);
+    }
+    for value in &invalid {
+        assert!(
+            Recipe::decode(value.to_string().as_bytes()).is_err(),
+            "accepted {value}"
+        );
+        assert!(
+            serde_json::from_value::<Recipe>(value.clone()).is_err(),
+            "deserialized {value}"
+        );
+    }
+    let duplicate = original
+        .to_string()
+        .replacen("\"seed\":104729", "\"seed\":1,\"seed\":104729", 1);
+    assert_ne!(duplicate, original.to_string());
+    assert!(Recipe::decode(duplicate.as_bytes()).is_err());
+    let mut uppercase = original.clone();
+    uppercase["colors"]["accent"] = json!(colors["accent"].as_str().unwrap().to_ascii_uppercase());
+    assert_eq!(Recipe::decode(uppercase.to_string().as_bytes()).unwrap(), recipe);
+}

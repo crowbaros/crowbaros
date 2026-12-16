@@ -2,7 +2,10 @@
 //! Declarative, offline wallpaper studies with a snapshot of the authored palette.
 
 use crate::{ThemeColors, color::Rgb};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{self, DeserializeSeed},
+};
 use std::path::Path;
 
 pub const MAX_RECIPE_BYTES: u64 = 1024;
@@ -121,12 +124,47 @@ pub(crate) struct Inks {
     pub(crate) gold: Rgb,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Recipe {
     version: u8,
     pub settings: Settings,
     pub(crate) colors: Inks,
+}
+
+impl<'de> Deserialize<'de> for Recipe {
+    fn deserialize<D: de::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Document {
+            version: u8,
+            settings: Settings,
+            colors: Inks,
+        }
+        let value = crate::json::Unique(&mut String::new()).deserialize(decoder)?;
+        if !value["settings"].is_object()
+            || !value["colors"].as_object().is_some_and(|colors| {
+                colors.values().all(|ink| {
+                    ink.as_str()
+                        .is_some_and(|text| text.len() == 7 && text.starts_with('#'))
+                })
+            })
+        {
+            return Err(de::Error::custom("Expected wallpaper settings and #rrggbb colors."));
+        }
+        let Document {
+            version,
+            settings,
+            colors,
+        } = Document::deserialize(value).map_err(de::Error::custom)?;
+        if version != 1 {
+            return Err(de::Error::custom("Unsupported wallpaper recipe version."));
+        }
+        Ok(Self {
+            version,
+            settings,
+            colors,
+        })
+    }
 }
 
 impl Recipe {
@@ -159,10 +197,6 @@ impl Recipe {
         if bytes.len() as u64 > MAX_RECIPE_BYTES {
             return Err("Wallpaper recipe exceeds 1 KiB.".into());
         }
-        let recipe: Self = serde_json::from_slice(bytes).map_err(|_| "Invalid wallpaper recipe.")?;
-        if recipe.version != 1 {
-            return Err("Unsupported wallpaper recipe version.".into());
-        }
-        Ok(recipe)
+        serde_json::from_slice(bytes).map_err(|_| "Invalid wallpaper recipe. Choose a version 1 recipe.".to_owned())
     }
 }
