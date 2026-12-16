@@ -638,6 +638,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cropped_transformed_and_full_buffer_updates_refresh_the_whole_viewport() {
+        use crate::{
+            image::{Image, format},
+            model::surface::Crop,
+        };
+
+        let mut current = Current {
+            content: Some(Content::Copied(Image::new(80, 50), format::ARGB8888)),
+            destination: Some((64, 40)),
+            ..Current::default()
+        };
+        let patch = Rect::new(10, 10, 2, 4);
+        let damage = |current: &Current, rect| commit_damage(current, Vec::new(), vec![rect]);
+        assert!(matches!(damage(&current, patch), Damage::Buffer(_)));
+        assert!(matches!(
+            damage(&current, Rect::new(0, 0, i32::MAX, i32::MAX)),
+            Damage::Whole
+        ));
+        current.transform = 1;
+        assert!(matches!(damage(&current, patch), Damage::Whole));
+        current.transform = 0;
+        current.source = Some(Crop {
+            x: 4.5,
+            y: 5.0,
+            width: 60.0,
+            height: 30.0,
+        });
+        assert!(matches!(damage(&current, patch), Damage::Whole));
+    }
+
+    #[test]
+    fn a_viewport_over_a_gpu_texture_keeps_whole_buffer_damage() {
+        use crate::model::surface::GpuContent;
+        use std::rc::Rc;
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let current = Current {
+            content: Some(Content::Gpu(Rc::new(GpuContent {
+                texture: Rc::new(gles.upload(4, 4, &[0xff00_0080; 16]).unwrap()),
+                size: (4, 4),
+                buffer: 1,
+                opaque: true,
+                release: None,
+            }))),
+            destination: Some((8, 8)),
+            ..Current::default()
+        };
+        let damage = commit_damage(&current, Vec::new(), vec![Rect::new(1, 1, 1, 1)]);
+        assert!(matches!(damage, Damage::Whole));
+    }
+
+    #[test]
     fn viewport_uploads_use_exact_buffer_damage_and_redraws_include_older_frames() {
         use crate::{
             identity::Identity,
