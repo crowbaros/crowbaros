@@ -45,6 +45,7 @@ GLOBAL_FILES = {
     b"clippy.toml",
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
+    b".github/workflows/cache/zstdmt",
 }
 GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
