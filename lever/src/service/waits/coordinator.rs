@@ -135,6 +135,7 @@ pub(in super::super) struct WaitCoordinator {
     pub(super) active: Vec<ActiveWait>,
     /// Active in-turn `window_drawn` waits parked awaiting Fulcrum or Stop.
     pub(super) active_draws: Vec<ActiveDrawWait>,
+    pub(super) threads: Vec<super::thread::ThreadWait>,
     /// Events from Base and the threads' projects (#591).
     pub(super) machine: MachineEvents,
 }
@@ -331,26 +332,28 @@ impl WaitCoordinator {
         self.machine.events_after(thread_id, seq)
     }
 
+    fn callers(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.active
+            .iter()
+            .map(|w| (w.thread_id.as_str(), w.turn))
+            .chain(self.active_draws.iter().map(|w| (w.thread_id.as_str(), w.turn)))
+            .chain(self.threads.iter().map(|w| (w.thread_id.as_str(), w.turn)))
+    }
+
+    pub(super) fn count_for_thread(&self, thread: &str) -> usize {
+        self.callers().filter(|(id, _)| *id == thread).count()
+    }
+
     pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
-        self.active.iter().any(|w| w.thread_id == thread_id)
-            || self.active_draws.iter().any(|w| w.thread_id == thread_id)
+        self.callers().any(|(id, _)| id == thread_id)
     }
 
     pub(in super::super) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
-        self.active.iter().any(|w| w.thread_id == thread_id && w.turn == turn)
-            || self
-                .active_draws
-                .iter()
-                .any(|w| w.thread_id == thread_id && w.turn == turn)
+        self.callers().any(|owner| owner == (thread_id, turn))
     }
 
     pub(in super::super) fn active_thread_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .active
-            .iter()
-            .map(|w| w.thread_id.clone())
-            .chain(self.active_draws.iter().map(|w| w.thread_id.clone()))
-            .collect();
+        let mut ids: Vec<String> = self.callers().map(|(id, _)| id.to_owned()).collect();
         ids.sort();
         ids.dedup();
         ids
@@ -383,7 +386,12 @@ impl WaitCoordinator {
     /// Earliest wakeup needed by any active wait deadline, draw-wait deadline,
     /// or process rescan.
     pub(in super::super) fn next_timeout(&self) -> Option<Duration> {
-        let mut earliest: Option<Duration> = None;
+        let now = Instant::now();
+        let mut earliest = self
+            .threads
+            .iter()
+            .map(|w| w.deadline.saturating_duration_since(now))
+            .min();
         for wait in &self.active {
             let rem = wait.remaining();
             earliest = Some(match earliest {

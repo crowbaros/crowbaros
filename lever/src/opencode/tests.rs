@@ -91,6 +91,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_read_thread": { "*": "allow" },
             "crowbar_review_targets": { "*": "allow" },
             "crowbar_task_result": { "*": "allow" },
+            "crowbar_wait_thread": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -137,6 +138,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_read_thread": { "*": "allow" },
             "crowbar_review_targets": { "*": "allow" },
             "crowbar_task_result": { "*": "allow" },
+            "crowbar_wait_thread": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -223,6 +225,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_read_thread": { "*": "deny" },
             "crowbar_review_targets": { "*": "deny" },
             "crowbar_task_result": { "*": "deny" },
+            "crowbar_wait_thread": { "*": "deny" },
             "crowbar_list_threads": { "*": "deny" }
         })
     );
@@ -264,6 +267,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_read_thread": { "*": "allow" },
             "crowbar_review_targets": { "*": "allow" },
             "crowbar_task_result": { "*": "allow" },
+            "crowbar_wait_thread": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -392,6 +396,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_read_thread": { "*": "allow" },
             "crowbar_review_targets": { "*": "allow" },
             "crowbar_task_result": { "*": "allow" },
+            "crowbar_wait_thread": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -431,6 +436,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_read_thread": { "*": "allow" },
             "crowbar_review_targets": { "*": "allow" },
             "crowbar_task_result": { "*": "allow" },
+            "crowbar_wait_thread": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );

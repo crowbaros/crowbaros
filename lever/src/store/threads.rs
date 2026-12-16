@@ -167,6 +167,26 @@ fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
 }
 
 impl Store {
+    pub(crate) fn waited_turn(&self, thread: &str, turn: Option<u64>) -> rusqlite::Result<WaitedTurn> {
+        self.conn
+            .prepare_cached(
+                "SELECT substr(t.title,1,256), a.turn_number, a.state, substr(a.answer,1,512)
+               FROM threads t LEFT JOIN turns a ON a.thread_id=t.id
+                AND a.turn_number=COALESCE(?2,(SELECT MAX(turn_number) FROM turns WHERE thread_id=t.id))
+              WHERE t.id=?1 AND (?2 IS NULL OR a.turn_number=?2)",
+            )?
+            .query_row(params![thread, turn.map(|n| n as i64)], |row| {
+                Ok(WaitedTurn {
+                    title: row.get(0)?,
+                    turn: row.get::<_, Option<i64>>(1)?.map(|n| n as u64),
+                    state: row
+                        .get::<_, Option<String>>(2)?
+                        .map_or(ThreadState::Idle, ThreadState::from),
+                    preview: row.get(3)?,
+                })
+            })
+    }
+
     pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(

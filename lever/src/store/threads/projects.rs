@@ -1,4 +1,4 @@
-use super::Store;
+use super::{HistoryAccess, Store};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::sys;
 use crowbar_protocol::lever::ProjectSummary;
@@ -111,6 +111,31 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn agent_history_access(&self, caller: &str, target: &str) -> rusqlite::Result<Option<HistoryAccess>> {
+        self.conn
+            .prepare_cached(
+                "WITH eligible AS NOT MATERIALIZED (
+                SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
+                                  THEN t.project_id END AS project
+                  FROM threads t
+                 WHERE t.archived=0
+                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
+             )
+             SELECT c.project FROM eligible c, eligible t WHERE c.id=?1 AND t.id=?2
+               AND (c.id=t.id OR (c.project=t.project AND c.project<>''
+                    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))",
+            )?
+            .query_row(params![caller, target], |row| {
+                if caller == target {
+                    Ok(HistoryAccess::OwnThread)
+                } else {
+                    row.get(0).map(HistoryAccess::Project)
+                }
+            })
+            .optional()
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {

@@ -242,7 +242,9 @@ doesn't find Side threads in a general search of the project.
 **Branch from here** lets the person choose a particular message
 instead. Both leave the original thread and its draft in place.
 Starting an independent thread, even at another thread's request, gives
-the originating thread no power to stop it.
+the originating thread no power to stop it. Within a project the Agent
+can wait for an independent thread to finish its turn or need the person,
+then point back to that thread.
 
 A person can ask for a second opinion without setting up a team. A harness
 can use its own subagents. Through Lever, a thread can also give a task to

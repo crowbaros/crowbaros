@@ -323,6 +323,10 @@ impl Service {
         self.root_asks.has_work_for_thread(thread_id)
     }
 
+    fn waiting_on_person(&self, thread: &str) -> bool {
+        self.fulcrum.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
+    }
+
     /// What Lever polls to hear the root helper answer an ask.
     fn root_ask_wake_fd(&self) -> Option<RawFd> {
         self.root_asks.wake_fd()

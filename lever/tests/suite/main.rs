@@ -38,3 +38,4 @@ mod thread_moves;
 )]
 mod thread_processes;
 mod turns_and_sessions;
+mod wait_thread;
