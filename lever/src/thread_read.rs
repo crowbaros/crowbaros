@@ -1005,7 +1005,7 @@ fn build_turn_view(
 pub(crate) fn history_detail<'a>(title: &str, detail: Option<&'a str>) -> Option<&'a str> {
     let detail = detail?;
     let lower = title.trim().to_ascii_lowercase();
-    let restricted = [mcp::TOOL_READ_THREAD, mcp::TOOL_LIST_THREADS]
+    let restricted = [mcp::TOOL_READ_THREAD, mcp::TOOL_LIST_THREADS, mcp::TOOL_WAIT_THREAD]
         .iter()
         .chain(mcp::REVIEW_TOOLS)
         .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool));

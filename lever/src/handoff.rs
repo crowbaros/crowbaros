@@ -945,6 +945,7 @@ mod tests {
         for title in [
             "crowbar_list_threads",
             "mcp__crowbar__read_thread",
+            "crowbar_wait_thread",
             "Task_Result",
             "crowbar: delegate",
         ] {

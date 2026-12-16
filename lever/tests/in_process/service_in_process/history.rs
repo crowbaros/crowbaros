@@ -194,6 +194,10 @@ impl History {
         let missing = self.call("read_thread", json!({"thread_id":"t-absent"}));
         assert_eq!(missing["ok"], false);
         assert_eq!(missing["text"], "This thread is unavailable.");
+        assert_eq!(
+            self.call("wait_thread", json!({"thread_id":self.target, "timeout_ms":0})),
+            missing
+        );
         for args in [
             json!({"thread_id":self.target}),
             json!({"thread_id":self.target,"view":"activity","turn":1,"text_offset":4,"max_chars":5}),
@@ -438,6 +442,7 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
         h.check_hidden();
         for (tool, args) in [
             ("read_thread", json!({"thread_id":h.caller})),
+            ("wait_thread", json!({"thread_id":h.caller,"timeout_ms":0})),
             ("read_thread", json!({})),
             ("list_threads", json!({})),
         ] {
