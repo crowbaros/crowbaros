@@ -367,6 +367,11 @@ Drafts, routine checks and temporary ignores stay in the field's process.
 
 ## Input and power files and Fulcrum's settings bridge
 
+`FulcrumBridge::supports_cursor` asks the shell for `frame_capabilities`.
+A version 1 reply without the cursor flag means the desktop keeps its
+own cursor. An unreadable reply or unreachable bridge leaves support
+unknown. The query never changes the saved appearance.
+
 `input get|set` and `power get|set` are the single reader and writer of
 `$XDG_CONFIG_HOME/crowbaros/input.json` and
 `$XDG_CONFIG_HOME/crowbaros/power.json` (schema 1, mode `0600`, written

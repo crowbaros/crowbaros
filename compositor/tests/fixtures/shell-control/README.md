@@ -25,6 +25,8 @@ two hexadecimal digits per byte. Empty text selects the built-in icon.
 ## Window frames
 
 The shell remembers the `frame_capabilities` reply for the connection.
+Settings can read that reply over the settings bridge. Only the shell can
+send `set_frame_style` and `set_theme`.
 On timeout it uses `set_theme` and asks for capabilities again on the
 next frame update.
 

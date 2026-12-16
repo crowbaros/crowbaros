@@ -3,8 +3,9 @@
 Display, input, and power settings reach Fulcrum over the settings bridge.
 A client sends the shell one request on the socket `CROWBAR_DISPLAY_SOCKET`
 names, the shell passes it to Fulcrum over its control channel, and Fulcrum's
-reply goes back the same way. These files are every message of that exchange,
-written once. Fulcrum owns them: its reader and its reply writer are in
+reply goes back the same way. The shell also shares the frame capabilities it
+negotiated for this connection. The bridge accepts no frame or cursor writes.
+Fulcrum owns the contract. Its reader and reply writer are in
 [`src/control/requests.rs`](../../../src/control/requests.rs).
 
 Each file is one JSON document, named `<op>.<direction>.json`.
@@ -17,6 +18,7 @@ Each file is one JSON document, named `<op>.<direction>.json`.
 | `configure_input` | [`configure_input.request.json`](configure_input.request.json) | [`configure_input.reply.json`](configure_input.reply.json) |
 | `power_config` | [`power_config.request.json`](power_config.request.json) | [`power_config.reply.json`](power_config.reply.json) |
 | `configure_power` | [`configure_power.request.json`](configure_power.request.json) | [`configure_power.reply.json`](configure_power.reply.json) |
+| `frame_capabilities` | [`frame_capabilities.request.json`](../shell-control/frame_capabilities.request.json) | [`frame_capabilities.reply.json`](../shell-control/frame_capabilities.reply.json) |
 
 A `configure_*` request names every field its op takes, and its reply is the
 one Fulcrum sends when it takes them all. Each query's reply is what Fulcrum
@@ -28,6 +30,12 @@ sends for one known state:
   60 Hz.
 - `input_config`: the settings `configure_input.request.json` sets.
 - `power_config`: the timers `configure_power.request.json` sets.
+
+The `frame_capabilities` exchange is shared with the [shell's control
+channel](../shell-control/README.md#window-frames). The tests
+`the_bridge_shares_the_negotiated_capabilities_without_granting_frame_control`
+and `cursor_support_requires_an_advertised_capability_in_a_known_reply`
+cover both ends of the bridge.
 
 `refresh` is in millihertz and `scale` in 120ths.
 

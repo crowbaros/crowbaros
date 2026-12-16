@@ -228,7 +228,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
 | `/run/crowbar-launch/socket` | The launcher service, for the shell's account | The shell | `crowbar_protocol::launcher` |
 | `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions` for apps and theme trials, `crowbar-ui` for trial palettes, and Lever Settings | `crowbar_protocol::launcher` |
-| `/run/crowbar-displays/socket` | The shell, for the person's account. It passes each request to Fulcrum over the control channel | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
+| `/run/crowbar-displays/socket` | The shell, for the person's account. It relays settings requests to Fulcrum and shares the negotiated frame capabilities | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
@@ -1494,7 +1494,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   prints is `crowbar_protocol::describe`; the root helper's contract,
   with each named act's request and result, is `crowbar_ipc::root_helper`;
   Base's service report is `crowbar_protocol::service_report`; the settings
-  bridge's six requests and their replies are
+  bridge's seven requests and their replies are
   `crowbar_protocol::settings_bridge`, which the clients in
   `crowbar_actions::{displays, fulcrum}` build from and the shell checks
   against. The saved appearance is `crowbar_theme::store::SavedAppearance`.
@@ -1516,10 +1516,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 | Fixtures | What they hold | The root workspace's readers |
 | --- | --- | --- |
-| [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The settings bridge's six requests and their replies | `crowbar-actions`, `crowbar-protocol`, the shell |
+| [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The six display, input and power exchanges | `crowbar-actions`, `crowbar-protocol`, the shell |
 | [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) | Every message of the root helper's ask channel | `crowbar-helpers`, `crowbar-ipc` |
 | [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, and a refusal | `crowbar-helpers` |
-| [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | Every request, reply, and event of the shell's control channel | The shell |
+| [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | The shell's control channel, including the shared `frame_capabilities` query | `crowbar-actions`, `crowbar-protocol`, `crowbar-theme`, the shell |
 | [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
 | [`tree-limits/`](../compositor/tests/fixtures/tree-limits/README.md) | The limits on the text of a node in a window's tree | `crowbar-lever` |

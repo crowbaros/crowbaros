@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
-use crowbar_protocol::settings_bridge;
+use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     io::Write,
@@ -11,9 +11,9 @@ use std::{
 };
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameCapabilities, FrameReply, Frames,
-    IncomingMessage, IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload,
-    SharesSnapshot, Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameReply, Frames, IncomingMessage,
+    IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot,
+    SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -96,24 +96,6 @@ impl Compositor {
             Err(AdoptError::Negative | AdoptError::NotOpen(_)) => bail!("Invalid compositor control channel"),
         };
         Self::new(stream, events)
-    }
-
-    pub(super) fn frame_capabilities(&self) -> Result<&FrameCapabilities> {
-        let mut channel = self.lock_channel()?;
-        if self.frame_capabilities.get().is_none() {
-            let reply = self.exchange(&mut channel, &ControlRequest::FrameCapabilities)?;
-            self.frame_capabilities.get_or_init(|| {
-                let IncomingReply::Taken(body) = reply else { return None };
-                match body.decode::<FrameReply>() {
-                    Ok(FrameReply::FrameCapabilities(caps)) if caps.version == 1 => Some(caps),
-                    _ => None,
-                }
-            });
-        }
-        self.frame_capabilities
-            .get()
-            .and_then(Option::as_ref)
-            .context("Unsupported frame capabilities")
     }
 
     pub(super) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
@@ -239,6 +221,27 @@ impl Adapter for Compositor {
         }
         let reply = self.request(&ControlRequest::ClipboardHistory)?;
         Ok(reply.decode::<ClipboardHistory>()?.items)
+    }
+
+    fn frame_capabilities(&self) -> Result<&FrameCapabilities> {
+        let mut channel = self.lock_channel()?;
+        if self.frame_capabilities.get().is_none() {
+            let reply = self.exchange(
+                &mut channel,
+                &ControlRequest::Settings(settings_bridge::Request::FrameCapabilities),
+            )?;
+            self.frame_capabilities.get_or_init(|| {
+                let IncomingReply::Taken(body) = reply else { return None };
+                match body.decode::<FrameReply>() {
+                    Ok(FrameReply::FrameCapabilities(caps)) if caps.version == FrameCapabilities::VERSION => Some(caps),
+                    _ => None,
+                }
+            });
+        }
+        self.frame_capabilities
+            .get()
+            .and_then(Option::as_ref)
+            .context("Unsupported frame capabilities")
     }
 
     fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
