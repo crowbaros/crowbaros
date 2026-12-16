@@ -809,6 +809,79 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
 }
 
 #[test]
+fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let parent = dir.0.join("Projects");
+    let saved = parent.join("Book");
+    std::fs::create_dir_all(&saved).unwrap();
+    let opened = svc.handle_request(1, true, false, &json!({"op":"open-project","path":saved}), &mut log);
+    assert!(opened.reply.is_none());
+    let project = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(project["reply"], "project-saved");
+    let sent = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","text":"keep","cwd":dir.0}),
+        &mut log,
+    );
+    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-original", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    handle.take_calls();
+    std::fs::rename(&saved, dir.0.join("original")).unwrap();
+    let elsewhere = dir.0.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    for (redirect, replaced) in [(false, true), (false, false), (true, false), (true, true)] {
+        if redirect && !replaced {
+            std::fs::remove_dir(&parent).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &parent).unwrap();
+        }
+        if replaced {
+            std::fs::create_dir(&saved).unwrap();
+        } else if !redirect {
+            std::fs::remove_dir(&saved).unwrap();
+        }
+        let request = json!({"op":"make-project","thread":tid,"path":saved});
+        let reply = svc
+            .handle_request(1, true, false, &request, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        assert_eq!(reply["code"], "project-error", "{reply}");
+        for request in [
+            json!({"op":"make-project","thread":tid,"name":"Book","place":parent}),
+            json!({"op":"open-project","path":saved,"create":true}),
+            json!({"op":"open-project","path":saved}),
+            json!({"op":"add-project-folder","project":project["project"],"path":saved}),
+        ] {
+            let reply = svc
+                .handle_request(1, true, false, &request, &mut log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+            assert_eq!(reply["code"], "project-error", "{request}: {reply}");
+        }
+        assert_eq!(saved.exists(), replaced);
+        for table in ["projects", "project_folders"] {
+            let count: i64 = db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+        let row: (String, String, bool) = db
+            .query_row(
+                "SELECT cwd,harness_session_id,needs_handoff FROM threads WHERE id=?1",
+                [&tid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (dir.0.to_str().unwrap().to_owned(), "s-original".into(), false));
+        assert!(handle.take_calls().is_empty());
+    }
+}
+
+#[test]
 fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
@@ -841,6 +914,20 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
     svc.on_harness_readable(&mut log);
     handle.take_calls();
 
+    for path in ["~", "/"] {
+        let refused = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"make-project","thread":tid,"path":path}),
+                &mut log,
+            )
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        assert_eq!(refused["code"], "project-error");
+        assert!(handle.take_calls().is_empty());
+    }
     let project_path = dir.0.join("my-app");
     let moved = svc
         .handle_request(
@@ -851,7 +938,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
             &mut log,
         )
         .reply
-        .unwrap();
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
     assert_eq!(moved["reply"], "project-made");
     assert_eq!(moved["created"], true);
     assert!(handle.take_calls().iter().any(|c| matches!(
@@ -2596,7 +2683,8 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
         &json!({ "op": "make-project", "thread": tid, "path": proj_dir.to_str().unwrap() }),
         &mut log,
     );
-    assert_eq!(mp.reply.unwrap()["reply"], "project-made");
+    assert!(mp.reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "project-made");
 
     let _ = svc.handle_request(
         1,
@@ -14396,6 +14484,32 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
 }
 
 #[test]
+fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let path = dir.0.join("private");
+    for request in [
+        json!({"op":"projects","watch":true}),
+        json!({"op":"open-project","path":path,"create":true}),
+        json!({"op":"make-project","thread":"t-book","path":path}),
+        json!({"op":"add-project-folder","project":"p-book","path":dir.0}),
+        json!({"op":"choose-project","project":null,"thread":"t-book"}),
+    ] {
+        let denied = svc.handle_request_from(1, true, false, Some(sender), &request, &mut log);
+        assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+        assert!(denied.broadcasts.is_empty() && denied.subscribe.is_none());
+    }
+    assert!(!path.exists());
+    let list = svc.handle_request(2, true, false, &json!({"op":"projects"}), &mut log);
+    assert_eq!(list.reply.unwrap()["projects"], json!([]));
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn a_thread_on_the_person_socket_cannot_change_delegation() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
@@ -14419,11 +14533,20 @@ fn a_thread_on_the_person_socket_cannot_change_delegation() {
 }
 
 fn project_reply(svc: &mut Service, log: &mut Log, peer_id: u64) -> serde_json::Value {
+    project_result(svc, log, peer_id).0
+}
+
+fn project_result(
+    svc: &mut Service,
+    log: &mut Log,
+    peer_id: u64,
+) -> (serde_json::Value, Vec<crowbar_lever::service::Broadcast>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
-        if let Some(reply) = svc.on_wake(log).replies.into_iter().find(|r| r.peer_id == peer_id) {
+        let effects = svc.on_wake(log);
+        if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
             assert!(reply.subscribe.is_none());
-            return reply.message;
+            return (reply.message, effects.broadcasts);
         }
         assert!(std::time::Instant::now() < deadline, "missing project reply");
         std::thread::sleep(Duration::from_millis(1));
@@ -16957,8 +17080,10 @@ fn suggestions_can_be_withdrawn_during_a_mode_change_on_stop_and_on_project_hand
         } else if action == "project" {
             let request = json!({"op":"make-project","thread":thread,"path":dir.0.join("demo")});
             let moved = svc.handle_request(2, true, false, &request, &mut log);
-            assert_eq!(moved.reply.unwrap()["reply"], "project-made");
-            moved.broadcasts
+            assert!(moved.reply.is_none());
+            let (message, events) = project_result(&mut svc, &mut log, 2);
+            assert_eq!(message["reply"], "project-made");
+            events
         } else {
             let offline = (action == "stop-offline").then(|| {
                 let db = rusqlite::Connection::open(db_path).unwrap();
@@ -17115,4 +17240,55 @@ fn suggestions_are_live_only_after_the_latest_person_turn_succeeds() {
             .any(|b| b.message["event"] == "prompt-suggestion")
     );
     assert!(resume(&mut svc, &mut log).get("suggestion").is_none());
+}
+
+#[test]
+fn project_creation_still_registers_the_folder_after_the_client_leaves() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let target = dir.0.join("Book");
+    let create = json!({"op":"open-project","path":target,"create":true});
+    let before = svc.wait_poll_fds().len();
+    assert!(svc.handle_request(1, true, false, &create, &mut log).reply.is_none());
+    svc.on_peer_gone(1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut announced = false;
+    while svc.wait_poll_fds().len() > before {
+        let effects = svc.on_wake(&mut log);
+        assert!(effects.replies.is_empty());
+        announced |= effects.broadcasts.iter().any(|b| b.message["event"] == "projects");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(target.is_dir());
+    let list = svc
+        .handle_request(2, true, false, &json!({"op":"projects"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(list["projects"][0]["primary"], target.to_str().unwrap());
+    assert!(announced);
+}
+
+#[test]
+fn project_browsing_only_uses_an_ancestor_as_an_initial_suggestion() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let missing = dir.0.join("missing");
+    std::fs::write(dir.0.join("chapter"), "original").unwrap();
+    let browse = |svc: &mut Service, log: &mut Log, request| {
+        svc.handle_request(1, true, false, &request, log)
+            .reply
+            .unwrap_or_else(|| project_reply(svc, log, 1))
+    };
+    let initial = browse(&mut svc, &mut log, json!({"op":"list-dirs","path":missing}));
+    assert_eq!(initial["path"], dir.0.to_str().unwrap());
+    for path in [missing.clone(), dir.0.join("chapter"), missing.join("..")] {
+        let reply = browse(&mut svc, &mut log, json!({"op":"list-dirs","path":path,"exact":true}));
+        assert_eq!(reply["code"], "project-error", "{reply}");
+        assert!(reply.get("path").is_none());
+        let message = reply["message"].as_str().unwrap();
+        assert!(!message.contains("os error"), "{message}");
+        assert!(message.contains("Check the folder"), "{message}");
+    }
+    assert!(!missing.exists());
 }

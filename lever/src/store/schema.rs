@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 26;
+pub(super) const SCHEMA_VERSION: u32 = 27;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -488,6 +488,47 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE UNIQUE INDEX IF NOT EXISTS active_child ON tasks(child_thread) WHERE ended_at IS NULL;",
         )
         .map_err(|e| format!("could not index task history: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS projects (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 name TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS project_folders (
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 path TEXT NOT NULL,
+                 identity TEXT NOT NULL,
+                 main INTEGER NOT NULL CHECK(main IN (0,1)),
+                 PRIMARY KEY(project,identity),
+                 UNIQUE(project,path)
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS primary_folder ON project_folders(project) WHERE main=1;
+             CREATE INDEX IF NOT EXISTS folder_identity ON project_folders(identity);",
+        )
+        .map_err(|e| format!("could not prepare project folders: {e}"))?;
+    ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
+    ensure_column(&migration, "threads", "project_choices", "TEXT")?;
+    ensure_column(
+        &migration,
+        "threads",
+        "project_state",
+        "TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))",
+    )?;
+    migration
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS pending_folders ON threads(project_state,cwd)
+             WHERE project_state IN ('opening','pending');",
+        )
+        .map_err(|e| format!("could not index project folders: {e}"))?;
+    if prev_schema_version.is_none_or(|v| v < 27) {
+        migration
+            .execute(
+                "UPDATE threads SET project_state='opening' WHERE project_state='pending'
+                 AND needs_handoff=1 AND handoff_kind IN ('project','project-and-harness')",
+                [],
+            )
+            .map_err(|e| format!("could not identify existing project folders: {e}"))?;
+    }
     migration
         .execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",

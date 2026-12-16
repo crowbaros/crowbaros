@@ -207,7 +207,8 @@ fn changes_thread_list(message: &EventFrame) -> bool {
         EventFrame::WaitMessage(_) => true,
         EventFrame::Event(event) => matches!(
             event,
-            WireEvent::Request { .. }
+            WireEvent::Projects { .. }
+                | WireEvent::Request { .. }
                 | WireEvent::ShareRequest { .. }
                 | WireEvent::Message { .. }
                 | WireEvent::ThreadUpdated { .. }
@@ -1068,7 +1069,7 @@ mod tests {
 
     #[test]
     fn a_closed_frame_names_threads_and_no_other_subscription() {
-        for other in [service::THREAD_LIST_SUBSCRIPTION, "*activity", "*waits"] {
+        for other in [service::THREAD_LIST_SUBSCRIPTION, "*activity", "*waits", "@projects"] {
             assert!(!service::names_a_thread(other), "{other}");
         }
         assert!(service::names_a_thread("t-01a2b3c4d5e6"));
@@ -1112,6 +1113,7 @@ mod tests {
                 false,
             ),
             (from_a_wait, true, false),
+            (event(json!({"event":"projects","projects":[]})), true, false),
             (
                 event(json!({ "event": "request", "thread": "t-1", "turn": 1, "request": "r-1" })),
                 true,

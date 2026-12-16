@@ -175,6 +175,10 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
+        | ClientRequest::Projects { .. }
+        | ClientRequest::OpenProject { .. }
+        | ClientRequest::AddProjectFolder { .. }
+        | ClientRequest::ChooseProject { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::Review(_)
@@ -551,6 +555,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 id: id.to_string(),
             }
         }
+        "projects" | "open-project" | "add-project-folder" | "choose-project" => {
+            if op == "choose-project" && value.get("project").is_none() {
+                return refused("Choose a project or explicitly choose No project.");
+            }
+            match serde_json::from_value(value.clone()) {
+                Ok(request) => request,
+                Err(_) => return refused("Check the project, folder and thread."),
+            }
+        }
         "make-project" => {
             let Some(thread) = non_empty(value, "thread") else {
                 return refused("make-project requires a thread ID.");
@@ -579,8 +592,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             if value.get("path").is_some_and(|v| !v.is_null()) && path.is_none() {
                 return refused("path must be a string or null.");
             }
+            let exact = optional_bool(value, "exact", "Expected exact to be a boolean.")?;
+            if exact && path.is_none() {
+                return refused("An exact listing needs a folder path.");
+            }
             ClientRequest::ListDirs {
                 path: path.map(str::to_string),
+                exact,
             }
         }
         "research" => {
@@ -1209,6 +1227,28 @@ mod tests {
             ClientRequest::MarkUnread { thread: thread() },
             ClientRequest::Seen { thread: thread() },
             ClientRequest::Transcript { thread: thread() },
+            ClientRequest::Projects { watch: false },
+            ClientRequest::Projects { watch: true },
+            ClientRequest::OpenProject {
+                path: "~/book".into(),
+                create: true,
+            },
+            ClientRequest::OpenProject {
+                path: "~/book".into(),
+                create: false,
+            },
+            ClientRequest::AddProjectFolder {
+                project: "p-book".into(),
+                path: "~/art".into(),
+            },
+            ClientRequest::ChooseProject {
+                thread: thread(),
+                project: None,
+            },
+            ClientRequest::ChooseProject {
+                thread: thread(),
+                project: some("p-book"),
+            },
             ClientRequest::MakeProject {
                 thread: thread(),
                 name: some("project"),
@@ -1221,8 +1261,14 @@ mod tests {
                 place: None,
                 path: None,
             },
-            ClientRequest::ListDirs { path: some("/tmp") },
-            ClientRequest::ListDirs { path: None },
+            ClientRequest::ListDirs {
+                path: some("/tmp"),
+                exact: true,
+            },
+            ClientRequest::ListDirs {
+                path: None,
+                exact: false,
+            },
             ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
                 thread: thread(),
                 turn: 3,

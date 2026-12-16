@@ -1,22 +1,20 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
+mod make_project;
 mod reviews;
 
 use super::decode::McpCall;
+use super::instances::ProjectCaller;
 use super::shares::PendingInputOp;
-use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result, store_failed,
-    thread_updated,
-};
+use super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome, mcp_result};
 use super::{HarnessKey, Service};
 use crate::fulcrum;
 use crate::log::Log;
 use crate::mcp::{self, McpServerSpec};
-use crate::project;
-use crate::store::ThreadMeta;
+use crate::project::ProjectTarget;
 use crate::sys;
-use crowbar_protocol::lever::{DirEntry, DirListing, ErrorCode, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, Reply as WireReply};
 pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -230,130 +228,6 @@ impl Service {
         }
     }
 
-    /// Handles `op: "list-dirs"` for the shell's inline project folder picker
-    /// (since `crowbaros-shell` runs under its own account and cannot read a
-    /// `0700` home directory on Base).
-    pub(super) fn handle_list_dirs(&self, path: Option<&str>) -> RequestOutcome {
-        let home_str = default_cwd();
-        let home = PathBuf::from(&home_str);
-        match project::list_subdirectories(path, &home) {
-            Ok(listing) => {
-                let Some(path_str) = listing.path.to_str() else {
-                    return error_outcome(
-                        ErrorCode::InvalidRequest,
-                        "Folder resolves to a path that is not valid UTF-8.",
-                    );
-                };
-                let parent = match listing.parent.as_deref() {
-                    Some(p) => p.to_str().map(str::to_string),
-                    None => None,
-                };
-                let path = path_str.to_string();
-                let entries: Vec<DirEntry> = listing
-                    .entries
-                    .into_iter()
-                    .filter_map(|(name, p)| {
-                        p.to_str().map(|ps| DirEntry {
-                            name,
-                            path: ps.to_string(),
-                        })
-                    })
-                    .collect();
-                RequestOutcome {
-                    reply: Some(
-                        WireReply::Dirs(DirListing {
-                            path,
-                            home: home_str,
-                            parent,
-                            entries,
-                        })
-                        .into(),
-                    ),
-                    subscribe: None,
-                    broadcasts: Vec::new(),
-                }
-            }
-            Err(err) => error_outcome(err.code(), err.message()),
-        }
-    }
-
-    /// Handles `op: "make-project"` from the drawer or `crowbar-agent`.
-    pub(super) fn handle_make_project(
-        &mut self,
-        thread_id: &str,
-        name: Option<&str>,
-        place: Option<&str>,
-        path: Option<&str>,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        if path.is_some() && (place.is_some() || name.is_some()) {
-            return error_outcome(
-                ErrorCode::InvalidRequest,
-                "Provide either path or name/place, not both.",
-            );
-        }
-        let home = PathBuf::from(default_cwd());
-        let target = match (path, name) {
-            (Some(exact), None) => project::resolve_exact_path(exact, &home),
-            (None, Some(name)) => project::resolve_project_path(name, place, &home),
-            (None, None) | (Some(_), Some(_)) => Err(project::ProjectError::Invalid(
-                "make-project requires a project name or folder path.".to_string(),
-            )),
-        };
-        let target = match target {
-            Ok(p) => p,
-            Err(err) => return error_outcome(err.code(), err.message()),
-        };
-
-        self.record().save_endings();
-        if self.recorded().end_unsaved(thread_id) {
-            return error_outcome(
-                ErrorCode::StorageError,
-                "Lever is still saving how this thread's last turn ended.",
-            );
-        }
-        let meta = match self.recorded().meta(thread_id) {
-            Ok(Some(meta)) => meta,
-            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-            Err(err) => {
-                store_failed(log, &err);
-                return error_outcome(ErrorCode::StorageError, &err);
-            }
-        };
-        if meta.needs_history {
-            return error_outcome(
-                ErrorCode::Working,
-                "Open this thread first so Lever imports its history before making it a project.",
-            );
-        }
-        if meta.working_turn.is_some()
-            || self.thread_busy(thread_id)
-            || self.recorded().session_at_work(thread_id)
-            || self.discovery.has_pending_send(thread_id)
-        {
-            return error_outcome(
-                ErrorCode::Working,
-                "Wait for the current turn, subagents, and requests to finish before making this thread a project.",
-            );
-        }
-
-        match self.apply_make_project(thread_id, &meta, &target, false, log) {
-            Ok((cwd, created, broadcasts)) => RequestOutcome {
-                reply: Some(
-                    WireReply::ProjectMade {
-                        thread: thread_id.to_string(),
-                        cwd,
-                        created,
-                    }
-                    .into(),
-                ),
-                subscribe: None,
-                broadcasts,
-            },
-            Err((code, msg)) => error_outcome(code, &msg),
-        }
-    }
-
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
@@ -553,14 +427,16 @@ impl Service {
         }
         match tool {
             mcp::TOOL_MAKE_PROJECT => {
-                if let Err(msg) = self.recorded().tool_caller(
+                let turn = match self.recorded().tool_caller(
                     &thread_id,
                     false,
                     None,
                     "This turn was stopped; cannot make the thread into a project.",
                 ) {
-                    return mcp_error(&msg);
-                }
+                    Ok((turn, _)) if confirmed.is_none_or(|expected| expected == turn) => turn,
+                    Ok(_) => return mcp_error("This permission belonged to an earlier turn."),
+                    Err(msg) => return mcp_error(&msg),
+                };
                 let Some(args_obj) = arguments.as_object() else {
                     return mcp_error("make_project arguments must be a JSON object.");
                 };
@@ -572,40 +448,17 @@ impl Service {
                     Some(Value::String(s)) => Some(s.as_str()),
                     Some(_) => return mcp_error("make_project 'place' must be a string."),
                 };
-                let home = PathBuf::from(default_cwd());
-                let target = match project::resolve_project_path(name, place, &home) {
-                    Ok(p) => p,
-                    Err(err) => return mcp_error(err.message()),
+                let target = ProjectTarget::Named {
+                    name: name.into(),
+                    place: place.map(str::to_owned),
                 };
-                let meta = match self.recorded().meta(&thread_id) {
-                    Ok(Some(meta)) => meta,
-                    Ok(None) => return mcp_error("The calling thread no longer exists."),
-                    Err(err) => {
-                        store_failed(log, &err);
-                        return mcp_error(&format!("Could not read thread record: {err}"));
-                    }
+                let caller = ProjectCaller {
+                    auth: auth.into(),
+                    turn,
+                    token: (confirmation.is_some() || meta_session.is_none()).then(|| session.into()),
+                    session: caller_session_id,
                 };
-                if meta.needs_history {
-                    return mcp_error("The calling thread's history has not been imported yet.");
-                }
-                match self.apply_make_project(&thread_id, &meta, &target, true, log) {
-                    Ok((cwd, created, broadcasts)) => {
-                        let status = if created {
-                            format!("Created project folder {cwd} and tied this thread to it.")
-                        } else {
-                            format!("Tied this thread to existing folder {cwd} without changing its contents.")
-                        };
-                        let text = format!(
-                            "{status} Subsequent turns will run in {cwd} automatically with the thread's conversation history preserved. If you run any command in this current turn, use {cwd} as the working directory."
-                        );
-                        RequestOutcome {
-                            reply: Some(mcp_result(true, text, None)),
-                            subscribe: None,
-                            broadcasts,
-                        }
-                    }
-                    Err((_, msg)) => mcp_error(&msg),
-                }
+                self.start_make_project(peer_id, thread_id, target, Some(caller), log)
             }
             mcp::TOOL_READ_THREAD => {
                 if let Err(msg) =
@@ -913,58 +766,6 @@ impl Service {
                 }
             }
         }
-    }
-
-    /// Creates the target project directory (if missing) and updates the thread
-    /// record and harness session lifecycle.
-    fn apply_make_project(
-        &mut self,
-        thread_id: &str,
-        meta: &ThreadMeta,
-        target: &Path,
-        from_active_turn: bool,
-        log: &mut Log,
-    ) -> Result<(String, bool, Vec<Broadcast>), (ErrorCode, String)> {
-        let Some(target_str) = target.to_str().map(str::to_string) else {
-            return Err((
-                ErrorCode::InvalidRequest,
-                "Project folder resolves to a path that is not valid UTF-8.".to_string(),
-            ));
-        };
-        super::delegation::check_review_change(self.recorded(), thread_id, Some(meta))?;
-        let created = project::ensure_project_dir(target).map_err(|e| (e.code(), e.message().to_string()))?;
-        if target_str == meta.cwd {
-            return Ok((target_str, created, Vec::new()));
-        }
-
-        let has_prior = meta.latest_turn.is_some();
-        let old_session = meta.harness_session_id.clone().filter(|s| !s.is_empty()).or_else(|| {
-            self.thread_harness(thread_id)
-                .and_then(|h| h.session_for_thread(thread_id))
-                .map(str::to_string)
-        });
-
-        self.record()
-            .moved_to_project(thread_id, &target_str, has_prior, old_session.as_deref())
-            .map_err(|err| {
-                store_failed(log, &err);
-                (ErrorCode::StorageError, err)
-            })?;
-
-        // Drop old-project file watch scopes so file waits follow the new project folder.
-        self.forget_thread_file_scopes(thread_id);
-
-        let mut broadcasts = self.cancel_suggestions(Some(thread_id));
-        self.retire_session_for_move(thread_id, meta.latest_turn, from_active_turn);
-
-        broadcasts.push(thread_updated(
-            thread_id,
-            ThreadChange {
-                cwd: Some(target_str.clone()),
-                ..ThreadChange::default()
-            },
-        ));
-        Ok((target_str, created, broadcasts))
     }
 }
 

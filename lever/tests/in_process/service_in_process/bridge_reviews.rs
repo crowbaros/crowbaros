@@ -556,3 +556,47 @@ fn a_thread_cannot_make_an_assignment_independent_through_either_client_socket()
     }
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn making_a_project_checks_the_folder_off_the_loop_and_rechecks_the_turn_before_moving() {
+    for bridge in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
+        std::fs::create_dir(dir.0.join("Book")).unwrap();
+        let request = if bridge {
+            json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"make_project",
+                   "arguments":{"name":"Book","place":dir.0}})
+        } else {
+            finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+            json!({"op":"make-project","thread":thread,"path":dir.0.join("Book")})
+        };
+        let pending = svc.handle_request(2, !bridge, bridge, &request, &mut log);
+        assert!(pending.reply.is_none(), "{:?}", pending.reply);
+        assert!(pending.broadcasts.is_empty());
+        let status = svc.handle_request(3, true, false, &json!({"op":"status"}), &mut log);
+        assert_eq!(status.reply.unwrap()["reply"], "status");
+        if bridge {
+            finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+        }
+        let sent = svc.handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":thread,"text":"Next"}),
+            &mut log,
+        );
+        assert_eq!(sent.reply.unwrap()["turn"], 2);
+        let refused = project_reply(&mut svc, &mut log, 2);
+        if bridge {
+            assert_eq!(refused["reply"], "mcp-result", "{refused}");
+            assert_eq!(refused["ok"], false);
+        } else {
+            assert_eq!(refused["code"], "working", "{refused}");
+        }
+        let cwd: String = db
+            .query_row("SELECT cwd FROM threads WHERE id=?1", [&thread], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cwd, dir.0.to_str().unwrap());
+        svc.shutdown(&mut log).unwrap();
+    }
+}

@@ -1,4 +1,16 @@
+mod projects;
 mod promotion;
+
+fn prepared(path: &str) -> crate::project::PreparedProject {
+    crate::project::PreparedProject {
+        cwd: path.into(),
+        folder: crate::project::Folder {
+            path: path.into(),
+            identity: path.into(),
+        },
+        created: false,
+    }
+}
 
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
@@ -554,7 +566,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     store.create_thread("t-move", &new_thread, 10).unwrap();
     store.set_harness_session_id("t-move", "ses-old-1").unwrap();
     store
-        .move_thread_to_project("t-move", "/home/p/proj-a", true, Some("ses-old-1"), 20)
+        .move_thread_to_project("t-move", &prepared("/home/p/proj-a"), true, Some("ses-old-1"), 20)
         .unwrap();
     assert_eq!(
         store.retired_sessions_for_thread("t-move").unwrap(),
@@ -563,7 +575,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
 
     store.set_harness_session_id("t-move", "ses-old-2").unwrap();
     store
-        .move_thread_to_project("t-move", "/home/p/proj-b", true, Some("ses-old-2"), 30)
+        .move_thread_to_project("t-move", &prepared("/home/p/proj-b"), true, Some("ses-old-2"), 30)
         .unwrap();
     assert_eq!(
         store.retired_sessions_for_thread("t-move").unwrap(),
@@ -2029,7 +2041,7 @@ fn atomic_commit_thread_move_handles_shared_non_shared_composed_handoff_and_fail
     store.finish_turn("t-cm", turn2, &TurnState::Done, None, 22).unwrap();
 
     store
-        .move_thread_to_project("t-cm", "/tmp/b", true, Some("ses-1"), 25)
+        .move_thread_to_project("t-cm", &prepared("/tmp/b"), true, Some("ses-1"), 25)
         .unwrap();
     let meta_after_proj = store.thread_meta("t-cm").unwrap().unwrap();
     assert!(meta_after_proj.needs_handoff);

@@ -1,9 +1,6 @@
-//! Harness-agnostic project folder resolution and creation.
-//!
-//! A project is a thread (or several) tied to the folder where their work is
-//! kept (`GLOSSARY.md`). Making a project resolves the target folder (defaulting
-//! to `~/Projects/<name>` unless a place or exact path is given), creates it if
-//! missing, and leaves any existing folder completely untouched.
+mod folders;
+
+pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget, directory_identity};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::path::{Component, Path, PathBuf};
@@ -17,11 +14,13 @@ pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 pub(crate) enum ProjectError {
     Invalid(String),
     Filesystem(String),
+    Storage(String),
 }
 
 impl ProjectError {
     pub(crate) fn code(&self) -> ErrorCode {
         match self {
+            Self::Storage(_) => ErrorCode::StorageError,
             Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::Filesystem(_) => ErrorCode::ProjectError,
         }
@@ -29,7 +28,7 @@ impl ProjectError {
 
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Invalid(msg) | Self::Filesystem(msg) => msg,
+            Self::Invalid(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
         }
     }
 }
@@ -145,8 +144,16 @@ pub(crate) fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirL
         };
         cur = parent.to_path_buf();
     }
-    let read =
-        std::fs::read_dir(&cur).map_err(|e| ProjectError::Filesystem(format!("Cannot read {}: {e}", cur.display())))?;
+    read_subdirectories(cur)
+}
+
+fn read_subdirectories(cur: PathBuf) -> Result<DirListing, ProjectError> {
+    let read = std::fs::read_dir(&cur).map_err(|_| {
+        ProjectError::Filesystem(format!(
+            "Could not read {}. Check the folder and its permissions.",
+            cur.display()
+        ))
+    })?;
     let mut entries: Vec<(String, PathBuf)> = read
         .flatten()
         .filter_map(|entry| {

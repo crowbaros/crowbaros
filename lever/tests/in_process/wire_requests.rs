@@ -56,6 +56,10 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
         | ClientRequest::Transcript { .. }
+        | ClientRequest::Projects { .. }
+        | ClientRequest::OpenProject { .. }
+        | ClientRequest::AddProjectFolder { .. }
+        | ClientRequest::ChooseProject { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::ReviewTargets { .. }
@@ -202,6 +206,19 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::MarkUnread { thread: thread() },
         ClientRequest::Seen { thread: thread() },
         ClientRequest::Transcript { thread: thread() },
+        ClientRequest::Projects { watch: true },
+        ClientRequest::OpenProject {
+            path: folder.display().to_string(),
+            create: false,
+        },
+        ClientRequest::AddProjectFolder {
+            project: "p-book".into(),
+            path: folder.display().to_string(),
+        },
+        ClientRequest::ChooseProject {
+            thread: thread(),
+            project: None,
+        },
         ClientRequest::MakeProject {
             thread: thread(),
             name: Some("project".into()),
@@ -210,6 +227,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::ListDirs {
             path: Some(folder.to_string_lossy().into_owned()),
+            exact: true,
         },
         ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
             thread: thread(),

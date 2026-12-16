@@ -1,0 +1,523 @@
+use super::*;
+use crate::project::{CheckedFolders, Folder, FolderJob};
+use std::fs;
+
+fn index(store: &Store, home: &Path) -> usize {
+    let mut count = 0;
+    loop {
+        let batch = store.pending_project_folders(&[]).unwrap();
+        if batch.is_empty() {
+            return count;
+        }
+        assert!(batch.len() <= 64);
+        count += batch.len();
+        assert!(count <= 1000);
+        let CheckedFolders::Matches(paths) = FolderJob::Match(batch.into()).run(home).unwrap() else {
+            panic!("expected folder matches");
+        };
+        store.match_projects(paths).unwrap();
+    }
+}
+
+fn folder(path: &Path) -> Folder {
+    Folder::ancestors(path.to_str().unwrap()).into_iter().next().unwrap()
+}
+
+#[test]
+fn upgrading_twice_preserves_the_record_and_keeps_uncertain_history_unplaced() {
+    let store = store_in_temp("project-migration");
+    let db = store.path().to_owned();
+    let home = db.parent().unwrap();
+    let project = home.join("Manual");
+    let other = home.join("Trip");
+    fs::create_dir_all(project.join("Notes")).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(project.join("page"), "the first page").unwrap();
+    for (id, cwd) in [
+        ("placed", project.clone()),
+        ("session", project.join("Notes")),
+        ("unrelated", other.clone()),
+        ("missing", home.join("Lost")),
+    ] {
+        let turn = begin_thread(&store, id, id);
+        store.finish_turn(id, turn, &TurnState::Done, None, 31).unwrap();
+        store
+            .conn
+            .execute("UPDATE threads SET cwd=?1 WHERE id=?2", params![cwd.to_str(), id])
+            .unwrap();
+    }
+    store.archive_thread("placed", true).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET needs_handoff=1,handoff_kind='project' WHERE id IN ('placed','missing');
+         DROP INDEX pending_folders;
+         ALTER TABLE threads DROP COLUMN project_state;
+         ALTER TABLE threads DROP COLUMN project_id;
+         ALTER TABLE threads DROP COLUMN project_choices;
+         DROP TABLE project_folders;
+         DROP TABLE projects;
+         UPDATE meta SET value='26' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let mut previous = None;
+    for now in [40, 50] {
+        let store = Store::open(&db, now).unwrap();
+        assert_eq!(index(&store, home) == 0, previous.is_some());
+        let list = store.projects().unwrap();
+        assert_eq!(list.len(), 1);
+        if let Some(previous) = &previous {
+            assert_eq!(&list, previous);
+        }
+        assert_eq!(list[0].primary, project.to_str().unwrap());
+        assert!(summary_of(&store, "placed").archived);
+        assert_eq!(
+            summary_of(&store, "session").cwd,
+            project.join("Notes").to_str().unwrap()
+        );
+        for id in ["placed", "session", "unrelated", "missing"] {
+            let summary = summary_of(&store, id);
+            assert_eq!(summary.updated, 31);
+            assert_eq!(
+                summary.project.as_ref(),
+                matches!(id, "placed" | "session").then_some(&list[0].id)
+            );
+            let record = store.get_thread(id).unwrap().unwrap();
+            assert_eq!(record.turns.len(), 1);
+            assert_eq!(record.turns[0].message, id);
+            assert_eq!(record.turns[0].state, TurnState::Done);
+        }
+        previous = Some(list);
+        store.close().unwrap();
+    }
+    assert_eq!(fs::read_to_string(project.join("page")).unwrap(), "the first page");
+    assert_eq!(fs::read_dir(&project).unwrap().count(), 2);
+    assert!(!home.join("Lost").exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn incoming_sessions_use_known_folders_in_bounded_batches_without_importing_history() {
+    let store = store_in_temp("project-scale");
+    let home = store.path().parent().unwrap().to_owned();
+    let mut expected = std::collections::HashMap::new();
+    for i in 0..30 {
+        let path = home.join(format!("Shelf-{i}"));
+        fs::create_dir(&path).unwrap();
+        let project = store.open_project(&folder(&path), None).unwrap();
+        for j in 0..20 {
+            let dir = path.join(format!("chapter-{j}"));
+            fs::create_dir(&dir).unwrap();
+            let thread = format!("t-{i}-{j}");
+            store
+                .create_discovered_thread(
+                    &thread,
+                    "Chapter",
+                    dir.to_str().unwrap(),
+                    None,
+                    None,
+                    &thread,
+                    STARTING_MODE,
+                    1,
+                    1,
+                )
+                .unwrap();
+            expected.insert(thread, project.clone());
+        }
+    }
+    let batch = store.pending_project_folders(&[]).unwrap();
+    let deferred = &batch[0..2];
+    let next = store.pending_project_folders(deferred).unwrap();
+    assert_eq!(next.len(), 64);
+    assert!(next.iter().all(|path| !deferred.contains(path)));
+    assert_eq!(index(&store, &home), 600);
+    assert_eq!(index(&store, &home), 0);
+    assert_eq!(store.projects().unwrap().len(), 30);
+    let rows = store.list_threads().unwrap();
+    assert_eq!(rows.len(), 600);
+    for row in rows {
+        assert_eq!(row.turns, 0);
+        assert_eq!(row.project, expected.remove(&row.id));
+        assert!(row.project_choices.is_empty());
+    }
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice() {
+    let store = store_in_temp("project-overlap");
+    let home = store.path().parent().unwrap().to_owned();
+    let first = home.join("Book");
+    let other = home.join("Web");
+    let shared = first.join("Artwork");
+    for path in [&first, &other, &shared] {
+        fs::create_dir(path).unwrap();
+    }
+    let a = store.open_project(&folder(&first), None).unwrap();
+    let b = store.open_project(&folder(&other), None).unwrap();
+    store.open_project(&folder(&shared), Some(&a)).unwrap();
+    store.open_project(&folder(&shared), Some(&b)).unwrap();
+    let cwd = shared.to_str().unwrap();
+    store
+        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .unwrap();
+    index(&store, &home);
+    let ambiguous = summary_of(&store, "work");
+    assert!(ambiguous.project.is_none());
+    assert_eq!(ambiguous.project_choices.len(), 2);
+    fs::rename(&shared, home.join("Old")).unwrap();
+    fs::create_dir(&shared).unwrap();
+    let third = home.join("Another");
+    fs::create_dir(&third).unwrap();
+    store.open_project(&folder(&third), None).unwrap();
+    index(&store, &home);
+    let still_ambiguous = summary_of(&store, "work");
+    assert!(still_ambiguous.project.is_none());
+    assert_eq!(still_ambiguous.project_choices, ambiguous.project_choices);
+    assert!(
+        store
+            .choose_project("work", cwd, &Folder::ancestors(cwd), Some(&b))
+            .is_err()
+    );
+    store
+        .choose_project("work", cwd, &Folder::ancestors(cwd), None)
+        .unwrap();
+    store.open_project(&folder(&first), Some(&b)).unwrap();
+    assert!(store.open_project(&folder(&first), None).is_err());
+    index(&store, &home);
+    let explicit = summary_of(&store, "work");
+    assert!(explicit.project.is_none() && explicit.project_choices.is_empty());
+    assert_eq!(explicit.cwd, cwd);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
+    let store = store_in_temp("project-parent-alias");
+    let home = store.path().parent().unwrap().to_owned();
+    let parent = home.join("Code");
+    let alias = home.join("Link");
+    let saved = parent.join("Book");
+    let other = home.join("Elsewhere");
+    fs::create_dir_all(&saved).unwrap();
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let target = crate::project::ProjectTarget::Exact("~/Link/Book".into());
+    let reserved = [folder(&saved)];
+    let original = target.clone().prepare(&home, &reserved).unwrap();
+    assert_eq!(original.folder, folder(&saved));
+    fs::rename(&saved, home.join("Original")).unwrap();
+    std::os::unix::fs::symlink(&other, &saved).unwrap();
+    assert!(target.prepare(&home, &reserved).is_err());
+    let nested = crate::project::ProjectTarget::Exact("~/Link/Book/Notes".into());
+    assert!(nested.prepare(&home, &reserved).is_err());
+    assert!(!other.join("Notes").exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn every_hop_to_a_saved_project_keeps_the_original_location() {
+    use crate::project::ProjectTarget;
+    use std::os::unix::fs::symlink;
+    for redirect in ["parent", "book", "replacement"] {
+        let store = store_in_temp("project-hops");
+        let home = store.path().parent().unwrap().to_owned();
+        let parent = home.join("Code");
+        let book = parent.join("Book");
+        let other = home.join("Elsewhere");
+        fs::create_dir_all(&book).unwrap();
+        fs::create_dir_all(other.join("Sub")).unwrap();
+        symlink("Code", home.join("Link")).unwrap();
+        symlink("Link", home.join("Again")).unwrap();
+        symlink("Code/Book", home.join("Direct")).unwrap();
+        let reserved = vec![folder(&book)];
+        let saved = if redirect == "parent" { &parent } else { &book };
+        fs::rename(saved, home.join("Original")).unwrap();
+        if redirect == "replacement" {
+            fs::create_dir(saved).unwrap();
+        } else {
+            symlink(&other, saved).unwrap();
+        }
+        let mut targets = vec!["~/Direct/Notes", "~/Again/Book/Notes"];
+        if redirect == "parent" {
+            targets.extend(["~/Code/Sub/../Book", "~/Again/Sub/../Book", "~/Link/Book"]);
+            assert!(
+                ProjectTarget::Named {
+                    name: "Book".into(),
+                    place: Some("~/Again/Sub/..".into())
+                }
+                .prepare(&home, &reserved)
+                .is_err()
+            );
+        }
+        if redirect == "book" {
+            targets.push("~/Direct");
+        }
+        for path in targets {
+            for job in [
+                FolderJob::Create {
+                    path: path.into(),
+                    reserved: reserved.clone(),
+                },
+                FolderJob::Open {
+                    path: path.into(),
+                    project: None,
+                    reserved: reserved.clone(),
+                },
+            ] {
+                assert!(job.run(&home).is_err(), "{redirect} {path}");
+            }
+            assert!(
+                ProjectTarget::Exact(path.into()).prepare(&home, &reserved).is_err(),
+                "{redirect} {path}"
+            );
+        }
+        assert!(!other.join("Book").exists());
+        assert!(!other.join("Notes").exists());
+        assert!(!book.join("Notes").exists());
+        store.close().unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn an_inferred_owner_is_rechecked_after_a_subfolder_returns() {
+    let store = store_in_temp("project-retry-inferred");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    let draft = pages.join("Draft");
+    fs::create_dir_all(&draft).unwrap();
+    let one = store.open_project(&folder(&book), None).unwrap();
+    store
+        .create_discovered_thread(
+            "work",
+            "Work",
+            draft.to_str().unwrap(),
+            None,
+            None,
+            "work",
+            STARTING_MODE,
+            1,
+            1,
+        )
+        .unwrap();
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "work").project.as_ref(), Some(&one));
+    fs::rename(&draft, home.join("Old")).unwrap();
+    let two = store.open_project(&folder(&pages), None).unwrap();
+    index(&store, &home);
+    fs::rename(home.join("Old"), &draft).unwrap();
+    store.open_project(&folder(&book), None).unwrap();
+    index(&store, &home);
+    let row = summary_of(&store, "work");
+    assert!(row.project.is_none());
+    let mut expected = vec![one, two];
+    expected.sort();
+    assert_eq!(row.project_choices, expected);
+    store
+        .choose_project("work", &row.cwd, &Folder::ancestors(&row.cwd), None)
+        .unwrap();
+    store.open_project(&folder(&book), None).unwrap();
+    assert_eq!(index(&store, &home), 0);
+    assert!(summary_of(&store, "work").project_choices.is_empty());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn reopening_a_project_retries_a_temporarily_missing_working_folder() {
+    let store = store_in_temp("project-retry");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    fs::create_dir(&book).unwrap();
+    let id = store.open_project(&folder(&book), None).unwrap();
+    store
+        .create_discovered_thread(
+            "work",
+            "Work",
+            pages.to_str().unwrap(),
+            None,
+            None,
+            "work",
+            STARTING_MODE,
+            1,
+            1,
+        )
+        .unwrap();
+    index(&store, &home);
+    assert!(summary_of(&store, "work").project.is_none());
+    fs::create_dir(&pages).unwrap();
+    assert_eq!(store.open_project(&folder(&book), None).unwrap(), id);
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "work").project, Some(id));
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_move_to_a_shared_root_leaves_the_choice_to_the_person() {
+    let store = store_in_temp("project-shared-move");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let web = home.join("Web");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&web).unwrap();
+    let one = store.open_project(&folder(&book), None).unwrap();
+    let two = store.open_project(&folder(&web), None).unwrap();
+    store.open_project(&folder(&book), Some(&two)).unwrap();
+    let turn = begin_thread(&store, "work", "hello");
+    store.finish_turn("work", turn, &TurnState::Done, None, 31).unwrap();
+    let destination = crate::project::PreparedProject {
+        cwd: book.to_str().unwrap().into(),
+        folder: folder(&book),
+        created: false,
+    };
+    store
+        .move_thread_to_project("work", &destination, true, None, 32)
+        .unwrap();
+    let moved = summary_of(&store, "work");
+    assert_eq!(moved.cwd, destination.cwd);
+    assert!(moved.project.is_none());
+    let mut expected = vec![one, two.clone()];
+    expected.sort();
+    assert_eq!(moved.project_choices, expected);
+    store
+        .choose_project("work", &moved.cwd, &Folder::ancestors(&moved.cwd), Some(&two))
+        .unwrap();
+    assert_eq!(summary_of(&store, "work").project, Some(two));
+    assert_eq!(store.projects().unwrap().len(), 2);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_failed_session_handoff_rolls_back_the_folder_and_the_thread() {
+    let store = store_in_temp("project-rollback");
+    let home = store.path().parent().unwrap().to_owned();
+    let path = home.join("Book");
+    fs::create_dir(&path).unwrap();
+    let destination = crate::project::PreparedProject {
+        cwd: path.to_str().unwrap().into(),
+        folder: folder(&path),
+        created: false,
+    };
+    let turn = begin_thread(&store, "book", "keep this");
+    store.finish_turn("book", turn, &TurnState::Done, None, 31).unwrap();
+    store.set_harness_session_id("book", "original").unwrap();
+    let original = store.thread_meta("book").unwrap().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refuse_move BEFORE INSERT ON ignored_sessions
+         BEGIN SELECT RAISE(ABORT,'cannot retire the session'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .move_thread_to_project("book", &destination, true, Some("original"), 32)
+            .is_err()
+    );
+    assert!(store.projects().unwrap().is_empty());
+    let after = store.thread_meta("book").unwrap().unwrap();
+    assert_eq!(after.cwd, original.cwd);
+    assert_eq!(after.harness_session_id, original.harness_session_id);
+    assert_eq!(after.needs_handoff, original.needs_handoff);
+    assert!(summary_of(&store, "book").project.is_none());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
+    let store = store_in_temp("project-current");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    let chapter = pages.join("One");
+    fs::create_dir_all(&chapter).unwrap();
+    let outer = store.open_project(&folder(&book), None).unwrap();
+    for (id, path) in [("pages", &pages), ("chapter", &chapter), ("other", &chapter)] {
+        store
+            .create_discovered_thread(id, id, path.to_str().unwrap(), None, None, id, STARTING_MODE, 1, 1)
+            .unwrap();
+    }
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "pages").project, Some(outer.clone()));
+    for (id, path) in [("pages", &pages), ("chapter", &chapter)] {
+        let destination = crate::project::PreparedProject {
+            cwd: path.to_str().unwrap().into(),
+            folder: folder(path),
+            created: false,
+        };
+        store.move_thread_to_project(id, &destination, false, None, 3).unwrap();
+        index(&store, &home);
+        let row = summary_of(&store, id);
+        let project = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.primary == path.to_str().unwrap())
+            .unwrap();
+        assert_eq!(row.project, Some(project.id));
+        assert!(row.project_choices.is_empty());
+        assert!(summary_of(&store, "other").project_choices.contains(&outer));
+    }
+    assert_eq!(summary_of(&store, "other").project_choices.len(), 3);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_nothing() {
+    let store = store_in_temp("project-home");
+    let home = store.path().parent().unwrap().to_owned();
+    std::os::unix::fs::symlink(&home, home.join("link")).unwrap();
+    for path in ["~", "~/link"] {
+        let job = FolderJob::Open {
+            path: path.into(),
+            reserved: Vec::new(),
+            project: None,
+        };
+        assert!(job.run(&home).is_err());
+    }
+    let job = FolderJob::Create {
+        path: format!("~/Projects/{}", "a".repeat(256)),
+        reserved: vec![],
+    };
+    assert!(job.run(&home).is_err());
+    assert!(!home.join("Projects").exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_person_can_still_choose_a_verified_enclosing_project_after_a_nested_folder_is_replaced() {
+    let store = store_in_temp("project-narrow");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    fs::create_dir_all(&pages).unwrap();
+    let outer = store.open_project(&folder(&book), None).unwrap();
+    let inner = store.open_project(&folder(&pages), None).unwrap();
+    let cwd = pages.to_str().unwrap();
+    store
+        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .unwrap();
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "work").project_choices.len(), 2);
+    fs::rename(&pages, home.join("Old")).unwrap();
+    fs::create_dir(&pages).unwrap();
+    let current = Folder::ancestors(cwd);
+    assert!(store.choose_project("work", cwd, &current, Some(&inner)).is_err());
+    assert!(summary_of(&store, "work").project.is_none());
+    store.choose_project("work", cwd, &current, Some(&outer)).unwrap();
+    assert_eq!(summary_of(&store, "work").project.as_deref(), Some(outer.as_str()));
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}

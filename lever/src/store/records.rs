@@ -193,6 +193,8 @@ pub(crate) struct TaskProgress {
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
+    pub project: Option<String>,
+    pub project_choices: Vec<String>,
     pub parent: Option<TaskParent>,
     pub archived: bool,
     pub id: String,

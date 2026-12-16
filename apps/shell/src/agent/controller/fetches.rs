@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 use std::collections::HashSet;
 
-use super::project::ProjectFormState;
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
 use crate::agent::state::AgentState;
@@ -17,8 +16,6 @@ pub(super) struct CatalogFetches {
     picker_open: bool,
     asked_efforts: HashSet<(Option<String>, String)>,
     asked_commands: Option<(Option<String>, Option<String>)>,
-    /// Lever was asked where the person's home is, on this connection.
-    asked_home: bool,
 }
 
 impl CatalogFetches {
@@ -31,7 +28,6 @@ impl CatalogFetches {
             picker_open: false,
             asked_efforts: HashSet::new(),
             asked_commands: None,
-            asked_home: false,
         }
     }
 
@@ -141,20 +137,6 @@ impl CatalogFetches {
             }
             self.asked_efforts.clear();
             self.asked_commands = None;
-            self.asked_home = false;
-        }
-    }
-
-    pub(super) fn ask_where_home_is(
-        &mut self,
-        state: &AgentState,
-        project: &ProjectFormState,
-        effects: &mut Vec<AgentEffect>,
-    ) {
-        // Fetch one `ListDirs` per connection so Lever reports `home` for `~` path formatting.
-        if state.configured() && state.connected() && !self.asked_home && project.browse_home.is_none() {
-            self.asked_home = true;
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None }));
         }
     }
 

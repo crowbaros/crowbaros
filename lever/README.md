@@ -2715,6 +2715,61 @@ writes it, from the message and its answer. A first turn that fails or is
 stopped asks for none. OpenCode titles its own sessions, so Lever spends none
 of its Model on a first title: there the person asks with `regenerate-title`.
 
+#### `projects`, `open-project`, `add-project-folder`, `choose-project`
+
+Use **Add project** in the drawer to open a folder or create one.
+Opening an existing folder leaves the files alone. A project stays
+available when it has no threads or all its threads are archived.
+You can still ask a question directly without choosing a project.
+
+The person and the drawer can manage projects without starting a
+harness. Each project has an ID, a display name, a primary folder and
+optionally more folders. Two projects can have the same name. Follow
+the ID when selecting one and show the path to tell them apart.
+Home and the filesystem root cannot be project folders. A question at
+home stays outside projects.
+
+- `{"op":"projects","watch":true}` returns `reply: "projects"` with
+  `projects` and the home directory in `home`. It subscribes to
+  `event: "projects"` with the latest list.
+  Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
+  and an optional `folders` array of additional paths.
+- `{"op":"open-project","path":"~/Book"}` opens the existing folder,
+  resolving symbolic links. Include `"create":true` to create a new
+  folder under an existing parent. The drawer offers `~/Projects` and
+  prepares it on the first confirmed creation. Creation refuses an occupied name.
+  If a client disconnects or the reply times out, Lever still registers a
+  folder it creates. Check the project list before retrying.
+  Reopening a known folder checks its identity. A missing or replaced
+  folder needs attention before it can be used.
+- `{"op":"add-project-folder","project":"p-book","path":"~/Artwork"}`
+  adds an existing folder. A folder can belong to several projects.
+- The thread list has `project` for a known owner or `project_choices`
+  for several possible owners. Lever checks existing and incoming
+  working directories, including terminal sessions in subfolders, in
+  the background. Lever checks up to 64 paths at once. After five seconds
+  it can continue with other paths while a slow check finishes. At most
+  three of eight folder workers can be matching threads at a time. If all
+  three stall, matching resumes when one returns. Other folder actions
+  can still use the remaining workers. Opening a project retries
+  inferred matches whose folders were unavailable. An explicit
+  **No project** choice stays in effect.
+  The actual working directory stays with the thread.
+  `{"op":"choose-project","thread":"t-book","project":"p-book"}` chooses
+  an offered project after checking its folder again. A new overlapping
+  project can turn a single inferred match into a choice. If a folder
+  disappears, the person can still choose a verified remaining match.
+  Pass an explicit `null` for **No project**. Explicit choices survive a
+  restart and the addition of overlapping folders.
+
+A successful change replies with `project-saved` and the chosen `project`
+ID or `null`. On upgrade, a pending project handoff identifies a folder
+to open. Other working directories can match known folders without
+becoming projects themselves. A completed handoff alone leaves no
+durable evidence of a project. Unrecognized work stays in the list.
+A thread process cannot use the person's project controls. The Agent
+can still use `make_project` through its authenticated tool session.
+
 #### `make-project`
 
 Makes an idle thread a project: creates the project folder if missing (an
@@ -2722,7 +2777,20 @@ existing folder is used as-is and nothing inside changes), ties the thread to
 it in Lever's record, emits `thread-updated` with the new `cwd` (and refreshes
 list watches), and schedules a new harness session in the project folder with a
 `<thread-history>` handoff on the next turn. Either `name` (with optional
-`place`, defaulting to `~/Projects`) or an exact `path` is given.
+`place`, defaulting to `~/Projects`) or an exact `path` is given. Making
+the current folder a project keeps the existing session and registers
+that folder even when the thread matched an enclosing project.
+
+Lever prepares the folder in a worker. Before moving a thread it checks
+that the thread, session and turn still match. If another turn has
+started, the thread stays in place. A folder created by the first
+request can be used again without changing its contents. Lever refuses
+a missing or replaced project folder. It saves the verified project,
+thread location and session handoff together. A refusal leaves the
+original session in place. When several projects share the destination,
+the thread moves to the folder and the person chooses its project.
+A move blocked on a folder prevents another move of that thread until
+the worker finishes or Lever restarts.
 
 Request:
 
@@ -2751,7 +2819,11 @@ For the drawer's inline folder picker (since `crowbaros-shell` runs under its
 own account and cannot read a `0700` home directory on Base), Lever also accepts
 `op: "list-dirs"` with an optional `path` (defaulting to `~`) and replies with
 `reply: "dirs"`, `path`, `home`, `parent`, and up to 64 non-hidden subdirectory
-`entries` (`{name, path}`).
+`entries` (`{name, path}`). An optional `repository` suggests the nearest
+enclosing folder with a Git marker. Browsing runs no Git commands.
+The initial listing can suggest an existing ancestor of a proposed path.
+For a path the person enters or selects, the drawer sends `"exact":true`.
+That request fails if the directory is missing or unreadable.
 
 #### `send`
 

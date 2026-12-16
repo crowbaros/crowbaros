@@ -35,8 +35,10 @@ use desktop::Desktop;
 use fetches::CatalogFetches;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
+#[cfg(test)]
+pub(crate) use project::browse_start_path;
 pub(crate) use project::{
-    ProjectFormState, browse_start_path, display_folder_path, join_project_place, validate_project_form,
+    ProjectFormState, ProjectPanel, display_folder_path, join_project_place, validate_project_form,
 };
 use shares::Shares;
 use slash_menu::SlashMenu;
@@ -171,7 +173,7 @@ impl AgentController {
     }
 
     pub(crate) fn project_form_open(&self) -> bool {
-        self.project.making && self.state.thread().is_some() && !self.state.list_view()
+        self.project.is_open()
     }
 
     pub(crate) fn current_clipboard_share(&self) -> ClipboardShareMode {

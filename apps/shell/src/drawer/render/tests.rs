@@ -720,9 +720,9 @@ fn a_path_typed_in_full_reaches_a_folder_the_list_leaves_out() {
         ..ProjectFormState::default()
     };
     let narrowed = folder_rows(&proj, "co");
-    assert_eq!(narrowed.len(), 2);
+    assert_eq!(narrowed.len(), 1);
     assert_eq!(
-        narrowed[1],
+        narrowed[0],
         ("Code/".to_string(), false, "/home/crowbar/Code".to_string())
     );
     assert_eq!(
@@ -5125,4 +5125,5 @@ fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::
     }
 }
 
+mod projects;
 mod spelling;

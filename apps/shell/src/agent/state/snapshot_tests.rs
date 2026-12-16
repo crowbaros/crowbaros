@@ -508,6 +508,8 @@ fn full_view() -> AgentViewSnapshot {
         }),
         draft: "A draft.".into(),
         controls: vec![bounds("send"), bounds("stop")],
+        projects: Vec::new(),
+        inspected_project: None,
         state: full_state(),
     }
 }

@@ -146,6 +146,8 @@ fn parses_every_lever_surface_message() {
         })),
         Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                project: None,
+                project_choices: Vec::new(),
                 parent: None,
                 archived: false,
                 thread: "t-123".into(),
@@ -1044,7 +1046,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         );
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"list","threads":[]})))
             .unwrap();
-        answer_waits(&mut peer);
+        answer_waits_and_projects(&mut peer);
 
         let send_req = read_frame(&mut peer).unwrap();
         assert_eq!(send_req["op"], "send");
@@ -2822,7 +2824,7 @@ fn surface_client_watches_answers_and_sets_modes() {
         );
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"list","threads":[]})))
             .unwrap();
-        answer_waits(&mut peer);
+        answer_waits_and_projects(&mut peer);
 
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "models" }));
         peer.write_all(&encode_frame(&serde_json::json!({
@@ -2996,6 +2998,8 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
+        project: None,
+        project_choices: Vec::new(),
         parent: None,
         archived: false,
         thread: id.into(),
@@ -3522,6 +3526,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             "entries": [{ "name": "demo", "path": "/home/crowbar/Code/demo" }]
         })),
         Some(AgentEvent::Dirs(DirListing {
+            repository: None,
             path: "/home/crowbar/Code".into(),
             home: "/home/crowbar".into(),
             parent: Some("/home/crowbar".into()),
@@ -4057,6 +4062,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
                 "efforts" => serde_json::json!({ "reply": "efforts", "model": request["model"], "efforts": [] }),
                 "commands" => serde_json::json!({ "reply": "commands", "known": true, "commands": [] }),
                 "waits" => serde_json::json!({ "reply": "waits", "waits": [] }),
+                "projects" => serde_json::json!({ "reply": "projects", "projects": [] }),
                 "set-model" => serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": request["model"] }),
                 "set-effort" => {
                     serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": request["effort"] })
@@ -4067,7 +4073,10 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
                 }
                 other => panic!("unexpected {other}"),
             };
-            if !matches!(request["op"].as_str(), Some("status" | "list" | "watch" | "waits")) {
+            if !matches!(
+                request["op"].as_str(),
+                Some("status" | "list" | "watch" | "waits" | "projects")
+            ) {
                 asked.push(request);
             }
             stream.write_all(&encode_frame(&reply)).unwrap();
@@ -4366,6 +4375,8 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     state.apply(
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                project: None,
+                project_choices: Vec::new(),
                 parent: None,
                 thread: "t-new".into(),
                 title: "Hello".into(),
@@ -4470,7 +4481,7 @@ fn transient_resume_recovery(leave_thread: bool) {
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"list","threads":[]})))
             .unwrap();
-        answer_waits(&mut peer);
+        answer_waits_and_projects(&mut peer);
         let request = read_frame(&mut peer).unwrap();
         assert_eq!(
             request,
@@ -5261,12 +5272,18 @@ fn format_context_summary_renders_deltas_clearly() {
     assert_eq!(state.turns()[0].context.as_ref(), Some(&ctx));
 }
 
-fn answer_waits(peer: &mut std::os::unix::net::UnixStream) {
+fn answer_waits_and_projects(peer: &mut std::os::unix::net::UnixStream) {
     assert_eq!(
         read_frame(peer).unwrap(),
         serde_json::json!({"op":"waits","watch":true})
     );
     peer.write_all(&encode_frame(&serde_json::json!({"reply":"waits","waits":[]})))
+        .unwrap();
+    assert_eq!(
+        read_frame(peer).unwrap(),
+        serde_json::json!({"op":"projects","watch":true})
+    );
+    peer.write_all(&encode_frame(&serde_json::json!({"reply":"projects","projects":[]})))
         .unwrap();
 }
 
@@ -7497,7 +7514,7 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
             assert_eq!(request["op"].as_str(), op);
             peer.write_all(&encode_frame(&reply)).unwrap();
         }
-        answer_waits(&mut peer);
+        answer_waits_and_projects(&mut peer);
         for child in ["first", "second"] {
             assert_eq!(read_frame(&mut peer).unwrap(), json!({"op":"resume","thread":child}));
         }
@@ -7560,4 +7577,95 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
     assert_eq!(opened, ["second"]);
     assert_eq!(load_saved_thread(Some(&state_path)).as_deref(), Some("second"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
+    use serde_json::json;
+
+    let dir = short_temp_dir("cs-projects");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+        peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+            .unwrap();
+        let watch = |peer: &mut UnixStream| {
+            assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
+            peer.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
+                .unwrap();
+            assert_eq!(read_frame(peer).unwrap(), json!({"op":"list","watch":true}));
+            peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+                .unwrap();
+            answer_waits_and_projects(peer);
+        };
+        watch(&mut peer);
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"open-project","path":"/work/Books"})
+        );
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"open-project","path":"~/Projects/Notes","create":true})
+        );
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"add-project-folder","project":"one","path":"/docs"})
+        );
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"choose-project","thread":"first","project":null})
+        );
+        peer.write_all(&encode_frame(&json!({"reply":"project-saved","project":null})))
+            .unwrap();
+        peer.write_all(&encode_frame(&json!({"event":"projects","projects":[
+            {"id":"one","name":"Books","primary":"/work/Books","folders":["/docs"]}
+        ]})))
+        .unwrap();
+        drop(peer);
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        watch(&mut peer);
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut catalogs = Vec::new();
+    let mut no_project = false;
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
+        match event {
+            AgentEvent::Projects(projects, _) => {
+                if catalogs.is_empty() {
+                    sender.dispatch(AgentCommand::OpenProject {
+                        path: "/work/Books".into(),
+                        create: false,
+                    });
+                    sender.dispatch(AgentCommand::OpenProject {
+                        path: "~/Projects/Notes".into(),
+                        create: true,
+                    });
+                    sender.dispatch(AgentCommand::AddProjectFolder {
+                        project: "one".into(),
+                        path: "/docs".into(),
+                    });
+                    sender.dispatch(AgentCommand::ChooseProject {
+                        thread: "first".into(),
+                        project: None,
+                    });
+                }
+                catalogs.push(projects);
+            }
+            AgentEvent::ProjectSaved(None) => no_project = true,
+            _ => {}
+        }
+        catalogs.len() == 3
+    });
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(no_project);
+    assert!(catalogs[0].is_empty() && catalogs[2].is_empty());
+    assert_eq!(catalogs[1][0].id, "one");
+    assert_eq!(catalogs[1][0].primary, "/work/Books");
+    assert_eq!(catalogs[1][0].folders, ["/docs"]);
 }

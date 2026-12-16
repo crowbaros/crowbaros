@@ -2,11 +2,8 @@
 use super::composer::{
     draft_key, reconcile_quotes_on_sent, reconcile_staged_documents_on_sent, reconcile_staged_images_on_sent,
 };
-use super::{
-    AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectFormState, RootOp, ThreadAction,
-    reconcile_draft_on_sent,
-};
-use crate::agent::types::{AgentCommand, AgentEvent, RequestState};
+use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, RootOp, ThreadAction, reconcile_draft_on_sent};
+use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, RequestState};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -43,11 +40,7 @@ impl AgentController {
         self.composer.current_draft.clear();
         self.in_hand.cancel_delete();
         self.in_hand.review.promotion = None;
-        // Where home is does not change with the drawer going up and away.
-        self.project = ProjectFormState {
-            browse_home: self.project.browse_home.take(),
-            ..ProjectFormState::default()
-        };
+        self.project.close();
         self.unfolded.fold_all();
         self.slash_menu.drawer_reset();
         self.composer.said_of = None;
@@ -64,6 +57,40 @@ impl AgentController {
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
+        match event {
+            AgentEvent::Projects(projects, home) => {
+                if home.is_some() {
+                    self.project.browse_home = home;
+                }
+                self.project.saved = projects.into();
+                return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+            }
+            AgentEvent::Dirs(listing) => {
+                self.project.finish_browsing(Ok(listing), &mut effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            AgentEvent::Error {
+                code: ErrorCode::ProjectError,
+                request: None,
+                message,
+            } if self.project.browse_loading || self.project.saving => {
+                if self.project.browse_loading {
+                    self.project.finish_browsing(Err(message), &mut effects);
+                } else {
+                    self.project.saving = false;
+                    self.project.error = Some(message);
+                }
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            AgentEvent::ProjectSaved(project) => {
+                self.project.finish_save(project, &mut effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            _ => {}
+        }
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let event = self.state.placed(event);
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
@@ -91,10 +118,6 @@ impl AgentController {
             {
                 Some((request.id.clone(), request.state == RequestState::Withdrawn))
             }
-            _ => None,
-        };
-        let dirs_listing = match &event {
-            AgentEvent::Dirs(listing) => Some(listing.clone()),
             _ => None,
         };
         let should_scroll = matches!(
@@ -181,32 +204,27 @@ impl AgentController {
         }
 
         let mut notify_drawer = review_changed;
+        if is_disconnected && self.project.disconnected() {
+            self.project.error = Some("Lever disconnected. Try again when it reconnects.".into());
+            notify_drawer = true;
+        }
         if self.drawer_up {
-            if (self.state.list_view() || self.state.thread().is_none()) && self.project.close() {
+            if self.project.making()
+                && (self.state.list_view() || self.state.thread().is_none())
+                && self.project.close()
+            {
                 notify_drawer = true;
             }
             if is_lifecycle && self.state.list_view() {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            if (is_disconnected || (is_error && error_request.is_none())) && self.project.on_agent_error() {
-                notify_drawer = true;
-            }
-            if is_project_made && self.project.making {
+            if is_project_made && self.project.making() {
                 self.project.close();
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 effects.push(AgentEffect::SyncAgentView);
                 notify_drawer = true;
             }
         }
-        // Refresh view when `browse_home` is learned even if the folder popup is closed (`~` formatting).
-        if let Some(listing) = dirs_listing {
-            let learned = self.project.browse_home.as_deref() != Some(listing.home.as_str());
-            if self.project.on_dirs_listed(listing) || learned {
-                effects.push(AgentEffect::SyncAgentView);
-                notify_drawer = true;
-            }
-        }
-
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {
@@ -674,9 +692,6 @@ impl AgentController {
                     &mut effects,
                 );
                 self.state.share_grant_failed(request.as_deref(), message);
-                if request.is_none() {
-                    self.project.on_agent_error();
-                }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);

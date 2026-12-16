@@ -2102,7 +2102,12 @@ impl Service {
             ),
         };
         match written {
-            Ok(turn) => Ok(RecordedTurn { prepared, files, turn }),
+            Ok(turn) => {
+                if target.new_thread {
+                    self.schedule_project_matches();
+                }
+                Ok(RecordedTurn { prepared, files, turn })
+            }
             Err(err) => {
                 if let Some(dir) = dir {
                     files.remove_fresh(&dir, &prepared);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{TaskParent, TaskSummary, TurnOrigin};
+use crowbar_protocol::lever::{ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -207,6 +207,8 @@ pub(crate) enum AgentEvent {
         thread: String,
         moved: ThreadMoveWire,
     },
+    Projects(Vec<ProjectSummary>, Option<String>),
+    ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,
         cwd: String,
@@ -358,6 +360,18 @@ pub(crate) enum AgentCommand {
     Transcript {
         thread: String,
     },
+    OpenProject {
+        path: String,
+        create: bool,
+    },
+    AddProjectFolder {
+        project: String,
+        path: String,
+    },
+    ChooseProject {
+        thread: String,
+        project: Option<String>,
+    },
     MakeProject {
         thread: String,
         name: Option<String>,
@@ -366,6 +380,7 @@ pub(crate) enum AgentCommand {
     },
     ListDirs {
         path: Option<String>,
+        exact: bool,
     },
     Send {
         thread: Option<String>,

@@ -49,6 +49,10 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Open(thread) => format!("thread:{thread}"),
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
+        ThreadAction::AddProject => "add-project".into(),
+        ThreadAction::InspectProject(id) => format!("project:{id}"),
+        ThreadAction::AskChooseProject => "choose-project".into(),
+        ThreadAction::ChooseProject(id) => format!("choose-project:{}", id.as_deref().unwrap_or("none")),
         ThreadAction::AskMakeProject => "make-project".into(),
         ThreadAction::CancelMakeProject => "cancel-make-project".into(),
         ThreadAction::ConfirmMakeProject => "confirm-make-project".into(),
@@ -190,6 +194,20 @@ impl AgentSurface {
         self.control(id, true)
     }
 
+    pub(super) fn project_row_control(&self, id: String) -> impl IntoElement {
+        let frame = self.frame.clone();
+        canvas(
+            move |bounds, window, _| {
+                if window.content_mask().bounds.contains(&bounds.center()) {
+                    frame.borrow_mut().controls.push((id, bounds, false));
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn button(
         &self,
         id: impl Into<ElementId>,
@@ -267,6 +285,13 @@ impl AgentSurface {
         } = spec;
         let click = action.clone();
         let control = control_id(&action);
+        let in_thread = !matches!(
+            action,
+            ThreadAction::AddProject
+                | ThreadAction::InspectProject(_)
+                | ThreadAction::AskChooseProject
+                | ThreadAction::ConfirmMakeProject
+        );
         div()
             .id(id)
             .role(Role::Button)
@@ -314,7 +339,7 @@ impl AgentSurface {
                 })
             })
             .child(label)
-            .child(self.thread_control(control))
+            .child(self.control(control, in_thread))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
                     this.action(click.clone(), w, cx);
@@ -341,10 +366,14 @@ impl AgentSurface {
         let fill = p.surface;
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(note.map_or_else(|| name.clone(), |note| format!("{name}, {note}")))
+            .when(on, StatefulInteractiveElement::aria_active_descendant)
             .relative()
-            .tab_index(0)
+            .flex_none()
             .w_full()
-            .h(px(style::CONTROL))
+            .min_h(px(style::CONTROL))
+            .py(px(4.))
             .px(px(8.))
             .rounded(px(style::RADIUS_S))
             .border_1()
@@ -370,11 +399,12 @@ impl AgentSurface {
             .child(icon("folder", p.muted, 14.))
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .line_height(px(18.))
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.text))
-                    .child(name),
+                    .child(style::middle_ellipsis(&name, 108)),
             )
             .when_some(note, |row, note| {
                 row.child(
@@ -386,7 +416,7 @@ impl AgentSurface {
                         .child(note),
                 )
             })
-            .child(self.thread_control(control))
+            .child(self.project_row_control(control))
             .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();

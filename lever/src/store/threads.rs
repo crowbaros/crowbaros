@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod projects;
 mod reviews;
 
 use super::Store;
@@ -531,7 +532,7 @@ impl Store {
     /// so discovery does not re-import it as a second thread and deleting the
     /// thread still asks the harness to delete retired sessions) and marking
     /// whether the next fresh session must be handed the thread's prior turns.
-    pub fn move_thread_to_project(
+    fn change_project_session(
         &self,
         thread_id: &str,
         new_cwd: &str,
@@ -539,39 +540,39 @@ impl Store {
         old_session_id: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
-        self.all_or_none("move thread to project", || {
-            let (instance_id, continuation_key) = self.thread_session_scope(thread_id)?;
-            let existing: Option<(bool, Option<String>, Option<String>)> = self
-                .conn
-                .query_row(
-                    "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
-                    params![thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| format!("could not read thread handoff state: {e}"))?;
-            let (next_kind, next_from) = if needs_handoff {
-                let (cur_needs, cur_kind, cur_from) = existing.unwrap_or((false, None, None));
-                let kind = if cur_needs {
-                    HandoffKind::from_column(cur_kind.as_deref())
-                        .unwrap_or(HandoffKind::Project)
-                        .combine(HandoffKind::Project)
-                } else {
-                    HandoffKind::Project
-                };
-                (Some(kind.as_str()), if cur_needs { cur_from } else { None })
+        let (instance_id, continuation_key) = self.thread_session_scope(thread_id)?;
+        let existing: Option<(bool, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read thread handoff state: {e}"))?;
+        let (next_kind, next_from) = if needs_handoff {
+            let (cur_needs, cur_kind, cur_from) = existing.unwrap_or((false, None, None));
+            let kind = if cur_needs {
+                HandoffKind::from_column(cur_kind.as_deref())
+                    .unwrap_or(HandoffKind::Project)
+                    .combine(HandoffKind::Project)
             } else {
-                (None, None)
+                HandoffKind::Project
             };
-            self.conn
-                .execute(
-                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
+            (Some(kind.as_str()), if cur_needs { cur_from } else { None })
+        } else {
+            (None, None)
+        };
+        self.conn
+            .execute(
+                "UPDATE threads SET cwd = ?1, \
+                     harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
                      handoff_kind = ?3, handoff_from_harness = ?4, updated_at = ?5 WHERE id = ?6",
-                    params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
-                )
-                .map_err(|e| format!("could not update thread project folder: {e}"))?;
-            if let Some(sid) = old_session_id.filter(|s| !s.is_empty()) {
-                self.conn
+                params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
+            )
+            .map_err(|e| format!("could not update thread project folder: {e}"))?;
+        if let Some(sid) = old_session_id.filter(|s| !s.is_empty()) {
+            self.conn
                     .execute(
                         "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
                          VALUES (?1, ?2, 'moved', ?3, ?4, ?5) \
@@ -582,10 +583,9 @@ impl Store {
                         params![instance_id, sid, now, thread_id, continuation_key],
                     )
                     .map_err(|e| format!("could not record moved session: {e}"))?;
-                self.forget_quiet_session(&instance_id, sid)?;
-            }
-            Ok(())
-        })
+            self.forget_quiet_session(&instance_id, sid)?;
+        }
+        Ok(())
     }
 
     /// Returns `(harness_instance, harness_session_id)` pairs previously retired
@@ -2283,7 +2283,7 @@ impl Store {
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
                         t.harness_instance, t.harness_name, t.unread, \
-                        r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent \
+                        r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent, t.project_id, t.project_choices \
                  FROM threads t LEFT JOIN reviews r ON r.child_thread=t.id \
                  WHERE (?1 OR t.archived = 0) \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
@@ -2303,6 +2303,10 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    project: r.get("project_id")?,
+                    project_choices: r
+                        .get::<_, Option<String>>("project_choices")?
+                        .map_or_default(|ids| ids.split(',').map(str::to_string).collect()),
                     parent: r
                         .get::<_, Option<String>>("parent_thread")?
                         .map(|_| task_parent(r))

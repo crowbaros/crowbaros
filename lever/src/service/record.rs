@@ -12,6 +12,7 @@ use super::wire::{
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
+use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
     ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch,
@@ -54,6 +55,18 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
+        self.store.projects()
+    }
+
+    pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
+        self.store.reserved_project_folders()
+    }
+
+    pub(super) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
+        self.store.pending_project_folders(deferred)
+    }
+
     pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
         self.store.attached_children(thread, turn)
     }
@@ -606,6 +619,27 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
+        self.store.open_project(folder, project)
+    }
+
+    pub(super) fn match_projects(
+        &self,
+        paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
+    ) -> Result<bool, ProjectError> {
+        self.store.match_projects(paths)
+    }
+
+    pub(super) fn choose_project(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+        project: Option<&str>,
+    ) -> Result<(), ProjectError> {
+        self.store.choose_project(thread, cwd, folders, project)
+    }
+
     pub(super) fn new(store: &'a Store, journal: &'a mut WriteBehindJournal, turns: &'a mut TurnTracker) -> Self {
         Self { store, journal, turns }
     }
@@ -1452,16 +1486,23 @@ impl<'a> Recorder<'a> {
     pub(super) fn moved_to_project(
         &mut self,
         thread_id: &str,
-        cwd: &str,
-        needs_handoff: bool,
+        destination: &PreparedProject,
+        meta: &ThreadMeta,
         old_session: Option<&str>,
-    ) -> Result<(), String> {
-        self.store
-            .move_thread_to_project(thread_id, cwd, needs_handoff, old_session, unix_now())?;
-        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+    ) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
+        let projects = self.store.move_thread_to_project(
+            thread_id,
+            destination,
+            meta.latest_turn.is_some(),
+            old_session,
+            unix_now(),
+        )?;
+        if meta.cwd != destination.cwd
+            && let Some(active) = self.turns.working_turn_mut(thread_id)
+        {
             active.handoff_pending = false;
         }
-        Ok(())
+        Ok(projects)
     }
 
     /// Notes that the harness took the history a thread's turn handed it,

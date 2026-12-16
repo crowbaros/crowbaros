@@ -4,6 +4,8 @@
 //! `AgentIntent` and `AgentEvent` and asserts on the declarative `AgentEffect`
 //! stream — zero GPUI windows, sockets, or global state required.
 
+mod projects;
+
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{
     AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo, ModelInfo, Offer, Request,
@@ -380,7 +382,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
     });
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::AskMakeProject));
-    assert!(ctrl.project().making);
+    assert!(ctrl.project().making());
     assert!(effects.contains(&AgentEffect::SetProjectNameText(String::new())));
     assert!(effects.contains(&AgentEffect::SetProjectFolderText("~/Projects".into())));
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::ProjectName)));
@@ -392,9 +394,10 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
     assert!(ctrl.project().browse_open);
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::ListDirs { path } if path.as_deref() == Some("~/Projects/notes")
+        AgentCommand::ListDirs { path, exact: false } if path.as_deref() == Some("~/Projects/notes")
     )));
     let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
+        repository: None,
         path: "/home/person/Projects".into(),
         home: "/home/person".into(),
         parent: Some("/home/person".into()),
@@ -416,7 +419,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
 
     let _ = ctrl.handle_intent(AgentIntent::ProjectNameChanged("notes".into()));
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ConfirmMakeProject));
-    assert!(ctrl.project().making);
+    assert!(ctrl.project().making());
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
         AgentCommand::MakeProject {
@@ -432,7 +435,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
         cwd: "/home/person/Projects/notes".into(),
         created: true,
     });
-    assert!(!ctrl.project().making);
+    assert!(!ctrl.project().making());
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(effects.contains(&AgentEffect::SyncAgentView));
 
@@ -524,6 +527,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Threads {
         threads: vec![
             ThreadSummary {
+                project: None,
+                project_choices: Vec::new(),
                 parent: None,
                 thread: "t-1".into(),
                 title: "First".into(),
@@ -545,6 +550,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 titling: false,
             },
             ThreadSummary {
+                project: None,
+                project_choices: Vec::new(),
                 parent: None,
                 thread: "t-2".into(),
                 title: "Second".into(),
@@ -1135,40 +1142,21 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
 }
 
 #[test]
-fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() {
+fn the_project_list_supplies_home_without_having_to_browse_the_folder() {
     let mut ctrl = connected_controller();
     let opened = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    let asks = |effects: &[AgentEffect]| {
-        effects
-            .iter()
-            .filter(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None })))
-            .count()
-    };
-    assert_eq!(asks(&opened), 1);
-    assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::New))), 0);
-    let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
-        path: "/home/crowbar".into(),
-        home: "/home/crowbar".into(),
-        parent: Some("/home".into()),
-        entries: Vec::new(),
-    }));
+    assert!(!has_command(&opened, |cmd| matches!(
+        cmd,
+        AgentCommand::ListDirs { .. }
+    )));
+    ctrl.handle_event(AgentEvent::Projects(vec![], Some("/home/crowbar".into())));
     assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
     assert!(!ctrl.project_form_open());
     assert!(ctrl.project().browse_dir.is_none());
-    assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::List))), 0);
-
-    let mut away = connected_controller();
-    let _ = away.handle_event(AgentEvent::Dirs(DirListing {
-        path: "/home/crowbar".into(),
-        home: "/home/crowbar".into(),
-        parent: Some("/home".into()),
-        entries: Vec::new(),
-    }));
-    assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
-    assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
-    let _ = away.handle_intent(AgentIntent::DrawerClosed);
-    assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
-    assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
+    ctrl.handle_event(AgentEvent::Projects(vec![], None));
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
 }
 
 #[test]
@@ -5821,6 +5809,8 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
 
 fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
+        project: None,
+        project_choices: Vec::new(),
         parent: None,
         thread: id.into(),
         title: title.into(),

@@ -540,6 +540,8 @@ mod tests {
 
     fn summary(thread: &str, title: &str) -> ThreadSummary {
         ThreadSummary {
+            project: None,
+            project_choices: Vec::new(),
             parent: None,
             archived: false,
             thread: thread.into(),

@@ -163,6 +163,9 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
                 AgentCommand::MarkUnread { .. } => "mark-unread",
                 AgentCommand::Transcript { .. } => "transcript",
+                AgentCommand::OpenProject { .. } => "open-project",
+                AgentCommand::AddProjectFolder { .. } => "add-project-folder",
+                AgentCommand::ChooseProject { .. } => "choose-project",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
                 AgentCommand::Send { .. } | AgentCommand::Recheck { .. } => "send",
@@ -215,6 +218,9 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
                 AgentCommand::MarkUnread { thread, unread: false } => ClientRequest::Seen { thread },
                 AgentCommand::Transcript { thread } => ClientRequest::Transcript { thread },
+                AgentCommand::OpenProject { path, create } => ClientRequest::OpenProject { path, create },
+                AgentCommand::AddProjectFolder { project, path } => ClientRequest::AddProjectFolder { project, path },
+                AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
                 AgentCommand::MakeProject {
                     thread,
                     name,
@@ -226,7 +232,7 @@ pub(super) fn start_with_stream_clone(
                     place,
                     path,
                 },
-                AgentCommand::ListDirs { path } => ClientRequest::ListDirs { path },
+                AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::Send {
                     thread,
                     instance,
@@ -348,7 +354,7 @@ pub(super) fn start_with_stream_clone(
                 };
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
-                    | "transcript" | "read-attachment" => {
+                    | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -407,6 +413,7 @@ pub(super) fn start_with_stream_clone(
                         thread: None,
                         watch: true,
                     }));
+                    let _ = stream.write_all(&encode_frame(&ClientRequest::Projects { watch: true }));
                     if matches!(skipped_resume, Some((_, SkipResumeReason::TimedOut))) {
                         skipped_resume = None;
                     }

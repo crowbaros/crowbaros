@@ -1,0 +1,369 @@
+use super::{DEFAULT_PROJECTS_DIR, ProjectError, expand_tilde_candidate, list_subdirectories};
+use crowbar_protocol::lever::{DirEntry, DirListing};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Folder {
+    pub(crate) path: String,
+    pub(crate) identity: String,
+}
+
+pub(crate) fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
+    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
+        None => format!("{device}:{inode}"),
+    }
+}
+
+fn checked_text(path: &Path) -> Result<&str, ProjectError> {
+    path.to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or_else(|| ProjectError::Invalid("Choose a folder with a displayable path.".into()))
+}
+
+fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
+    if real.parent().is_none() || real == home || home.canonicalize().is_ok_and(|path| real == path) {
+        return Err(ProjectError::Filesystem(
+            "Choose a project folder other than home or the filesystem root.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_location(path: &Path, reserved: &[Folder]) -> Result<(), ProjectError> {
+    if reserved.is_empty() {
+        return Ok(());
+    }
+    let changed = || ProjectError::Filesystem("This project folder is missing or moved. Check its location.".into());
+    let mut path = path.to_path_buf();
+    'resolve: for _ in 0..=40 {
+        let destination = crate::sys::normalize_lexical(&path);
+        for saved in reserved.iter().filter(|saved| destination.starts_with(&saved.path)) {
+            let original = Path::new(&saved.path);
+            if !original.canonicalize().is_ok_and(|real| real == original)
+                || Folder::inspect(original).as_ref() != Ok(saved)
+            {
+                return Err(changed());
+            }
+        }
+        let mut current = std::path::PathBuf::new();
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            if part == Component::ParentDir {
+                current.pop();
+                continue;
+            }
+            current.push(part);
+            match current.symlink_metadata() {
+                Ok(metadata) if metadata.is_symlink() => {
+                    let target = current.read_link().map_err(|_| changed())?;
+                    current.pop();
+                    path = current.join(target).join(parts.as_path());
+                    continue 'resolve;
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => return Err(changed()),
+            }
+        }
+        return Ok(());
+    }
+    Err(changed())
+}
+
+impl Folder {
+    fn inspect(path: &Path) -> Result<Self, ProjectError> {
+        let name = checked_text(path)?;
+        let metadata = path.symlink_metadata().map_err(|err| {
+            ProjectError::Filesystem(format!("Could not open {name}. Check the folder and try again. {err}"))
+        })?;
+        if !metadata.is_dir() {
+            return Err(ProjectError::Filesystem(format!("{name} is not a folder.")));
+        }
+        Ok(Self {
+            path: name.to_string(),
+            identity: directory_identity(metadata.dev(), metadata.ino(), metadata.created().ok()),
+        })
+    }
+
+    fn create(raw: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
+        let path = expand_tilde_candidate(raw, home, "Project folder")?;
+        check_location(&path, reserved)?;
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
+        };
+        if name.len() > libc::NAME_MAX as usize {
+            return Err(ProjectError::Invalid("Choose a shorter folder name.".into()));
+        }
+        let check = |target: &Path| {
+            let path = checked_text(target)?;
+            if reserved.iter().any(|saved| saved.path == path) {
+                return Err(ProjectError::Filesystem(
+                    "A project already uses this folder. Check its location before creating another.".into(),
+                ));
+            }
+            Ok(())
+        };
+        let create = |target: &Path| {
+            fs::create_dir(target)
+                .map_err(|err| ProjectError::Filesystem(format!("Could not create {}. {err}", target.display())))
+        };
+        let parent = match parent.canonicalize() {
+            Ok(real) => real,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent == home.join(DEFAULT_PROJECTS_DIR) => {
+                let real = home
+                    .canonicalize()
+                    .map_err(|err| ProjectError::Filesystem(format!("Could not open the home folder. {err}")))?
+                    .join(DEFAULT_PROJECTS_DIR);
+                check(&real)?;
+                check(&real.join(name))?;
+                create(&real)?;
+                real
+            }
+            Err(err) => {
+                return Err(ProjectError::Filesystem(format!(
+                    "Could not open {}. Check the parent folder. {err}",
+                    parent.display()
+                )));
+            }
+        };
+        let target = parent.join(name);
+        check(&target)?;
+        create(&target)?;
+        Self::inspect(&target)
+    }
+
+    fn open(raw: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
+        let path = expand_tilde_candidate(raw, home, "Project folder")?;
+        check_location(&path, reserved)?;
+        let real = path.canonicalize().map_err(|err| {
+            ProjectError::Filesystem(format!(
+                "Could not open {}. Check the folder and try again. {err}",
+                path.display()
+            ))
+        })?;
+        check_root(&real, home)?;
+        let folder = Self::inspect(&real)?;
+        fs::read_dir(&real)
+            .map_err(|err| ProjectError::Filesystem(format!("Could not read {}. {err}", folder.path)))?;
+        Ok(folder)
+    }
+
+    pub(crate) fn ancestors(cwd: &str) -> Vec<Self> {
+        let path = Path::new(cwd);
+        if !path.is_absolute() {
+            return Vec::new();
+        }
+        let Ok(real) = path.canonicalize() else {
+            return Vec::new();
+        };
+        real.ancestors()
+            .map(Self::inspect)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default()
+    }
+}
+
+fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, ProjectError> {
+    let listing = if exact {
+        let mut target = expand_tilde_candidate(path.unwrap_or_default(), home, "Folder")?;
+        if target.components().any(|part| part == Component::ParentDir) {
+            target = target.canonicalize().map_err(|_| {
+                ProjectError::Filesystem(format!(
+                    "Could not open {}. Check the folder and try again.",
+                    target.display()
+                ))
+            })?;
+        }
+        super::read_subdirectories(target)?
+    } else {
+        list_subdirectories(path, home)?
+    };
+    let repository = listing.path.canonicalize().ok().and_then(|real| {
+        real.ancestors().find_map(|dir| {
+            let marker = dir.join(".git").symlink_metadata().ok()?;
+            if !marker.is_dir() && !marker.is_file() {
+                return None;
+            }
+            checked_text(dir).ok().map(str::to_owned)
+        })
+    });
+    Ok(DirListing {
+        path: checked_text(&listing.path)?.to_owned(),
+        home: checked_text(home)?.to_owned(),
+        parent: listing
+            .parent
+            .as_deref()
+            .map(checked_text)
+            .transpose()?
+            .map(str::to_owned),
+        repository,
+        entries: listing
+            .entries
+            .into_iter()
+            .filter_map(|(name, path)| {
+                Some(DirEntry {
+                    name,
+                    path: checked_text(&path).ok()?.to_owned(),
+                })
+            })
+            .collect(),
+    })
+}
+
+#[derive(Clone)]
+pub(crate) enum ProjectTarget {
+    Exact(String),
+    Named { name: String, place: Option<String> },
+}
+
+pub(crate) struct PreparedProject {
+    pub(crate) cwd: String,
+    pub(crate) folder: Folder,
+    pub(crate) created: bool,
+}
+
+impl ProjectTarget {
+    pub(crate) fn prepare(self, home: &Path, reserved: &[Folder]) -> Result<PreparedProject, ProjectError> {
+        let (raw, name) = match &self {
+            Self::Exact(path) => (Some(path.as_str()), None),
+            Self::Named { name, place } => (place.as_deref(), Some(super::validate_name(name)?)),
+        };
+        if let Some(raw) = raw.filter(|s| Path::new(s).components().any(|part| part == Component::ParentDir)) {
+            let mut requested = expand_tilde_candidate(raw.trim_start(), home, "Project folder")?;
+            if let Some(name) = name {
+                requested.push(name);
+            }
+            check_location(&requested, reserved)?;
+        }
+        let path = match self {
+            Self::Exact(path) => super::resolve_exact_path(&path, home)?,
+            Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
+        };
+        let text = checked_text(&path)?;
+        let created = match path.canonicalize() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                check_location(&path, reserved)?;
+                super::ensure_project_dir(&path)?
+            }
+            _ => false,
+        };
+        let folder = Folder::open(text, home, reserved)?;
+        Ok(PreparedProject {
+            cwd: text.to_owned(),
+            folder,
+            created,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MatchBatch {
+    paths: Vec<String>,
+    progress: Arc<AtomicUsize>,
+    deferred: Option<String>,
+}
+
+impl From<Vec<String>> for MatchBatch {
+    fn from(paths: Vec<String>) -> Self {
+        Self {
+            paths,
+            progress: Arc::default(),
+            deferred: None,
+        }
+    }
+}
+
+impl MatchBatch {
+    pub(crate) fn defer(&mut self) {
+        let index = self.progress.swap(usize::MAX, Ordering::Relaxed);
+        self.deferred = self.paths.get(index).cloned();
+    }
+
+    pub(crate) fn deferred(&self) -> Option<&str> {
+        self.deferred.as_deref()
+    }
+
+    fn run(self, home: &Path) -> BTreeMap<String, Option<Vec<Folder>>> {
+        let mut matches = BTreeMap::new();
+        for (index, path) in self.paths.into_iter().enumerate() {
+            let folders = Folder::ancestors(&path);
+            let folders = match folders.first() {
+                None => None,
+                Some(folder) if check_root(Path::new(&folder.path), home).is_err() => Some(Vec::new()),
+                Some(_) => Some(folders),
+            };
+            if self
+                .progress
+                .compare_exchange(index, index + 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+            {
+                return BTreeMap::from([(path, folders)]);
+            }
+            matches.insert(path, folders);
+        }
+        matches
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum FolderJob {
+    Browse {
+        path: Option<String>,
+        exact: bool,
+    },
+    Create {
+        path: String,
+        reserved: Vec<Folder>,
+    },
+    Open {
+        path: String,
+        project: Option<String>,
+        reserved: Vec<Folder>,
+    },
+    Choose {
+        thread: String,
+        cwd: String,
+        project: Option<String>,
+    },
+    Match(MatchBatch),
+}
+
+pub(crate) enum CheckedFolders {
+    Listing(DirListing),
+    Opened(Folder, Option<String>),
+    Choice {
+        thread: String,
+        cwd: String,
+        folders: Vec<Folder>,
+        project: Option<String>,
+    },
+    Matches(BTreeMap<String, Option<Vec<Folder>>>),
+}
+
+impl FolderJob {
+    pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
+        Ok(match self {
+            Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
+            Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
+            Self::Open {
+                path,
+                project,
+                reserved,
+            } => CheckedFolders::Opened(Folder::open(&path, home, &reserved)?, project),
+            Self::Choose { thread, cwd, project } => CheckedFolders::Choice {
+                thread,
+                folders: Folder::ancestors(&cwd),
+                cwd,
+                project,
+            },
+            Self::Match(batch) => CheckedFolders::Matches(batch.run(home)),
+        })
+    }
+}

@@ -1,0 +1,212 @@
+from contextlib import closing, redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import project_timing as cli
+from scenarios import project_timing as drawer
+
+
+class Fixtures(unittest.TestCase):
+    def test_each_guest_folder_gets_its_share_of_distinct_completed_threads(self):
+        for size, counts in [('small', (2, 20)), ('large', (30, 600))]:
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
+                folders, rows = drawer.fixture(size)
+                self.assertEqual((len(folders), len(rows)), counts)
+                self.assertEqual((folders, rows), drawer.fixture(size))
+                self.assertTrue(all(folder.startswith('/tmp/crowbar-project-timing/') for folder in folders))
+                database = tmp + '/lever.sqlite'
+                with closing(sqlite3.connect(database)) as db:
+                    db.executescript('''
+                        CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,
+                                              title_by,harness_instance,model);
+                        CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);
+                    ''')
+                    script = drawer.seed_script(database, folders, rows).replace(drawer.ROOT, tmp)
+                    exec(script, {})
+                    done = db.execute("SELECT count(*) FROM turns WHERE state='done'").fetchone()[0]
+                    self.assertEqual(done, counts[1])
+                    actual = db.execute('SELECT cwd,count(*) FROM threads GROUP BY cwd').fetchall()
+                    self.assertEqual(actual, [(p.replace(drawer.ROOT, tmp), counts[1] // counts[0]) for p in folders])
+                    self.assertTrue(all(Path(folder).is_dir() for folder, _ in actual))
+                    with self.assertRaisesRegex(ValueError, 'empty lab'):
+                        exec(drawer.seed_script(database, [], rows), {})
+
+    def test_the_same_threads_have_only_their_own_project_or_none_on_the_baseline(self):
+        folders, rows = drawer.fixture('small')
+        projects = [dict(primary=path, name=Path(path).name, id=str(i)) for i, path in enumerate(folders)]
+        threads = [dict(thread=tid, title=title, cwd=path, turns=1, state='done') for tid, title, path, _ in rows]
+        stub = Mock(home='/home/person', person='person')
+
+        def wait(name, probe):
+            value = probe()
+            if value is None:
+                threads[0]['project'] = '0'
+                value = probe()
+            self.assertTrue(value, name)
+            return value
+
+        stub.session.wait.side_effect = wait
+
+        def reply(request):
+            return {'status': {'reply': 'status'}, 'list': {'threads': threads},
+                    'open-project': {'reply': 'project-saved'}, 'projects': {'projects': projects}}[request['op']]
+
+        stub.lever_surface.side_effect = reply
+        self.assertEqual(drawer.seed(stub, 'small', True), (0, threads))
+        self.assertEqual([c.args[0]['op'] for c in stub.lever_surface.call_args_list], ['status', 'status', 'list'])
+        for i, thread in enumerate(threads):
+            thread['project'] = str(i % len(folders))
+        del threads[0]['project']
+        self.assertEqual(drawer.seed(stub, 'small', False), (2, threads))
+        self.assertEqual([c.args[0] for c in stub.lever_surface.call_args_list if c.args[0]['op'] == 'open-project'],
+                         [{'op': 'open-project', 'path': path} for path in folders])
+        threads[0]['project'] = '1'
+        with self.assertRaisesRegex(AssertionError, 'membership'):
+            drawer.seed(stub, 'small', False)
+        projects[1]['id'] = '0'
+        with self.assertRaisesRegex(AssertionError, 'distinct project'):
+            drawer.seed(stub, 'small', False)
+
+
+class Observations(unittest.TestCase):
+    def test_warmup_and_stale_frames_do_not_count_as_results(self):
+        session = Mock()
+        current, stale, now = 'draft', None, 0
+
+        def send(key):
+            nonlocal current, stale
+            stale = current
+            current = {'l': 'list', 'wheel-down': 'scroll', 'n': 'draft', 'm': 'type', 'backspace': 'draft'}[key]
+
+        def read():
+            nonlocal stale, now
+            now += .005
+            frame, stale = stale or current, None
+            return bytes([drawer.actions(True).index(frame)]) * 200
+
+        def view():
+            listed = current in ('list', 'scroll')
+            row = {'id': 'thread:timing-0000', 'y': 240 if current == 'list' else 200}
+            return dict(drawer_up=True, draft='m' if current == 'type' else '',
+                        state=dict(list_view=listed, connected=True, thread=None, turns=[]),
+                        controls=[row if listed else {'id': 'send'}])
+
+        def wait(name, probe, **kwargs):
+            result = probe() or probe()
+            self.assertTrue(result, name)
+            return result
+
+        session.wait.side_effect = wait
+        session.agent_view.side_effect = view
+        session.tap.side_effect = send
+        session.qmp.command.side_effect = lambda name, events: send(
+            events[0]['data']['button'] if events[0]['type'] == 'btn' else events[1]['data']['key']['data'])
+        with patch.object(drawer.interactions.time, 'monotonic', lambda: now):
+            trace = drawer.exercise(session, read, 2)
+        for samples in trace.values():
+            self.assertEqual([s['polls_ms'] for s in samples], [[5, 10], [5, 10]])
+        self.assertEqual(trace['scroll'][0]['distance_px'], 40)
+        self.assertEqual([c.args[0] for c in session.capture.call_args_list],
+                         ['project-01-list', 'project-02-scroll', 'project-03-draft', 'project-04-type'])
+
+    def test_chords_arrive_in_one_qmp_command(self):
+        qmp = Mock()
+        drawer.shortcut(qmp, 'l')
+        qmp.command.assert_called_once()
+        events = qmp.command.call_args.kwargs['events']
+        self.assertEqual([(e['data']['key']['data'], e['data']['down']) for e in events],
+                         [('ctrl', True), ('l', True), ('l', False), ('ctrl', False)])
+
+    def test_only_ink_in_the_drawer_rows_and_message_box_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'display.ppm'
+            path.write_bytes(b'P6\n1280 960\n255\n')
+            with self.assertRaisesRegex(AssertionError, 'incomplete'):
+                drawer.read_drawer(Mock(), path)
+            pixels = bytearray(1280 * 960 * 3)
+            for x, y in [(900, 225), (885, 850), (645, 850), (1250, 920), (900, 10)]:
+                pixels[(y * 1280 + x) * 3 + 1] = 255
+            with path.open('ab') as stream:
+                stream.write(pixels)
+            self.assertEqual(drawer.read_drawer(Mock(), path).count(1), 2)
+
+    def test_a_replaced_or_stationary_row_does_not_confirm_a_scroll(self):
+        before = {'one': 200, 'two': 280}
+        self.assertEqual(drawer.displacement(before, {'two': 240}), 40)
+        self.assertEqual(drawer.displacement(before, {'other': 100}), 0)
+        self.assertEqual(drawer.displacement(before, {'one': 200, 'two': 240}), 0)
+
+    def test_the_first_key_must_land_in_the_empty_composer(self):
+        view = dict(state=dict(list_view=False, thread=None, turns=[]), controls=[dict(id='send')], draft='m')
+        self.assertTrue(drawer.composer(view, 'm'))
+        self.assertFalse(drawer.composer(view, 'mm'))
+        view['state']['thread'] = 'timing-0001'
+        self.assertFalse(drawer.composer(view, 'm'))
+
+
+def report(offset=0, projects=0):
+    trace = {key: [{'polls_ms': [5, 10 + offset]}, {'polls_ms': [5, 20 + offset]}] for key in drawer.actions(True)}
+    for sample in trace['scroll']:
+        sample['distance_px'] = 40
+    return {'revision': 'abc', 'dirty': False, 'build': 'fresh', 'target': 'vm',
+            'workload': cli.workload('small', 2), 'projects': projects, 'trace': trace,
+            'idle': {'harness_starts': 0, 'model_requests': 0}}
+
+
+class Reports(unittest.TestCase):
+    def test_comparison_recomputes_statistics_and_baseline_variation_offline(self):
+        after = report(4, 2) | {'revision': 'def', 'metrics': {'list_ms': {'median': 1000}}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli.desktop_check, 'run_guest') as boot:
+            paths = [Path(tmp) / name for name in ('before.json', 'after.json', 'repeat.json')]
+            for path, data in zip(paths, [report(), after, report(2)]):
+                path.write_text(json.dumps(data))
+            args = ['compare', str(paths[0]), str(paths[1]), '--repeat', str(paths[2])]
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(cli.main(args + ['--json']), 0)
+            row = json.loads(output.getvalue())['metrics']['list_ms']
+            self.assertEqual(row['after'], {'n': 2, 'median': 19, 'p95': 24, 'max': 24})
+            self.assertEqual((row['median_delta'], row['p95_delta']), (4, 4))
+            self.assertEqual((row['median_spread'], row['p95_spread']), (2, 2))
+            with redirect_stdout(io.StringIO()) as output:
+                cli.main(args)
+            self.assertIn('baseline spread median=2.00 p95=2.00', output.getvalue())
+            for invalid in [['--runs', '0'], ['--size', 'other'], ['compare', *args[1:3], '--repeat', args[1]]]:
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    cli.main(invalid)
+            boot.assert_not_called()
+
+    def test_incompatible_or_incomplete_evidence_is_rejected(self):
+        for bad in [{'build': 'reused'}, {'target': 'host'}, {'workload': cli.workload('large', 2)},
+                    {'projects': 1}, {'idle': {'harness_starts': 1, 'model_requests': 0}},
+                    {'idle': {'harness_starts': 0, 'model_requests': 1}}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                cli.compare(report(), report(4, 2) | bad)
+        for polls in [[], [0], [float('nan')], [10, 9]]:
+            data = report()
+            data['trace']['type'][0]['polls_ms'] = polls
+            with self.subTest(polls=polls), self.assertRaises(ValueError):
+                cli.summarize(data)
+        data = report()
+        data['trace']['scroll'][0]['distance_px'] = 46
+        with self.assertRaisesRegex(ValueError, 'wheel distances'):
+            cli.compare(report(), data)
+        data['trace']['draft'].pop()
+        with self.assertRaisesRegex(ValueError, 'incomplete draft'):
+            cli.summarize(data)
+        with self.assertRaisesRegex(ValueError, 'project setup'):
+            cli.compare(report(), report(4, 2), report(2, 2))
+
+    def test_keyboard_only_runs_are_comparable_only_with_each_other(self):
+        data = report()
+        data['workload']['scroll'] = False
+        with self.assertRaisesRegex(ValueError, 'unexpected drawer actions'):
+            cli.summarize(data)
+        del data['trace']['scroll']
+        self.assertNotIn('scroll_ms', cli.compare(data, data)['metrics'])
+        with self.assertRaisesRegex(ValueError, 'same fixture'):
+            cli.compare(report(), data)

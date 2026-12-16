@@ -5,7 +5,7 @@
 //! reader are told what the row shows.
 
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
-use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ThreadState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ProjectSummary, ThreadState};
 
 /// What the right of a row's first line says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,26 +126,14 @@ pub(crate) fn row_title_or_untitled(title: &str) -> String {
     }
 }
 
-/// The folder a path ends in.
-fn last_folder(path: &str) -> &str {
-    let folder = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
-    // The root has no name but its own.
-    if folder.is_empty() { path } else { folder }
-}
-
-/// Whether `cwd` is the person's home, where a thread with no project works.
-/// Until Lever has said where home is, a folder directly under `/home` is
-/// taken for it.
-fn is_home(cwd: &str, home: Option<&str>) -> bool {
-    let cwd = cwd.trim_end_matches('/');
-    match home {
-        Some(home) => cwd == home.trim_end_matches('/'),
-        None => {
-            cwd == "/root"
-                || cwd
-                    .strip_prefix("/home/")
-                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
-        }
+pub(crate) fn project_name(project: &ProjectSummary, saved: &[ProjectSummary]) -> String {
+    if saved
+        .iter()
+        .any(|other| other.id != project.id && other.name == project.name)
+    {
+        format!("{} · {}", project.name, project.primary)
+    } else {
+        project.name.clone()
     }
 }
 
@@ -272,16 +260,19 @@ pub(crate) fn thread_row(
     thread: &ThreadSummary,
     instances: &[HarnessInstanceStatus],
     model_name: Option<String>,
-    home: Option<&str>,
+    projects: &[ProjectSummary],
     waits: Option<String>,
     shown: bool,
     now: i64,
 ) -> ThreadRow {
-    let has_project = !thread.cwd.trim().is_empty() && !is_home(&thread.cwd, home);
-    let project = if has_project {
-        last_folder(&thread.cwd).to_string()
-    } else {
-        "No project".to_string()
+    let has_project = thread.project.is_some();
+    let project = match thread.project.as_deref() {
+        Some(id) => projects
+            .iter()
+            .find(|p| p.id == id)
+            .map_or_else(|| "Project unavailable".into(), |p| project_name(p, projects)),
+        None if !thread.project_choices.is_empty() => "Choose project".into(),
+        None => "No project".into(),
     };
     let title = row_title_or_untitled(&thread.title);
     let unread = thread.unread && !shown;
@@ -477,7 +468,7 @@ impl ThreadRow {
             if self.has_project {
                 format!("project {}", self.project)
             } else {
-                "no project".to_string()
+                self.project.to_lowercase()
             },
             format!("Model {}", self.model),
             harness,
@@ -613,6 +604,8 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            project: None,
+            project_choices: Vec::new(),
             parent: None,
             archived: false,
             thread: "t-1".into(),
@@ -677,15 +670,7 @@ mod tests {
     }
 
     fn row(thread: &ThreadSummary) -> ThreadRow {
-        thread_row(
-            thread,
-            &instances(),
-            Some("Sonnet 5.5".into()),
-            Some("/home/crowbar"),
-            None,
-            false,
-            NOW,
-        )
+        thread_row(thread, &instances(), Some("Sonnet 5.5".into()), &[], None, false, NOW)
     }
 
     #[test]
@@ -768,7 +753,23 @@ mod tests {
 
     #[test]
     fn a_row_says_the_project_the_title_how_long_ago_the_model_and_the_harness() {
-        let row = row(&thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros"));
+        let mut work = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros/apps");
+        work.project = Some("p-1".into());
+        let project = ProjectSummary {
+            id: "p-1".into(),
+            name: "crowbaros".into(),
+            primary: "/home/crowbar/Code/crowbaros".into(),
+            folders: vec![],
+        };
+        let row = thread_row(
+            &work,
+            &instances(),
+            Some("Sonnet 5.5".into()),
+            &[project],
+            None,
+            false,
+            NOW,
+        );
         assert_eq!(row.project, "crowbaros");
         assert!(row.has_project);
         assert_eq!(row.title, "Fix the drawer flicker");
@@ -793,18 +794,27 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_in_the_persons_home_has_no_project() {
-        for cwd in ["/home/crowbar", "/home/crowbar/", ""] {
+    fn membership_comes_from_lever_even_when_the_folder_looks_like_a_project() {
+        for cwd in ["/home/crowbar", "/srv/work/site", "/", ""] {
             let row = row(&thread("Tidy my notes", cwd));
             assert_eq!(row.project, "No project", "{cwd:?}");
             assert!(!row.has_project, "{cwd:?}");
             assert!(row.name().contains(", no project, "), "{}", row.name());
         }
-        let unknown = |cwd: &str| thread_row(&thread("x", cwd), &instances(), None, None, None, false, NOW);
-        assert!(!unknown("/home/someone").has_project);
-        assert_eq!(unknown("/home/someone/Projects/site").project, "site");
-        assert_eq!(unknown("/").project, "/");
-        assert_eq!(unknown("/srv/").project, "srv");
+        let mut terminal = thread("Terminal", "/srv/site/subfolder");
+        terminal.project_choices = vec!["p-1".into(), "p-2".into()];
+        assert!(row(&terminal).name().contains(", choose project, "));
+        let projects = ["p-1", "p-2"].map(|id| ProjectSummary {
+            id: id.into(),
+            name: "Site".into(),
+            primary: format!("/{id}/site"),
+            folders: vec!["/srv/site".into()],
+        });
+        terminal.project = Some("p-2".into());
+        terminal.project_choices.clear();
+        let row = thread_row(&terminal, &[], None, &projects, None, false, NOW);
+        assert_eq!(row.project, "Site · /p-2/site");
+        assert!(row.name().contains("project Site · /p-2/site"));
     }
 
     #[test]
@@ -822,14 +832,14 @@ mod tests {
         let mut list = instances();
         list[1] = instance("claude-code", HarnessKind::ClaudeCode, "Claude Work", "#d97757", false);
         let t = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros");
-        let off = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
+        let off = thread_row(&t, &list, None, &[], None, false, NOW);
         assert_eq!(off.harness.dimmed, Some(Dimmed::Off));
         assert_eq!(off.harness.letters, "CC");
         assert_eq!(off.harness.accent, Some(0xd97757), "its colour stays, dimmed");
         assert!(off.name().contains("on Claude Work, which is off"), "{}", off.name());
 
         list.remove(1);
-        let removed = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
+        let removed = thread_row(&t, &list, None, &[], None, false, NOW);
         assert_eq!(removed.harness.dimmed, Some(Dimmed::Removed));
         assert_eq!(removed.harness.letters, "CC");
         assert_eq!(
@@ -844,7 +854,7 @@ mod tests {
             removed.name()
         );
 
-        let early = thread_row(&t, &[], None, Some("/home/crowbar"), None, false, NOW);
+        let early = thread_row(&t, &[], None, &[], None, false, NOW);
         assert_eq!(early.harness.dimmed, None);
         assert_eq!(early.harness.name, "Claude Code");
     }
@@ -871,7 +881,7 @@ mod tests {
 
         let mut unread = base.clone();
         unread.unread = true;
-        let shown = thread_row(&unread, &instances(), None, Some("/home/crowbar"), None, true, NOW);
+        let shown = thread_row(&unread, &instances(), None, &[], None, true, NOW);
         assert!(!shown.unread);
         assert_eq!(shown.stand, Stand::Ago("1h".into()));
         assert!(row(&unread).name().ends_with("done, unread"), "{}", row(&unread).name());
@@ -883,15 +893,7 @@ mod tests {
         t.model = Some("anthropic/claude-sonnet-5-5".into());
         t.subagents = 2;
         t.titling = true;
-        let row = thread_row(
-            &t,
-            &instances(),
-            None,
-            Some("/home/crowbar"),
-            Some("3 waits, 1 held".into()),
-            false,
-            NOW,
-        );
+        let row = thread_row(&t, &instances(), None, &[], Some("3 waits, 1 held".into()), false, NOW);
         assert_eq!(row.model, "claude-sonnet-5-5");
         assert_eq!(row.notes.as_deref(), Some("2 subagents  ·  3 waits, 1 held"));
         assert!(
@@ -901,7 +903,7 @@ mod tests {
             row.name()
         );
         t.model = None;
-        let none = thread_row(&t, &instances(), None, Some("/home/crowbar"), None, false, NOW);
+        let none = thread_row(&t, &instances(), None, &[], None, false, NOW);
         assert_eq!(none.model, "Claude Work");
     }
 
@@ -987,7 +989,7 @@ mod tests {
         assert_eq!(instance_mark(&list[3], &list).badge(), None);
         let mut t = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros");
         t.instance = Some("claude-home".into());
-        let row = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
+        let row = thread_row(&t, &list, None, &[], None, false, NOW);
         assert_eq!(row.harness.badge(), Some(0x6e9cd8));
         assert_eq!(row.harness.dimmed, Some(Dimmed::Off));
         assert_eq!(row.harness.name, "Claude Home");
@@ -1087,7 +1089,7 @@ mod tests {
     #[test]
     fn draft_status_replaces_idle_timestamp_or_appends_note_when_active() {
         let idle = thread("Idle", "/home/crowbar/site");
-        let row = thread_row(&idle, &instances(), None, Some("/home/crowbar"), None, false, NOW).with_draft(true);
+        let row = thread_row(&idle, &instances(), None, &[], None, false, NOW).with_draft(true);
         assert_eq!(row.stand, Stand::Draft);
         assert_eq!(row.stand.label(), "Draft");
         assert_eq!(row.notes, None);
@@ -1096,7 +1098,7 @@ mod tests {
         let mut working = thread("Busy", "/home/crowbar/site");
         working.working = true;
         working.subagents = 1;
-        let row = thread_row(&working, &instances(), None, Some("/home/crowbar"), None, false, NOW).with_draft(true);
+        let row = thread_row(&working, &instances(), None, &[], None, false, NOW).with_draft(true);
         assert_eq!(row.stand, Stand::Working);
         assert_eq!(row.notes.as_deref(), Some("Draft  ·  1 subagent"));
         assert!(row.name().contains("Draft"));
