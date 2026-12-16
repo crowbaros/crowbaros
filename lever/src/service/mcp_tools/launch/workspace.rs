@@ -10,31 +10,6 @@ pub(super) enum Workspace {
     Managed(Box<ProjectCopy>),
 }
 
-fn clean_start(options: &LaunchCopy) -> Result<CopyStart, RequestOutcome> {
-    if usize::from(options.start.is_some())
-        + usize::from(options.base_ref.is_some())
-        + usize::from(options.start_from_origin)
-        > 1
-    {
-        return Err(invalid(
-            "Choose one starting point with start, base_ref or start_from_origin.",
-        ));
-    }
-    if options.start_from_origin {
-        return Ok(CopyStart::RemoteDefault);
-    }
-    if let Some(reference) = &options.base_ref {
-        return Ok(
-            if reference == "HEAD" || (reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit())) {
-                CopyStart::Revision(reference.clone())
-            } else {
-                CopyStart::Branch(reference.strip_prefix("refs/heads/").unwrap_or(reference).into())
-            },
-        );
-    }
-    Ok(options.start.clone().unwrap_or_default())
-}
-
 fn copy_id<'a>(id: Option<&'a str>, path: Option<&'a str>) -> Result<&'a str, RequestOutcome> {
     match (id, path) {
         (Some(id), None) if copies::valid_id(id) && label(id) => return Ok(id),
@@ -96,7 +71,7 @@ impl Workspace {
             project: project.id.clone(),
             key: format!("launch-{}", crate::sys::random_hex(12)),
             folder: Some(options.folder.as_ref().unwrap_or(&destination.cwd).clone()),
-            start: clean_start(options)?,
+            start: copies::launch_start(options).map_err(project_error)?,
             branch: options.branch.clone(),
             exclude: options.exclude.clone(),
         };

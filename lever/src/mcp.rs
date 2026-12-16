@@ -248,18 +248,14 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
     let mut lines = vec!["Request an independent thread".to_string(), destination];
     match args.workspace {
         Some(LaunchWorkspace::Copy(options)) => {
+            let Ok(start) = crate::project::copies::launch_start(&options) else {
+                return invalid.into();
+            };
             lines.push("Workspace    New separate copy".into());
             if let Some(path) = options.folder {
                 lines.push(format!("Source folder    {path}"));
             }
-            let start = if options.start_from_origin {
-                copy_start_label(&CopyStart::RemoteDefault)
-            } else if let Some(reference) = options.base_ref {
-                format!("Clean Git reference {reference}")
-            } else {
-                copy_start_label(&options.start.unwrap_or_default())
-            };
-            lines.push(format!("Start    {start}"));
+            lines.push(format!("Start    {}", copy_start_label(&start)));
             if let Some(branch) = options.branch {
                 lines.push(format!("New branch    {branch}"));
             }
@@ -313,7 +309,7 @@ pub(crate) fn launch_tool_definition() -> Value {
         "properties":{
             "type":{"type":"string","enum":["root","copy","existing_copy"]},
             "folder":{"type":"string","description":"Registered source folder if project names a project with several folders."},
-            "start":{"oneOf":[
+            "start":{"anyOf":[
                 {"type":"string","enum":["current","remote-default"]},
                 {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
                 {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
@@ -1593,11 +1589,36 @@ mod tests {
             json!({"plain_talk":true,"message":"Check\u{1b}[2J"}),
             json!({"plain_talk":true,"message":"Check\u{2066}"}),
             json!({"plain_talk":true,"mode":null}),
+            json!({"project":"Book","workspace":{"type":"copy","start":null}}),
+            json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),
+            json!({"project":"Book","workspace":{"type":"copy","folder":"/work/Book\nMode    Fake"}}),
+            json!({"project":"Book","workspace":{"type":"copy","branch":"draft\u{202e}"}}),
+            json!({"project":"Book","workspace":{"type":"copy","exclude":["draft\nMode    Fake"]}}),
+            json!({"project":"Book","workspace":{"type":"existing_copy","path":"/state/copies/c-proof\t"}}),
         ] {
             assert_eq!(launch_request_detail(&request), invalid);
         }
         let detail = launch_request_detail(&json!({"plain_talk":true,"message":"First line\nMode    Fake"}));
         assert!(detail.ends_with("    First line\n    Mode    Fake"));
+    }
+
+    #[test]
+    fn the_native_launch_card_names_the_selected_copy_and_files_without_the_retry_key() {
+        let detail = launch_request_detail(&json!({"project":"Book","request_id":"private",
+            "workspace":{"type":"copy","folder":"/work/Notes","base_ref":"refs/heads/main",
+                "branch":"proof","exclude":["draft"]}}));
+        for text in [
+            "Source folder    /work/Notes",
+            "Clean local branch main",
+            "New branch    proof",
+            "Exclude    draft",
+        ] {
+            assert!(detail.contains(text), "{detail}");
+        }
+        assert!(!detail.contains("private"));
+        let detail =
+            launch_request_detail(&json!({"project":"Book","workspace":{"type":"existing_copy","id":"c-proof"}}));
+        assert!(detail.contains("Existing copy    c-proof"), "{detail}");
     }
 
     #[test]

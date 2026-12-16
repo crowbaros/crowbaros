@@ -181,7 +181,8 @@ for line in sys.stdin:
         if owner and (home / "tighten-at-open").exists():
             full = False
         hold = home / "hold-launch-catalog"
-        if not owner and hold.exists() and hold.read_text() in (params["cwd"], "*"):
+        target = hold.read_text() if not owner and hold.exists() else None
+        if target == params["cwd"] or (target == "copy" and Path(params["cwd"]).parent.name == "copies"):
             (home / "checking-launch-catalog").touch()
             while hold.exists():
                 time.sleep(.01)

@@ -1415,6 +1415,11 @@ fn a_first_send_withholds_the_prompt_if_the_live_session_lacks_the_project_or_ex
 
 #[test]
 fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt() {
+    check_launch_session("root");
+    check_launch_session("copy");
+}
+
+fn check_launch_session(workspace: &str) {
     for reuse in [true, false] {
         let dir = TempDir::new();
         let book = dir.0.join("Book");
@@ -1434,7 +1439,7 @@ fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt(
         let mut person = handshake(&restarted.person);
         let work = request(
             json!({"project":project,"instance":"fixture","model":"fixture","effort":"high",
-            "message":"Withhold this question","request_id":"one"}),
+            "message":"Withhold this question","request_id":"one","workspace":{"type":workspace}}),
         );
         let receipt = call(&mut person, work.clone());
         assert_eq!(receipt["reply"], "thread-launched", "{receipt}");

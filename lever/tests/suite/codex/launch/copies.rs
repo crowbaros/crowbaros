@@ -460,7 +460,7 @@ fn a_published_copy_survives_a_stop_disconnect_or_restart_before_the_receipt() {
         db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
             .unwrap();
         let hold = dir.0.join("hold-launch-catalog");
-        fs::write(&hold, "*").unwrap();
+        fs::write(&hold, "copy").unwrap();
         let work =
             request(json!({"project":project,"request_id":"prepare","message":"Once only","instance":"fixture"}));
         write_frame(&mut peer, &work).unwrap();
@@ -726,4 +726,38 @@ fn failed_copy_choices_do_not_start_work_and_a_published_copy_remains_recoverabl
     finished(&mut peer, recovered["thread_id"].as_str().unwrap());
     assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
     assert!(!root.join("unique").exists());
+}
+
+#[test]
+fn stopping_the_caller_before_the_copy_catalog_finishes_leaves_one_recoverable_copy() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &root);
+    let project = open(&mut peer, &root);
+    wait_for_project(&mut peer, &parent, &project);
+    let mut watcher = handshake(&lever.person);
+    let hold = dir.0.join("hold-launch-catalog");
+    fs::write(&hold, "copy").unwrap();
+    let calls = json!([launch(
+        json!({"project":project,"request_id":"once","workspace":{"type":"copy"},"message":"Start once"})
+    )]);
+    let n = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    wait_until("the independent copy catalog", || {
+        dir.0.join("checking-launch-catalog").exists()
+    });
+    let page = copies(&mut watcher, &project);
+    assert_eq!(page.len(), 1);
+    let stop = call(&mut watcher, json!({"op":"stop","thread":parent}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    turn_events(&mut peer, &parent, n);
+    fs::remove_file(hold).unwrap();
+    assert_eq!(list(&mut watcher).len(), 1);
+    let n = send_calls(&dir.0, &mut peer, &parent, calls);
+    let replies = tool_results(&mut peer, &parent, n);
+    let receipt = &replies["replies"][0];
+    assert_eq!(receipt["copy_id"], page[0]["copy"]["id"], "{replies}");
+    finished(&mut watcher, receipt["thread_id"].as_str().unwrap());
+    assert_eq!(copies(&mut watcher, &project).len(), 1);
+    assert_eq!(list(&mut watcher).len(), 2);
 }

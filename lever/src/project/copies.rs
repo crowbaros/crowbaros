@@ -8,8 +8,8 @@ use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
-    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, ProjectCopy,
-    ProjectCopyStatus,
+    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
+    ProjectCopy, ProjectCopyStatus,
 };
 pub(super) use git::info_exclude;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +71,25 @@ fn relative(path: &str) -> bool {
 
 pub(crate) fn valid_id(value: &str) -> bool {
     text(value, 128)
+}
+
+pub(crate) fn launch_start(options: &LaunchCopy) -> Result<CopyStart> {
+    match (&options.start, options.base_ref.as_deref(), options.start_from_origin) {
+        (start, None, false) => Ok(start.clone().unwrap_or_default()),
+        (None, None, true) => Ok(CopyStart::RemoteDefault),
+        (None, Some(reference), false) => {
+            if reference == "HEAD" || (reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit())) {
+                Ok(CopyStart::Revision(reference.into()))
+            } else {
+                Ok(CopyStart::Branch(
+                    reference.strip_prefix("refs/heads/").unwrap_or(reference).into(),
+                ))
+            }
+        }
+        _ => Err(invalid(
+            "Choose one starting point with start, base_ref or start_from_origin.",
+        )),
+    }
 }
 
 pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
