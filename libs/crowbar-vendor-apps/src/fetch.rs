@@ -75,8 +75,9 @@ pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions:
     if response.status().as_u16() != 200
         || response
             .headers()
-            .get("content-encoding")
-            .is_some_and(|v| v != "identity")
+            .get_all("content-encoding")
+            .iter()
+            .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
     {
         return Err(unavailable());
     }
@@ -398,6 +399,29 @@ mod tests {
         format!("http://127.0.0.1:{port}/file")
     }
 
+    fn theme_response(response: &'static str) -> Result<Box<dyn Read>, crowbar_actions::ActionError> {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("Accept-Encoding: identity"))
+            );
+            let _ = write!(stream, "HTTP/1.1 {response}\r\nConnection: close\r\n\r\n");
+        });
+        let transfer = theme_archive(&format!("http://127.0.0.1:{port}/file"));
+        server.join().unwrap();
+        transfer
+    }
+
     #[test]
     fn a_theme_transfer_reads_bytes_without_redirects_content_coding_or_partial_success() {
         for length in [true, false] {
@@ -408,38 +432,21 @@ mod tests {
                 .unwrap();
             assert_eq!(received, b"archive");
         }
+        let mut data = Vec::new();
+        let mut short = theme_response("200 OK\r\nContent-Length: 100").unwrap();
+        assert!(short.read_to_end(&mut data).is_err());
         for response in [
             "302 Found\r\nLocation: /another\r\nContent-Length: 0",
             "206 Partial Content\r\nContent-Length: 0",
             "200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0",
+            "200 OK\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\nContent-Length: 0",
+            "200 OK\r\nContent-Encoding: identity, gzip\r\nContent-Length: 0",
             "200 OK\r\nContent-Length: 142606337",
-            "200 OK\r\nContent-Length: 100",
         ] {
-            use std::io::{BufRead, BufReader};
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let lines = BufReader::new(&stream)
-                    .lines()
-                    .map_while(Result::ok)
-                    .take_while(|s| !s.is_empty())
-                    .collect::<Vec<_>>();
-                assert!(
-                    lines
-                        .iter()
-                        .any(|s| s.eq_ignore_ascii_case("Accept-Encoding: identity"))
-                );
-                let _ = write!(stream, "HTTP/1.1 {response}\r\nConnection: close\r\n\r\n");
-            });
-            let transfer = theme_archive(&format!("http://127.0.0.1:{port}/file"));
-            if response.ends_with(": 100") {
-                assert!(transfer.unwrap().read_to_end(&mut Vec::new()).is_err());
-            } else {
-                assert!(transfer.is_err(), "{response}");
-            }
-            server.join().unwrap();
+            assert!(theme_response(response).is_err(), "{response}");
         }
+        let mut plain = theme_response("200 OK\r\nContent-Encoding: Identity\r\nContent-Length: 0").unwrap();
+        assert_eq!(plain.read_to_end(&mut data).unwrap(), 0);
     }
 
     #[test]
