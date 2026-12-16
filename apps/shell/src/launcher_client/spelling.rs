@@ -6,7 +6,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
-use crowbar_protocol::launcher::{MAX_SPELLING_REPLY_BYTES, Reply, Request, SpellingSnapshot};
+use crowbar_protocol::launcher::{MAX_SPELLING_REPLY_BYTES, Reply, Request, SpellingEdit, SpellingSnapshot};
 use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
 
 const RETRY: Duration = Duration::from_millis(200);
@@ -23,19 +23,16 @@ pub(crate) fn install(launcher: &LauncherClient, cx: &mut gpui::App) {
         return;
     };
     let writer = launcher.clone();
-    crowbar_ui::spelling::install(
-        stop,
-        updates,
-        move |edit| {
-            writer
-                .done(&Request::ChangeSpelling { edit })
-                .map_err(|_| crowbar_ui::spelling::SaveError::Failed)
-        },
-        cx,
-    );
+    crowbar_ui::spelling::install(stop, updates, move |edit| change(&writer, edit), cx);
 }
 
-fn subscribe(launcher: LauncherClient, updates: Updates) -> std::io::Result<UnixStream> {
+pub(crate) fn change(launcher: &LauncherClient, edit: SpellingEdit) -> Result<(), crowbar_ui::spelling::SaveError> {
+    launcher
+        .done(&Request::ChangeSpelling { edit })
+        .map_err(|_| crowbar_ui::spelling::SaveError::Failed)
+}
+
+pub(crate) fn subscribe(launcher: LauncherClient, updates: Updates) -> std::io::Result<UnixStream> {
     let (stop, worker) = UnixStream::pair()?;
     std::thread::Builder::new()
         .name("shell-spelling".into())

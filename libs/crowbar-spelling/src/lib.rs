@@ -129,6 +129,12 @@ impl Checker {
         })
     }
 
+    /// Load a staged fixture with the same checks as the installed dictionary.
+    #[cfg(feature = "test-support")]
+    pub fn verified_for_tests(dir: &std::path::Path, pins: &str) -> Result<Self, Unavailable> {
+        Self::shared(&Mutex::new(None), || load::verified(dir, pins))
+    }
+
     /// Load Base's verified vocabulary on demand. Only a successful load is cached.
     pub fn load() -> Result<Self, Unavailable> {
         static CACHE: Mutex<Option<Arc<Words>>> = Mutex::new(None);

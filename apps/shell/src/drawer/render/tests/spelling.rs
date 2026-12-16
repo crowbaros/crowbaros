@@ -229,3 +229,115 @@ fn spelling_exceptions_stay_with_a_custom_answer_during_a_rename(cx: &mut TestAp
     assert!(offers(win, "Select All"));
     assert!(!offers(win, "Ignore"));
 }
+
+#[gpui::test]
+#[ignore = "peer for the spelling desktop check"]
+fn desktop(cx: &mut TestAppContext) {
+    use crate::launcher_client::{LauncherClient, spelling};
+    use crowbar_ui::spelling::{
+        WritingField,
+        desktop::{Desktop, Stage},
+    };
+    let (stage, driver) = Desktop::connect();
+    let client = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
+    let (sender, stream) = async_channel::bounded(1);
+    let stop = spelling::subscribe(client.clone(), sender).unwrap();
+    let (seen, changes) = std::sync::mpsc::channel();
+    let relay = std::thread::spawn(move || {
+        while let Ok(snapshot) = stream.recv_blocking() {
+            if seen.send(snapshot).is_err() {
+                break;
+            }
+        }
+    });
+    let mut desktop =
+        cx.update(|cx| Desktop::install(driver, changes, move |edit| spelling::change(&client, edit), cx));
+    desktop.deliver(true, if stage == Stage::Remove { &["Omarchy"] } else { &[] });
+    cx.run_until_parked();
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = super::new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 480., false, cx));
+    win.simulate_resize(size(px(480.), px(800.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    let input = win.update(|_, cx| view.read(cx).input.clone());
+    let marked = |win: &mut VisualTestContext| {
+        win.run_until_parked();
+        input.update(win, |field, _| field.writing().unwrap().0.marks().next().is_some())
+    };
+    match stage {
+        Stage::Add => {
+            win.simulate_input("instalation");
+            win.simulate_keystrokes("shift-f10");
+            assert!(offers(win, "installation"));
+            win.simulate_keystrokes("enter");
+            assert_eq!(input.read_with(win, |c, _| c.text()), "installation");
+            win.simulate_keystrokes("ctrl-z");
+            assert_eq!(input.read_with(win, |c, _| c.text()), "instalation");
+            win.simulate_keystrokes("menu");
+            assert!(offers(win, "installation"));
+            win.simulate_keystrokes("down enter");
+            assert!(!marked(win));
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("Omarchy");
+            win.simulate_keystrokes("menu");
+            assert!(offers(win, "Add to Dictionary"));
+            win.simulate_keystrokes("down enter");
+            win.run_until_parked();
+            assert!(
+                crowbar_ui::assert_window_tree(win)
+                    .find(Role::Status, "Could not save the word.")
+                    .is_some()
+            );
+            assert_eq!(input.read_with(win, |c, _| c.text()), "Omarchy");
+            desktop.meet("retry");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            desktop.deliver(true, &["Omarchy"]);
+            assert!(!marked(win));
+            win.simulate_keystrokes("menu");
+            assert!(offers(win, "Remove from Dictionary"));
+            assert!(!model.read_with(win, |m, _| m.agent.state().sending()));
+        }
+        Stage::Remove => {
+            win.simulate_input("Omarchy ");
+            assert!(!marked(win));
+            win.simulate_keystrokes("home menu");
+            assert!(offers(win, "Remove from Dictionary"));
+            desktop.meet("remove");
+            desktop.deliver(true, &[]);
+            assert!(marked(win));
+            assert!(!offers(win, "Remove from Dictionary"));
+            win.simulate_keystrokes("ctrl-a");
+            let paste = "instalation 📚 ".repeat(512);
+            win.update(|_, cx| input.update(cx, |field, cx| field.paste_text(&paste, cx)));
+            desktop.meet("paste");
+            desktop.deliver(false, &[]);
+            assert!(!marked(win));
+            assert_eq!(input.read_with(win, |c, _| c.text()), paste);
+            desktop.meet("disabled");
+            desktop.deliver(true, &[]);
+            assert!(marked(win));
+        }
+        Stage::Recover => {
+            win.simulate_input("instalation ");
+            assert!(!marked(win));
+            win.simulate_keystrokes("home menu");
+            assert!(!offers(win, "Ignore"));
+            win.simulate_keystrokes("escape end");
+            desktop.meet("corrupt");
+            win.simulate_input("Omarchy ");
+            assert!(!marked(win));
+            assert_eq!(input.read_with(win, |c, _| c.text()), "instalation Omarchy ");
+            win.simulate_keystrokes("enter");
+            assert!(model.read_with(win, |m, _| m.agent.state().sending()));
+            desktop.meet("repair");
+            input.update(win, |field, cx| field.paste_text("instalation ", cx));
+            assert!(marked(win));
+        }
+    }
+    drop(stop);
+    relay.join().unwrap();
+}
