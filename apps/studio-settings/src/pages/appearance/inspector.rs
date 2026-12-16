@@ -569,6 +569,7 @@ impl AppearancePage {
             detail.clone()
         };
         let notice = p.contrast.notice().filter(|_| ready && !state.load_error);
+        let show_context = !compact && changed && ready && !state.load_error && notice.is_none() && !neutral;
         let tight = compact && super::compact_content_height(state, window) < 96.;
         let width = if tight { width.min(56.) } else { width };
         let summary = div()
@@ -623,6 +624,7 @@ impl AppearancePage {
                     .when_some(notice, |d, note| {
                         d.child(
                             status(p, "contrast-notice", note, p.focus)
+                                .when(!compact, gpui::Styled::flex_shrink_0)
                                 .truncate()
                                 .font_weight(p.interface.emphasis()),
                         )
@@ -636,7 +638,7 @@ impl AppearancePage {
                                 .min_w_0()
                                 .when(stack, gpui::Styled::w_full)
                                 .when(!stack, gpui::Styled::flex_1)
-                                .when(!compact && changed && ready && !state.load_error, |row| {
+                                .when(show_context, |row| {
                                     row.child(
                                         status(p, "preview-context", context.clone(), p.muted)
                                             .truncate()
@@ -650,9 +652,7 @@ impl AppearancePage {
                                 .child(
                                     status(p, "active-design", caption.clone(), p.muted)
                                         .truncate()
-                                        .when(!compact && changed && ready && !state.load_error, |item| {
-                                            item.flex_shrink_0().max_w(gpui::relative(0.52))
-                                        })
+                                        .when(show_context, |item| item.flex_shrink_0().max_w(gpui::relative(0.52)))
                                         .text_size(p.interface.px(if tight { 12. } else { 13. }))
                                         .aria_label(saved)
                                         .aria_description(caption)

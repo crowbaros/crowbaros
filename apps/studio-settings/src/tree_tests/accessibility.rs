@@ -215,3 +215,28 @@ fn high_contrast_describes_the_forced_material_and_preserves_the_glass_choice(cx
     assert!(report.find(Role::Button, "Style: Glass").is_some());
     assert_eq!(appearance::get(&paths).unwrap(), saved);
 }
+
+#[gpui::test]
+fn a_contrast_notice_keeps_the_saved_name_readable_at_desktop_width(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 1280., 690.);
+    click_control(cx, Role::Switch, "High contrast");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    let report = assert_window_tree(cx);
+    let status = |name| report.find(Role::Status, name).unwrap().bounds.unwrap();
+    let notice = status("High contrast");
+    let saved = status("Active theme: Nullkeel Dark");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        notice.x1 < saved.x0 && saved.width() >= 125. * scale,
+        "{notice:?} {saved:?}"
+    );
+    assert!(
+        report
+            .find(Role::Status, "Desktop preview: Nullkeel Light · Signal Feather")
+            .is_some()
+    );
+}
