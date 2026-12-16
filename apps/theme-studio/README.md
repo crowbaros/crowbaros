@@ -2,7 +2,8 @@
 
 Create a theme, save a draft and come back to it later. A draft stays
 private. **Save as new theme…** adds a separate copy to the theme
-library. Only **Apply** switches the desktop.
+library. **Compare** lets you try a saved draft temporarily. Only
+**Apply** changes the saved desktop.
 
 ## Start a draft
 
@@ -126,6 +127,57 @@ to accept it in one undoable step, or Escape to cancel.
 Escape returns to the draft. Ctrl+S accepts a valid entry and saves the
 draft. Finish sampling or reviewing a correction before saving.
 
+## Compare drafts
+
+Choose **Compare** beside the picture (Ctrl+Shift+C). **A** starts with
+your work. If you have unsaved edits to an existing draft, **B** shows
+its saved version. Otherwise B shows
+another draft when one is available, or a second tone of the same design.
+
+Select **A** or **B** with the pointer, Left and Right, or the letter
+keys. The check marks the selected side. Use the arrow beside a name
+(Ctrl+B) to choose a draft. Up,
+Down, Home and End move through the list. Press Enter to choose or
+Escape to go back. **Change tone** (Ctrl+L) cycles the selected side
+through Dark, Light and Warm Paper without editing the draft.
+
+The two sides scroll together through the same 17 [scenes](#review-scenes).
+Use the wheel, Up and Down, Page Up and Page Down, Home or End.
+In a narrow window you see one side at a time. Switch between them to
+compare the same part of a scene.
+
+Press N for the next color difference or P for the previous one.
+The bracket keys also work. The view moves to an underlined example,
+such as a keyword, a button state or one terminal color.
+The comparison checks all 36 roles, including colors that follow another
+role. **Same colors** refers to the palette. Pictures can still differ.
+
+The values beside the arrows come from the designs. The examples use
+readable colors and follow high contrast
+and Studio Mode. In a small window, hover over the role for the scene
+name and both hex values. A screen reader announces the same details.
+
+### Try a saved side
+
+Choose **Try A on desktop** or **Try B on desktop** (Ctrl+T). The shell
+and participating apps show the chosen tone for up to two minutes.
+The desktop keeps a pinned photo and honors your personal locks.
+An unsaved side stays in the simulator. Return to the editor and save it
+if you want to try it on the desktop.
+
+Choose **Cancel desktop preview**, Ctrl+T or Escape to return to the
+saved desktop. Closing the window, locking the screen or reaching the
+time limit also ends the preview.
+Neither draft, desktop history nor saved application settings change.
+Press Escape again to return to the editor with your edits and Undo
+history intact.
+
+If the draft changed, return to the
+editor, refresh with Ctrl+R and review it again. You can compare drafts
+without a desktop session. A live preview needs a running CrowbarOS
+session. To keep a design, choose its tone in the editor and follow the
+[save steps](#save-and-reopen).
+
 ## Save and reopen
 
 1. Enter an unused **Draft name** and choose **Save draft** (Ctrl+S).
@@ -135,7 +187,7 @@ draft. Finish sampling or reviewing a correction before saving.
    a draft or press Enter to [reopen it](docs/assets/draft-reopened.webp).
    The dot beside each draft shows its resulting accent. Ctrl+R refreshes
    the library.
-3. To use a saved draft on the desktop, choose **Save as new theme…**
+3. To put a design in the theme library, choose **Save as new theme…**
    (Ctrl+Shift+S). Review the name and choose **Save theme**. The new
    design is selected in **Themes**. Choose **Apply** when you want it
    on the desktop. Editing the draft again leaves that copy alone.

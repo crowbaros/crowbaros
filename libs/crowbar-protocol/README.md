@@ -80,7 +80,11 @@ links none of what is here (`xtask` checks it,
   represents the requested color before Studio Mode or contrast adjustment.
   Omission means the card uses the author's accent. `favorite_theme`
   verifies the displayed design. `TrialCommand` supports preview, current,
-  apply and cancel. The shell's connected `browse` adds a `TrialReview`
+  apply and cancel. On the person's socket, `preview_draft` carries a
+  `DraftReview` with the draft ID, revision, tone and fingerprint. Only
+  the owner's `TrialInfo` includes the optional `draft` choice. A draft
+  receipt can cancel its trial and cannot commit a desktop change.
+  The shell's connected `browse` adds a `TrialReview`
   to check the staged choice. `customize_theme` invites Studio Settings
   to send `accept` on the person's socket and receive a `TrialDraft`.
   `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the

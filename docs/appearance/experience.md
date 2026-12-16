@@ -198,15 +198,24 @@ for the selected color and any failing pairs. Cycle through the vision
 simulations or preview a correction. Undo and Redo restore both the
 swatches and their links. These operations leave the desktop alone.
 
+Choose [**Compare**](../../apps/theme-studio/README.md#compare-drafts)
+to see the same files, code, terminal output, notifications and Agent
+thread in two designs. Select A or B with Left or Right. In a narrow
+window the new side takes the same place in the scene. Change the tone
+of either side or choose a different draft. Press N or P to step through
+the changed colors. An underline points to the affected control.
+
+**Try A on desktop** or **Try B on desktop** starts a temporary preview
+of that saved draft in the tone shown. Escape ends the preview and
+leaves the comparison open. Escape again returns to the editor with
+the work and Undo history intact. To keep the design, save the desired
+tone as a new theme and apply it from **Themes**.
+
 The rest of the creation plan includes Agent drafts and these tools.
 
-- The simulator uses representative Files, terminal, Editor, Settings,
-  notification, desktop and Agent scenes. Compare variants side by side
-  or drag a before-and-after divider. Offer a keyboard equivalent.
-- **Save draft**, **Save as new theme**, **Try on desktop**, **Apply** and
-  **Export** are distinct. Saving a design can leave the active desktop
-  alone. Warn before deleting a custom theme and identify the replacement
-  if it is active. Preserve designs referenced by pinned history.
+- Keep **Export** separate from saving or applying a design. Warn before
+  deleting a custom theme and identify the replacement if it is active.
+  Preserve designs referenced by pinned history.
 - **Theme Gallery** in Theme Studio eventually adds author credit, license,
   screenshots, app coverage, downloads and **Try**. Keep the installed
   collection available offline.

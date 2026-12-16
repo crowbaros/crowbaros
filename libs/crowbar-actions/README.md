@@ -1082,10 +1082,11 @@ crowbar theme create "Sea Mist copy" --from sea-mist
   another name if it is already in the catalog. Use `theme apply`
   separately to switch the desktop.
 
-Both `edit` and `save` require `--expected-revision` from the draft you
-reviewed. A conflict leaves the newer version untouched. Check
-`theme drafts` before retrying. These revision numbers belong to each
-draft and are independent of `appearance get`.
+Use `--expected-revision` from the draft you reviewed for `edit`, `save`
+and [`preview --draft`](#preview-a-saved-draft). A conflict leaves the
+newer version untouched. Check `theme drafts` before retrying. These
+numbers belong to each draft and are independent of `appearance get`.
+A draft recreated under the same ID can start over at revision 1.
 
 #### Inspect and edit the palette
 
@@ -1219,7 +1220,7 @@ crowbar theme preview nord short-day.webp
 crowbar appearance get --json
 ```
 
-The first command prints the commands to keep or cancel this selection.
+For a catalog theme, the first command prints how to keep or cancel the selection.
 Use the same terminal or Agent thread. With JSON, the receipt gives
 `trial_id`, `base_revision`, `sequence`, `theme_id`, `background`,
 `keeps_photo` and `expires_in_seconds`. The `trial` field in
@@ -1259,6 +1260,35 @@ directory recorded for the login account. Changing `HOME` or
 `XDG_CONFIG_HOME` to use a different configuration directory keeps
 the command local unless you supply `CROWBAR_LAUNCH_SOCKET` explicitly.
 Set the variable to an empty string to disable the preview connection.
+
+#### Preview a saved draft
+
+Use the ID and revision from `crowbar theme drafts`. For example, to try
+revision 2 of Sea Glass in the light tone, use either command.
+
+```sh
+crowbar theme preview --draft sea-glass --expected-revision 2 --variant light
+crowbar theme preview --input '{"id":"sea-glass","draft":{"expected_revision":2,"variant":"light"}}' --json
+```
+
+Omit `variant` for the draft's saved tone. You can choose `dark`, `light`
+or `warm-paper` without editing the draft. The preview uses the selected
+picture unless you pinned a personal photo. A background argument is
+invalid for a draft.
+
+The owner's receipt includes `draft` with `id`, `revision` and `variant`.
+Its `theme_id` identifies a temporary overlay. The same client can
+replace the trial or run `crowbar theme cancel TRIAL_ID`. It expires
+within 30 seconds. Applying a draft trial is refused, even if a catalog
+theme has the same ID. To keep the design, save the desired tone in the
+draft, publish it with `theme save` and apply the new catalog entry.
+
+[Theme Studio](../../apps/theme-studio/README.md#compare-drafts) calls
+`connect_draft_trial` with the saved summary and tone it displayed.
+`DraftConnection::watch` starts staging on a worker and reports the
+receipt and the end of the trial. Dropping the watch cancels a pending
+or active preview. The launcher checks the reviewed manifest and the
+selected artwork before showing it. The connected limit is two minutes.
 
 ### Concurrent edits
 

@@ -520,6 +520,10 @@ result through the same bounded decoder. The color editor samples that
 local preview or the draft's own palette. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, locks, companion tones and correction proposals in
 `crowbar-theme`. The desktop and Editor draw the shared readable colors.
+The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
+renders the shared review scenes with two palettes. Browsing the scenes
+requires no desktop session. A live preview is a separate request for a
+verified, saved draft and tone. It never acquires the appearance writer.
 Catalog publication and desktop activation are separate writes. See
 [editable drafts](appearance/architecture.md#editable-drafts).
 
@@ -531,8 +535,9 @@ prompts a new snapshot. Idle clients do no timed checks of the saved theme.
 
 The launcher holds [desktop previews](appearance/architecture.md#apply-preview-and-recovery)
 in memory. It identifies the owner from the socket peer and reserves a
-sequence before staging pixels. Only that choice can be kept with its
-trial ID. A lock, loss of the shell connection, expiry or loss of a
+sequence before staging pixels. A catalog trial ID can keep only the
+reviewed choice. A private draft trial has no Keep action.
+A lock, loss of the shell connection, expiry or loss of a
 connected owner clears the overlay. The shell applies the current palette
 and saved style to [ordinary frames](#window-frames). When a
 [protected ask](../DESIGN.md#trusted-surfaces) first opens, Fulcrum

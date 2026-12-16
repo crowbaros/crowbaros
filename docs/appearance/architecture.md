@@ -598,6 +598,35 @@ replacement for review. Under the lock it verifies the design, each
 personal wallpaper's digest or absence, and which theme is active before
 removing anything. Canceling keeps the library and desktop intact.
 
+### Comparing drafts
+
+[Compare](../../apps/theme-studio/README.md#compare-drafts) takes a snapshot
+of the working design and the available draft summaries. Resolving a tone
+from a summary needs no picture read. Both sides use the same
+[scene inputs](../../libs/crowbar-theme/src/review/scenes.rs), renderer and
+scroll position. The [comparison](../../libs/crowbar-theme/src/editing/comparison.rs)
+compares all 36 resolved roles before display adjustments. It identifies a
+representative use by role, including a specific token, button state or
+ANSI slot. The samples use readable display colors. Changing the simulated
+tone leaves the plan, selected tone in the editor and Undo stack alone.
+
+**Try on desktop** requires a saved side. The [draft action](../../libs/crowbar-actions/src/appearance/drafts/trial.rs)
+binds its ID, revision and simulated tone to a SHA-256 fingerprint of the
+saved choices, color plan, original palette, ordered picture names and
+digests, and that tone. The launcher verifies the fingerprint, checks
+the selected picture against its digest and rechecks the manifest after
+decoding. A pinned photo takes precedence and skips decoding. The trial
+honors desktop locks without taking adjustments from a catalog entry of
+the same name. The owner receives the draft identity. The shell and
+native watchers get a temporary identity and generic labels.
+
+The editor owns the connection while the launcher prepares and displays
+the trial. Escape, Cancel and closing the editor release it, even during
+staging. A late reply belongs only to the comparison that opened it.
+The [desktop trial rules](#apply-preview-and-recovery) govern expiry,
+lock and restoration. A private trial cannot publish a theme or a desktop
+revision. To keep the design, publish a catalog copy and apply it separately.
+
 ## Action contracts
 
 The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
@@ -608,7 +637,9 @@ a desktop change. `theme validate` checks a local bundle and
 `theme apply ID [BACKGROUND]` chooses a catalog design.
 `theme preview ID [BACKGROUND]` tries a choice, `theme cancel TRIAL_ID`
 drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
-`appearance get` includes the caller's trial when one is active.
+`theme preview --draft ID --expected-revision N [--variant TONE]`
+tries a private draft with its selected picture. Only a catalog preview
+can be kept. `appearance get` includes the caller's trial when one is active.
 `wallpaper set BACKGROUND` and `wallpaper next` use the active design.
 `wallpaper pin PATH` pins a local picture. `wallpaper follow` releases it.
 An explicit wallpaper selection also releases it. `appearance get`
@@ -631,7 +662,7 @@ Update the command, generated catalog and readers together.
 | `appearance set` | Partial typed edit and expected revision | Changed fields and resulting revision. Omitted values survive |
 | `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
-| `theme preview`, `theme cancel` | Selection or trial ID | Trial ID, sequence and base revision, or restored current revision |
+| `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
 | `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
 | `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
