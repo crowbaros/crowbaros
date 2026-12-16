@@ -221,3 +221,60 @@ fn a_release_with_an_invalid_source_record_does_not_claim_a_catalog_id() {
         assert!(store.get_theme("harbor").is_none());
     }
 }
+
+#[test]
+fn an_update_uses_the_reviewed_commit_and_rollback_needs_no_downloads() {
+    let home = TempHome::new("download-update");
+    let paths = home.appearance_paths();
+    let cache = |revision: &str| {
+        let bytes = release_tar(revision, &format!("52 comment={revision}\n"));
+        let remote = Repository(bytes.clone());
+        download(&paths, &pinned(revision, &bytes), Some(&remote), &|| false)
+            .unwrap()
+            .download
+    };
+    let first = "a".repeat(40);
+    let next = "b".repeat(40);
+    let original = cache(&first);
+    let proposal = cache(&next);
+    let other = cache(&"c".repeat(40));
+    let install = ["theme", "install", "--download", &original, "--as", "bay", "--json"];
+    success(&home, &install);
+    let before = success(&home, &["appearance", "get", "--json"]);
+    let local = bundle(&home, "same", &harbor());
+    let wrong = success(&home, &["theme", "update", "bay", local.to_str().unwrap(), "--json"]);
+    assert!(wrong["review"].is_null() && wrong["conflicts"].to_string().contains("source"));
+    let compare = ["theme", "update", "bay", "--download", &proposal, "--json"];
+    let report = success(&home, &compare);
+    assert_eq!(report["current"]["revision"], first);
+    assert_eq!(report["proposed"]["revision"], next);
+    assert_eq!(report["proposed"]["source"], "https://github.com/example/harbor");
+    let confirm = ["--accept", report["review"].as_str().unwrap()];
+    let mut changed = compare;
+    changed[4] = &other;
+    refuse(&home, &[changed.as_slice(), &confirm].concat(), "conflict");
+    let run = [compare.as_slice(), &confirm].concat();
+    let archive = paths
+        .config_dir()
+        .join("theme-downloads")
+        .join(&proposal)
+        .join("theme.tar.gz");
+    let bytes = fs::read(&archive).unwrap();
+    fs::write(&archive, b"incomplete").unwrap();
+    refuse(&home, &run, "conflict");
+    fs::write(&archive, bytes).unwrap();
+    assert_eq!(success(&home, &run)["accepted"], true);
+    fs::remove_dir_all(paths.config_dir().join("theme-downloads")).unwrap();
+    let restore = ["theme", "update", "bay", "--rollback", "--json"];
+    let undo = success(&home, &restore);
+    assert_eq!(undo["current"]["revision"], next);
+    assert_eq!(undo["proposed"]["revision"], first);
+    let confirm = ["--accept", undo["review"].as_str().unwrap()];
+    assert_eq!(
+        success(&home, &[restore.as_slice(), &confirm].concat())["accepted"],
+        true
+    );
+    let info = success(&home, &["theme", "update", "bay", "--json"]);
+    assert_eq!(info["current"], report["current"]);
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
+}

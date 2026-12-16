@@ -314,3 +314,51 @@ fn the_command_names_the_selected_release_after_acceptance() {
     assert!(!result.contains("Current · harbor · 1.0.0"));
     assert!(result.contains("Desktop unchanged."));
 }
+
+#[test]
+fn a_variant_can_roll_back_to_inherited_art_with_no_source_or_parent_left() {
+    let home = TempHome::new("inherited-rollback");
+    let parent = release(&home, "1.0.0", "#8edced", &["sea"]);
+    success(&home, &["theme", "install", parent.to_str().unwrap(), "--json"]);
+    let mut child: Value = serde_json::from_str(include_str!(
+        "../../../../../../crowbar-theme/tests/fixtures/theme-v2/valid/harbor-amber/theme.json"
+    ))
+    .unwrap();
+    child["variants"]["moon"] = json!({"colors":{"accent":"#aabbcc"}});
+    let folder = bundle(&home, "child", &child);
+    let path = folder.to_str().unwrap();
+    success(&home, &["theme", "install", path, "--as", "gold", "--json"]);
+    success(&home, &["theme", "apply", "gold-moon", "--json"]);
+    let design = success(&home, &["appearance", "get", "--json"]);
+    let store = home.appearance_paths().theme_store();
+    let before = store.get_theme("gold-moon").unwrap();
+    let saved = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
+    child["version"] = json!("2.0.0");
+    child["variants"].as_object_mut().unwrap().remove("moon");
+    bundle(&home, "child", &child);
+    let change = |proposal: &str| {
+        let args = ["theme", "update", "gold", proposal, "--json"];
+        let report = success(&home, &args);
+        let commit = [args.as_slice(), &["--accept", code(&report)]].concat();
+        assert_eq!(success(&home, &commit)["accepted"], true);
+        report
+    };
+    assert!(change(path)["missing"].to_string().contains("gold-moon"));
+    assert!(store.get_theme("gold-moon").is_none());
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), design);
+    fs::remove_dir_all(folder).unwrap();
+    fs::remove_dir_all(parent).unwrap();
+    fs::remove_dir_all(store.releases_dir().join("harbor")).unwrap();
+    assert_eq!(change("--rollback")["proposed"]["version"], "1.0.0");
+    let restored = store.get_theme("gold-moon").unwrap();
+    assert_eq!(restored, before);
+    assert_eq!(
+        fs::read(store.resolve_background_path(&restored, None).unwrap()).unwrap(),
+        picture(&home)
+    );
+    assert_eq!(
+        store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap(),
+        saved
+    );
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), design);
+}
