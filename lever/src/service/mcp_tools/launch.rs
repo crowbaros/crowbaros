@@ -406,7 +406,7 @@ impl Service {
         }
         let copy = launch.workspace.copy();
         if let Some(copy) = copy
-            && self.recorded().copy_in_use(&copy.id).map_err(request::project_error)?
+            && self.recorded().copy_in_use(copy).map_err(request::project_error)?
         {
             return Err(refused(
                 "Another thread already uses this copy. Return to that thread or choose another copy.",

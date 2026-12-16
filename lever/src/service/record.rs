@@ -107,8 +107,8 @@ impl<'a> Recorded<'a> {
         self.store.managed_copy(project, id)
     }
 
-    pub(super) fn copy_in_use(&self, id: &str) -> Result<bool, ProjectError> {
-        self.store.copy_in_use(id)
+    pub(super) fn copy_in_use(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.copy_in_use(copy)
     }
 
     pub(super) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {

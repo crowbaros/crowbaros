@@ -124,12 +124,15 @@ impl Store {
         Ok(Box::new(copy))
     }
 
-    pub(crate) fn copy_in_use(&self, id: &str) -> Result<bool, ProjectError> {
-        Ok(self
-            .conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1)", [id], |row| {
-                row.get(0)
-            })?)
+    pub(crate) fn copy_in_use(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        let below = format!("{}/", copy.working.path);
+        let (claimed, next_path) = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1 OR cwd=?2),
+             (SELECT cwd FROM threads WHERE cwd>=?3 ORDER BY cwd LIMIT 1)",
+            params![copy.id, copy.working.path, below],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+        )?;
+        Ok(claimed || next_path.is_some_and(|path| path.starts_with(&below)))
     }
 
     pub(super) fn copy_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<Option<bool>, ProjectError> {

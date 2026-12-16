@@ -606,7 +606,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "TEXT REFERENCES project_copies(id) ON DELETE CASCADE",
     )?;
     migration
-        .execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS copy_owner ON threads(copy_id) WHERE copy_id IS NOT NULL;")
+        .execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS copy_owner ON threads(copy_id) WHERE copy_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS thread_working_folder ON threads(cwd);",
+        )
         .map_err(|e| format!("could not index thread copies: {e}"))?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;

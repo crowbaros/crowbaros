@@ -243,6 +243,46 @@ fn existing_copy_requires_the_project_exact_path_both_identities_and_no_other_ow
     assert_eq!(list(&mut peer).len(), 1);
 }
 
+#[test]
+fn an_existing_copy_with_a_direct_thread_becomes_available_only_after_the_thread_moves() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let copy = prepared(&mut peer, &project);
+    let path = copy_path(&copy);
+    fs::write(path.join("draft"), "unique work").unwrap();
+    let launch =
+        request(json!({"project":project,"request_id":"use","workspace":{"type":"existing_copy","id":copy["id"]}}));
+    let move_to_root = |thread: &str| json!({"op":"make-project","thread":thread,"path":root});
+    let nested = path.join("Notes");
+    fs::create_dir(&nested).unwrap();
+    for cwd in [path, &nested] {
+        let direct = send_in_mode(&mut peer, cwd, "read-only", "Read draft");
+        let denied = call(&mut peer, launch.clone());
+        assert_eq!(denied["reply"], "error", "{denied}");
+        assert_eq!(call(&mut peer, move_to_root(&direct))["reply"], "project-made");
+    }
+    assert_eq!(list(&mut peer).len(), 2);
+    let accepted = call(&mut peer, launch.clone());
+    assert_eq!(accepted["copy_id"], copy["id"], "{accepted}");
+    let id = accepted["thread_id"].as_str().unwrap();
+    assert_eq!(call(&mut peer, move_to_root(id))["reply"], "project-made");
+    let moved = resume(&mut peer, id);
+    assert_eq!(moved["cwd"], json!(root));
+    assert!(moved.get("copy_id").is_none());
+    assert_eq!(call(&mut peer, launch.clone())["reply"], "error");
+    let mut recover = launch;
+    recover["request_id"] = json!("recover");
+    let recovered = call(&mut peer, recover);
+    assert_eq!(recovered["copy_id"], copy["id"], "{recovered}");
+    assert_ne!(recovered["thread_id"], id);
+    assert_eq!(fs::read(path.join("draft")).unwrap(), b"unique work");
+    assert!(!root.join("draft").exists());
+}
+
 fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
     let card = read_until(peer, |v| {
         (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("failed" | "done"))

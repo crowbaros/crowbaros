@@ -3289,9 +3289,11 @@ For a clean Git start, `base_ref` also accepts `HEAD`, a full local SHA-1
 or a local branch name. `"start_from_origin":true` selects the last
 locally fetched default branch of `origin`. Choose only one of `start`,
 `base_ref` and `start_from_origin`. Lever never fetches or runs setup
-scripts. Only one thread can use a copy at a time. An archived thread
-keeps its copy. Deleting the thread leaves its files, edits and commits
-intact. Use `project-copies` to find retained copies.
+scripts. Only one thread can own a copy at a time. Before claiming an
+existing copy, Lever also checks for threads started directly in its
+folder or a subfolder. An archived thread keeps its copy. Moving or
+deleting the thread leaves the files, edits and commits intact. Use
+`project-copies` to find retained copies.
 
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
