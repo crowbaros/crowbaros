@@ -1327,18 +1327,11 @@ impl Render for AgentSurface {
             let list = controller.list_snapshot.clone();
             canvas(
                 move |_, _, cx| {
-                    let (controls, thread_area, parent_area) = {
+                    let (thread_area, parent_area) = {
                         let mut f = frame.borrow_mut();
                         f.parent_area = parent_scroll.as_ref().map(ScrollHandle::bounds);
-                        (controls_on_display(&f, left), f.thread_area, f.parent_area)
+                        (f.thread_area, f.parent_area)
                     };
-                    if let Ok(mut view) = agent_view.lock() {
-                        view.controls = controls;
-                        view.drawer_output = output;
-                        view.popped_out = popped;
-                        view.list = list;
-                        view.draft = draft;
-                    }
                     let (valid, anchor_changed) = {
                         let mut next = next_sel.borrow_mut();
                         let mut last = last_sel.borrow_mut();
@@ -1372,8 +1365,18 @@ impl Render for AgentSurface {
                             let _ = surface.update(cx, |_, cx| cx.notify());
                         });
                     }
+                    frame
                 },
-                |_, (), _, _| {},
+                move |_, frame, _, _| {
+                    let controls = controls_on_display(&frame.borrow(), left);
+                    if let Ok(mut view) = agent_view.lock() {
+                        view.controls = controls;
+                        view.drawer_output = output;
+                        view.popped_out = popped;
+                        view.list = list;
+                        view.draft = draft;
+                    }
+                },
             )
             .absolute()
             .top_0()

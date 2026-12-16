@@ -849,6 +849,16 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
     assert!(has(win, Role::Dialog, "Waiting for you"));
     assert!(control_bounds(&view, win, "waiting:child:1:request:same").is_some());
     assert!(control_bounds(&view, win, "waiting:second:1:request:same").is_some());
+    model.read_with(win, |m, _| {
+        let snapshot = m.agent_view.lock().unwrap();
+        for id in [
+            "close-waiting",
+            "waiting:child:1:request:same",
+            "waiting:second:1:request:same",
+        ] {
+            assert!(snapshot.controls.iter().any(|control| control.id == id), "{id}");
+        }
+    });
     win.simulate_keystrokes("down enter");
     let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
     deliver(&view, win, waiting_threads(true, false));
