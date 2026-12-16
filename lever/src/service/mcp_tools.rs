@@ -473,30 +473,20 @@ impl Service {
             mcp::TOOL_WAIT_THREAD => {
                 self.handle_mcp_wait_thread(peer_id, &thread_id, caller_session, is_subagent, &call)
             }
-            mcp::TOOL_READ_THREAD => {
-                if let Err(msg) =
-                    self.recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+            mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS => {
+                if caller_session
+                    .and_then(|sid| self.history_caller(&thread_id, auth, session, sid, is_subagent))
+                    .is_none()
                 {
-                    return mcp_error(&msg);
+                    return mcp_error(crate::thread_read::UNAVAILABLE);
                 }
-                match self.recorded().read_thread_mcp(&thread_id, arguments) {
-                    Ok(text) => RequestOutcome {
-                        reply: Some(mcp_result(true, text, None)),
-                        subscribe: None,
-                        broadcasts: Vec::new(),
-                    },
-                    Err(msg) => mcp_error(&msg),
-                }
-            }
-            mcp::TOOL_LIST_THREADS => {
-                if let Err(msg) =
-                    self.recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                {
-                    return mcp_error(&msg);
-                }
-                match self.recorded().list_threads_mcp(arguments) {
+                let record = self.recorded();
+                let result = if tool == mcp::TOOL_READ_THREAD {
+                    record.read_thread_mcp(&thread_id, arguments)
+                } else {
+                    record.list_threads_mcp(&thread_id, arguments)
+                };
+                match result {
                     Ok(text) => RequestOutcome {
                         reply: Some(mcp_result(true, text, None)),
                         subscribe: None,

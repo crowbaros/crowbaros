@@ -136,11 +136,55 @@ fn incoming_sessions_use_known_folders_in_bounded_batches_without_importing_hist
     assert_eq!(store.projects().unwrap().len(), 30);
     let rows = store.list_threads().unwrap();
     assert_eq!(rows.len(), 600);
+    let (page, total) = store.agent_history_page("t-7-0", &[], 15, 10).unwrap();
+    assert_eq!(total, 20);
+    assert_eq!(page.len(), 5);
+    assert!(page.iter().all(|row| row.id.starts_with("t-7-")));
     for row in rows {
         assert_eq!(row.turns, 0);
         assert_eq!(row.project, expected.remove(&row.id));
         assert!(row.project_choices.is_empty());
     }
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_redirected_alias_keeps_the_saved_owner_without_sharing_history_after_rematching() {
+    let store = store_in_temp("project-history-alias");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let trip = home.join("Trip");
+    let alias = home.join("Current");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&trip).unwrap();
+    std::os::unix::fs::symlink(&book, &alias).unwrap();
+    let owner = store.open_project(&folder(&book), None).unwrap();
+    for (id, path) in [("book", &book), ("alias", &alias), ("trip", &trip)] {
+        store
+            .create_discovered_thread(id, id, path.to_str().unwrap(), None, None, id, STARTING_MODE, 1, 1)
+            .unwrap();
+    }
+    let allowed = |a, b| store.agent_history_access(a, b).unwrap().is_some();
+    index(&store, &home);
+    assert!(allowed("book", "alias"));
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&trip, &alias).unwrap();
+    store.open_project(&folder(&trip), None).unwrap();
+    assert!(!allowed("alias", "book"));
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "alias").project, Some(owner));
+    for other in ["book", "trip"] {
+        assert!(!allowed("alias", other));
+        assert!(!allowed(other, "alias"));
+    }
+    assert_eq!(store.agent_history_page("alias", &[], 0, 10).unwrap().1, 1);
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&book, &alias).unwrap();
+    store.open_project(&folder(&book), None).unwrap();
+    index(&store, &home);
+    assert!(allowed("alias", "book"));
+    assert!(!allowed("alias", "trip"));
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }

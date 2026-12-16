@@ -2269,29 +2269,10 @@ impl Store {
     }
 
     pub fn list_threads(&self) -> Result<Vec<ThreadSummary>, String> {
-        self.thread_summaries(true, -1, 0)
+        self.thread_summaries("1", params![-1, 0])
     }
 
-    /// Lists a page of threads along with the total matching count.
-    pub fn list_threads_page(
-        &self,
-        include_archived: bool,
-        offset: usize,
-        limit: usize,
-    ) -> Result<(Vec<ThreadSummary>, usize), String> {
-        let total: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM threads WHERE (?1 OR archived = 0)",
-                params![include_archived],
-                |r| r.get(0),
-            )
-            .map_err(|e| format!("could not count threads: {e}"))?;
-        let page = self.thread_summaries(include_archived, limit as i64, offset as i64)?;
-        Ok((page, total as usize))
-    }
-
-    pub(super) fn prepare_thread_summaries(&self) -> Result<rusqlite::Statement<'_>, String> {
+    pub(super) fn prepare_thread_summaries(&self, filter: &str) -> Result<rusqlite::Statement<'_>, String> {
         self.conn
             .prepare(&format!(
                 "{REVIEW_THREADS}
@@ -2305,17 +2286,17 @@ impl Store {
                         t.harness_instance, t.harness_name, t.unread, \
                         r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent, t.project_id, t.project_choices \
                  FROM threads t LEFT JOIN reviews r ON r.child_thread=t.id \
-                 WHERE (?1 OR t.archived = 0) \
+                 WHERE {filter} \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
-                 LIMIT ?2 OFFSET ?3"
+                 LIMIT ? OFFSET ?"
             ))
             .map_err(|e| format!("could not prepare thread page query: {e}"))
     }
 
-    fn thread_summaries(&self, include_archived: bool, limit: i64, offset: i64) -> Result<Vec<ThreadSummary>, String> {
-        let mut stmt = self.prepare_thread_summaries()?;
+    fn thread_summaries(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<ThreadSummary>, String> {
+        let mut stmt = self.prepare_thread_summaries(filter)?;
         let rows = stmt
-            .query_map(params![include_archived, limit, offset], |r| {
+            .query_map(params, |r| {
                 let turn_state = r
                     .get::<_, Option<String>>(7)?
                     .map_or(ThreadState::Idle, ThreadState::from);

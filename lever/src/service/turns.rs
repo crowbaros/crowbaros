@@ -569,6 +569,14 @@ impl TurnTracker {
         self.pending_deletes.remove(at)
     }
 
+    pub(super) fn unavailable_history(&self) -> Vec<&str> {
+        self.pending_deletes
+            .iter()
+            .map(|p| p.thread.as_str())
+            .chain(self.pending_session_resets.keys().map(String::as_str))
+            .collect()
+    }
+
     pub(super) fn session_reset_pending(&self, thread_id: &str) -> bool {
         self.pending_session_resets.contains_key(thread_id)
     }

@@ -578,18 +578,25 @@ impl<'a> Recorded<'a> {
                 .any(|w| w.thread_id == thread && !w.resolving)
     }
 
-    /// Executes the `read_thread` MCP tool against the thread store.
-    pub(super) fn read_thread_mcp(
-        &self,
-        calling_thread_id: &str,
-        arguments: &serde_json::Value,
-    ) -> Result<String, String> {
-        crate::thread_read::read_thread(self.store, calling_thread_id, arguments)
+    pub(super) fn read_thread_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
+        crate::thread_read::read_thread(
+            self.store,
+            caller,
+            arguments,
+            crate::thread_read::MAX_THREAD_READ_BYTES,
+            |from, to| self.agent_history_access(from, to),
+        )
     }
 
-    /// Executes the `list_threads` MCP tool against the thread store.
-    pub(super) fn list_threads_mcp(&self, arguments: &serde_json::Value) -> Result<String, String> {
-        crate::thread_read::list_threads(self.store, arguments)
+    pub(super) fn list_threads_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
+        let unavailable = self.turns.unavailable_history();
+        crate::thread_read::list_threads(
+            self.store,
+            caller,
+            &unavailable,
+            arguments,
+            crate::thread_read::MAX_LIST_THREADS_BYTES,
+        )
     }
 
     pub(super) fn turn_references(&self, thread: &str) -> Option<Vec<String>> {

@@ -858,7 +858,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_THREAD,
-            "description": "Read messages or activity from a recorded thread, one page at a time. Returns up to 64 KiB with text offsets and no raw shares.",
+            "description": "Read this thread or another available thread in this project. A link gives no extra access. Returns up to 64 KiB per page with text offsets and no raw shares.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -915,7 +915,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_LIST_THREADS,
-            "description": "Find recorded threads and their IDs, project folders, harnesses and status. Returns a page of up to 64 KiB, most recently updated first.",
+            "description": "List this thread and available threads in its project. Without a project, only this thread is visible. Up to 64 KiB per page, most recently updated first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -928,10 +928,6 @@ pub fn tool_definitions() -> Value {
                     "cursor": {
                         "type": "string",
                         "description": "Optional pagination cursor returned as 'next_cursor' by a previous call."
-                    },
-                    "include_archived": {
-                        "type": "boolean",
-                        "description": "Whether to include archived threads (default false)."
                     }
                 },
                 "additionalProperties": false

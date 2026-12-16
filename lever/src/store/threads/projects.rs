@@ -1,4 +1,4 @@
-use super::{HistoryAccess, Store};
+use super::{HistoryAccess, Store, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::sys;
 use crowbar_protocol::lever::ProjectSummary;
@@ -99,7 +99,64 @@ fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, Proj
     Ok(matches.into_iter().collect())
 }
 
+const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
+    SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
+                      THEN t.project_id END AS project
+      FROM threads t
+     WHERE t.archived=0
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
+       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
+)
+SELECT t.id, c.project FROM eligible c, eligible t
+ WHERE c.id=?1 AND (c.id=t.id OR (c.project=t.project AND c.project<>''
+    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))";
+
 impl Store {
+    pub(crate) fn agent_history_access(&self, caller: &str, target: &str) -> rusqlite::Result<Option<HistoryAccess>> {
+        self.conn
+            .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2"))?
+            .query_row(params![caller, target], |row| {
+                if caller == target {
+                    Ok(HistoryAccess::OwnThread)
+                } else {
+                    row.get(1).map(HistoryAccess::Project)
+                }
+            })
+            .optional()
+    }
+
+    pub(crate) fn agent_history_page(
+        &self,
+        caller: &str,
+        unavailable: &[&str],
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<ThreadSummary>, usize), String> {
+        let excluded = serde_json::to_string(unavailable).map_err(|e| e.to_string())?;
+        let visible = format!(
+            "{AGENT_HISTORY} AND t.id NOT IN (SELECT value FROM json_each(?2))
+                             AND c.id NOT IN (SELECT value FROM json_each(?2))"
+        );
+        let total: i64 = self
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM ({visible})"),
+                params![caller, excluded],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not count visible threads: {e}"))?;
+        let page = self.thread_summaries(
+            &format!("t.id IN (SELECT id FROM ({visible}))"),
+            params![
+                caller,
+                excluded,
+                limit as i64,
+                i64::try_from(offset).unwrap_or(i64::MAX)
+            ],
+        )?;
+        Ok((page, total as usize))
+    }
+
     pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         let mut query = self
             .conn
@@ -111,31 +168,6 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub(crate) fn agent_history_access(&self, caller: &str, target: &str) -> rusqlite::Result<Option<HistoryAccess>> {
-        self.conn
-            .prepare_cached(
-                "WITH eligible AS NOT MATERIALIZED (
-                SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
-                                  THEN t.project_id END AS project
-                  FROM threads t
-                 WHERE t.archived=0
-                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
-             )
-             SELECT c.project FROM eligible c, eligible t WHERE c.id=?1 AND t.id=?2
-               AND (c.id=t.id OR (c.project=t.project AND c.project<>''
-                    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))",
-            )?
-            .query_row(params![caller, target], |row| {
-                if caller == target {
-                    Ok(HistoryAccess::OwnThread)
-                } else {
-                    row.get(0).map(HistoryAccess::Project)
-                }
-            })
-            .optional()
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
@@ -242,8 +274,9 @@ impl Store {
                 params![project, choices, cwd],
             )? != 0;
             tx.execute(
-                "UPDATE threads SET project_state='matched' WHERE cwd=?1 AND project_state='pending'",
-                [&cwd],
+                "UPDATE threads SET project_state=CASE WHEN project_id IS NULL OR project_id=?2
+                     THEN 'matched' ELSE 'unavailable' END WHERE cwd=?1 AND project_state='pending'",
+                params![cwd, project],
             )?;
         }
         tx.commit()?;
