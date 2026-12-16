@@ -8,6 +8,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 fn invoke(home: &TempHome, thread: Option<&str>, replies: &[Value], args: &[&str]) -> Output {
+    invoke_with(home, thread, replies, args, |_, _| {})
+}
+
+fn invoke_with(
+    home: &TempHome,
+    thread: Option<&str>,
+    replies: &[Value],
+    args: &[&str],
+    mut after_check: impl FnMut(usize, &UnixListener) + Send,
+) -> Output {
     let socket = home.root.join("agent");
     let listener = UnixListener::bind(&socket).unwrap();
     let mut env = vec![(LEVER_SOCKET_ENV, socket.to_str().unwrap())];
@@ -34,6 +44,7 @@ fn invoke(home: &TempHome, thread: Option<&str>, replies: &[Value], args: &[&str
                     };
                     peer.write_frame_before(answer, until).unwrap();
                 }
+                after_check(i + 1, &listener);
             }
         });
         let out = home.run_with_env(args, None, &env);
@@ -286,7 +297,9 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
 }
 
 #[test]
-fn an_offer_withdrawn_after_import_never_publishes_a_review_draft() {
+fn an_offer_withdrawn_while_another_save_holds_the_writer_never_publishes_a_review_draft() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
     let home = TempHome::new("art-withdrawn");
     let offer = offered(&home);
     let image = result_image(&home);
@@ -294,18 +307,29 @@ fn an_offer_withdrawn_after_import_never_publishes_a_review_draft() {
     let mut stopped = available();
     stopped[0]["harness_started"] = json!(false);
     let replies = [available(), available(), stopped].concat();
-    let out = invoke(
+    let store = home.appearance_paths().theme_store();
+    let mut writer = Some(store.lock_appearance().unwrap());
+    let mut checked_early = false;
+    let out = invoke_with(
         &home,
         Some("current"),
         &replies,
         &["theme", "artwork", "--input", &returned.to_string(), "--json"],
+        |count, listener| {
+            if count == 2 {
+                let mut fds = [PollFd::new(listener, PollFlags::IN)];
+                let timeout = Timespec::try_from(Duration::from_millis(100)).unwrap();
+                checked_early = poll(&mut fds, Some(&timeout)).unwrap() != 0;
+                drop(writer.take());
+            }
+        },
     );
+    assert!(writer.is_none() && !checked_early);
     rejected(&out, ErrorKind::Conflict);
     assert!(String::from_utf8(out.stderr).unwrap().contains("no longer active"));
     let page = success(&home.run(&["theme", "drafts", "--json"], None));
     assert_eq!(page["drafts"], json!([]));
     assert!(image.exists());
-    let store = home.appearance_paths().theme_store();
     assert!(store.saved_appearance().unwrap().is_none());
     assert!(store.appearance_history().unwrap().is_empty());
 }
