@@ -64,6 +64,34 @@ fn send_reply(svc: &mut Service, log: &mut Log, request: &Value) -> Value {
 }
 
 #[test]
+fn review_targets_only_show_saved_models_and_efforts_for_the_verified_parent_folder() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    let thread = saved_project_thread(&dir, &book, &chapter);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let request = json!({"op":"review-targets","thread":thread,"instance":"fake"});
+    let mut targets = || send_reply(&mut svc, &mut log, &request)["targets"][0].clone();
+    let before = targets();
+    assert_eq!(
+        before["models"],
+        json!([{"id":"org/neon-8","efforts":["high"]}]),
+        "{before}"
+    );
+    replace_project(&dir, &chapter);
+    let stale = targets();
+    assert_eq!(stale["models"], json!([]), "{stale}");
+    assert_eq!(stale["status"], "catalog-unknown");
+    std::fs::remove_dir(&chapter.0).unwrap();
+    std::fs::rename(dir.0.join("Original"), &chapter.0).unwrap();
+    assert_eq!(targets(), before);
+    replace_project(&dir, &book);
+    assert_eq!(targets()["status"], "project-unavailable");
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn an_existing_send_ignores_restored_efforts_for_a_replaced_subfolder() {
     let dir = TempDir::new();
     let book = TempDir::new();

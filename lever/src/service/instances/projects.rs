@@ -475,6 +475,22 @@ impl Service {
             ProjectCheck::Destination { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::Review { cwd, .. }
+            | ProjectCheck::Assign {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            }
+            | ProjectCheck::Prompt {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            }
+            | ProjectCheck::Steer {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            } => match self.recorded().reserved_project_folders() {
+                Ok(roots) => (!roots.is_empty()).then(|| (cwd.clone(), roots)),
+                Err(_) => return failed(),
+            },
             _ => None,
         };
         let job = match &check {

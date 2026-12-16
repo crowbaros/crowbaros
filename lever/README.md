@@ -2427,8 +2427,10 @@ for a review. See the checks for
 The [live council](../docs/development/lever-council-isolation-2026-12-14.md#two-live-councils)
 used a Codex parent with Opus, Neon and Astra. A Full access parent cannot
 lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
-A catalog entry alone cannot start a review. Lever verifies the session
-on each launch.
+When a project is registered, Lever checks the parent’s working folder
+before listing reviewers or using their saved Models and efforts. A new
+folder at the same path needs its own offers. A catalog entry alone
+cannot start a review. Lever verifies the session on each launch.
 
 #### `list_harnesses`
 

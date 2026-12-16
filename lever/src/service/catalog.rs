@@ -81,6 +81,7 @@ pub(super) struct ModelReaders {
 
 type Efforts = HashMap<String, Vec<EffortOption>>;
 
+#[derive(Clone, Copy)]
 pub(super) struct CatalogDirectory<'a> {
     pub(super) cwd: Option<&'a str>,
     pub(super) folders: Option<&'a [Folder]>,
@@ -659,6 +660,15 @@ impl Service {
         self.catalog.catalog(instance_id, dir)
     }
 
+    pub(super) fn matching_model_catalog(
+        &self,
+        instance: &str,
+        dir: &str,
+        folders: Option<&[Folder]>,
+    ) -> Option<&ModelCatalog> {
+        self.catalog.instance(instance)?.matching_offers(dir, folders)?.models()
+    }
+
     pub(super) fn effort_levels(&self, instance: &str, dir: &str, model: &str) -> Option<&[EffortOption]> {
         self.catalog
             .instance(instance)?
@@ -889,11 +899,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        let cached = self
-            .catalog
-            .instance(&instance_id)
-            .and_then(|cat| cat.matching_offers(&dir, folders))
-            .and_then(|offers| offers.models());
+        let cached = self.matching_model_catalog(&instance_id, &dir, folders);
         let empty_cached = cached.is_some_and(|c| c.supported && c.models.is_empty());
         if !refresh
             && !empty_cached

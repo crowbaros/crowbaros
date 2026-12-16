@@ -2486,7 +2486,7 @@ impl Service {
         {
             return Err(refused("The live session does not match the requested review."));
         }
-        self.review_prompt_allowed(child, instance, session, folders, result.matches())?;
+        self.review_prompt_allowed(child, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
@@ -2570,7 +2570,7 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let plans = match self.plan_reviews(request, &parent, folders, result.matches(), folder) {
+        let plans = match self.plan_reviews(request, &parent, folders, result, folder) {
             Ok(plans) => plans,
             Err(outcome) => return outcome,
         };

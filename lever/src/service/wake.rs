@@ -206,7 +206,7 @@ impl Service {
                     rules,
                     caller,
                 } => {
-                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved);
+                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, &result);
                     if let Some(caller) = caller {
                         self.review_targets_reply(if caller.valid(self, &thread) {
                             check()
