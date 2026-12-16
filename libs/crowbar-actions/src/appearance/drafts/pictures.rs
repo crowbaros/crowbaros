@@ -3,10 +3,19 @@
 use super::Draft;
 use crate::{
     ActionError,
-    appearance::{BackgroundPreview, pictures::PictureFile, revision},
+    appearance::{
+        BackgroundPreview,
+        pictures::{self, PictureFile},
+        revision,
+    },
 };
 use crowbar_fs::FileTarget;
-use crowbar_theme::{extract, images, personalization::Accent, validate_filename};
+use crowbar_theme::{
+    artwork::{self, Recipe},
+    extract, images,
+    personalization::Accent,
+    validate_filename,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -24,10 +33,48 @@ pub enum PictureUse {
 
 #[derive(Clone, Debug)]
 pub struct Picture {
-    pub(super) source: PathBuf,
-    saved: Option<PictureFile>,
+    source: Source,
     name: String,
     preview: Arc<BackgroundPreview>,
+}
+
+#[derive(Clone, Debug)]
+enum Source {
+    Local(PathBuf),
+    Generated(Recipe),
+    Stored {
+        path: PathBuf,
+        file: PictureFile,
+        recipe: Option<Recipe>,
+    },
+}
+
+/// A finished, cancellable preview ready to add to a working draft.
+#[derive(Clone, Debug)]
+pub struct WallpaperStudy {
+    recipe: Recipe,
+    preview: Arc<BackgroundPreview>,
+}
+
+impl WallpaperStudy {
+    /// Prepare this study on a worker before presenting or accepting it.
+    pub fn render(recipe: Recipe, cancelled: &dyn Fn() -> bool) -> Result<Self, ActionError> {
+        let bytes = recipe.encode().map_err(ActionError::internal)?;
+        let digest = Sha256::digest(bytes).into();
+        let preview = BackgroundPreview::generated(recipe, digest, cancelled)?;
+        Ok(Self {
+            recipe,
+            preview: Arc::new(preview),
+        })
+    }
+
+    pub fn recipe(&self) -> Recipe {
+        self.recipe
+    }
+
+    pub fn preview(&self) -> &BackgroundPreview {
+        &self.preview
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +98,11 @@ impl Asset {
         PictureFile::open(dir, &self.relative(index)).map_err(|_| changed())
     }
 
-    pub(super) fn verified_bytes(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
+    pub(super) fn wallpaper(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
+        pictures::bundled_pixels(Path::new(&self.name), self.verified_bytes(dir, index)?)
+    }
+
+    fn verified_bytes(&self, dir: &Path, index: usize) -> Result<Vec<u8>, ActionError> {
         let bytes = self.file(dir, index)?.read().map_err(|_| changed())?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.digest {
             return Err(ActionError::corrupt_state("A saved draft picture changed."));
@@ -61,16 +112,11 @@ impl Asset {
 
     pub(super) fn open(&self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
         let file = self.file(dir, index)?;
-        let preview = BackgroundPreview::image(file.read().map_err(|_| changed())?)?;
-        if preview.digest != self.digest {
+        let picture = Picture::retained(dir.join(self.relative(index)), self.name.clone(), file)?;
+        if picture.preview.digest != self.digest {
             return Err(ActionError::corrupt_state("A saved draft picture changed."));
         }
-        Ok(Picture {
-            source: dir.join(self.relative(index)),
-            saved: Some(file),
-            name: self.name.clone(),
-            preview: Arc::new(preview),
-        })
+        Ok(picture)
     }
 }
 
@@ -83,14 +129,39 @@ impl Picture {
         &self.preview
     }
 
+    pub fn recipe(&self) -> Option<Recipe> {
+        match &self.source {
+            Source::Generated(recipe) => Some(*recipe),
+            Source::Stored { recipe, .. } => *recipe,
+            Source::Local(_) => None,
+        }
+    }
+
+    pub(super) fn saved_path(&self) -> Result<PathBuf, ActionError> {
+        match &self.source {
+            Source::Stored { path, .. } => Ok(path.clone()),
+            Source::Local(_) | Source::Generated(_) => Err(ActionError::internal("Save the draft first.")),
+        }
+    }
+
+    fn path(&self) -> Option<&Path> {
+        match &self.source {
+            Source::Local(path) | Source::Stored { path, .. } => Some(path),
+            Source::Generated(_) => None,
+        }
+    }
+
     pub(super) fn from_theme(path: &Path, name: String) -> Result<Self, ActionError> {
         let root = path.parent().ok_or_else(changed)?;
         let file = path.file_name().ok_or_else(changed)?;
         let handle = PictureFile::open(root, Path::new(file)).map_err(|_| changed())?;
-        let preview = BackgroundPreview::image(handle.read().map_err(|_| changed())?)?;
+        Self::retained(path.into(), name, handle)
+    }
+
+    fn retained(path: PathBuf, name: String, file: PictureFile) -> Result<Self, ActionError> {
+        let (preview, recipe) = BackgroundPreview::background(&path, file.read().map_err(|_| changed())?)?;
         Ok(Self {
-            source: path.into(),
-            saved: Some(handle),
+            source: Source::Stored { path, file, recipe },
             name,
             preview: Arc::new(preview),
         })
@@ -118,8 +189,7 @@ impl Picture {
         });
         Ok((
             Self {
-                source: file.path().to_owned(),
-                saved: None,
+                source: Source::Local(file.path().to_owned()),
                 name,
                 preview,
             },
@@ -128,9 +198,10 @@ impl Picture {
     }
 
     pub(super) fn stage(&mut self, staging: &Path, target: &Path, index: usize) -> Result<Asset, ActionError> {
-        let bytes = match &self.saved {
-            Some(file) => file.read().map_err(|_| changed())?,
-            None => images::read(&self.source).map_err(|_| changed())?,
+        let bytes = match &self.source {
+            Source::Stored { file, .. } => file.read().map_err(|_| changed())?,
+            Source::Local(path) => images::read(path).map_err(|_| changed())?,
+            Source::Generated(recipe) => recipe.encode().map_err(ActionError::internal)?,
         };
         let digest = self.preview.digest;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
@@ -142,8 +213,11 @@ impl Picture {
         };
         let relative = asset.relative(index);
         crowbar_fs::write_private_atomic(&staging.join(&relative), &bytes).map_err(revision::store_error)?;
-        self.saved = Some(PictureFile::open(staging, &relative).map_err(|_| changed())?);
-        self.source = target.join(relative);
+        self.source = Source::Stored {
+            file: PictureFile::open(staging, &relative).map_err(|_| changed())?,
+            path: target.join(relative),
+            recipe: self.recipe(),
+        };
         Ok(asset)
     }
 }
@@ -180,6 +254,40 @@ impl Draft {
         Ok(())
     }
 
+    /// Add the displayed study or update one generated wallpaper, preserving the draft colors.
+    pub fn use_wallpaper(&mut self, study: &WallpaperStudy, replace: Option<usize>) -> Result<(), ActionError> {
+        if let Some(index) = replace {
+            if self.pictures.get(index).and_then(Picture::recipe).is_none() {
+                return Err(ActionError::invalid_input("Choose a generated wallpaper to update."));
+            }
+        } else if self.pictures.len() >= PICTURE_LIMIT {
+            return Err(ActionError::invalid_input("A draft holds at most 16 wallpapers."));
+        }
+        let recipe = study.recipe;
+        if self
+            .pictures
+            .iter()
+            .enumerate()
+            .any(|(index, item)| Some(index) != replace && item.recipe() == Some(recipe))
+        {
+            return Err(ActionError::invalid_input("This wallpaper is already in the draft."));
+        }
+        let style = recipe.settings.generator.label().to_ascii_lowercase();
+        let name = format!("{style}-{}.{}", recipe.settings.seed, artwork::EXTENSION);
+        let picture = Picture {
+            source: Source::Generated(recipe),
+            name,
+            preview: study.preview.clone(),
+        };
+        self.selected = replace.unwrap_or(self.pictures.len());
+        if let Some(index) = replace {
+            self.pictures[index] = picture;
+        } else {
+            self.pictures.push(picture);
+        }
+        Ok(())
+    }
+
     /// Study a replacement picture or add a wallpaper while keeping the current palette.
     pub fn picture(&mut self, path: &Path, usage: PictureUse) -> Result<(), ActionError> {
         let add = usage == PictureUse::Add;
@@ -189,7 +297,7 @@ impl Draft {
         let (picture, samples) = Picture::read(path)?;
         if self.pictures.iter().enumerate().any(|(i, other)| {
             (add || i != self.selected)
-                && (other.source == picture.source || other.preview.digest == picture.preview.digest)
+                && (other.path() == picture.path() || other.preview.digest == picture.preview.digest)
         }) {
             return Err(ActionError::invalid_input("This picture is already in the draft."));
         }

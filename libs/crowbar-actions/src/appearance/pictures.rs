@@ -5,30 +5,75 @@ use super::{
     AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, SaveResult, WallpaperOrigin, store::saved,
 };
 use crate::ActionError;
-use crowbar_theme::{images, store::WallpaperEdit};
+use crowbar_theme::{
+    artwork::{self, Recipe},
+    images,
+    store::{WallpaperEdit, read_recipe},
+};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, os::unix::fs::FileExt, path::Path, sync::Arc};
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::{FileExt, MetadataExt},
+    path::Path,
+    sync::Arc,
+};
 
 #[derive(Clone, Debug)]
-pub(super) struct PictureFile(Arc<fs::File>);
+pub(super) struct PictureFile {
+    file: Arc<fs::File>,
+    limit: u64,
+}
 
 impl PictureFile {
     pub(super) fn open(root: &Path, name: &Path) -> Result<Self, crowbar_fs::ReadError> {
-        let (file, _) = crowbar_fs::open_regular_beneath_nofollow(root, name, Some(images::MAX_FILE))?;
-        Ok(Self(Arc::new(file)))
+        let recipe = artwork::is_recipe(name);
+        let limit = if recipe {
+            artwork::MAX_RECIPE_BYTES
+        } else {
+            images::MAX_FILE
+        };
+        let (file, meta) = crowbar_fs::open_regular_beneath_nofollow(root, name, Some(limit))?;
+        if recipe && meta.nlink() != 1 {
+            return Err(crowbar_fs::ReadError::NotRegularFile);
+        }
+        Ok(Self {
+            file: Arc::new(file),
+            limit,
+        })
     }
 
     pub(super) fn read(&self) -> Result<Vec<u8>, crowbar_fs::ReadError> {
-        let size = self.0.metadata()?.len();
-        if size > images::MAX_FILE {
-            return Err(crowbar_fs::ReadError::TooLarge {
-                max_bytes: images::MAX_FILE,
-            });
+        let size = self.file.metadata()?.len();
+        if size > self.limit {
+            return Err(crowbar_fs::ReadError::TooLarge { max_bytes: self.limit });
         }
         let mut bytes = vec![0; size as usize];
-        self.0.read_exact_at(&mut bytes, 0)?;
+        self.file.read_exact_at(&mut bytes, 0)?;
         Ok(bytes)
     }
+}
+
+pub(super) fn read_background(path: &Path) -> Result<Vec<u8>, String> {
+    if artwork::is_recipe(path) {
+        read_recipe(path)
+    } else {
+        images::read(path)
+    }
+}
+
+pub(super) fn bundled_pixels(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, ActionError> {
+    if artwork::is_recipe(path) {
+        let recipe = Recipe::decode(&bytes).map_err(ActionError::invalid_input)?;
+        let rgba = recipe.render(2560, 1440, &|| false).ok_or_else(render_error)?;
+        return encode(WallpaperOrigin::Bundled, 2560, 1440, &rgba);
+    }
+    let image = images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
+    encode(WallpaperOrigin::Bundled, image.width(), image.height(), image.as_raw())
+}
+
+fn render_error() -> ActionError {
+    ActionError::unavailable("Could not draw this wallpaper. Try again.")
 }
 
 /// A bounded local preview and the fingerprint of its source file.
@@ -51,18 +96,41 @@ impl std::fmt::Debug for BackgroundPreview {
 
 impl BackgroundPreview {
     pub(super) fn file(source: &Path) -> Result<Self, ActionError> {
-        Self::image(images::read(source).map_err(ActionError::io)?)
+        Self::background(source, read_background(source).map_err(ActionError::io)?).map(|(preview, _)| preview)
     }
 
-    pub(super) fn image(bytes: Vec<u8>) -> Result<Self, ActionError> {
-        let digest = Sha256::digest(&bytes).into();
-        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
+    pub(super) fn generated(
+        recipe: Recipe,
+        digest: [u8; 32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, ActionError> {
+        let width = 384;
+        let height = 216;
+        let rgba = recipe.render(width, height, cancelled).ok_or_else(render_error)?;
         Ok(Self {
-            width: picture.width(),
-            height: picture.height(),
-            rgba: picture.into_raw(),
+            width,
+            height,
+            rgba,
             digest,
         })
+    }
+
+    pub(super) fn background(source: &Path, bytes: Vec<u8>) -> Result<(Self, Option<Recipe>), ActionError> {
+        let digest = Sha256::digest(&bytes).into();
+        if artwork::is_recipe(source) {
+            let recipe = Recipe::decode(&bytes).map_err(ActionError::invalid_input)?;
+            return Ok((Self::generated(recipe, digest, &|| false)?, Some(recipe)));
+        }
+        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
+        Ok((
+            Self {
+                width: picture.width(),
+                height: picture.height(),
+                rgba: picture.into_raw(),
+                digest,
+            },
+            None,
+        ))
     }
 
     pub(super) fn stored(bytes: &[u8]) -> Result<Self, ActionError> {

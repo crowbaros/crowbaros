@@ -197,7 +197,7 @@ fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<
     if let Some(index) = draft.selected() {
         pictures[..=index].rotate_right(1);
     }
-    let sources = pictures.iter().map(|p| p.source.clone()).collect::<Vec<_>>();
+    let sources = pictures.iter().map(|p| p.saved_path()).collect::<Result<Vec<_>, _>>()?;
     let expected = draft
         .saved
         .as_ref()

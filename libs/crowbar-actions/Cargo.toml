@@ -15,7 +15,7 @@ crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-spelling = { path = "../crowbar-spelling" }
-crowbar-theme = { path = "../crowbar-theme", features = ["validation"] }
+crowbar-theme = { path = "../crowbar-theme", features = ["procedural", "validation"] }
 fulcrum-wire = { path = "../../compositor/wire" }
 libc = { workspace = true }
 rustix = { workspace = true, features = ["event", "fs", "pipe"] }

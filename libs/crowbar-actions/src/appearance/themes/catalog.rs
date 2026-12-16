@@ -4,8 +4,11 @@ use super::{
     AppearanceError, AppearanceField, AppearancePaths, Background, PreparedTheme, applied, finish, load_for_edit,
     revision,
 };
-use crate::{ActionError, appearance::pictures::PictureFile};
-use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, images};
+use crate::{
+    ActionError,
+    appearance::pictures::{PictureFile, read_background},
+};
+use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, artwork, images};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
 use std::{
@@ -104,9 +107,13 @@ impl PersonalDesign {
                 background = Some(first);
             } else {
                 let path = source.join("backgrounds").join(image);
-                let bytes = images::read(&path).map_err(ActionError::invalid_input)?;
+                let bytes = read_background(&path).map_err(ActionError::invalid_input)?;
+                if artwork::is_recipe(&path) {
+                    artwork::Recipe::decode(&bytes).map_err(ActionError::invalid_input)?;
+                } else {
+                    images::validate(&bytes).map_err(ActionError::invalid_input)?;
+                }
                 other_images.push((path, Sha256::digest(&bytes).into()));
-                images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
             }
         }
 
@@ -140,7 +147,7 @@ impl PersonalDesign {
         }
         if scratch.get_theme(&theme.id).as_ref() != Some(&theme)
             || !other_images.iter().all(|(path, digest)| {
-                images::read(path).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == *digest)
+                read_background(path).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == *digest)
             })
         {
             return Err(ActionError::conflict("The design changed while saving. Review it and try again.").into());
