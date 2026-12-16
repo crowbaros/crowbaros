@@ -39,25 +39,31 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
 
 ## Import an Omarchy theme
 
-1. Choose **Import Omarchy…** (Ctrl+P) and open the theme's
-   `colors.toml` in Files. You can start here or from the draft editor.
-   If you have unsaved edits, **Keep editing** has focus first.
-2. Check the colors and desktop preview. Below the preview, read the
-   source, credits, inferred roles, skipped fields and export limits.
-   Scroll or press Shift+Page Down. **Edit colors** shows the individual
-   roles and contrast checks.
-3. Select a wallpaper or keep the first one. Studio takes pictures
-   from `backgrounds/` in filename order. A theme without pictures
-   opens on its canvas color. [Add a picture or generate one](#generate-a-wallpaper)
+Choose [**Import Omarchy…**](docs/assets/omarchy-start.webp) (Ctrl+P)
+and open the theme’s `colors.toml` in Files. You can start here or
+from the draft editor. If you have unsaved edits,
+[**Keep editing**](docs/assets/omarchy-guard.webp) has focus first.
+
+![Estuary’s desktop preview, editable colors, credits and import details.](docs/assets/omarchy-preview.webp)
+
+1. Check the preview. Scroll or press Shift+Page Down to read the source,
+   [credits](docs/assets/omarchy-credits.webp), inferred roles, skipped
+   fields and export limits. **Edit colors** shows the individual roles
+   and contrast checks.
+2. [Select a wallpaper](docs/assets/omarchy-pictures.webp) or keep the
+   first one. Studio takes pictures from `backgrounds/` in filename order.
+   A [theme without pictures](docs/assets/omarchy-paper.webp) opens on
+   its canvas color. [Add a picture or generate one](#generate-a-wallpaper)
    if you like.
-4. Name the design and choose **Save draft** (Ctrl+S). Open it again
-   from **Drafts** (Ctrl+B), even if you move the original folder.
-   **Save as new theme…** adds a personal copy. **Apply** is separate.
+3. Name the design and choose **Save draft** (Ctrl+S). Open the
+   [saved copy](docs/assets/omarchy-saved.webp) from **Drafts** (Ctrl+B),
+   even if you move the original folder. **Save as new theme…** adds a
+   personal copy. **Apply** is separate.
 
 Conversion works offline. Studio leaves scripts and app settings alone.
 If a palette or picture fails the [format checks](../../docs/appearance/theme-spec.md#omarchy-import),
-your current draft stays open. If a picture changes after preview,
-import again and check the result before saving.
+your current draft stays open. If [a picture changes](docs/assets/omarchy-changed.webp)
+after preview, import again and check the result before saving.
 
 [Export](#export-a-theme) keeps the credits and leaves imported pictures
 out. Make sure you have permission to share the colors.
