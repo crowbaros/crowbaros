@@ -104,7 +104,21 @@ fn invalid(error: ValidationError) -> ActionError {
     ActionError::invalid_input(error.to_string())
 }
 
+/// Explain an invalid public credit before the person chooses a destination.
+pub fn credit_error(author: &str) -> Option<&'static str> {
+    if author.trim().is_empty() {
+        Some("Enter a public credit.")
+    } else if !crowbar_theme::validation::public_label(author) {
+        Some("Use a name without paths or addresses.")
+    } else {
+        None
+    }
+}
+
 fn credit(author: &str, license: &str) -> Result<Attribution, ActionError> {
+    if let Some(error) = credit_error(author) {
+        return Err(ActionError::invalid_input(error));
+    }
     if !matches!(license, "CC0-1.0" | "CC-BY-4.0") {
         return Err(ActionError::invalid_input("Choose CC-BY-4.0 or CC0-1.0 for your work."));
     }

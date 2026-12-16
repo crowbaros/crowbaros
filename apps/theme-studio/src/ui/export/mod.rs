@@ -5,7 +5,7 @@ use crowbar_actions::appearance::{AppearancePaths, drafts::DraftSummary};
 pub(super) use view::panel;
 
 use super::{Action, ControlSpec, Draft, Studio, StudioControl as Control, toggled};
-use crowbar_actions::appearance::export::{ExportReport, ExportSource, ThemeExportArgs};
+use crowbar_actions::appearance::export::{ExportReport, ExportSource, ThemeExportArgs, credit_error};
 use crowbar_ui::{FocusPool, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
@@ -30,16 +30,6 @@ struct Review {
 enum Failure {
     Credit(&'static str),
     Export(String),
-}
-
-fn credit_error(author: &str) -> Option<Failure> {
-    if author.trim().is_empty() {
-        Some(Failure::Credit("Enter a public credit."))
-    } else if !crowbar_theme::validation::public_label(author.trim()) {
-        Some(Failure::Credit("Use a name without paths or addresses."))
-    } else {
-        None
-    }
 }
 
 pub(super) struct Workspace {
@@ -115,7 +105,7 @@ impl Workspace {
                 && let Some(page) = &mut s.export
                 && matches!(page.error, Some(Failure::Credit(_)))
             {
-                page.error = credit_error(&field.read(cx).value());
+                page.error = credit_error(field.read(cx).value().trim()).map(Failure::Credit);
                 cx.notify();
             }
         });
@@ -166,7 +156,7 @@ impl Workspace {
             Command::Choose => {
                 let author = self.author.read(cx).value().trim().to_owned();
                 if let Some(error) = credit_error(&author) {
-                    self.error = Some(error);
+                    self.error = Some(Failure::Credit(error));
                     self.author.read(cx).focus_handle(cx).focus(w, cx);
                     return Outcome::Stay;
                 }

@@ -8,7 +8,7 @@ publish = false
 
 [features]
 default = ["ui"]
-ui = ["crowbar-theme/procedural", "crowbar-theme/validation", "dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+ui = ["crowbar-theme/procedural", "dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
 test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
