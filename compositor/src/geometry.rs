@@ -106,6 +106,18 @@ impl Region {
             .is_some_and(|(add, _)| *add)
     }
 
+    pub(crate) fn has_covering_rect(&self, area: Rect) -> bool {
+        for (add, rect) in self.operations.iter().rev() {
+            if *add && rect.intersection(&area) == area {
+                return !area.is_empty();
+            }
+            if !add && rect.overlaps(&area) {
+                return false;
+            }
+        }
+        false
+    }
+
     /// The region that holds every point of a rectangle.
     #[cfg(any(test, feature = "test-support"))]
     pub fn of(rect: Rect) -> Self {
@@ -171,6 +183,20 @@ mod tests {
         assert!(!region.contains(50, 50));
         region.apply(true, Rect::new(45, 45, 5, 5));
         assert!(region.contains(47, 47));
+    }
+
+    #[test]
+    fn a_covering_rectangle_must_have_no_holes_in_the_area() {
+        let area = Rect::new(0, 0, 100, 100);
+        let mut region = Region::of(Rect::new(-10, -10, 120, 120));
+        region.apply(false, Rect::new(100, 10, 5, 5));
+        assert!(region.has_covering_rect(area));
+        region.apply(false, Rect::new(50, 50, 1, 1));
+        assert!(!region.has_covering_rect(area));
+        region.apply(true, Rect::new(0, 0, 50, 100));
+        assert!(!region.has_covering_rect(area));
+        region.apply(true, area);
+        assert!(region.has_covering_rect(area));
     }
 
     #[test]

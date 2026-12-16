@@ -122,6 +122,79 @@ fn a_still_output_has_no_damage() {
 }
 
 #[test]
+fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::wayland::{wl_compositor, wl_region, wl_surface},
+    };
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let size = (160, 120);
+    let green = 0xff00_8000;
+    let red = 0xff80_0000;
+    let window = client.open_toplevel("below", "test.below", size, 0xff00_0080).unwrap();
+    let cover = client.open_subsurface(&window, size, green).unwrap();
+    let global = client.compositor().unwrap();
+    let region = client.new_id(wl_region::NAME);
+    client
+        .request(global, wl_compositor::Request::CreateRegion { id: region })
+        .unwrap();
+    client
+        .request(
+            region.0,
+            wl_region::Request::Add {
+                x: 0,
+                y: 0,
+                width: size.0,
+                height: size.1,
+            },
+        )
+        .unwrap();
+    let opaque = || wl_surface::Request::SetOpaqueRegion {
+        region: Some(ObjectId(region.0)),
+    };
+    client.request(cover, opaque()).unwrap();
+    client.request(cover, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+    if next_frame(&compositor).is_none() {
+        return;
+    }
+
+    let at = compositor.with(|state| state.window_rects()[0]);
+    client.redraw(&window, size, red).unwrap();
+    let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+    assert_eq!(damage, [at]);
+    assert!(same(&drawn, &whole));
+    assert_eq!(drawn.pixel(at.x + 30, at.y + 30), Some(green));
+
+    let hole = Rect::new(20, 20, 40, 40);
+    client
+        .request(
+            region.0,
+            wl_region::Request::Subtract {
+                x: hole.x,
+                y: hole.y,
+                width: hole.width,
+                height: hole.height,
+            },
+        )
+        .unwrap();
+    client.request(cover, opaque()).unwrap();
+    client.request(region.0, wl_region::Request::Destroy).unwrap();
+    let pixels = client
+        .painted_buffer(size, |x, y| if hole.contains(x, y) { 0 } else { green })
+        .unwrap();
+    client.show(cover, Some(&pixels)).unwrap();
+    client.roundtrip().unwrap();
+    let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+    assert_eq!(damage, [at]);
+    assert!(same(&drawn, &whole));
+    assert_eq!(drawn.pixel(at.x + 30, at.y + 30), Some(red));
+    assert_eq!(drawn.pixel(at.x + 10, at.y + 10), Some(green));
+}
+
+#[test]
 fn a_focus_change_redraws_both_frames() {
     let compositor = Compositor::start();
     let mut client = compositor.app();

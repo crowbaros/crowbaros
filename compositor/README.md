@@ -456,7 +456,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   surface's commits for damage. When elements move, appear, or go away, it
   counts matching elements between the first and last differences and checks
   their drawing order. A buffer is brought up to date with the damage of
-  every frame since it was last drawn. EGL, GLES, and GBM are loaded at run
+  every frame since it was last drawn. For each damaged rectangle, the
+  renderer skips what lies behind a solid colour or an opaque surface that
+  covers the rectangle. XRGB8888 buffers are opaque. For other buffers the
+  client must mark the whole surface opaque. EGL, GLES, and GBM are loaded at run
   time, so building Fulcrum needs none of them.
 - **The nested backend**, for development: the desktop in a window on a host
   session. Only in a build with `--features nested`, which Base never is.

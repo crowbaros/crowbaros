@@ -73,6 +73,7 @@ pub(crate) struct GpuContent {
     pub texture: Rc<Texture>,
     pub size: (i32, i32),
     pub buffer: BufferId,
+    pub opaque: bool,
     /// Explicit sync's release point, signalled when the last holder lets go.
     pub release: Option<crate::model::timeline::Point>,
 }
