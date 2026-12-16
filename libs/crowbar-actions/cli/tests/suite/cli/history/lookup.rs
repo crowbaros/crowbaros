@@ -136,3 +136,194 @@ fn missing_matches_and_invalid_dates_never_create_a_desktop_or_restore_a_nearby_
     }
     assert!(!home.xdg_config.exists());
 }
+
+#[test]
+fn selecting_a_dated_revision_restores_that_choice_and_the_restore_is_itself_reversible() {
+    let home = TempHome::new("history-reversible");
+    save_at(&home, 1_730_606_400, false, &["--theme=light", "--high-contrast=true"]);
+    save_at(&home, 1_730_615_459, true, &["--theme=warm-paper", "--style=soft"]);
+    save_at(
+        &home,
+        1_730_696_400,
+        false,
+        &["--density=compact", "--high-contrast=false"],
+    );
+    let unchanged = result(&home, &["appearance", "history"]);
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let history = catalog
+        .actions
+        .iter()
+        .find(|a| a.thing == "appearance" && a.act == "history")
+        .unwrap();
+    assert!(!history.mutates && !history.needs_root);
+    assert!(history.description.contains("ask which revision"));
+    for flag in ["on", "at", "agent", "before"] {
+        assert!(history.input_schema["properties"].get(flag).is_some());
+    }
+    let page = local(&home, &["--input", r#"{"on":"2024-11-03"}"#]);
+    assert_eq!(page["lookup"]["status"], "choose");
+    assert_eq!(page["entries"].as_array().unwrap().len(), 2);
+    let human = home.run_with_env(
+        &["appearance", "history", "--on=2024-11-03"],
+        None,
+        &[("TZ", "America/New_York")],
+    );
+    let human = String::from_utf8(human.stdout).unwrap();
+    for text in [
+        "Which revision",
+        "00:00:00 -04:00",
+        "01:30:59 -05:00",
+        "Agent",
+        "Current revision 3",
+    ] {
+        assert!(human.contains(text), "{human}");
+    }
+    assert_eq!(result(&home, &["appearance", "history"]), unchanged);
+    let request =
+        json!({"revision":page["entries"][1]["revision"],"expected_revision":page["lookup"]["current_revision"]});
+    let restored = result(&home, &["appearance", "restore", "--input", &request.to_string()]);
+    assert_eq!(restored["revision"], 4);
+    assert_eq!(restored["theme_id"], "nullkeel-light");
+    assert_eq!(restored["high_contrast"], true);
+    let reverted = result(&home, &["theme", "undo", "4", "--expected-revision=4"]);
+    assert_eq!(reverted["revision"], 5);
+    let after = result(&home, &["appearance", "history"]);
+    assert_eq!(after["entries"][0]["after"], unchanged["entries"][0]["after"]);
+    assert_eq!(after["entries"][1]["after"], page["entries"][1]["after"]);
+}
+
+#[test]
+fn an_agent_undo_reviews_the_named_edit_without_reverting_a_later_personal_choice() {
+    let home = TempHome::new("agent-edit");
+    save_at(&home, 1_730_606_400, true, &["--theme=light", "--style=glass"]);
+    save_at(&home, 1_730_615_459, false, &["--density=compact"]);
+    let before = result(&home, &["appearance", "history"]);
+    let undo = ["theme", "undo", "1", "--agent", "--expected-revision=2"];
+    let review = result(&home, &[&undo[..], &["--review"]].concat());
+    assert_eq!(review["status"], "review");
+    assert_eq!(review["revision"], 2);
+    assert_eq!(review["source_from_agent"], true);
+    assert_eq!(
+        review["values"],
+        json!([
+            {"field":"theme","current":"nullkeel-light","proposed":"nullkeel-dark"},
+            {"field":"style","current":"Glass","proposed":"Crowbar"}
+        ])
+    );
+    assert_eq!(review["conflicts"], json!([]));
+    assert!(review.get("applications").is_none());
+    for args in [
+        &["--agent"][..],
+        &["1", "--agent"],
+        &["--review"],
+        &["2", "--agent", "--expected-revision=2"],
+        &["1", "--review", "--overlap=replace", "--expected-revision=2"],
+        &["1", "--agent", "--agent", "--expected-revision=2"],
+        &["--input", r#"{"revision":1,"agent":null}"#],
+        &["--input", r#"{"revision":1,"review":null}"#],
+        &["--input", r#"{"revision":1,"review":true,"file":"example"}"#],
+    ] {
+        refused(&home, &[&["theme", "undo"][..], args].concat(), ErrorKind::InvalidInput);
+    }
+    assert_eq!(result(&home, &["appearance", "history"]), before);
+    let committed = result(&home, &undo);
+    assert_eq!(committed["status"], "applied");
+    assert_eq!(committed["revision"], 3);
+    assert_eq!(committed["visuals"]["style"], "crowbar");
+    assert_eq!(committed["visuals"]["density"], "compact");
+    assert_eq!(committed["theme_id"], "nullkeel-dark");
+    refused(&home, &undo, ErrorKind::Conflict);
+}
+
+#[test]
+fn agent_overlaps_show_current_and_proposed_values_and_keep_both_decisions_guarded() {
+    for decision in ["keep", "replace"] {
+        let home = TempHome::new("agent-overlap");
+        save_at(
+            &home,
+            1_730_606_400,
+            true,
+            &["--style=glass", "--corners=square", "--accent=#aabbcc"],
+        );
+        save_at(
+            &home,
+            1_730_615_459,
+            false,
+            &["--style=soft", "--density=compact", "--accent=#bb7766"],
+        );
+        let before = result(&home, &["appearance", "history"]);
+        let request = json!({"revision":1,"expected_revision":2,"agent":true});
+        let question = result(&home, &["theme", "undo", "--input", &request.to_string()]);
+        assert_eq!(question["status"], "needs-decision");
+        assert_eq!(question["conflicts"], json!(["accent", "style"]));
+        assert_eq!(question["fields"], json!(["corners"]));
+        assert_eq!(
+            question["values"],
+            json!([
+                {"field":"corners","current":"Square","proposed":"Inherit"},
+                {"field":"style","current":"Soft","proposed":"Crowbar"}
+            ])
+        );
+        assert_eq!(question["accent_conflicts"][0]["before"], "#bb7766");
+        assert_eq!(question["accent_conflicts"][0]["after"], Value::Null);
+        let human = run(
+            &home,
+            &["theme", "undo", "1", "--agent", "--review", "--expected-revision=2"],
+            None,
+        );
+        for text in [
+            "Style · Soft → Crowbar",
+            "Corners · Square → Inherit",
+            "#bb7766 → inherited",
+            "--agent",
+        ] {
+            assert!(human.contains(text), "{human}");
+        }
+        assert_eq!(result(&home, &["appearance", "history"]), before);
+        result(&home, &["appearance", "set", "--high-contrast=true"]);
+        let args = ["theme", "undo", "1", "--agent", "--overlap", decision];
+        refused(
+            &home,
+            &[&args[..], &["--expected-revision=2"]].concat(),
+            ErrorKind::Conflict,
+        );
+        let review = result(
+            &home,
+            &["theme", "undo", "1", "--agent", "--review", "--expected-revision=3"],
+        );
+        assert_eq!(review["values"], question["values"]);
+        let answer = result(&home, &[&args[..], &["--expected-revision=3"]].concat());
+        assert_eq!(answer["revision"], 4);
+        assert_eq!(
+            answer["visuals"]["style"],
+            if decision == "keep" { "soft" } else { "crowbar" }
+        );
+        assert_eq!(
+            answer["theme_accent"],
+            if decision == "keep" {
+                json!("#bb7766")
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(answer["visuals"]["corners"], "inherit");
+        assert_eq!(answer["visuals"]["density"], "compact");
+        assert_eq!(answer["high_contrast"], true);
+    }
+}
+
+#[test]
+fn a_decision_must_name_keep_or_replace_as_a_string() {
+    let home = TempHome::new("history-decision");
+    two_edits(&home);
+    let before = result(&home, &["appearance", "history"]);
+    for action in ["replace", "keep"] {
+        let input = json!({"revision":1, "expected_revision":2, "overlap":{(action):null}});
+        refused(
+            &home,
+            &["theme", "undo", "--input", &input.to_string()],
+            ErrorKind::InvalidInput,
+        );
+        assert_eq!(result(&home, &["appearance", "history"]), before);
+    }
+}

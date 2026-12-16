@@ -4172,3 +4172,48 @@ fn an_existing_catalog_picture_and_a_contrast_edit_share_a_revision() {
     assert!(fields.contains(&AppearanceField::HighContrast));
     assert_eq!(revision(&fx), saved.revision);
 }
+
+#[test]
+fn an_agent_undo_review_reads_without_the_writer_and_rejects_a_stale_or_removed_change() {
+    use crowbar_theme::store::WallpaperEdit;
+    let fx = Fixture::new("review-agent");
+    let store = fx.paths.theme_store();
+    let mut agent = store.lock_appearance().unwrap().with_agent_source(true);
+    let mut prefs = agent.current().preferences();
+    prefs.high_contrast = true;
+    agent.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    let mut writer = agent.with_agent_source(false);
+    prefs.studio = true;
+    writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    let review = ThemeUndoArgs {
+        revision: Some(1),
+        expected_revision: Some(2),
+        agent: true,
+        review: true,
+        ..Default::default()
+    };
+    let before = store.active_fingerprint();
+    let plan = undo(&fx.paths, &review).unwrap();
+    assert_eq!(plan.status, HistoryStatus::Review);
+    assert_eq!(plan.fields, [AppearanceField::HighContrast]);
+    assert_eq!(plan.values[0].current, "on");
+    assert_eq!(plan.values[0].proposed, "off");
+    assert!(plan.appearance.studio);
+    assert!(plan.applications.is_none());
+    assert_eq!(store.active_fingerprint(), before);
+    prefs.reduced_motion = !prefs.reduced_motion;
+    writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    assert_eq!(undo(&fx.paths, &review).unwrap_err().kind, ErrorKind::Conflict);
+    writer.remove_history(1).unwrap();
+    drop(writer);
+    let head = store.active_fingerprint();
+    for read in [true, false] {
+        let removed = ThemeUndoArgs {
+            expected_revision: Some(3),
+            review: read,
+            ..review
+        };
+        assert_eq!(undo(&fx.paths, &removed).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(store.active_fingerprint(), head);
+    }
+}

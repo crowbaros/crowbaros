@@ -5,11 +5,14 @@ use super::{
     IconChange, NoAnimations, WallpaperOrigin, revision, store,
 };
 use crate::ActionError;
-use crowbar_theme::store::{AppearanceLock, HistoryPlan};
+use crowbar_theme::store::{AppearanceLock, HistoryPlan, HistoryValues, SavedAppearance};
 use serde::{Deserialize, Serialize};
 use std::io;
 
 mod lookup;
+mod review;
+pub use review::UndoValue;
+pub(crate) use review::history_label;
 
 pub(crate) use lookup::HISTORY_PAGE_SIZE;
 pub use lookup::{AppearanceHistoryArgs, HistoryLookup, HistoryPage, LookupStatus, history};
@@ -55,10 +58,22 @@ pub struct RemovalResult {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", try_from = "String")]
 pub enum Overlap {
     Keep,
     Replace,
+}
+
+impl TryFrom<String> for Overlap {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "keep" => Ok(Self::Keep),
+            "replace" => Ok(Self::Replace),
+            _ => Err("Choose keep or replace for later edits."),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +97,10 @@ pub struct ThemeUndoArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub overlap: Option<Overlap>,
+    #[serde(default)]
+    pub agent: bool,
+    #[serde(default)]
+    pub review: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,12 +109,16 @@ pub enum HistoryStatus {
     Applied,
     Unchanged,
     NeedsDecision,
+    Review,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryResult {
     pub status: HistoryStatus,
     pub source_revision: u64,
+    pub source_from_agent: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<UndoValue>,
     #[serde(flatten)]
     pub appearance: Appearance,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,7 +254,7 @@ pub fn restore(paths: &AppearancePaths, args: &AppearanceRestoreArgs) -> Result<
     valid_revision(args.revision)?;
     let lock = writer(paths, args.expected_revision)?;
     let plan = lock.prepare_restore(args.revision).map_err(error)?;
-    apply(paths, lock, args.revision, plan, false)
+    apply(paths, lock, args.revision, plan)
 }
 
 /// Undo one change. A decision about later edits must name both the source
@@ -239,6 +262,28 @@ pub fn restore(paths: &AppearancePaths, args: &AppearanceRestoreArgs) -> Result<
 pub fn undo(paths: &AppearancePaths, args: &ThemeUndoArgs) -> Result<HistoryResult, ActionError> {
     if let Some(value) = args.revision {
         valid_revision(value)?;
+    }
+    if let Some(value) = args.expected_revision {
+        valid_revision(value)?;
+    }
+    if args.agent && (args.revision.is_none() || args.expected_revision.is_none()) {
+        return Err(ActionError::invalid_input(
+            "Choose an Agent edit and the current revision from appearance history.",
+        ));
+    }
+    if args.review {
+        let source = args
+            .revision
+            .ok_or_else(|| ActionError::invalid_input("Choose a revision to review."))?;
+        if args.overlap.is_some() {
+            return Err(ActionError::invalid_input(
+                "Review the edit before deciding how to handle overlaps.",
+            ));
+        }
+        let (current, plan) = paths.theme_store().review_undo(source).map_err(error)?;
+        revision::check_revision(&current, args.expected_revision)?;
+        args.check_source(&plan)?;
+        return Ok(HistoryResult::review(paths, &current, source, &plan));
     }
     if args.overlap.is_some() && (args.revision.is_none() || args.expected_revision.is_none()) {
         return Err(ActionError::invalid_input(
@@ -255,8 +300,46 @@ pub fn undo(paths: &AppearancePaths, args: &ThemeUndoArgs) -> Result<HistoryResu
         _ => lock.prepare_undo(source),
     }
     .map_err(error)?;
-    let needs_decision = args.overlap.is_none() && !plan.conflicts().is_empty();
-    apply(paths, lock, source, plan, needs_decision)
+    args.check_source(&plan)?;
+    if args.overlap.is_none() && !plan.conflicts().is_empty() {
+        return Ok(HistoryResult::review(paths, lock.current(), source, &plan));
+    }
+    apply(paths, lock, source, plan)
+}
+
+impl ThemeUndoArgs {
+    fn check_source(&self, plan: &HistoryPlan) -> Result<(), ActionError> {
+        if self.agent && !plan.source_from_agent() {
+            return Err(ActionError::invalid_input(
+                "That revision is not marked as an Agent edit.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl HistoryResult {
+    fn planned(paths: &AppearancePaths, current: &SavedAppearance, source_revision: u64, plan: &HistoryPlan) -> Self {
+        Self {
+            status: HistoryStatus::Unchanged,
+            source_revision,
+            source_from_agent: plan.source_from_agent(),
+            values: Vec::new(),
+            appearance: Appearance::from_saved(current, &paths.theme_store()),
+            applications: None,
+            fields: plan.fields().to_vec(),
+            conflicts: plan.conflicts().to_vec(),
+            accent_changes: plan.accent_changes(current),
+            accent_conflicts: plan.accent_conflicts().to_vec(),
+            icon_changes: plan.icon_changes(current),
+            icon_conflicts: plan.icon_conflicts().to_vec(),
+            cursor_changes: plan.cursor_changes(current),
+            cursor_conflicts: plan.cursor_conflicts().to_vec(),
+            font_changes: plan.font_changes(current),
+            font_conflicts: plan.font_conflicts().to_vec(),
+            warnings: Vec::new(),
+        }
+    }
 }
 
 fn apply(
@@ -264,71 +347,35 @@ fn apply(
     mut lock: AppearanceLock,
     source_revision: u64,
     plan: HistoryPlan,
-    needs_decision: bool,
 ) -> Result<HistoryResult, ActionError> {
-    let store = paths.theme_store();
-    let before = lock.current().effective_colors();
-    let fields = plan.fields().to_vec();
-    let conflicts = plan.conflicts().to_vec();
-    let accent_changes = plan.accent_changes(lock.current());
-    let accent_conflicts = plan.accent_conflicts().to_vec();
-    let icon_changes = plan.icon_changes(lock.current());
-    let icon_conflicts = plan.icon_conflicts().to_vec();
-    let cursor_changes = plan.cursor_changes(lock.current());
-    let cursor_conflicts = plan.cursor_conflicts().to_vec();
-    let font_changes = plan.font_changes(lock.current());
-    let font_conflicts = plan.font_conflicts().to_vec();
-    let status = if needs_decision {
-        HistoryStatus::NeedsDecision
-    } else if fields.is_empty() {
-        HistoryStatus::Unchanged
-    } else {
-        for wallpaper in plan.builtin_wallpapers(lock.current()) {
-            if !builtin_available(&store.wallpaper_path(wallpaper)) {
-                return Err(ActionError::unavailable(format!(
-                    "{} is missing or damaged. Repair it before applying this change.",
-                    wallpaper.label()
-                )));
-            }
-        }
-        store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
-        HistoryStatus::Applied
-    };
-    let appearance = Appearance::from_saved(lock.current(), &store);
-    let update_apps = status == HistoryStatus::Applied
-        && fields.iter().any(|f| {
-            matches!(
-                f,
-                AppearanceField::Theme
-                    | AppearanceField::Studio
-                    | AppearanceField::Accent
-                    | AppearanceField::HighContrast
-            )
-        });
-    let applications = update_apps.then(|| {
-        let changed = before != lock.current().effective_colors();
-        super::projection::project(paths, lock, changed)
-    });
-    let mut warnings = Vec::new();
-    if let Some(report) = applications {
-        warnings.extend(report.warning());
-        warnings.extend(report.restart_notice());
+    let mut result = HistoryResult::planned(paths, lock.current(), source_revision, &plan);
+    if result.fields.is_empty() {
+        return Ok(result);
     }
-    Ok(HistoryResult {
-        status,
-        source_revision,
-        appearance,
-        applications,
-        fields,
-        conflicts,
-        accent_changes,
-        accent_conflicts,
-        font_changes,
-        font_conflicts,
-        icon_changes,
-        icon_conflicts,
-        cursor_changes,
-        cursor_conflicts,
-        warnings,
-    })
+    let store = paths.theme_store();
+    for wallpaper in plan.builtin_wallpapers(lock.current()) {
+        if !builtin_available(&store.wallpaper_path(wallpaper)) {
+            return Err(ActionError::unavailable(format!(
+                "{} is missing or damaged. Repair it before applying this change.",
+                wallpaper.label()
+            )));
+        }
+    }
+    let before = lock.current().effective_colors();
+    store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
+    result.status = HistoryStatus::Applied;
+    result.appearance = Appearance::from_saved(lock.current(), &store);
+    if result.fields.iter().any(|f| {
+        matches!(
+            f,
+            AppearanceField::Theme | AppearanceField::Studio | AppearanceField::Accent | AppearanceField::HighContrast
+        )
+    }) {
+        let changed = before != lock.current().effective_colors();
+        let report = super::projection::project(paths, lock, changed);
+        result.warnings.extend(report.warning());
+        result.warnings.extend(report.restart_notice());
+        result.applications = Some(report);
+    }
+    Ok(result)
 }

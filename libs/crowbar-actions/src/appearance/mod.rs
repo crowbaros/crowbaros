@@ -26,12 +26,12 @@ pub use crowbar_theme::store::{
 };
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
 pub use favorites::{FavoriteResult, ThemeFavoriteArgs, ThemeHints, favorite_theme};
-pub(crate) use history::HISTORY_PAGE_SIZE;
 pub use history::{
     AppearanceHistoryArgs, AppearancePinArgs, AppearanceRestoreArgs, HistoryLookup, HistoryPage, HistoryResult,
     HistoryScene, HistoryStatus, HistoryTargetArgs, LookupStatus, Overlap, PinResult, RemovalResult, ThemeUndoArgs,
-    history, history_scene, pin, remove_history, restore, undo,
+    UndoValue, history, history_scene, pin, remove_history, restore, undo,
 };
+pub(crate) use history::{HISTORY_PAGE_SIZE, history_label};
 pub use pictures::{BackgroundPreview, pin_wallpaper, restore_wallpaper, set_personal_wallpaper};
 pub use preferences::{save_checked, set, set_with_motion};
 pub use projection::{AppearanceSyncArgs, sync_apps};

@@ -126,6 +126,8 @@ pub struct HistoryPlan {
     revision: u64,
     record: String,
     source: ChangeSource,
+    source_from_agent: bool,
+    replacement: Option<HistoryValues>,
     next: SavedAppearance,
     fields: Vec<AppearanceField>,
     conflicts: Vec<AppearanceField>,
@@ -136,6 +138,59 @@ pub struct HistoryPlan {
 }
 
 impl HistoryPlan {
+    fn undo(
+        current: &SavedAppearance,
+        head: &Head,
+        record: String,
+        saved: SavedAppearance,
+        reviewed: Option<u64>,
+    ) -> io::Result<Self> {
+        let mut undo = saved.before.clone();
+        let conflicts = match reviewed {
+            Some(expected) if expected != head.revision => return Err(stale()),
+            Some(_) => Vec::new(),
+            None => undo.exclude_overlaps(&saved, current),
+        };
+        let mut withheld = saved.before.accents.clone();
+        withheld.exclude_overlaps(&undo.accents);
+        let mut skipped_fonts = saved.before.fonts.clone();
+        let mut skipped_icons = saved.before.icons.clone();
+        let mut skipped_cursor = saved.before.cursor.clone();
+        skipped_fonts.exclude_overlaps(&undo.fonts);
+        skipped_icons.exclude_overlaps(&undo.icons);
+        skipped_cursor.exclude_overlaps(&undo.cursor);
+        let next = undo.reverse(&saved, current);
+        let replacement =
+            (!conflicts.is_empty()).then(|| HistoryValues::from(&saved.before.clone().reverse(&saved, current)));
+        Ok(HistoryPlan {
+            base: head.record.clone(),
+            revision: saved.revision,
+            record,
+            source: ChangeSource::Undo,
+            source_from_agent: saved.from_agent,
+            replacement,
+            fields: Before::between(current, &next).fields(),
+            conflicts,
+            accent_conflicts: withheld.describe(&current.personalization),
+            font_conflicts: skipped_fonts.describe(&current.personalization),
+            icon_conflicts: skipped_icons.describe(&current.personalization),
+            cursor_conflicts: skipped_cursor.describe(&current.personalization),
+            next,
+        })
+    }
+
+    /// Whether the retained change was marked as an Agent edit.
+    pub fn source_from_agent(&self) -> bool {
+        self.source_from_agent
+    }
+
+    /// The choice that reversing all fields, including overlaps, would produce.
+    pub fn proposed_values(&self) -> HistoryValues {
+        self.replacement
+            .clone()
+            .unwrap_or_else(|| HistoryValues::from(&self.next))
+    }
+
     pub fn fields(&self) -> &[AppearanceField] {
         &self.fields
     }
@@ -298,6 +353,26 @@ impl Before {
         }
     }
 
+    fn reverse(mut self, saved: &SavedAppearance, current: &SavedAppearance) -> SavedAppearance {
+        let mut next = current.clone();
+        let combine = match (self.design.is_some(), self.artwork.is_some()) {
+            (true, false) => saved.artwork != current.artwork,
+            (false, true) if saved.design != current.design => {
+                self.background = None;
+                true
+            }
+            _ => false,
+        };
+        self.apply(&mut next);
+        if combine && next.artwork.picture.is_none() && next.matches_theme(&next.preferences().theme.builtin()) {
+            next.background = CatalogBackground {
+                filename: Some(next.artwork.wallpaper.background_filename().to_owned()),
+                revision: None,
+            };
+        }
+        next
+    }
+
     fn exclude_overlaps(&mut self, saved: &SavedAppearance, current: &SavedAppearance) -> Vec<AppearanceField> {
         let mut conflicts = Vec::new();
         let later = Self::between(saved, current);
@@ -397,13 +472,16 @@ impl ThemeStore {
             .map(|(entries, _)| entries)
     }
 
-    fn read_history<T>(&self, read: impl Fn(&std::path::Path, &Head) -> io::Result<T>) -> io::Result<Option<T>> {
+    fn read_history<T>(
+        &self,
+        read: impl Fn(&std::path::Path, &Head, SavedAppearance) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
         let dir = self.appearance_directory();
         for _ in 0..8 {
-            let Some((head, _)) = committed(&dir)? else {
+            let Some((head, current)) = committed(&dir)? else {
                 return Ok(None);
             };
-            match read(&dir, &head) {
+            match read(&dir, &head, current) {
                 Ok(result) => return Ok(Some(result)),
                 Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
                 Err(_) => (),
@@ -414,11 +492,24 @@ impl ThemeStore {
 
     /// Read one retained choice for comparison, without opening its wallpaper.
     pub fn history_choice(&self, revision: u64) -> io::Result<SavedAppearance> {
-        self.read_history(|dir, head| {
+        self.read_history(|dir, head, _| {
             retention::retained(dir, head, revision..=revision)?
                 .pop()
                 .map(|(_, choice)| choice)
                 .ok_or_else(not_retained)
+        })?
+        .ok_or_else(not_retained)
+    }
+
+    /// Prepare a read-only comparison against one retained snapshot without taking the writer lock.
+    pub fn review_undo(&self, revision: u64) -> io::Result<(SavedAppearance, HistoryPlan)> {
+        self.read_history(|dir, head, current| {
+            let (record, saved) = retention::retained(dir, head, revision..=revision)?
+                .pop()
+                .ok_or_else(not_retained)?;
+            let plan = HistoryPlan::undo(&current, head, record, saved, None)?;
+            plan.next.wallpaper_bytes(self)?;
+            Ok((current, plan))
         })?
         .ok_or_else(not_retained)
     }
@@ -429,7 +520,7 @@ impl ThemeStore {
         before: Option<u64>,
         limit: usize,
     ) -> io::Result<(Vec<HistoryEntry>, Option<u64>)> {
-        self.read_history(|dir, head| {
+        self.read_history(|dir, head, _| {
             let Some((range, next_before)) = retention::page(head, before, limit) else {
                 return Ok((Vec::new(), None));
             };
@@ -449,7 +540,7 @@ impl ThemeStore {
         limit: usize,
         matches: impl Fn(&HistoryEntry) -> bool,
     ) -> io::Result<HistoryMatches> {
-        self.read_history(|dir, head| {
+        self.read_history(|dir, head, _| {
             let mut page = HistoryMatches {
                 current_revision: head.revision,
                 ..HistoryMatches::default()
@@ -559,6 +650,8 @@ impl AppearanceLock {
             revision,
             record,
             source: ChangeSource::Restore,
+            source_from_agent: next.from_agent,
+            replacement: None,
             fields: Before::between(&self.current, &next).fields(),
             conflicts: Vec::new(),
             accent_conflicts: Vec::new(),
@@ -582,50 +675,9 @@ impl AppearanceLock {
     fn undo(&self, revision: u64, reviewed: Option<u64>) -> io::Result<HistoryPlan> {
         let head = self.history_head()?;
         let (record, saved) = self.retained_change(&head, revision)?;
-        let mut next = self.current.clone();
-        let mut undo = saved.before.clone();
-        let conflicts = match reviewed {
-            Some(expected) if expected != head.revision => return Err(stale()),
-            Some(_) => Vec::new(),
-            None => undo.exclude_overlaps(&saved, &self.current),
-        };
-        let mut withheld = saved.before.accents.clone();
-        withheld.exclude_overlaps(&undo.accents);
-        let mut skipped_fonts = saved.before.fonts.clone();
-        let mut skipped_icons = saved.before.icons.clone();
-        let mut skipped_cursor = saved.before.cursor.clone();
-        skipped_fonts.exclude_overlaps(&undo.fonts);
-        skipped_icons.exclude_overlaps(&undo.icons);
-        skipped_cursor.exclude_overlaps(&undo.cursor);
-        let combine = match (undo.design.is_some(), undo.artwork.is_some()) {
-            (true, false) => saved.artwork != self.current.artwork,
-            (false, true) if saved.design != self.current.design => {
-                undo.background = None;
-                true
-            }
-            _ => false,
-        };
-        undo.apply(&mut next);
-        if combine && next.artwork.picture.is_none() && next.matches_theme(&next.preferences().theme.builtin()) {
-            next.background = CatalogBackground {
-                filename: Some(next.artwork.wallpaper.background_filename().to_owned()),
-                revision: None,
-            };
-        }
-        next.wallpaper_bytes(&self.store)?;
-        Ok(HistoryPlan {
-            base: head.record,
-            revision,
-            record,
-            source: ChangeSource::Undo,
-            fields: Before::between(&self.current, &next).fields(),
-            conflicts,
-            accent_conflicts: withheld.describe(&self.current.personalization),
-            font_conflicts: skipped_fonts.describe(&self.current.personalization),
-            icon_conflicts: skipped_icons.describe(&self.current.personalization),
-            cursor_conflicts: skipped_cursor.describe(&self.current.personalization),
-            next,
-        })
+        let plan = HistoryPlan::undo(&self.current, &head, record, saved, reviewed)?;
+        plan.next.wallpaper_bytes(&self.store)?;
+        Ok(plan)
     }
 
     /// Publish only the planned changes as one new revision. An empty plan leaves the store unchanged.

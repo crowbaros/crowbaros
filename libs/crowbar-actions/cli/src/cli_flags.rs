@@ -622,7 +622,10 @@ fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
             (ActionId::AppearanceHistory, "--before") => ("before", revision(value()?)?),
             (ActionId::AppearanceHistory, "--on") => ("on", Value::from(value()?)),
             (ActionId::AppearanceHistory, "--at") => ("at", Value::from(value()?)),
-            (ActionId::AppearanceHistory, "--agent") if inline.is_none() => ("agent", Value::Bool(true)),
+            (ActionId::AppearanceHistory | ActionId::ThemeUndo, "--agent") if inline.is_none() => {
+                ("agent", Value::Bool(true))
+            }
+            (ActionId::ThemeUndo, "--review") if inline.is_none() => ("review", Value::Bool(true)),
             (ActionId::AppearancePin, "--remove") if inline.is_none() => ("remove", Value::Bool(true)),
             (
                 ActionId::AppearancePin

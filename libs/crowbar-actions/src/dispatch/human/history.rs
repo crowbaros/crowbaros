@@ -3,9 +3,10 @@
 use super::printable;
 use crate::appearance::{
     AccentChange, AppearanceField, ChangeSource, CursorChange, FontChange, HistoryEntry, HistoryPage, HistoryResult,
-    HistoryStatus, HistoryValues, IconChange, LookupStatus, WallpaperKind, WallpaperOrigin,
+    HistoryStatus, HistoryValues, IconChange, LookupStatus, WallpaperKind,
 };
 use crate::describe::ActionId;
+use std::fmt::Write;
 
 fn timestamp(seconds: u64) -> String {
     i64::try_from(seconds)
@@ -55,44 +56,7 @@ fn fields(
 }
 
 fn choice(values: &HistoryValues, field: AppearanceField) -> String {
-    let toggle = |enabled| if enabled { "on" } else { "off" };
-    let value = match field {
-        AppearanceField::Theme => &values.theme_id,
-        AppearanceField::Visual(field) => field.value(values.visuals),
-        AppearanceField::InterfaceFont => return values.typography.requested().interface.choice.to_string(),
-        AppearanceField::MonospaceFont => return values.typography.requested().monospace.choice.to_string(),
-        AppearanceField::IconTreatment => return format!("{:?}", values.icons.resolve(values.studio).treatment.choice),
-        AppearanceField::FolderColor => return format!("{:?}", values.icons.resolve(values.studio).folder.choice),
-        AppearanceField::IconLock => toggle(values.icons.locked.is_some()),
-        AppearanceField::CursorFamily => return values.cursor.selection().family.to_string(),
-        AppearanceField::CursorSize => return values.cursor.selection().size.to_string(),
-        AppearanceField::Accent => {
-            let mut explanation = values.accent.explanation();
-            if let Some(local) = values.masked_accent() {
-                explanation.push_str(" · ");
-                explanation.push_str(&local);
-            }
-            return explanation;
-        }
-        AppearanceField::Wallpaper => {
-            let Some(info) = &values.picture else {
-                return values.wallpaper.slug().to_owned();
-            };
-            match info.origin {
-                WallpaperOrigin::Personal => "personal picture",
-                WallpaperOrigin::Bundled => values
-                    .background
-                    .as_deref()
-                    .filter(|_| values.background_revision.as_ref() == Some(&info.revision))
-                    .unwrap_or("bundled picture"),
-                WallpaperOrigin::Ambiguous => "picture",
-            }
-        }
-        AppearanceField::Studio => toggle(values.studio),
-        AppearanceField::ReducedMotion => toggle(values.reduced_motion),
-        AppearanceField::HighContrast => toggle(values.high_contrast),
-    };
-    printable(value)
+    printable(&crate::appearance::history_label(values, field))
 }
 
 fn changes(entry: &HistoryEntry) -> String {
@@ -139,15 +103,12 @@ pub(super) fn page(page: &HistoryPage) -> String {
         } else {
             "appearances".to_string()
         };
-        if let Some(date) = &lookup.on {
-            let date = printable(date);
-            what.push_str(&format!(" on {date}"));
-            flags.push_str(&format!(" --on {date}"));
-        }
-        if let Some(time) = &lookup.at {
-            let time = printable(time);
-            what.push_str(&format!(" at {time}"));
-            flags.push_str(&format!(" --at {time}"));
+        for (name, item) in [("on", &lookup.on), ("at", &lookup.at)] {
+            if let Some(value) = item {
+                let value = printable(value);
+                let _ = write!(what, " {name} {value}");
+                let _ = write!(flags, " --{name} {value}");
+            }
         }
         match lookup.status {
             LookupStatus::Missing => {
@@ -157,7 +118,7 @@ pub(super) fn page(page: &HistoryPage) -> String {
             }
             LookupStatus::End => return format!("No older {what} in this range."),
             LookupStatus::Choose => {
-                lines.push(format!("{} matching {what}. Which revision do you mean?", lookup.total))
+                lines.push(format!("{} matching {what}. Which revision do you mean?", lookup.total));
             }
             LookupStatus::Single => lines.push(format!("One match for {what}.")),
         }
@@ -221,20 +182,27 @@ pub(super) fn outcome(id: ActionId, result: &HistoryResult) -> String {
     );
     let mut lines = Vec::new();
     match result.status {
-        HistoryStatus::NeedsDecision => {
-            lines.push(format!(
-                "Nothing changed. Later edits overlap revision {source} in {overlaps}."
-            ));
-            lines.push("Compare the changes with 'crowbar appearance history'.".to_string());
-            if !changed.is_empty() {
-                lines.push(format!("You can undo {changed} separately."));
+        HistoryStatus::Review | HistoryStatus::NeedsDecision => {
+            let agent = if result.source_from_agent { " --agent" } else { "" };
+            let edit = if result.source_from_agent { "Agent edit" } else { "edit" };
+            let command = format!("crowbar theme undo {source}{agent}");
+            lines.push(format!("Review {edit} at revision {source}. Nothing changed."));
+            if !result.fields.is_empty() {
+                lines.push("Undo these changes".into());
+                lines.extend(result.undo_changes().map(|item| format!("  {}", printable(&item))));
             }
-            lines.push(format!(
-                "Keep the later edits\n  crowbar theme undo {source} --overlap keep --expected-revision {revision}"
-            ));
-            lines.push(format!(
-                "Undo the overlapping fields too\n  crowbar theme undo {source} --overlap replace --expected-revision {revision}"
-            ));
+            if result.conflicts.is_empty() {
+                lines.push(format!("Confirm Undo\n  {command} --expected-revision {revision}"));
+            } else {
+                lines.push("Later edits overlap. Current → replacement".into());
+                lines.extend(result.undo_overlaps().map(|item| format!("  {}", printable(&item))));
+                lines.push(format!(
+                    "Keep the later edits\n  {command} --overlap keep --expected-revision {revision}"
+                ));
+                lines.push(format!(
+                    "Undo the overlapping fields too\n  {command} --overlap replace --expected-revision {revision}"
+                ));
+            }
         }
         HistoryStatus::Applied => {
             if id == ActionId::ThemeUndo {

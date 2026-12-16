@@ -225,6 +225,16 @@ fn outcome(statuses: &[&str]) -> Value {
     let props = &mut schema["properties"];
     props["status"] = json!({ "type": "string", "enum": statuses });
     props["source_revision"] = revision();
+    props["source_from_agent"] = json!({"type":"boolean"});
+    if statuses.contains(&"review") {
+        props["values"] = json!({
+            "type":"array",
+            "description":"During review, current and proposed labels for fields and conflicts. See the scoped changes and conflicts for accents, fonts, icons and cursors.",
+            "items":{"type":"object","additionalProperties":false,"required":["field","current","proposed"],"properties":{
+                "field": fields()["items"], "current":{"type":"string"}, "proposed":{"type":"string"}
+            }}
+        });
+    }
     props["revision"] = revision();
     props["fields"] = fields();
     props["conflicts"] = fields();
@@ -242,7 +252,17 @@ fn outcome(statuses: &[&str]) -> Value {
     props["warnings"]["description"] =
         json!("Application settings that need attention or a restart after the change was saved.");
     if let Some(required) = schema["required"].as_array_mut() {
-        required.extend(["status", "source_revision", "fields", "conflicts", "warnings"].map(Value::from));
+        required.extend(
+            [
+                "status",
+                "source_revision",
+                "source_from_agent",
+                "fields",
+                "conflicts",
+                "warnings",
+            ]
+            .map(Value::from),
+        );
     }
     schema
 }
@@ -298,7 +318,7 @@ pub(super) fn undo(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Undo one appearance change and preserve later unrelated edits.".into(),
-        description: "Undo a retained revision or the latest change by default. If later edits overlap, needs-decision leaves the desktop unchanged. Review conflicts and the fields that can be undone separately. To decide, pass source_revision as revision and the current revision you reviewed as expected_revision. Use keep to preserve the later edits or replace to undo the overlapping fields too.".into(),
+        description: "Undo a named change or the latest one by default. For an Agent edit, use appearance history with agent=true, then pass agent=true, its revision and current_revision as expected_revision. Set review=true to inspect without writing. Show values and scoped changes. For needs-decision, ask whether to keep later edits or replace the overlapping fields too. Neither review nor needs-decision writes. After a decision omit review, keep both revisions and pass overlap. An unrelated later edit survives either choice.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -307,6 +327,8 @@ pub(super) fn undo(id: ActionId) -> ActionDescriptor {
             "properties": {
                 "revision": revision(),
                 "expected_revision": revision(),
+                "agent": {"type":"boolean","description":"Require an Agent edit. Needs revision and expected_revision."},
+                "review": {"type":"boolean","description":"Show Undo without applying. Requires revision. Omit overlap."},
                 "overlap": {
                     "type": "string",
                     "enum": ["keep", "replace"],
@@ -314,6 +336,6 @@ pub(super) fn undo(id: ActionId) -> ActionDescriptor {
                 }
             }
         }),
-        output_schema: outcome(&["applied", "unchanged", "needs-decision"]),
+        output_schema: outcome(&["applied", "unchanged", "needs-decision", "review"]),
     }
 }

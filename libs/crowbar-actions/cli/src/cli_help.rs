@@ -158,7 +158,8 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeUndo => format!(
             "Usage: crowbar theme undo [REV] [--expected-revision N] [--json]\n\
-             \x20      crowbar theme undo REV --overlap keep|replace --expected-revision N [--json]\n\
+             \x20      crowbar theme undo REV [--agent] [--review] --expected-revision N [--json]\n\
+             \x20      crowbar theme undo REV [--agent] --overlap keep|replace --expected-revision N [--json]\n\
              \x20      crowbar theme undo --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
