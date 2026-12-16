@@ -172,7 +172,7 @@ impl ThemeSwitcher {
             .id("theme-status")
             .role(Role::Status)
             .aria_label(message.clone())
-            .when_some(detail, |status, note| status.aria_description(note))
+            .when_some(detail, StatefulInteractiveElement::aria_description)
             .flex_1()
             .h(px(16.))
             .line_height(px(16.))

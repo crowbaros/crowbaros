@@ -239,7 +239,7 @@ fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
     });
     for mode in [ContrastMode::High, ContrastMode::Adjusted] {
         contrast(&mut ui, mode);
-        for (width, height) in [(1000., 640.), (360., 200.), (213., 133.)] {
+        for (width, height, narrow) in [(1000., 640., false), (360., 200., false), (213., 133., true)] {
             resize(&mut ui, width, height);
             let tree = capture_window_tree(&mut ui.window).unwrap();
             let report = audit_tree(Some(&tree)).unwrap();
@@ -264,7 +264,7 @@ fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
             });
             let available = status.bounds.unwrap().width();
             assert!(available >= needed, "{} needs {needed}, has {available}", status.name);
-            if mode == ContrastMode::Adjusted && width == 213. {
+            if mode == ContrastMode::Adjusted && narrow {
                 assert_eq!(status.name, "Safer colors");
                 let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
                 assert_eq!(node.description(), Some(notice));
