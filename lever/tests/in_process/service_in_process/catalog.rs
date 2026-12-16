@@ -323,7 +323,10 @@ fn upgrading_a_version_29_store_keeps_the_catalog_and_copies_and_adds_draft_rece
         let mut reply = |op| svc.handle_request(1, false, false, op, &mut log).reply.unwrap();
         assert_eq!(reply(&models)["default"], "alpha");
         assert_eq!(reply(&efforts)["efforts"][0]["id"], "high");
-        assert_eq!(reply(&resolve), json!({"reply":"draft-resolved","key":key,"thread":null}));
+        assert_eq!(
+            reply(&resolve),
+            json!({"reply":"draft-resolved","key":key,"thread":null})
+        );
         assert_eq!(handle.spawns(), 0);
     }
 }

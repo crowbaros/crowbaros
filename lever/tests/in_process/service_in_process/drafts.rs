@@ -136,6 +136,15 @@ fn draft_receipts_belong_to_the_drawer_and_only_to_first_sends() {
         svc.handle_request(2, true, false, &check, &mut log).reply.unwrap()["code"],
         "unsupported"
     );
+    for request in [&start, &check] {
+        for outcome in [
+            svc.handle_thread_request(4, false, "t-book", request, &mut log),
+            svc.handle_request_from(5, false, false, None, request, &mut log),
+        ] {
+            assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+            assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
+        }
+    }
     let followup = json!({"op":"send", "thread":"t-1", "text":"no", "draft_key":KEY});
     assert_eq!(
         svc.handle_request(3, false, false, &followup, &mut log).reply.unwrap()["code"],
@@ -144,5 +153,11 @@ fn draft_receipts_belong_to_the_drawer_and_only_to_first_sends() {
     assert_eq!(handle.spawns(), 0);
     let sent = svc.handle_request(1, false, false, &start, &mut log).reply.unwrap();
     assert_eq!(sent["reply"], "sent");
+    let refused = svc
+        .handle_thread_request(4, false, "t-book", &check, &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "unauthorized");
+    assert!(refused.get("thread").is_none());
     assert_eq!(resolve(&mut svc, &mut log), sent["thread"]);
 }
