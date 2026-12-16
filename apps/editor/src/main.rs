@@ -597,11 +597,28 @@ mod tests {
                 (syntax.number, 0xddf0aa),
                 (syntax.comment, 0xbbccdd),
                 (syntax.punctuation, 0xfefefe),
+                (syntax.operator, 0xfefefe),
             ] {
                 let styled: gpui::HighlightStyle = token.unwrap().into();
                 assert_eq!(styled.color, Some(rgb(expected).into()));
             }
             assert_eq!(style.editor_active_line_number, Some(rgb(p.focus).into()));
+            let source = "fn tide() { let high = 27; let full = true; let level = 2.5; }";
+            let mut parser = gpui_component::highlighter::SyntaxHighlighter::new("rust");
+            assert!(parser.update(None, &gpui_component::Rope::from(source), None));
+            let spans = parser.styles(&(0..source.len()), Theme::global(cx).highlight_theme.as_ref());
+            for (text, expected) in [
+                ("fn", 0xfeddaa),
+                ("27", 0xddf0aa),
+                ("true", 0xddf0aa),
+                ("2.5", 0xddf0aa),
+                (";", 0xfefefe),
+                ("{", 0xfefefe),
+            ] {
+                let position = source.find(text).unwrap();
+                let ink = spans.iter().find(|(span, _)| span.contains(&position)).unwrap().1.color;
+                assert_eq!(ink, Some(rgb(expected).into()), "{text}");
+            }
         });
     }
 

@@ -142,8 +142,8 @@ roles! {
         Keyword keyword Syntax "Keyword" "Keywords, functions, titles and types";
         Comment comment Syntax "Comment" "Comments and documentation";
         String string Syntax "String" "String literals in code";
-        Number number Syntax "Number" "Numbers and boolean values in code";
-        Punctuation punctuation Syntax "Punctuation" "Separators and brackets in code";
+        Number number Syntax "Number" "Numbers, booleans and constants";
+        Punctuation punctuation Syntax "Punctuation" "Separators, brackets and operators";
     }
     terminal {
         Ansi0 0 "Black";

@@ -21,6 +21,8 @@ pub(crate) fn apply(p: UiPalette, cx: &mut App) {
     let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
     let keyword = Some(token(p.inks.keyword));
     let literal = Some(token(p.inks.string));
+    let number = Some(token(p.inks.number));
+    let punctuation = Some(token(p.inks.punctuation));
     let comment = Some(token(p.inks.comment));
     let mut syntax = SyntaxColors::default();
     syntax.keyword = keyword;
@@ -30,11 +32,13 @@ pub(crate) fn apply(p: UiPalette, cx: &mut App) {
     syntax.type_ = keyword;
     syntax.string = literal;
     syntax.text_literal = literal;
-    syntax.number = Some(token(p.inks.number));
-    syntax.boolean = Some(token(p.inks.number));
+    syntax.number = number;
+    syntax.boolean = number;
+    syntax.constant = number;
     syntax.comment = comment;
     syntax.comment_doc = comment;
-    syntax.punctuation = Some(token(p.inks.punctuation));
+    syntax.punctuation = punctuation;
+    syntax.operator = punctuation;
     style.syntax = syntax;
     style.editor_background = Some(rgb(p.canvas).into());
     style.editor_foreground = Some(rgb(p.text).into());
