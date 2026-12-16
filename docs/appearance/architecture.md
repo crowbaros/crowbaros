@@ -633,7 +633,9 @@ credit. The action takes no picture or window input.
 
 The report compares the source and each proposal after applying the
 accent lock and readability corrections, before Studio Mode and high
-contrast. It names those display settings and the desktop revision.
+contrast. It resolves the original palette with the lock taking precedence
+over the local accent. The editable draft keeps that local accent underneath
+the lock. The report names the display settings and desktop revision.
 The editor's swatches and color measurements show the designs. Its
 sample scenes also apply the desktop fonts, lock and display settings.
 

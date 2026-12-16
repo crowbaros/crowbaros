@@ -134,27 +134,23 @@ pub fn suggest(paths: &AppearancePaths, from: Option<&str>) -> Result<Suggestion
         ..accents
     }
     .colors(&source.colors, false);
-    let display = |colors: &crowbar_theme::ThemeColors| {
+    let display = |colors: &crowbar_theme::ThemeColors, accents: Accents| {
         AppearancePreferences::default()
-            .display_colors(
-                variant,
-                colors,
-                Accents {
-                    adjustment: None,
-                    ..accents
-                }
-                .into(),
-            )
+            .display_colors(variant, colors, accents.into())
             .colors
     };
-    let baseline = display(&underlying);
+    let baseline = display(&source.colors, accents);
+    let draft_accents = Accents {
+        adjustment: None,
+        ..accents
+    };
     let drafts = std::array::from_fn(|i| {
         let colors = Warmth::ALL[i].colors(variant, &underlying, accents.locked.is_some());
         Draft::from_palette(names[i].clone(), variant, colors, credit.clone())
     });
     let (request, info) = storage::publish(paths, &drafts)?;
     let choices = std::array::from_fn(|i| {
-        let colors = display(&drafts[i].colors());
+        let colors = display(&drafts[i].colors(), draft_accents);
         let changes = differences(&baseline, &colors)
             .map(|d| (d.role, [Rgb::from_color(d.a), Rgb::from_color(d.b)]))
             .collect();

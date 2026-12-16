@@ -46,6 +46,17 @@ fn a_catalog_caller_can_request_three_warmer_versions_of_nord_keep_my_font_and_c
     assert_eq!(tool.input_schema["properties"].as_object().unwrap().len(), 2);
     assert_eq!(tool.input_schema["properties"]["from"]["type"], "string");
     assert_eq!(tool.input_schema["properties"]["cancel"]["type"], "string");
+    for act in ["apply", "preview"] {
+        let action = catalog
+            .actions
+            .iter()
+            .find(|a| a.thing == "theme" && a.act == act)
+            .unwrap();
+        let description = action.input_schema["properties"]["id"]["description"].as_str().unwrap();
+        for source in ["theme list", "theme drafts", "theme suggest"] {
+            assert!(description.contains(source), "{act}: {description}");
+        }
+    }
     let invoke = |args| result(&home, &[&tool.thing, &tool.act, "--input", "-"], Some(args));
     let response = invoke(r#"{"from":"nord"}"#);
     assert_eq!(response["appearance_revision"], before["revision"]);

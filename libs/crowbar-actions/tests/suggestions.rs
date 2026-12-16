@@ -158,6 +158,53 @@ fn the_preview_and_choice_keep_the_same_fonts_local_settings_pin_and_locked_acce
 }
 
 #[test]
+fn suggestions_compare_the_displayed_lock_before_the_local_accent_adjustment() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let store = paths.theme_store();
+    let mut nord = store.get_theme("nord").unwrap();
+    nord.colors.on_accent = 0x666666;
+    let theme = store
+        .save_custom_theme("Dune", nord.colors, nord.appearance, &[])
+        .unwrap();
+    appearance::apply_theme(&paths, &theme.id, None).unwrap();
+    for (accent, lock_accent) in [("#ffffff", Some(true)), ("#bbbbbb", None)] {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                accent: Some(appearance::AccentEdit::Set(accent.parse().unwrap())),
+                lock_accent,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let before = store.display_appearance().unwrap();
+    let displayed = before.effective_colors();
+    assert_eq!(displayed.accent, 0xffffff);
+    assert_eq!(displayed.on_accent, 0x666666);
+    for from in [None, Some(theme.id.as_str())] {
+        let report = drafts::suggest(&paths, from).unwrap();
+        for choice in &report.choices {
+            let draft = open_draft(&paths, &choice.id).unwrap();
+            assert_eq!(draft.colors().accent, 0xbbbbbb);
+            let review = draft.saved().unwrap().review(draft.variant).unwrap();
+            let preview = appearance::ThemeTrial::stage_draft(&paths, &review)
+                .unwrap()
+                .active(false);
+            assert_eq!(preview.colors.accent, displayed.accent);
+            assert_ne!(preview.colors.on_accent, displayed.on_accent);
+            let expected = differences(&displayed, &preview.colors)
+                .map(|d| (d.role, [Rgb::from_color(d.a), Rgb::from_color(d.b)]))
+                .collect();
+            assert_eq!(choice.changes, expected);
+        }
+        assert_eq!(drafts::cancel_suggestions(&paths, &report.request).unwrap(), 3);
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+}
+
+#[test]
 fn a_working_edit_a_changed_saved_copy_and_a_dismissed_choice_cannot_be_applied() {
     let home = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
