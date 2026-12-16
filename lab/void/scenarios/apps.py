@@ -414,15 +414,20 @@ def _viewer_pan(session, theme):
     session.key('meta_l', 'f')
 
 
+def write_viewer_fixtures(session, directory):
+    person, _ = session.person()
+    for name, contents in viewer_fixtures().items():
+        path = directory + '/' + name
+        encoded = base64.b64encode(contents).decode('ascii')
+        session.python(f'import base64; from pathlib import Path; '
+                       f'Path({path!r}).write_bytes(base64.b64decode({encoded!r}))', person)
+
+
 def viewer_check(session, theme):
     """Exercise Viewer for PNG and PDF MIME defaults, clipboard, wallpaper, and thumbnails."""
     person, _ = session.person()
     with session.backup_config(APPEARANCE_CONFIG, prefix='viewer-check-') as directory:
-        for name, contents in viewer_fixtures().items():
-            path = directory + '/' + name
-            encoded = base64.b64encode(contents).decode('ascii')
-            session.python(f'import base64; from pathlib import Path; '
-                           f'Path({path!r}).write_bytes(base64.b64decode({encoded!r}))', person)
+        write_viewer_fixtures(session, directory)
         for mime in ('image/png', 'application/pdf'):
             handler = session.run(f'su -s /bin/sh {person} -c '
                                   + shlex.quote('xdg-mime query default ' + mime)).strip()

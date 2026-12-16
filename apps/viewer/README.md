@@ -59,7 +59,11 @@ with its kind and dimensions or page count. It exercises the same input
 guards used by the window. Non-regular files, oversized inputs, and images
 whose dimensions exceed the decoder's budget are refused.
 
-From the repository root, `lab/void/desktop_check.py` builds and tests Viewer
+From the repository root, run `lab/void/desktop_check.py --only viewer`
+to [review seven captures](../../lab/void/README.md#review-a-viewer-change)
+of image rotation, sibling navigation, PDF search and a jump to page 12.
+
+The full `lab/void/desktop_check.py` builds and tests Viewer
 in Base's Void build root, verifies its binary hash and libraries, then opens
 real PNGs and a twelve-page PDF through their MIME defaults on Fulcrum. It
 exercises zoom, panning, rotation, metadata, sibling navigation, image and

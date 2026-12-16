@@ -18,12 +18,13 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | Nine `drawer-*.png` frames, keyboard focus, draft and thread checks |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
+| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
 | Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
-| [Drawer requests and recovery, plain text, Viewer, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
+| [Drawer requests and recovery, Editor plain text, Viewer panning and wallpaper, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
 
 Headless tests can check a control while leaving shell focus, window
@@ -110,6 +111,27 @@ the printed run directory on the default 1280 × 960 Dark desktop.
 Check `results.json` for focus, unchanged bytes before Save and the exact
 saved note. Ctrl+A and Ctrl+C read the reopened buffer through the desktop
 clipboard. The full desktop check covers plain text in both themes.
+
+### Review a Viewer change
+
+```sh
+lab/void/desktop_check.py --only viewer
+```
+
+The [scenario](scenarios/documents.py) opens the [lab fixtures](scenarios/apps.py)
+through the desktop file associations on the default 1280 × 960 Dark desktop.
+Open `viewer-*.png` in order and compare them with `results.json`.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Open `sample.png`, Ctrl+R, Ctrl+I | 01 → 02 | The gold band moves from the right to the bottom. Image tools lists the source dimensions. Ctrl+C copies a 200 × 320 PNG. |
+| Ctrl+I, Right | 03 | The panel closes. A blue portrait replaces the gradient and the title names `sibling.png`. |
+| Open `sample.pdf`, Ctrl+F, type `CrowbarOS`, Enter | 04 → 05 | The first page and thumbnails load. The page fits beside the text panel and the counter reads 1 / 24. |
+| Esc, F3 | 06 | The surrounding text changes to the second match on page one. |
+| Ctrl+G, type `12`, Enter, Ctrl+Shift+C | 07 | Thumbnails 9 through 12 all show page images with no “Loading…” placeholders. The selection, page heading, text panel and copied text agree on page 12. |
+
+The full desktop check covers panning recordings, wallpaper persistence,
+text selection and both themes.
 
 ## Lab tools
 
