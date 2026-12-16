@@ -2,7 +2,7 @@ use super::{
     BRIDGE_SOCKET_TIMEOUT, PROTOCOL_VERSION, TOOL_WAIT_THREAD, ToolCallOutcome, ToolEvent, call_timeout, list_response,
     serve_input, tool_response, write_json_line,
 };
-use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder, FrameError, FramedStream, LARGE_MAX_FRAME};
+use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder, FrameError, LARGE_MAX_FRAME};
 use crowbar_protocol::lever::{ClientRequest, Reply};
 use fulcrum_wire::client::{self, Connect};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -186,8 +186,8 @@ fn dispatch(pending: &mut Vec<Pending>, path: &Path, auth: &str, session: &str, 
         ),
     };
     start(pending, path, id, operation, &request)
-        .transpose()
-        .map(|result| operation.response(id, result))
+        .err()
+        .map(|err| operation.response(id, Err(err)))
 }
 
 fn start(
@@ -196,7 +196,7 @@ fn start(
     id: &Value,
     operation: Operation,
     request: &ClientRequest,
-) -> Result<Option<Reply>, String> {
+) -> Result<(), String> {
     if pending.iter().any(|call| &call.id == id) {
         return Err("This request ID is already in use.".into());
     }
@@ -204,21 +204,6 @@ fn start(
         return Err("Too many tool calls are waiting for Lever.".into());
     }
     let deadline = Instant::now() + BRIDGE_SOCKET_TIMEOUT.min(operation.timeout());
-    if pending.is_empty() && !matches!(operation, Operation::Call { wait: true, .. }) {
-        let mut stream = FramedStream::connect_before(path, DEFAULT_MAX_FRAME, deadline)
-            .map_err(|e| format!("Could not reach Lever's tool socket: {e}"))?;
-        stream
-            .handshake_before(PROTOCOL_VERSION as u32, deadline)
-            .map_err(handshake_error)?;
-        stream
-            .write_frame_before(request, deadline)
-            .map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
-        let mut reply = FramedStream::from_stream(stream.into_inner(), LARGE_MAX_FRAME);
-        return reply
-            .read_frame_before(Instant::now() + operation.timeout())
-            .map(Some)
-            .map_err(reply_error);
-    }
     let mut socket =
         client::connect(path, Connect::NonBlocking).map_err(|e| format!("Could not reach Lever's tool socket: {e}"))?;
     socket
@@ -233,7 +218,7 @@ fn start(
         deadline,
         operation,
     });
-    Ok(None)
+    Ok(())
 }
 
 pub(super) fn serve(path: &Path, auth: &str, session: &str, meta_key: Option<&str>) -> Result<(), String> {
@@ -241,8 +226,12 @@ pub(super) fn serve(path: &Path, auth: &str, session: &str, meta_key: Option<&st
     let mut output = io::stdout().lock();
     let mut pending: Vec<Pending> = Vec::new();
     let mut buffer = Vec::new();
-    loop {
-        let mut fds = vec![PollFd::new(&input, PollFlags::IN)];
+    let mut eof = false;
+    while !eof || !pending.is_empty() {
+        let mut fds = Vec::with_capacity(pending.len() + 1);
+        if !eof {
+            fds.push(PollFd::new(&input, PollFlags::IN));
+        }
         fds.extend(pending.iter().map(|call| PollFd::new(&call.socket, call.interest())));
         let timeout = pending
             .iter()
@@ -254,7 +243,7 @@ pub(super) fn serve(path: &Path, auth: &str, session: &str, meta_key: Option<&st
             Err(e) => return Err(format!("Failed waiting for MCP input: {e}")),
             Ok(_) => {}
         }
-        if !fds[0].revents().is_empty() {
+        if !eof && !fds[0].revents().is_empty() {
             let chunk = input.fill_buf().map_err(|e| format!("failed to read MCP stdin: {e}"))?;
             let n = chunk.len();
             if buffer.len() + n > LARGE_MAX_FRAME {
@@ -277,7 +266,8 @@ pub(super) fn serve(path: &Path, auth: &str, session: &str, meta_key: Option<&st
                 buffer.drain(..complete);
             }
             if n == 0 {
-                return Ok(());
+                eof = true;
+                pending.retain(|call| !matches!(call.operation, Operation::Call { wait: true, .. }));
             }
         }
         let mut i = 0;
@@ -290,4 +280,5 @@ pub(super) fn serve(path: &Path, auth: &str, session: &str, meta_key: Option<&st
             }
         }
     }
+    Ok(())
 }

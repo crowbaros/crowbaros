@@ -70,6 +70,30 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
     };
     let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
     let ping = json!({"jsonrpc":"2.0","id":2,"method":"ping"});
+    let ordinary = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"wait","arguments":{"on":"notification_arrived"}}});
+    writeln!(input, "{ordinary}").unwrap();
+    readable(&listener);
+    let (mut held, _) = listener.accept().unwrap();
+    held.set_read_timeout(Some(LIMIT)).unwrap();
+    frames::state_version(&mut held, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+    let request: Value = frames::read_frame(&mut held, DEFAULT_MAX_FRAME).unwrap();
+    assert_eq!(request["tool"], "wait");
+    writeln!(input, "{}", wait(json!(4))).unwrap();
+    let mut following = accept_call(&listener);
+    writeln!(input, "{cancel}\n{ping}").unwrap();
+    assert_eq!(held.read(&mut [0]).unwrap(), 0);
+    assert_eq!(read()["id"], 2);
+    frames::write_frame(
+        &mut following,
+        &Reply::McpResult {
+            ok: true,
+            text: "current".into(),
+            image: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(read()["id"], 4);
     writeln!(input, "{}", wait(json!(1))).unwrap();
     readable(&listener);
     let (mut opening, _) = listener.accept().unwrap();
@@ -134,8 +158,27 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
     abandoned.write_all(&[0, 0]).unwrap();
     writeln!(input, "{ping}").unwrap();
     assert_eq!(read()["id"], 2);
+    writeln!(input, "{ordinary}").unwrap();
+    readable(&listener);
+    let (mut last, _) = listener.accept().unwrap();
+    last.set_read_timeout(Some(LIMIT)).unwrap();
+    frames::state_version(&mut last, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+    let request: Value = frames::read_frame(&mut last, DEFAULT_MAX_FRAME).unwrap();
+    assert_eq!(request["tool"], "wait");
     drop(input);
     assert_eq!(abandoned.read(&mut [0]).unwrap(), 0);
+    frames::write_frame(
+        &mut last,
+        &Reply::McpResult {
+            ok: true,
+            text: "ordinary".into(),
+            image: None,
+        },
+    )
+    .unwrap();
+    let result = read();
+    assert_eq!(result["id"], 1);
+    assert_eq!(result["result"]["content"][0]["text"], "ordinary");
     readable(output.get_ref());
     assert_eq!(output.read(&mut [0]).unwrap(), 0);
     assert!(child.wait().unwrap().success());

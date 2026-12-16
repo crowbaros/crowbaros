@@ -26,7 +26,7 @@ use crate::{
     model::ids::ClientId,
 };
 
-pub(crate) const AGENT_MANAGER_VERSION: u32 = 1;
+pub(crate) const AGENT_MANAGER_VERSION: u32 = crowbar_agent_manager_v1::VERSION;
 const MAX_THREAD_ID_BYTES: usize = 128;
 
 fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
@@ -40,6 +40,34 @@ fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
 }
 
 impl State {
+    pub(crate) fn tell_lever_of_asks(&mut self) {
+        let threads = self.ask_waiting_threads();
+        for client in self
+            .clients
+            .values_mut()
+            .filter(|c| !c.doomed && c.identity == Identity::Lever)
+        {
+            let mut changed = Vec::new();
+            for (&id, obj) in &mut client.objects {
+                if obj.version >= 2
+                    && let ObjectKind::AgentManager(told) = &mut obj.kind
+                    && *told != threads
+                {
+                    told.clone_from(&threads);
+                    changed.push(id);
+                }
+            }
+            for id in changed {
+                client.send(
+                    id,
+                    crowbar_agent_manager_v1::Event::ThreadAsks {
+                        threads: threads.join("\n"),
+                    },
+                );
+            }
+        }
+    }
+
     /// Handles requests on `crowbar_agent_manager_v1`.
     pub(crate) fn agent_manager_request(
         &mut self,
@@ -58,7 +86,7 @@ impl State {
                         id,
                         Cow::Borrowed(crowbar_thread_socket_v1::NAME),
                         Some(&crowbar_thread_socket_v1::INFO),
-                        version,
+                        version.min(crowbar_thread_socket_v1::VERSION),
                         ObjectKind::ThreadSocket(None),
                     )?;
                 }

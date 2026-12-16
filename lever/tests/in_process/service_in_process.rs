@@ -3541,6 +3541,8 @@ struct ShareFulcrumState {
     /// unbound), the windows whose `watch` waits to be sent, each window's
     /// tree as the bridge gave it (or why it gave none), the changes it is
     /// making, and how many reads the thread sockets took.
+    agent_manager: u32,
+    thread_asks: Option<String>,
     tree_bridge: u32,
     tree_watch_queue: Vec<String>,
     trees: std::collections::HashMap<String, Result<(Vec<FakeTreeNode>, u32), String>>,
@@ -4674,6 +4676,8 @@ impl FakeShareFulcrum {
             stall_granted_wait: false,
             created_thread_sockets: Vec::new(),
             destroyed_thread_sockets: Vec::new(),
+            agent_manager: 0,
+            thread_asks: None,
             tree_bridge: 0,
             tree_watch_queue: Vec::new(),
             trees: std::collections::HashMap::new(),
@@ -4710,6 +4714,15 @@ impl FakeShareFulcrum {
                             use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1;
                             let (bridge, queue, snap) = {
                                 let mut g = st_idle.lock().unwrap();
+                                if g.agent_manager != 0
+                                    && let Some(threads) = g.thread_asks.take()
+                                {
+                                    fake_wl_send(
+                                        c,
+                                        g.agent_manager,
+                                        crowbar_agent_manager_v1::Event::ThreadAsks { threads },
+                                    );
+                                }
                                 if g.tree_bridge == 0 {
                                     return;
                                 }
@@ -4760,7 +4773,7 @@ impl FakeShareFulcrum {
                                                 wl_registry::Event::Global {
                                                     name: 1,
                                                     interface: crowbar_agent_manager_v1::NAME.into(),
-                                                    version: 1,
+                                                    version: crowbar_agent_manager_v1::VERSION,
                                                 },
                                             );
                                             fake_wl_send(
@@ -4797,6 +4810,9 @@ impl FakeShareFulcrum {
                                 {
                                     if id.interface == crowbar_agent_manager_v1::NAME {
                                         manager_id = id.id;
+                                        if id.version >= 2 {
+                                            st_wl.lock().unwrap().agent_manager = id.id;
+                                        }
                                     } else if id.interface
                                         == fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1::NAME
                                     {

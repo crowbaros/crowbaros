@@ -258,7 +258,7 @@ impl State {
                 ObjectKind::Viewport(surface) => {
                     wp_viewport::Request::decode(opcode, &mut args).map(|request| Request::Viewport(*surface, request))
                 }
-                ObjectKind::AgentManager => {
+                ObjectKind::AgentManager(_) => {
                     crowbar_agent_manager_v1::Request::decode(opcode, &mut args).map(Request::AgentManager)
                 }
                 ObjectKind::ThreadSocket(sock_id) => crowbar_thread_socket_v1::Request::decode(opcode, &mut args)

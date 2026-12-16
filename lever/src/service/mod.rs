@@ -324,7 +324,7 @@ impl Service {
     }
 
     fn waiting_on_person(&self, thread: &str) -> bool {
-        self.root_asks.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
+        self.fulcrum.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
     }
 
     /// What Lever polls to hear the root helper answer an ask.

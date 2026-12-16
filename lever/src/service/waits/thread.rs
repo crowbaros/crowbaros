@@ -74,7 +74,7 @@ impl ThreadWait {
         let active = record.working_turn_number(&self.target);
         let paused = active.is_none_or(|n| Some(n) == self.target_turn) && service.waiting_on_person(&self.target);
         let working = active.is_some() && active == self.target_turn && !paused;
-        if working && Instant::now() < self.deadline {
+        if working && self.target != self.thread_id && Instant::now() < self.deadline {
             return None;
         }
         let Some(result) = record.waited_turn(&self.target, self.target_turn) else {
@@ -86,7 +86,7 @@ impl ThreadWait {
         let status = Status {
             thread_id: &self.target,
             link,
-            timed_out: working,
+            timed_out: working && self.target != self.thread_id,
             last_answer_preview: result
                 .preview
                 .filter(|_| result.state == ThreadState::Done)

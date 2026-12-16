@@ -859,8 +859,12 @@ today from the deliveries that establish these guarantees.
   `Recorded::agent_history_access` before returning a link or a bounded
   excerpt. Require the same access the call began with. Keep the target
   turn number even when a queued message starts another turn. The bridge
-  watches standard input alongside the pending tool sockets so cancellation
-  or disconnect can release a wait without stopping the target.
+  watches standard input alongside all pending tool sockets so cancellation
+  or disconnect can release a wait without stopping the target. A self
+  check returns immediately. Fulcrum reports the threads with queued
+  or visible Asks on version 2 of the private Wayland manager. Use that
+  set for pending root decisions. A helper connecting or an automatic
+  allowance needs no answer from the person.
 - **Fork at a fixed message.** Fork and Branch from here use one operation.
   Resolve the latest completed reply or the selected message when the
   person invokes it. Persist the source thread and message IDs with the

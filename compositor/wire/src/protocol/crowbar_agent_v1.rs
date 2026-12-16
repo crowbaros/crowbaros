@@ -12,9 +12,9 @@ pub mod crowbar_agent_manager_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_agent_manager_v1";
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "thread_asks", since: 2, destructor: false, args: &[ArgInfo { name: "threads", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -95,21 +95,36 @@ pub mod crowbar_agent_manager_v1 {
     /// Every event of this interface, by opcode.
     #[derive(Debug)]
     pub enum Event {
+        /// threads awaiting a decision in Fulcrum
+        ThreadAsks {
+            threads: String,
+        },
     }
 
     impl Event {
         pub fn opcode(&self) -> u16 {
-            match *self {}
+            match self {
+                Self::ThreadAsks { .. } => 0,
+            }
         }
 
         pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
-            let _ = args;
-            Err(DecodeError::UnknownOpcode(opcode))
+            let message = match opcode {
+                0 => Self::ThreadAsks {
+                    threads: args.string()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
         }
 
         pub fn encode(self, out: &mut ArgWriter) {
-            let _ = out;
-            match self {}
+            match self {
+                Self::ThreadAsks { threads } => {
+                    out.string(&threads);
+                }
+            }
         }
     }
 

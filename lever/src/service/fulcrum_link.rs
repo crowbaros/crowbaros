@@ -39,6 +39,10 @@ impl FulcrumLink {
         self.manager.as_mut().is_some_and(FulcrumWaylandManager::wants_write)
     }
 
+    pub(super) fn waiting_on_person(&self, thread: &str) -> bool {
+        self.manager.as_ref().is_some_and(|mgr| mgr.waiting_on_person(thread))
+    }
+
     pub(super) fn is_desktop_locked(&self) -> bool {
         self.manager
             .as_ref()

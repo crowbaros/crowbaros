@@ -1223,7 +1223,8 @@ ACP today:
 
   `wait_thread(thread_id, timeout_ms?)` waits in the caller's turn for an
   independent thread. A main session or its native subagent may use it.
-  Ask first allows it by default. The caller can check its own thread.
+  Ask first allows it by default. Checking the caller's own thread
+  returns its current state immediately, even with a nonzero timeout.
   For another thread both must belong to the same known project. An
   unresolved folder match, a choice still to make, an archive or a
   deletion makes the other thread unavailable. Two threads without
@@ -1234,8 +1235,9 @@ ACP today:
   queued message starts at once. It answers when that turn ends, when
   the person is needed or when time runs out. An idle thread or one
   already waiting for the person answers at once. Lever sees open
-  harness Requests, Share cards and the root Asks it sent to Fulcrum.
-  An approved command running as root no longer needs the person.
+  harness Requests, Share cards and the threads Fulcrum reports with
+  queued or visible Asks. A root helper connecting, an automatic
+  allowance and a command already running need no person to answer.
   `timeout_ms` defaults to 30000 and accepts integers from 0 to 180000.
   Zero asks for the current state.
 

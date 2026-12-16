@@ -297,7 +297,10 @@ fn wait_thread_returns_on_a_request_and_immediately_while_the_card_is_open() {
 
 #[test]
 fn wait_thread_reports_an_unanswered_root_ask_but_not_a_running_command() {
-    let mut w = Work::start();
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let mut w = Work::in_folder(Some(fulcrum.sock.clone()));
+    w.same_project();
     let (tx, rx) = mpsc::channel();
     let mut ask = Some(rx);
     let root = FakeRootHelper::spawn(&w.dir.0.join("root.sock"), move |_| Answer::Hold(ask.take().unwrap()));
@@ -308,11 +311,21 @@ fn wait_thread_reports_an_unanswered_root_ask_but_not_a_running_command() {
         "arguments":{"argv":["echo","Private arguments"]}});
     assert!(w.svc.handle_request(8, false, true, &call, &mut w.log).reply.is_none());
     root.wait_for_requests(1);
-    let paused = payload(only(w.wake(), 2));
+    assert!(w.wake().is_empty());
+    fulcrum.state.lock().unwrap().thread_asks = Some(format!("t-other\n{}", w.target));
+    let paused = payload(project_reply(&mut w.svc, &mut w.log, 2));
     assert_eq!(paused["waiting_on_person"], true);
     assert_eq!(paused["timed_out"], false);
     assert!(!paused.to_string().contains("Private"));
     assert_eq!(payload(w.wait(3).unwrap()), paused);
+    fulcrum.state.lock().unwrap().thread_asks = Some(String::new());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while payload(w.call(3, json!({"thread_id":w.target, "timeout_ms":0}), None).unwrap())["waiting_on_person"] == true
+    {
+        assert!(Instant::now() < deadline);
+        assert!(w.wake().is_empty());
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let (done, running) = mpsc::channel();
     tx.send(Answer::Begin(Box::new(Answer::Hold(running)))).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -424,8 +437,10 @@ fn wait_thread_never_discloses_why_a_thread_is_unavailable() {
     }
     w.db.execute("UPDATE threads SET project_id=NULL", []).unwrap();
     assert_eq!(w.wait(2).unwrap(), missing);
-    let own = payload(w.call(3, json!({"thread_id":w.caller,"timeout_ms":0}), None).unwrap());
+    let own = payload(w.call(3, json!({"thread_id":w.caller}), None).unwrap());
     assert_eq!(own["thread_id"], w.caller);
+    assert_eq!(own["state"], "working");
+    assert_eq!(own["timed_out"], false);
     assert!(w.finish(TurnOutcome::Done).is_empty());
     assert_eq!(w.wait(2).unwrap(), missing);
     assert!(w.wake().is_empty());

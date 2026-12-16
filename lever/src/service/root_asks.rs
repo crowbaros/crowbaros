@@ -175,12 +175,6 @@ impl RootAskCoordinator {
         self.asks.values().any(|ask| ask.record.thread_id == thread_id)
     }
 
-    pub(super) fn waiting_on_person(&self, thread: &str) -> bool {
-        self.asks
-            .values()
-            .any(|ask| ask.record.thread_id == thread && !ask.running)
-    }
-
     /// Whether a tool call of the turn waits on an act as root: the turn is
     /// not over while it does.
     pub(super) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {

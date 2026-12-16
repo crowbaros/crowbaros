@@ -120,6 +120,7 @@ impl State {
         self.reconcile_trees();
         self.tell_shell_of_changes();
         self.tell_agent_of_changes();
+        self.tell_lever_of_asks();
     }
 
     pub(crate) fn client_ready(&mut self, id: ClientId, readiness: Readiness) {
