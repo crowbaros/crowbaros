@@ -860,6 +860,12 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
             .iter()
             .any(|(_, n)| n.label().is_some_and(|label| label.contains("No longer waiting")))
     );
+    deliver(
+        &view,
+        win,
+        json!({"event":"archived","thread":"second","archived":true}),
+    );
+    assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
     win.simulate_keystrokes("enter");
     deliver(&view, win, request_source("child"));
     assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
@@ -883,6 +889,10 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     deliver(&view, win, waiting_threads(true, true));
     win.simulate_keystrokes("ctrl-shift-l");
+    win.simulate_keystrokes("enter down");
+    deliver(&view, win, request_source("child"));
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    assert!(model.read_with(win, |m, _| m.agent.state().thread().is_none()));
     click_drawer_control(&view, win, "waiting:second:1:request:same");
     deliver(&view, win, request_source("second"));
     assert!(!has(win, Role::Dialog, "Waiting for you"));

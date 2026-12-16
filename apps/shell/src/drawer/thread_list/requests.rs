@@ -123,6 +123,7 @@ impl AgentSurface {
             return false;
         };
         let last = chooser.choices.len() - 1;
+        let previous = chooser.index;
         match key {
             "escape" => return self.dismiss_requests(w, cx),
             "enter" => {
@@ -137,6 +138,9 @@ impl AgentSurface {
             _ => return true,
         }
         chooser.scroll.scroll_to_item(chooser.index);
+        if chooser.index != previous {
+            self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
+        }
         cx.notify();
         true
     }
@@ -388,13 +392,11 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
                     .child(tracked(&self.frame, id, false))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if let Some(chooser) = &mut this.navigation_mut().chooser {
+                        if available && let Some(chooser) = &mut this.navigation_mut().chooser {
                             chooser.index = index;
-                        }
-                        if available {
                             this.action(ThreadAction::OpenRequest(click.clone()), w, cx);
+                            cx.notify();
                         }
-                        cx.notify();
                     })),
             );
         }

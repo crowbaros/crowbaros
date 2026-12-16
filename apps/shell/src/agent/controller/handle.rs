@@ -287,7 +287,7 @@ impl AgentController {
         {
             self.composer.restore_selection(&mut self.state, &draft);
         }
-        let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
+        let leaving_thread = matches!(event, AgentEvent::Lifecycle { .. }) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
@@ -448,7 +448,7 @@ impl AgentController {
             {
                 notify_drawer = true;
             }
-            if is_lifecycle && self.state.list_view() {
+            if leaving_thread && self.state.list_view() {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             if is_project_made && self.project.making() {
