@@ -158,3 +158,71 @@ fn edits_to_quotes_and_reference_identifiers_recheck_the_suffix() {
     }
     assert_eq!(doc.words[4], vec![5..12]);
 }
+
+#[test]
+fn edits_can_interrupt_a_batched_scan_without_restarting_unaffected_lines() {
+    let mut lines = Lines::default();
+    lines.invalidate(0..0, 100_000).unwrap();
+    lines.scan_pending(|row, context| (row < 50_000).then(|| Prose::Plain.scan_line(context, "hello", |_| {})));
+    assert_eq!(lines.pending(), Some(50_000));
+    lines.invalidate(10..11, 1).unwrap();
+    let mut visited = Vec::new();
+    lines.scan_pending(|row, context| {
+        if visited.len() == 3 {
+            return None;
+        }
+        visited.push(row);
+        Some(Prose::Plain.scan_line(context, "words", |_| {}))
+    });
+    assert_eq!(visited, [10, 50_000, 50_001]);
+    assert_eq!(lines.pending(), Some(50_002));
+}
+
+#[test]
+fn overlapping_edits_and_partial_batches_match_a_fresh_scan() {
+    let choices = [
+        "words",
+        "~~~",
+        "> ~~~",
+        "quoted",
+        "> end",
+        "",
+        "- list",
+        "    code",
+        "`",
+        "<pre>",
+        "</pre>",
+        "[link](url",
+        ") more",
+    ];
+    let mut seed = 208;
+    let mut pick = |n: usize| {
+        seed = (seed * 48271u64) % 2147483647;
+        seed as usize % n
+    };
+    let mut text = Vec::new();
+    let mut lines = Lines::default();
+    let mut words = Vec::new();
+    for round in 0..2000 {
+        let start = pick(text.len() + 1);
+        let end = start + pick((text.len() - start).min(6) + 1);
+        let count = pick(7);
+        text.splice(start..end, (0..count).map(|_| choices[pick(choices.len())]));
+        words.splice(start..end, std::iter::repeat_n(Vec::new(), count));
+        lines.invalidate(start..end, count).unwrap();
+        let mut budget = if round % 19 == 0 { usize::MAX } else { pick(9) };
+        lines.scan_pending(|row, context| {
+            budget = budget.checked_sub(1)?;
+            words[row].clear();
+            Some(Prose::Markdown.scan_line(context, text[row], |r| words[row].push(r)))
+        });
+        let mut fresh = Context::default();
+        for row in 0..lines.pending().unwrap_or(text.len()) {
+            assert_eq!(lines.before(row), fresh, "round {round}, row {row}");
+            let mut expected = Vec::new();
+            fresh = Prose::Markdown.scan_line(fresh, text[row], |r| expected.push(r));
+            assert_eq!(words[row], expected, "round {round}, row {row}");
+        }
+        assert_eq!(lines.before(lines.pending().unwrap_or(text.len())), fresh);
+    }
+}
