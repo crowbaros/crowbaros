@@ -453,7 +453,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   buffers. Both draw the same scene: what each output shows, back to front.
   The GPU draws only what changed: each frame's scene beside the last one
   gives its damage. Fulcrum compares the elements in order and checks each
-  surface's commits for damage. When elements move, appear, or go away, it
+  surface's commits for damage. A change of viewport or copied pixel format
+  refreshes the whole surface, even if its size stays the same.
+  When elements move, appear, or go away, it
   counts matching elements between the first and last differences and checks
   their drawing order. A buffer is brought up to date with the damage of
   every frame since it was last drawn. For each damaged rectangle, the

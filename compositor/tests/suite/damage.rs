@@ -190,6 +190,111 @@ fn an_enlarged_opaque_crop_blends_its_edges_the_same_on_a_partial_redraw() {
 }
 
 #[test]
+fn removing_a_crop_refreshes_pixels_outside_the_old_source() {
+    check_transparent_padding(true);
+}
+
+#[test]
+fn changing_to_xrgb_refreshes_alpha_outside_the_damaged_patch() {
+    check_transparent_padding(false);
+}
+
+fn check_transparent_padding(cropped: bool) {
+    use super::viewporter::{set_destination, set_source, viewport};
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::{
+            viewporter::wp_viewport,
+            wayland::{wl_buffer, wl_region, wl_shm, wl_shm_pool, wl_surface},
+        },
+    };
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let size = (160, 120);
+    let green = 0xff00_8000;
+    let red = 0xff80_0000;
+    let window = client.open_toplevel("below", "test.below", size, green).unwrap();
+    let cover = client.open_subsurface(&window, size, 0).unwrap();
+    let view = cropped.then(|| {
+        let view = viewport(&mut client, cover);
+        set_source(&mut client, view, (40.0, 30.0, 80.0, 60.0));
+        set_destination(&mut client, view, size);
+        let region = mark_opaque(&mut client, cover, size);
+        client.request(region, wl_region::Request::Destroy).unwrap();
+        view
+    });
+    let middle = Rect::new(40, 30, 80, 60);
+    let padded = client
+        .painted_buffer(size, |x, y| if middle.contains(x, y) { green } else { 0 })
+        .unwrap();
+    client.show(cover, Some(&padded)).unwrap();
+    client.roundtrip().unwrap();
+    if next_frame(&compositor).is_none() {
+        return;
+    }
+
+    let patch = Rect::new(70, 50, 5, 5);
+    let replacement = client
+        .painted_buffer(size, |x, y| if patch.contains(x, y) { red } else { green })
+        .unwrap();
+    let buffer = if let Some(view) = view {
+        client.request(view, wp_viewport::Request::Destroy).unwrap();
+        replacement.buffer
+    } else {
+        let id = client.new_id(wl_buffer::NAME);
+        client
+            .request(
+                replacement.pool,
+                wl_shm_pool::Request::CreateBuffer {
+                    id,
+                    offset: 0,
+                    width: size.0,
+                    height: size.1,
+                    stride: size.0 * 4,
+                    format: wl_shm::format::XRGB8888,
+                },
+            )
+            .unwrap();
+        id.0
+    };
+    client
+        .request(
+            cover,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            cover,
+            wl_surface::Request::Damage {
+                x: patch.x,
+                y: patch.y,
+                width: patch.width,
+                height: patch.height,
+            },
+        )
+        .unwrap();
+    client.request(cover, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+    let at = compositor.with(|state| state.window_rects()[0]);
+    let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+    assert_eq!(damage, [at]);
+    assert_eq!(drawn.pixel(at.x + patch.x, at.y + patch.y), Some(red));
+    assert!(same(&drawn, &whole));
+
+    client.redraw(&window, size, 0xff00_0080).unwrap();
+    let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+    assert_eq!(damage, [at]);
+    assert_eq!(drawn.pixel(at.x + 10, at.y + 10), Some(green));
+    assert!(same(&drawn, &whole));
+}
+
+#[test]
 fn a_hole_in_an_opaque_subsurface_reveals_the_latest_frame_below() {
     use fulcrum_wire::{
         ObjectId,
