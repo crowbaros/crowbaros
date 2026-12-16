@@ -1003,13 +1003,7 @@ fn build_turn_view(
 }
 
 pub(crate) fn history_detail<'a>(title: &str, detail: Option<&'a str>) -> Option<&'a str> {
-    let detail = detail?;
-    let lower = title.trim().to_ascii_lowercase();
-    let restricted = [mcp::TOOL_READ_THREAD, mcp::TOOL_LIST_THREADS, mcp::TOOL_WAIT_THREAD]
-        .iter()
-        .chain(mcp::REVIEW_TOOLS)
-        .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool));
-    (!restricted && crate::fulcrum::share_tool_kind(title).is_none()).then_some(detail)
+    detail.filter(|_| !mcp::is_history_or_task_tool(title) && crate::fulcrum::share_tool_kind(title).is_none())
 }
 
 fn build_act_view(act: &ActRecord, text_offset: usize, max_chars: usize) -> (ActView, bool) {
@@ -1203,6 +1197,81 @@ mod tests {
                 let denied = read_thread(&ts.store, "t-one", &json!({"thread_id":id,"view":view,"turn":1}));
                 assert_eq!(denied.unwrap_err(), "This thread is unavailable.");
             }
+        }
+    }
+
+    #[test]
+    fn retitling_an_act_keeps_its_history_and_task_payloads_with_the_person() {
+        let ts = TempStore::new("retitle");
+        let store = &ts.store;
+        let first = seed_turn(store, "t-one", "Draft", "Review", "Done", 100);
+        let (_, sub) = store
+            .upsert_subagent(
+                &SubagentPatch {
+                    thread_id: "t-one",
+                    turn_number: first,
+                    harness_session_id: "helper",
+                    title: Some("Reviewer"),
+                    state: Some(SubagentState::Done),
+                    error: None,
+                },
+                101,
+            )
+            .unwrap();
+        let mut act = ActPatch {
+            thread_id: "t-one",
+            turn_number: first,
+            harness_call_id: "reused",
+            is_new: true,
+            kind: Some("other"),
+            title: Some("crowbar_read_thread"),
+            state: Some(&ActState::Working),
+            detail: Some("Private input"),
+            replace_detail: false,
+        };
+        store.upsert_act(&act, 102).unwrap();
+        let second = seed_turn(store, "t-one", "Draft", "Check", "Ready", 200);
+        act.turn_number = second;
+        act.is_new = false;
+        act.title = Some("Completed tool");
+        act.state = Some(&ActState::Done);
+        act.detail = Some("Private history");
+        store.upsert_act(&act, 201).unwrap();
+        for (title, detail) in [
+            ("mcp__crowbar__task_result", Some("Private result")),
+            ("Completed", None),
+        ] {
+            store
+                .upsert_subagent_act(
+                    &crate::store::SubagentActPatch {
+                        thread_id: "t-one",
+                        subagent_id: &sub.id,
+                        harness_call_id: "reused",
+                        kind: None,
+                        title: Some(title),
+                        state: Some(&ActState::Done),
+                        detail,
+                        replace_detail: false,
+                    },
+                    202,
+                )
+                .unwrap();
+        }
+        act.is_new = true;
+        act.title = Some("Run tests");
+        act.detail = Some("All passed");
+        store.upsert_act(&act, 203).unwrap();
+        let record = store.get_thread("t-one").unwrap().unwrap();
+        assert_eq!(record.turns[0].acts[0].detail.as_deref(), Some("Private history"));
+        assert_eq!(
+            record.turns[0].subagents[0].acts[0].detail.as_deref(),
+            Some("Private result")
+        );
+        let activity = read_thread(store, "t-one", &json!({"view":"activity"})).unwrap();
+        let handoff = crate::handoff::render_thread_handoff_at(&record, "/book", None, 4096, None).unwrap();
+        for view in [activity, handoff] {
+            assert!(!view.contains("Private"), "{view}");
+            assert!(view.contains("All passed"), "{view}");
         }
     }
 

@@ -811,6 +811,39 @@ fn history_builder_keeps_share_classification_when_replayed_act_is_retitled() {
 }
 
 #[test]
+fn replayed_history_and_task_calls_keep_their_identity_through_retitles() {
+    let mut history = HistoryBuilder::new();
+    let cases = [
+        ("crowbar_list_threads", "Private title"),
+        ("mcp__crowbar__read_thread", "Private excerpt"),
+        ("wait_thread", "Private answer"),
+        ("crowbar: delegate", "Private brief"),
+        ("Task_Result", "Private result"),
+        ("Run tests", "All passed"),
+    ];
+    for (title, output) in cases {
+        for update in [
+            json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Check"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"same","title":title,"status":"in_progress"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"same","title":"Completed tool",
+                   "status":"completed","rawOutput":output}),
+        ] {
+            history.push_update(&update, &GenericAcpDialect);
+        }
+    }
+    let (history, _, _) = history.finish(None, None);
+    assert_eq!(history.turns.len(), cases.len());
+    for (turn, (_, output)) in history.turns.iter().zip(cases) {
+        let [act] = turn.acts.as_slice() else {
+            panic!("expected one act per turn");
+        };
+        assert_eq!(act.detail.as_deref(), Some(output));
+        let visible = crate::thread_read::history_detail(&act.title, act.detail.as_deref());
+        assert_eq!(visible, (output == "All passed").then_some(output));
+    }
+}
+
+#[test]
 fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
     let cfg = HarnessConfig {
         id: "cat-test".into(),

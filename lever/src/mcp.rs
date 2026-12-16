@@ -176,6 +176,22 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
     REVIEW_TOOLS.contains(&tool)
 }
 
+pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    [TOOL_READ_THREAD, TOOL_LIST_THREADS, TOOL_WAIT_THREAD]
+        .iter()
+        .chain(REVIEW_TOOLS)
+        .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool))
+}
+
+pub(crate) fn update_act_title(title: &mut String, update: Option<String>) {
+    if let Some(update) = update
+        && !is_history_or_task_tool(title)
+    {
+        *title = update;
+    }
+}
+
 pub(crate) fn review_tool_definitions() -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
     let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS,
