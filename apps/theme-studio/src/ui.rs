@@ -338,11 +338,16 @@ impl Studio {
             let _ = entity.update_in(cx, |s, w, cx| {
                 s.busy = false;
                 let mut warning = None;
+                let mut restore_row = false;
                 if let Some((themes, drafts)) = library {
+                    let old = s.library.current();
                     warning = s.library.refresh(themes, drafts, &s.active);
+                    restore_row = !s.library.contains(&old) && s.controls.get(&old).is_some_and(|h| h.is_focused(w));
                     s.controls.retain(|key| s.library.contains(key));
                 }
-                if !s.focus.contains_focused(w, cx) {
+                if restore_row {
+                    s.controls.handle(s.library.current(), cx).focus(w, cx);
+                } else if !s.focus.contains_focused(w, cx) {
                     s.focus_editor(w, cx);
                 }
                 match result {

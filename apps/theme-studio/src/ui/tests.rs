@@ -994,6 +994,11 @@ fn deletion_identifies_the_replacement_and_stops_when_the_desktop_changes(cx: &m
     assert_eq!(store.load_active().theme_id, "nullkeel-light");
     assert!(store.get_theme("harbor").is_some());
     cx.update(|_, cx| assert!(studio.read(cx).error));
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Nothing deleted. Review the theme again.")
+            .is_some()
+    );
     open(cx);
     let question = "Delete “Harbor” and its copied wallpapers?";
     assert!(assert_window_tree(cx).find(Role::Group, question).is_some());
@@ -1001,6 +1006,13 @@ fn deletion_identifies_the_replacement_and_stops_when_the_desktop_changes(cx: &m
     cx.run_until_parked();
     assert!(store.get_theme("harbor").is_none());
     assert_eq!(store.load_active().theme_id, "nullkeel-light");
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.controls.get(&s.library.current()).unwrap().is_focused(w));
+    });
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(studio.read(cx).library.section, super::Section::Drafts));
 }
 
 #[gpui::test]

@@ -68,12 +68,14 @@ impl Job {
             Self::ReviewDelete(id) => appearance::review_theme_removal(&paths, &id)
                 .map(|review| Outcome::Removal(Box::new(review)))
                 .map_err(|error| error.to_string()),
-            Self::Delete(review) => {
-                crowbaros_theme_studio::saved_message(appearance::delete_reviewed_theme(&paths, *review), |()| {
-                    "Theme deleted.".into()
-                })
-                .map(Outcome::Message)
-            }
+            Self::Delete(review) => match appearance::delete_reviewed_theme(&paths, *review) {
+                Err(appearance::AppearanceError::Conflict { .. }) => {
+                    Err("Nothing deleted. Review the theme again.".into())
+                }
+                result => {
+                    crowbaros_theme_studio::saved_message(result, |()| "Theme deleted.".into()).map(Outcome::Message)
+                }
+            },
         }
     }
 }
