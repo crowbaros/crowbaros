@@ -842,6 +842,17 @@ pub(crate) fn required_log_entries(path: &Path) -> Vec<Value> {
 }
 
 #[test]
+fn separate_test_commands_share_one_executable() {
+    let first = TempDir::new();
+    let second = TempDir::new();
+    let command = |dir: &TempDir| link_fixture(&dir.0, "crowbar", "os_actions/large_catalog.py");
+    let left = command(&first);
+    let right = command(&second);
+    assert_ne!(left, right);
+    assert_eq!(left.canonicalize().unwrap(), right.canonicalize().unwrap());
+}
+
+#[test]
 #[should_panic(expected = "stub.log:")]
 fn log_records_require_an_expected_file() {
     let dir = TempDir::new();
