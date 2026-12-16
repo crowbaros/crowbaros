@@ -452,6 +452,7 @@ fn a_folder_check_still_in_flight_keeps_creation_disabled(cx: &mut TestAppContex
 
 #[gpui::test]
 fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestAppContext) {
+    assert!(gpui::AssetSource::load(&crate::ui::Assets, "plus").unwrap().is_some());
     bind(cx);
     let model = new_thread_before_inventory(cx);
     let (view, win) =
