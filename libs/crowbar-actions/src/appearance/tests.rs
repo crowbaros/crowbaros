@@ -1408,6 +1408,70 @@ fn reapplying_a_changed_personal_palette_uses_its_first_background_even_in_studi
 }
 
 #[test]
+fn undo_distinguishes_saved_palettes_with_the_same_personal_id_under_studio_mode() {
+    use crowbar_theme::store::WallpaperEdit;
+
+    for decision in [Overlap::Keep, Overlap::Replace] {
+        let fx = Fixture::new("agent-palette");
+        save_own_themes(&fx);
+        let paths = &fx.paths;
+        let store = paths.theme_store();
+        let original = store.get_theme("plain").unwrap();
+        apply_theme(paths, "plain", None).unwrap();
+        let mut agent = store.lock_appearance().unwrap().with_agent_source(true);
+        let mut prefs = agent.current().preferences();
+        prefs.studio = true;
+        agent.commit_builtin(&prefs, WallpaperEdit::Keep).unwrap();
+        drop(agent);
+        let mut later = original.clone();
+        later.colors.accent = 0x7aa2f7;
+        let file = store.user_themes_dir().join("plain/theme.json");
+        fs::write(file, serde_json::to_vec(&later).unwrap()).unwrap();
+        apply_theme(paths, "plain", None).unwrap();
+        let request = ThemeUndoArgs {
+            revision: Some(2),
+            expected_revision: Some(3),
+            agent: true,
+            review: true,
+            ..Default::default()
+        };
+        let review = undo(paths, &request).unwrap();
+        assert_eq!(review.status, HistoryStatus::NeedsDecision);
+        assert!(review.conflicts.contains(&AppearanceField::Theme));
+        let theme = review
+            .values
+            .iter()
+            .find(|v| v.field == AppearanceField::Theme)
+            .unwrap();
+        assert!(theme.current.contains("Accent #7aa2f7"), "{theme:?}");
+        assert!(theme.proposed.contains("Accent #c2dfe7"), "{theme:?}");
+        assert!(
+            review
+                .undo_overlaps()
+                .any(|line| line.contains("#7aa2f7") && line.contains("#c2dfe7"))
+        );
+        assert!(revision(&fx).choice().matches_theme(&later));
+        let applied = undo(
+            paths,
+            &ThemeUndoArgs {
+                review: false,
+                overlap: Some(decision),
+                ..request
+            },
+        )
+        .unwrap();
+        assert_eq!(applied.appearance.revision, 4);
+        assert!(!applied.appearance.studio);
+        let expected = if decision == Overlap::Replace {
+            &original
+        } else {
+            &later
+        };
+        assert!(revision(&fx).choice().matches_theme(expected));
+    }
+}
+
+#[test]
 fn named_actions_reject_strangers_and_invalid_arguments_before_a_write() {
     let fx = Fixture::new("named-refusals");
     save_own_themes(&fx);

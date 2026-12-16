@@ -127,7 +127,7 @@ pub struct HistoryPlan {
     record: String,
     source: ChangeSource,
     source_from_agent: bool,
-    replacement: Option<HistoryValues>,
+    replacement: Option<Box<SavedAppearance>>,
     next: SavedAppearance,
     fields: Vec<AppearanceField>,
     conflicts: Vec<AppearanceField>,
@@ -160,8 +160,7 @@ impl HistoryPlan {
         skipped_icons.exclude_overlaps(&undo.icons);
         skipped_cursor.exclude_overlaps(&undo.cursor);
         let next = undo.reverse(&saved, current);
-        let replacement =
-            (!conflicts.is_empty()).then(|| HistoryValues::from(&saved.before.clone().reverse(&saved, current)));
+        let replacement = (!conflicts.is_empty()).then(|| Box::new(saved.before.clone().reverse(&saved, current)));
         Ok(HistoryPlan {
             base: head.record.clone(),
             revision: saved.revision,
@@ -185,10 +184,8 @@ impl HistoryPlan {
     }
 
     /// The choice that reversing all fields, including overlaps, would produce.
-    pub fn proposed_values(&self) -> HistoryValues {
-        self.replacement
-            .clone()
-            .unwrap_or_else(|| HistoryValues::from(&self.next))
+    pub fn proposed_choice(&self) -> &SavedAppearance {
+        self.replacement.as_deref().unwrap_or(&self.next)
     }
 
     pub fn fields(&self) -> &[AppearanceField] {

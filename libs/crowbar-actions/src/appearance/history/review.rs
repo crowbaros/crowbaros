@@ -4,6 +4,7 @@ use super::{
     Appearance, AppearanceField, AppearancePaths, HistoryPlan, HistoryResult, HistoryStatus, HistoryValues,
     SavedAppearance, WallpaperOrigin,
 };
+use crowbar_theme::editing::differences;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,6 +12,27 @@ pub struct UndoValue {
     pub field: AppearanceField,
     pub current: String,
     pub proposed: String,
+}
+
+impl UndoValue {
+    fn distinguish_designs(&mut self, current: &SavedAppearance, proposed: &SavedAppearance) {
+        if self.current != self.proposed || current.same_design(proposed) {
+            return;
+        }
+        let mut colors = differences(current.colors(), proposed.colors());
+        if let Some(first) = colors.next() {
+            let role = first.role.label();
+            let more = match colors.count() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            self.current = format!("{} · {role} #{:06x}{more}", self.current, first.a);
+            self.proposed = format!("{} · {role} #{:06x}{more}", self.proposed, first.b);
+        } else {
+            self.current.push_str(" · current version");
+            self.proposed.push_str(" · earlier version");
+        }
+    }
 }
 
 pub(crate) fn history_label(values: &HistoryValues, field: AppearanceField) -> String {
@@ -108,8 +130,8 @@ impl HistoryResult {
         } else if !result.fields.is_empty() {
             result.status = HistoryStatus::Review;
         }
-        let current = HistoryValues::from(current);
-        let proposed = plan.proposed_values();
+        let active = HistoryValues::from(current);
+        let proposed = HistoryValues::from(plan.proposed_choice());
         for &field in result.fields.iter().chain(&result.conflicts) {
             if matches!(
                 field,
@@ -120,11 +142,15 @@ impl HistoryResult {
                     | AppearanceField::ReducedMotion
                     | AppearanceField::HighContrast
             ) {
-                result.values.push(UndoValue {
+                let mut value = UndoValue {
                     field,
-                    current: label(&current, field),
+                    current: label(&active, field),
                     proposed: label(&proposed, field),
-                });
+                };
+                if field == AppearanceField::Theme {
+                    value.distinguish_designs(current, plan.proposed_choice());
+                }
+                result.values.push(value);
             }
         }
         result
