@@ -22,16 +22,6 @@ struct WaitActUpdate<'a> {
 }
 
 impl Service {
-    pub(super) fn active_waits_for_thread(&self, thread_id: &str) -> usize {
-        self.waits.active.iter().filter(|w| w.thread_id == thread_id).count()
-            + self
-                .waits
-                .active_draws
-                .iter()
-                .filter(|w| w.thread_id == thread_id)
-                .count()
-    }
-
     /// Starts an asynchronous, cancellable `crowbar_agent_ops_v1.wait` on
     /// `thread_id`'s Wayland socket (falling back to a pending share alias if
     /// `NotShared`). Polls briefly for an immediate reply or refusal before
@@ -51,7 +41,7 @@ impl Service {
             turn,
         };
         self.share_cards().turn_reached_fulcrum(thread_id);
-        if self.active_waits_for_thread(thread_id) >= MAX_ACTIVE_WAITS_PER_THREAD {
+        if self.waits.count_for_thread(thread_id) >= MAX_ACTIVE_WAITS_PER_THREAD {
             let msg =
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
             return self.finish_draw_wait_outcome(

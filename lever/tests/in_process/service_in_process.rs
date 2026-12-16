@@ -3,6 +3,7 @@
 
 mod bridge_reviews;
 mod review_returns;
+mod wait_thread;
 
 use crate::common;
 

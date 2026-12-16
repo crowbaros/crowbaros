@@ -530,6 +530,32 @@ impl Service {
         slot.harness.session_continuation_key().or(slot.review_store.as_deref())
     }
 
+    pub(super) fn history_caller(
+        &self,
+        thread: &str,
+        auth: &str,
+        token: &str,
+        session: &str,
+        is_subagent: bool,
+    ) -> Option<(u64, Option<String>)> {
+        let key = HarnessKey::Thread(thread.into());
+        let slot = self.harnesses.slots.get(&key)?;
+        let harness = &slot.harness;
+        if slot.review.is_some()
+            || slot.env_stale
+            || slot.kill_wanted.is_some()
+            || !self.mcp.owns_bridge(&key, auth, token)
+            || (token.is_empty() && harness.bridge_requires_confirmation().is_some())
+            || harness.is_subagent_session(session) != is_subagent
+            || (!is_subagent
+                && (harness.session_for_thread(thread) != Some(session)
+                    || harness.thread_for_session(session) != Some(thread)))
+        {
+            return None;
+        }
+        self.recorded().history_turn(thread, session, is_subagent)
+    }
+
     pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
         self.harnesses.harness(&HarnessKey::Thread(thread_id.to_string()))
     }

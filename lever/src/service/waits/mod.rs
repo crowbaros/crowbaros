@@ -24,6 +24,7 @@ mod draw;
 mod spec;
 #[cfg(test)]
 mod tests;
+mod thread;
 
 pub(super) use coordinator::WaitCoordinator;
 pub(super) use spec::{EventMatcher, SequencedProcessEvent, format_process_event_json, format_window_event_json};
@@ -180,7 +181,7 @@ impl Service {
         subagent_id: Option<String>,
         spec: EventWaitSpec,
     ) -> RequestOutcome {
-        let active_for_thread = self.active_waits_for_thread(thread_id);
+        let active_for_thread = self.waits.count_for_thread(thread_id);
         if active_for_thread >= MAX_ACTIVE_WAITS_PER_THREAD {
             let msg =
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
@@ -862,6 +863,18 @@ impl Service {
         reply_to_peer: impl Fn(u64) -> bool,
     ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
+        let cancelled = self
+            .waits
+            .threads
+            .extract_if(.., |wait| pred(&wait.thread_id, wait.turn, wait.peer_id))
+            .filter(|wait| reply_to_peer(wait.peer_id))
+            .map(|wait| PeerReply {
+                peer_id: wait.peer_id,
+                message: mcp_result(false, reason.to_string(), None),
+                subscribe: None,
+            })
+            .collect::<Vec<_>>();
+        self.reply_later_all(cancelled);
         let active = std::mem::take(&mut self.waits.active);
         let mut kept = Vec::with_capacity(active.len());
         for wait in active {
