@@ -608,6 +608,9 @@ impl Browser {
                                 true,
                                 true,
                             )
+                            .when(prompt.overlap.is_some(), |b| {
+                                b.aria_description("Undo the other changes and keep your later edits.")
+                            })
                             .when(compact_choice, |b| b.px(px(3.)))
                             .map(crate::pages::common::fresh_click),
                         )

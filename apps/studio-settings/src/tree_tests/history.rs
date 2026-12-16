@@ -1150,8 +1150,18 @@ fn compact_agent_review_shows_both_choices_and_replaces_only_the_named_edit(cx: 
     super::compact::resize(cx, 213., 133.);
     keypress(cx, "e");
     super::compact::focused(cx, Role::Button, "Cancel");
-    for action in ["Keep", "Replace"] {
+    for (action, explanation) in [
+        ("Keep", "keep your later edits"),
+        ("Replace", "including fields you changed later"),
+    ] {
         super::compact::visible(cx, Role::Button, action);
+        let id = assert_window_tree(cx).find(Role::Button, action).unwrap().id;
+        let tree = capture_window_tree(cx).unwrap();
+        let (_, button) = tree.nodes.iter().find(|(key, _)| *key == id).unwrap();
+        assert!(
+            button.description().is_some_and(|text| text.contains(explanation)),
+            "{action}"
+        );
     }
     keypress(cx, "pagedown");
     keypress(cx, "end");
