@@ -25,7 +25,7 @@ fn checked_text(path: &Path) -> Result<&str, ProjectError> {
         .ok_or_else(|| ProjectError::Invalid("Choose a folder with a displayable path.".into()))
 }
 
-pub(crate) fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
+fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
     if real.parent().is_none() || real == home || home.canonicalize().is_ok_and(|path| real == path) {
         return Err(ProjectError::Filesystem(
             "Choose a project folder other than home or the filesystem root.".into(),
@@ -167,6 +167,25 @@ fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, Pr
             })
             .collect(),
     })
+}
+
+#[derive(Clone)]
+pub(crate) enum ProjectTarget {
+    Exact(String),
+    Named { name: String, place: Option<String> },
+}
+
+impl ProjectTarget {
+    pub(crate) fn prepare(self, home: &Path) -> Result<(String, bool), ProjectError> {
+        let path = match self {
+            Self::Exact(path) => super::resolve_exact_path(&path, home)?,
+            Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
+        };
+        let text = checked_text(&path)?;
+        check_root(path.canonicalize().as_deref().unwrap_or(&path), home)?;
+        let created = super::ensure_project_dir(&path)?;
+        Ok((text.into(), created))
+    }
 }
 
 #[derive(Clone)]

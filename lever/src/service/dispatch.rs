@@ -280,7 +280,7 @@ impl Service {
                 name,
                 place,
                 path,
-            } => self.handle_make_project(&thread, name.as_deref(), place.as_deref(), path.as_deref(), log),
+            } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
             ClientRequest::OpenProject { path, create } => self.handle_open_project(peer_id, path, create),
             ClientRequest::AddProjectFolder { project, path } => self.check_folders(

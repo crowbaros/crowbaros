@@ -2,7 +2,7 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{CheckedFolders, FolderJob, ProjectError, directory_identity};
+use crate::project::{CheckedFolders, FolderJob, ProjectError, ProjectTarget, directory_identity};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -18,7 +18,22 @@ pub(in super::super) struct ReviewFolders {
     pub(in super::super) rules: Vec<ProjectDelegation>,
 }
 
+pub(in super::super) struct ProjectCaller {
+    pub(in super::super) auth: String,
+    pub(in super::super) turn: u64,
+    pub(in super::super) token: Option<String>,
+    pub(in super::super) session: Option<String>,
+}
+
+pub(in super::super) struct ProjectMove {
+    pub(in super::super) thread: String,
+    pub(in super::super) target: ProjectTarget,
+    pub(in super::super) caller: Option<ProjectCaller>,
+    pub(in super::super) expected: crate::store::ThreadMeta,
+}
+
 pub(in super::super) enum ProjectCheck {
+    Make(Box<ProjectMove>),
     Folders(FolderJob),
     Evidence {
         child: String,
@@ -70,7 +85,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Folders(_) => (None, Vec::new()),
+            Self::Folders(_) | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
@@ -183,6 +198,7 @@ fn resolve(
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) prepared: Option<Result<(String, bool), ProjectError>>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
@@ -220,7 +236,11 @@ impl PendingProject {
     }
 
     fn creating(&self) -> bool {
-        matches!(self.request, Some((_, ProjectCheck::Folders(FolderJob::Create { .. }))))
+        match &self.request {
+            Some((_, ProjectCheck::Folders(FolderJob::Create { .. }))) => true,
+            Some((_, ProjectCheck::Make(pending))) => pending.caller.is_none(),
+            _ => false,
+        }
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -233,8 +253,10 @@ impl PendingProject {
 
     pub(super) fn forget(&mut self, peer: u64) {
         if self.request.as_ref().is_some_and(|(id, _)| *id == Some(peer)) {
-            if let Some((id, ProjectCheck::Folders(FolderJob::Create { .. }))) = &mut self.request {
-                *id = None;
+            if self.creating() {
+                if let Some((id, _)) = &mut self.request {
+                    *id = None;
+                }
             } else {
                 self.request = None;
             }
@@ -337,6 +359,16 @@ impl Service {
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
         let pending = &mut self.instances.projects;
+        if let ProjectCheck::Make(request) = &check
+            && pending.iter().any(
+                |job| matches!(&job.request, Some((_, ProjectCheck::Make(other))) if other.thread == request.thread),
+            )
+        {
+            return error_outcome(
+                ErrorCode::Working,
+                "Lever is already preparing a folder for this thread.",
+            );
+        }
         if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
                 if matches!(check, ProjectCheck::Folders(_)) {
@@ -357,6 +389,10 @@ impl Service {
             ProjectCheck::Folders(job) => Some(job.clone()),
             _ => None,
         };
+        let target = match &check {
+            ProjectCheck::Make(request) => Some(request.target.clone()),
+            _ => None,
+        };
         let require_real = matches!(
             check,
             ProjectCheck::Assign { .. }
@@ -369,7 +405,9 @@ impl Service {
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
-                let folders_result = job.map(|job| job.run(Path::new(&super::super::wire::default_cwd())));
+                let home = PathBuf::from(super::super::wire::default_cwd());
+                let folders_result = job.map(|job| job.run(&home));
+                let prepared = target.map(|target| target.prepare(&home));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)
@@ -380,6 +418,7 @@ impl Service {
                     resolve(cwd, folders, require_real, process_cwd)
                 };
                 let _ = tx.send(ProjectResult {
+                    prepared,
                     resolved,
                     observation,
                     folders: folders_result,

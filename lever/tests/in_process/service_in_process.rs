@@ -851,7 +851,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
                 &mut log,
             )
             .reply
-            .unwrap();
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
         assert_eq!(refused["code"], "project-error");
         assert!(handle.take_calls().is_empty());
     }
@@ -865,7 +865,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
             &mut log,
         )
         .reply
-        .unwrap();
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
     assert_eq!(moved["reply"], "project-made");
     assert_eq!(moved["created"], true);
     assert!(handle.take_calls().iter().any(|c| matches!(
@@ -2610,7 +2610,8 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
         &json!({ "op": "make-project", "thread": tid, "path": proj_dir.to_str().unwrap() }),
         &mut log,
     );
-    assert_eq!(mp.reply.unwrap()["reply"], "project-made");
+    assert!(mp.reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "project-made");
 
     let _ = svc.handle_request(
         1,
@@ -14459,11 +14460,20 @@ fn a_thread_on_the_person_socket_cannot_change_delegation() {
 }
 
 fn project_reply(svc: &mut Service, log: &mut Log, peer_id: u64) -> serde_json::Value {
+    project_result(svc, log, peer_id).0
+}
+
+fn project_result(
+    svc: &mut Service,
+    log: &mut Log,
+    peer_id: u64,
+) -> (serde_json::Value, Vec<crowbar_lever::service::Broadcast>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
-        if let Some(reply) = svc.on_wake(log).replies.into_iter().find(|r| r.peer_id == peer_id) {
+        let effects = svc.on_wake(log);
+        if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
             assert!(reply.subscribe.is_none());
-            return reply.message;
+            return (reply.message, effects.broadcasts);
         }
         assert!(std::time::Instant::now() < deadline, "missing project reply");
         std::thread::sleep(Duration::from_millis(1));
@@ -16997,8 +17007,10 @@ fn suggestions_can_be_withdrawn_during_a_mode_change_on_stop_and_on_project_hand
         } else if action == "project" {
             let request = json!({"op":"make-project","thread":thread,"path":dir.0.join("demo")});
             let moved = svc.handle_request(2, true, false, &request, &mut log);
-            assert_eq!(moved.reply.unwrap()["reply"], "project-made");
-            moved.broadcasts
+            assert!(moved.reply.is_none());
+            let (message, events) = project_result(&mut svc, &mut log, 2);
+            assert_eq!(message["reply"], "project-made");
+            events
         } else {
             let offline = (action == "stop-offline").then(|| {
                 let db = rusqlite::Connection::open(db_path).unwrap();
