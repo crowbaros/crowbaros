@@ -5,7 +5,7 @@ use crate::{
     ActionError,
     appearance::{AppearancePaths, revision},
 };
-use crowbar_theme::{slugify, validate_slug};
+use crowbar_theme::{editing::ColorPlan, personalization::Accent, slugify, validate_slug};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,12 +17,15 @@ use std::{
 const DIRECTORY: &str = "theme-drafts";
 const MANIFEST: &str = "draft.json";
 const VERSION: u32 = 1;
+const MAX_MANIFEST: usize = 32 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     schema_version: u32,
     design: DraftInfo,
+    #[serde(default, skip_serializing_if = "ColorPlan::is_empty")]
+    plan: ColorPlan,
     assets: Vec<Asset>,
     original: Option<super::Original>,
 }
@@ -30,10 +33,16 @@ struct Record {
 impl Record {
     fn summary(self) -> DraftSummary {
         let info = self.design;
-        let colors = super::palette(info.study, info.variant, info.accent, self.original.as_ref());
+        let colors = self.plan.palette(
+            info.variant,
+            info.study,
+            info.accent,
+            self.original.as_ref().map(super::Original::palette),
+        );
         DraftSummary {
             info,
-            result_accent: super::sample(colors.accent),
+            result_accent: Accent::from_color(colors.accent),
+            plan: self.plan,
             assets: self.assets,
             original: self.original,
         }
@@ -69,7 +78,7 @@ fn record(root: &Path, id: &str) -> Result<Record, ActionError> {
     let file = root.join(id).join(MANIFEST);
     crowbar_fs::refuse_symlink_ancestors(&file).map_err(revision::store_error)?;
     let invalid = || ActionError::corrupt_state("This draft is damaged or uses an unsupported format.");
-    let bytes = crowbar_fs::read_regular_bounded(&file, 32 * 1024).map_err(|err| match err {
+    let bytes = crowbar_fs::read_regular_bounded(&file, MAX_MANIFEST as u64).map_err(|err| match err {
         crowbar_fs::ReadError::NotFound(_) => ActionError::unavailable("Draft not found."),
         crowbar_fs::ReadError::PermissionDenied(_) => {
             ActionError::permission_denied("No permission to read this draft.")
@@ -162,6 +171,7 @@ pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<
     check_current(paths, &row)?;
     Ok(Draft {
         original: row.original.clone(),
+        plan: row.plan.clone(),
         name: info.name.clone(),
         variant: info.variant,
         study: info.study,
@@ -209,10 +219,16 @@ pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Actio
     let record = Record {
         assets,
         original: saved.original.clone(),
+        plan: saved.plan.clone(),
         schema_version: VERSION,
         design: info,
     };
     let bytes = serde_json::to_vec_pretty(&record).map_err(|_| ActionError::internal("Could not encode the draft."))?;
+    if bytes.len() > MAX_MANIFEST {
+        return Err(ActionError::invalid_input(
+            "The draft is too large. Shorten the picture names.",
+        ));
+    }
     crowbar_fs::write_private_atomic(&staging.path().join(MANIFEST), &bytes).map_err(revision::store_error)?;
     let _lock = revision::lock(paths)?;
     draft.check_saved(paths)?;

@@ -103,6 +103,13 @@ macro_rules! roles {
                 }
             }
 
+            pub(super) fn take_detail(self, colors: &mut ThemeColors) -> Option<Rgb> {
+                match self {
+                    $(Self::$detail => colors.details.$slot.take(),)+
+                    _ => None,
+                }
+            }
+
             pub fn ansi_index(self) -> Option<usize> {
                 match self {
                     $(Self::$ansi => Some($index),)+

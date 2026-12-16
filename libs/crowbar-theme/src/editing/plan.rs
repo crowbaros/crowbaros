@@ -42,6 +42,21 @@ fn opposite(tone: Appearance) -> Appearance {
 }
 
 impl ColorPlan {
+    /// Keep a duplicate's explicit details editable, so relinking can reveal their sources.
+    pub fn from_palette(tone: Appearance, colors: &mut ThemeColors) -> Self {
+        let mut plan = Self::default();
+        for &role in Role::ALL {
+            if let Some(value) = role.take_detail(colors) {
+                plan.custom.entry(tone).or_default().insert(role, value);
+            }
+        }
+        plan
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.primary.is_none() && self.custom.is_empty() && self.locked.is_empty()
+    }
+
     pub fn partner(&self, tone: Appearance) -> Option<Appearance> {
         let primary = self.primary?;
         let other = opposite(primary);

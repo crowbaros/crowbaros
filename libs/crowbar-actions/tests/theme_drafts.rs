@@ -451,3 +451,89 @@ fn a_copy_of_a_long_name_keeps_its_own_id_and_can_be_saved_as_suggested() {
         assert_eq!(open_draft(&paths, &original).unwrap().name, name);
     }
 }
+
+#[test]
+fn semantic_colors_and_links_round_trip_as_one_reviewed_design_without_applying_it() {
+    use crowbar_actions::appearance::drafts::{ColorChange, save_as_theme, summaries};
+    use crowbar_theme::{
+        color::Rgb,
+        editing::{Link, Role},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut draft = Draft::blank();
+    draft.name = "Couplet".into();
+    for (role, rgb) in [
+        (Role::Accent, 0xffcc66),
+        (Role::Hover, 0xffeeb0),
+        (Role::Keyword, 0xede8aa),
+        (Role::Ansi15, 0xfefedd),
+    ] {
+        draft
+            .change_color(ColorChange::Set {
+                role,
+                value: Rgb::from_color(rgb),
+            })
+            .unwrap();
+    }
+    draft.change_color(ColorChange::Lock { role: Role::Line }).unwrap();
+    let dark = draft.colors();
+    draft.change_color(ColorChange::Companion {}).unwrap();
+    let light = draft.colors();
+    assert_ne!(dark, light);
+    let saved = save_draft(&paths, &draft).unwrap();
+    let mut opened = open_draft(&paths, "couplet").unwrap();
+    let row = summaries(&paths).unwrap().pop().unwrap();
+    assert!(opened.matches_saved(&row));
+    assert_eq!(row.result_accent.rgb(), light.accent);
+    assert_eq!(opened.colors(), light);
+    assert_eq!(opened.plan, saved.plan);
+    assert_eq!(opened.variant, Appearance::Light);
+    assert_eq!(opened.plan.link(opened.variant, Role::Line), Link::Locked);
+    opened.change_color(ColorChange::Companion {}).unwrap();
+    assert_eq!(opened.colors(), dark);
+    assert_eq!(opened.plan.link(opened.variant, Role::Hover), Link::Custom);
+    let updated = save_draft(&paths, &opened).unwrap();
+    save_as_theme(&paths, &updated, "Folio").unwrap();
+    let store = paths.theme_store();
+    assert_eq!(store.get_theme("folio").unwrap().colors, dark);
+    let mut copy = Draft::duplicate(&paths, "folio").unwrap();
+    assert_eq!(copy.colors(), dark);
+    assert_eq!(copy.plan.link(copy.variant, Role::Keyword), Link::Custom);
+    copy.change_color(ColorChange::Relink { role: Role::Keyword }).unwrap();
+    assert_eq!(copy.colors().inks().keyword, dark.focus);
+    assert_eq!(copy.plan.link(copy.variant, Role::Line), Link::Linked);
+    assert_eq!(store.get_theme("folio").unwrap().colors, dark);
+    assert!(!store.appearance_directory().exists());
+}
+
+#[test]
+fn replacing_only_the_link_state_invalidates_both_editor_saves() {
+    use crowbar_actions::{
+        ErrorKind,
+        appearance::drafts::{ColorChange, save_as_theme, summaries},
+    };
+    use crowbar_theme::editing::Role;
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let mut draft = Draft::blank();
+    draft.name = "Palette".into();
+    let opened = save_draft(&paths, &draft).unwrap();
+    std::fs::rename(
+        paths.config_dir().join("theme-drafts/palette"),
+        home.path().join("other"),
+    )
+    .unwrap();
+    draft.change_color(ColorChange::Lock { role: Role::Ansi15 }).unwrap();
+    let replacement = save_draft(&paths, &draft).unwrap();
+    assert_eq!(opened.revision(), replacement.revision());
+    assert_eq!(opened.colors(), replacement.colors());
+    assert!(!opened.matches_saved(&summaries(&paths).unwrap()[0]));
+    assert_eq!(save_draft(&paths, &opened).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(
+        save_as_theme(&paths, &opened, "Hearth").unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    assert_eq!(open_draft(&paths, "palette").unwrap().plan, replacement.plan);
+    assert!(paths.theme_store().get_theme("hearth").is_none());
+}

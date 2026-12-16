@@ -92,7 +92,7 @@ impl Picture {
         let samples = extract::dominant_colors(pixels.as_raw())
             .map_err(ActionError::invalid_input)?
             .into_iter()
-            .map(super::sample)
+            .map(Accent::from_color)
             .collect();
         let thumb = images::thumbnail_from_pixels(pixels);
         let preview = Arc::new(BackgroundPreview {
