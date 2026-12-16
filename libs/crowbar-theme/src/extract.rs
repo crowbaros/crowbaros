@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Deterministic dominant colors and accessible semantic palettes from RGBA pixels.
-use crate::{Appearance, ThemeColors, builtin, contrast_ratio, ensure_contrast, from_rgb, hsl_to_rgb, rgb_to_hsl};
+use crate::{
+    Appearance, ThemeColors, color::selection_background, contrast_ratio, ensure_contrast, from_rgb, hsl_to_rgb, mix,
+    rgb_to_hsl,
+};
 use std::collections::BTreeMap;
 
 /// Rank up to eight quantized colors by their alpha-weighted coverage. Ties
@@ -42,61 +45,51 @@ pub fn dominant_colors(rgba: &[u8]) -> Result<Vec<u32>, String> {
     Ok(colors)
 }
 
-/// Derive a palette around the chosen candidate. Text, muted text, accents,
-/// and status colors reach 4.5:1 on all three surfaces; focus/lines reach 3:1.
-/// The accent label reaches 4.5:1 on its fill, including monochrome inputs.
+/// Derive a palette around the chosen candidate. Text and status colors
+/// reach 4.5:1 on plain and selected surfaces, as do terminal colors on
+/// the canvas. The focus and track have at least 3:1 contrast.
 pub fn palette_from_accent(accent: u32, appearance: Appearance) -> ThemeColors {
     let dark = appearance.is_dark();
-    let (h, saturation, _) = rgb_to_hsl(accent);
-    let neutral = saturation.min(0.18);
-    let mut colors = if dark {
-        builtin::nullkeel_dark().colors
-    } else {
-        builtin::nullkeel_light().colors
+    let (hue, saturation, _) = rgb_to_hsl(accent);
+    let ground = |low, high| hsl_to_rgb(hue, saturation.min(0.18), if dark { low } else { high });
+    let canvas = ground(0.045, 0.97);
+    let surface = ground(0.085, 0.94);
+    let surface_elevated = ground(0.13, 0.90);
+    let text = if dark { 0xffffff } else { 0 };
+    let tint = |color| {
+        let (h, s, _) = rgb_to_hsl(color);
+        hsl_to_rgb(h, s, if dark { 0.75 } else { 0.25 })
     };
-    colors.canvas = hsl_to_rgb(h, neutral, if dark { 0.045 } else { 0.97 });
-    colors.surface = hsl_to_rgb(h, neutral, if dark { 0.085 } else { 0.94 });
-    colors.surface_elevated = hsl_to_rgb(h, neutral, if dark { 0.13 } else { 0.90 });
-    let worst = colors.surface_elevated;
-    let extreme = if dark { 0xffffff } else { 0 };
-    // Seed lightness on the opposite side of `worst` so ensure_contrast preserves dark/light polarity.
-    let accessible = |color, ratio| {
-        let (_, s, _) = rgb_to_hsl(color);
-        let (h, _, _) = rgb_to_hsl(color);
-        ensure_contrast(hsl_to_rgb(h, s, if dark { 0.75 } else { 0.25 }), worst, ratio)
-    };
-    colors.text = extreme;
-    colors.muted = accessible(hsl_to_rgb(h, neutral, 0.5), 4.5);
-    colors.accent = accessible(accent, 4.5);
-    colors.on_accent = if contrast_ratio(0, colors.accent) >= 4.5 {
-        0
-    } else {
-        0xffffff
-    };
-    colors.focus = colors.accent;
-    colors.line = accessible(hsl_to_rgb(h, neutral, 0.5), 3.0);
-    colors.danger = accessible(0xe05267, 4.5);
-    colors.warning = accessible(0xdca24a, 4.5);
-    colors.success = accessible(0x48a982, 4.5);
-    colors.ansi = [
-        colors.surface,
-        colors.danger,
-        colors.success,
-        colors.warning,
-        accessible(0x608ddd, 4.5),
-        accessible(0xc66cd5, 4.5),
-        colors.accent,
-        colors.text,
-        colors.muted,
-        colors.danger,
-        colors.success,
-        colors.warning,
-        accessible(0x608ddd, 4.5),
-        accessible(0xc66cd5, 4.5),
-        colors.accent,
-        colors.text,
-    ];
-    colors
+    let accent = ensure_contrast(tint(accent), surface_elevated, 4.5);
+    let line = ensure_contrast(surface_elevated, surface_elevated, 3.);
+    let focus = ensure_contrast(mix(accent, text, 0.2), line, 3.);
+    let selected = selection_background(surface_elevated, focus);
+    let ink = |color| ensure_contrast(tint(color), selected, 4.5);
+    let muted = ink(surface);
+    let danger = ink(0xe05267);
+    let warning = ink(0xdca24a);
+    let success = ink(0x48a982);
+    let blue = ink(0x608ddd);
+    let magenta = ink(0xc66cd5);
+    let black = ensure_contrast(surface, canvas, 4.5);
+    ThemeColors {
+        canvas,
+        surface,
+        surface_elevated,
+        text,
+        muted,
+        line,
+        accent,
+        on_accent: if contrast_ratio(0, accent) >= 4.5 { 0 } else { 0xffffff },
+        focus,
+        danger,
+        warning,
+        success,
+        ansi: [
+            black, danger, success, warning, blue, magenta, accent, text, muted, danger, success, warning, blue,
+            magenta, accent, text,
+        ],
+    }
 }
 
 #[cfg(test)]
@@ -114,7 +107,10 @@ mod tests {
     #[test]
     fn every_candidate_and_mode_meets_contrast_contract() {
         for appearance in Appearance::ALL {
-            for accent in (0..=0xffffff).step_by(8191) {
+            for accent in (0..=0xffffff)
+                .step_by(8191)
+                .chain([0xffffff, 0xff0000, 0x00ff00, 0x0000ff])
+            {
                 let c = palette_from_accent(accent, appearance);
                 for bg in [c.canvas, c.surface, c.surface_elevated] {
                     for fg in [c.text, c.muted, c.accent, c.danger, c.warning, c.success] {
@@ -124,6 +120,15 @@ mod tests {
                     assert!(contrast_ratio(c.focus, bg) >= 3.0);
                 }
                 assert!(contrast_ratio(c.on_accent, c.accent) >= 4.5);
+                for pair in crate::review::checks(&c) {
+                    assert!(pair.passes(), "{appearance:?} {accent:06x} {pair}");
+                }
+                let displayed = crate::preferences::AppearancePreferences::default().display_colors(
+                    appearance,
+                    &c,
+                    Default::default(),
+                );
+                assert_eq!(displayed.colors, c);
             }
         }
     }
