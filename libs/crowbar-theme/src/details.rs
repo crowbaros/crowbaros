@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use crate::personalization::present;
 use crate::{ThemeColors, color::Rgb, contrast_ratio, mix};
-use crate::{personalization::present, review::Syntax};
 use serde::{Deserialize, Serialize};
 
 /// Optional author colors. An absent detail follows the current palette.
@@ -40,6 +40,29 @@ impl Details {
 
     pub(crate) fn is_empty(&self) -> bool {
         *self == Self::LINKED
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Syntax {
+    Plain,
+    Comment,
+    Keyword,
+    Literal,
+    Number,
+    Punctuation,
+}
+
+impl Syntax {
+    pub fn ink(self, c: &ThemeColors) -> (&'static str, u32) {
+        match self {
+            Self::Plain => ("Code", c.text),
+            Self::Comment => ("Comment", c.details.comment.map_or(c.muted, Rgb::rgb)),
+            Self::Keyword => ("Keyword", c.details.keyword.map_or(c.focus, Rgb::rgb)),
+            Self::Literal => ("String", c.details.string.map_or(c.success, Rgb::rgb)),
+            Self::Number => ("Number", c.details.number.map_or(c.warning, Rgb::rgb)),
+            Self::Punctuation => ("Punctuation", c.details.punctuation.map_or(c.muted, Rgb::rgb)),
+        }
     }
 }
 

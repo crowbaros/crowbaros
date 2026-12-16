@@ -2,6 +2,7 @@
 //! Static desktop specimens and the color pairs to check before visual review.
 mod scenes;
 
+pub use crate::details::Syntax;
 pub use scenes::{Frame, NOTIFICATION, SCENES, Sample, Scene};
 
 use crate::{Appearance, ThemeColors, builtin_themes, contrast_ratio, mix};
@@ -46,32 +47,6 @@ impl Status {
             Self::Danger => ("Danger", c.danger),
             Self::Warning => ("Warning", c.warning),
             Self::Success => ("Success", c.success),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Syntax {
-    Plain,
-    Comment,
-    Keyword,
-    Literal,
-    Number,
-    Punctuation,
-}
-
-impl Syntax {
-    pub fn ink(self, c: &ThemeColors) -> (&'static str, u32) {
-        match self {
-            Self::Plain => ("Code", c.text),
-            Self::Comment => ("Comment", c.details.comment.map_or(c.muted, crate::color::Rgb::rgb)),
-            Self::Keyword => ("Keyword", c.details.keyword.map_or(c.focus, crate::color::Rgb::rgb)),
-            Self::Literal => ("String", c.details.string.map_or(c.success, crate::color::Rgb::rgb)),
-            Self::Number => ("Number", c.details.number.map_or(c.warning, crate::color::Rgb::rgb)),
-            Self::Punctuation => (
-                "Punctuation",
-                c.details.punctuation.map_or(c.muted, crate::color::Rgb::rgb),
-            ),
         }
     }
 }
