@@ -19,7 +19,13 @@ use crowbar_actions::appearance::{
     AppearancePaths,
     drafts::{self, PICTURE_LIMIT},
 };
-use crowbar_theme::{Appearance, extract::Study, personalization::Accent};
+use crowbar_theme::{
+    Appearance, ThemeColors,
+    accessibility::{ContrastMode, DisplayColors},
+    extract::Study,
+    personalization::{Accent, Field, Source},
+    preferences::AppearancePreferences,
+};
 use crowbar_ui::{
     ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
     bootstrap_component_app, watch_component_theme,
@@ -167,15 +173,50 @@ fn swatches(p: UiPalette, c: &crowbar_theme::ThemeColors, width: f32, height: f3
     )
 }
 
-fn draft_display(draft: &Draft, palette: UiPalette, studio_mode: bool) -> crowbar_theme::accessibility::DisplayColors {
-    display_preferences(palette, studio_mode).display_colors(draft.variant, &draft.colors(), Default::default())
+#[derive(Clone, Copy)]
+struct Samples {
+    studio: bool,
+    locked: Option<Accent>,
 }
 
-fn display_preferences(palette: UiPalette, studio_mode: bool) -> crowbar_theme::preferences::AppearancePreferences {
-    crowbar_theme::preferences::AppearancePreferences {
-        studio: studio_mode,
-        high_contrast: palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
-        ..Default::default()
+impl Samples {
+    fn display(self, palette: UiPalette, tone: Appearance, colors: &ThemeColors) -> DisplayColors {
+        AppearancePreferences {
+            studio: self.studio,
+            high_contrast: palette.contrast == ContrastMode::High,
+            ..Default::default()
+        }
+        .display_colors(
+            tone,
+            colors,
+            Field {
+                locked: self.locked,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn draft(self, palette: UiPalette, draft: &Draft) -> DisplayColors {
+        self.display(palette, draft.variant, &draft.colors())
+    }
+
+    fn notice(self, contrast: ContrastMode) -> Option<&'static str> {
+        contrast
+            .notice()
+            .or(self.studio.then_some("Studio Mode"))
+            .or(self.locked.map(|_| "Accent locked"))
+    }
+
+    fn short_notice(label: &'static str, tiny: bool) -> &'static str {
+        if !tiny {
+            return label;
+        }
+        match label {
+            "Contrast adjusted" => "Safer\ncolors",
+            "High contrast" => "High\ncontrast",
+            "Accent locked" => "Accent\nlocked",
+            _ => "Studio\nMode",
+        }
     }
 }
 
@@ -183,7 +224,8 @@ struct Studio {
     paths: AppearancePaths,
     library: Library,
     active: String,
-    studio_mode: bool,
+    samples: Samples,
+    accent_read: Option<Task<()>>,
     artwork_scroll: ScrollHandle,
     editor_scroll: ScrollHandle,
     library_focus: FocusHandle,
@@ -220,7 +262,8 @@ impl Studio {
         w.set_window_title("Theme Studio");
         let (active, palette) = watch_component_theme(cx, |s, active, palette, cx| {
             s.active.clone_from(&active.theme_id);
-            s.studio_mode = active.studio;
+            s.samples.studio = active.studio;
+            s.refresh_accent(cx);
             s.palette = palette;
             cx.notify();
         });
@@ -256,7 +299,11 @@ impl Studio {
             paths,
             library: Library::default(),
             active: active.theme_id,
-            studio_mode: active.studio,
+            samples: Samples {
+                studio: active.studio,
+                locked: None,
+            },
+            accent_read: None,
             artwork_scroll: ScrollHandle::new(),
             editor_scroll: ScrollHandle::new(),
             library_focus: cx.focus_handle(),
@@ -315,9 +362,31 @@ impl Studio {
         self.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
     }
 
+    fn refresh_accent(&mut self, cx: &mut Context<Self>) {
+        let paths = self.paths.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crowbar_actions::appearance::get(&paths) });
+        self.accent_read = Some(cx.spawn(async move |this, cx| {
+            let Ok(desktop) = task.await else { return };
+            let accent = desktop.accent;
+            let locked = (accent.choice_source == Source::Locked).then_some(accent.choice);
+            let _ = this.update(cx, |s, cx| {
+                if s.samples.locked != locked {
+                    s.samples.locked = locked;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
-        UiPalette::from_display(&draft_display(draft, self.palette, self.studio_mode))
+        UiPalette {
+            interface: self.palette.interface,
+            mono: self.palette.mono,
+            ..UiPalette::from_display(&self.samples.draft(self.palette, draft))
+        }
     }
 
     pub(super) fn browse(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
@@ -381,6 +450,9 @@ impl Studio {
                     | Job::ReviewDraft
                     | Job::ApplyDraft(_)
             );
+        if initial || matches!(job, Job::Refresh | Job::Open(_) | Job::Suggest(_)) {
+            self.refresh_accent(cx);
+        }
         let current = self.design.clone();
         self.busy = true;
         self.error = false;
@@ -650,7 +722,7 @@ impl Studio {
             draft: self.design.as_mut()?,
             colors: &mut self.colors,
             palette: self.palette,
-            studio_mode: self.studio_mode,
+            samples: self.samples,
             previews: &self.previews,
             controls: &mut self.controls,
             focus: &self.focus,

@@ -632,7 +632,7 @@ impl Studio {
         };
         let panel_width = if stacked { width } else { width - scene_width - 20. };
         let palette = self.preview_palette();
-        let notice = palette.contrast.notice().or(self.studio_mode.then_some("Studio Mode"));
+        let notice = self.samples.notice(palette.contrast);
         let scene = desktop_scene(
             draft.selected().and_then(|i| self.previews.get(i)).cloned(),
             palette,
@@ -901,7 +901,7 @@ impl Render for Studio {
         } else if let Some(view) = &self.comparison {
             Some((
                 "Compare drafts",
-                view.view(&mut self.controls, self.palette, self.studio_mode, w, cx),
+                view.view(&mut self.controls, self.palette, self.samples, w, cx),
             ))
         } else if generating {
             self.art
@@ -957,7 +957,10 @@ impl Render for Studio {
         } else if let Some((title, panel)) = workspace_panel {
             (title.into(), panel.into_any_element())
         } else if let Some(sheet) = &self.review {
-            (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
+            (
+                sheet.title(),
+                sheet.content(w, p, self.samples.studio).into_any_element(),
+            )
         } else {
             ("Theme Studio".into(), self.editor(w, cx).into_any_element())
         };

@@ -5,7 +5,6 @@ use crowbar_actions::{
     ActionError, ErrorKind,
     appearance::{self, Appearance, AppearancePaths, ThemeRemoval, drafts},
 };
-
 use crowbar_theme::personalization::Source;
 
 pub(super) struct Decision {

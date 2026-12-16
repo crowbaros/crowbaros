@@ -203,3 +203,78 @@ fn compact_alternatives_keep_all_decisions_reachable_and_can_be_read_by_keyboard
     assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+#[gpui::test]
+fn draft_samples_and_comparison_honor_a_locked_accent_without_painting_it_into_the_design(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let accent = "#e8b79a".parse().unwrap();
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set(accent)),
+            lock_accent: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ideas = drafts::suggest(&paths, Some("nord")).unwrap();
+    let draft = drafts::open_draft(&paths, &ideas.choices[0].id).unwrap();
+    let expected = appearance::ThemeTrial::stage_draft(&paths, &draft.saved().unwrap().review(draft.variant).unwrap())
+        .unwrap()
+        .active(false);
+    assert_ne!(draft.colors().accent, expected.colors.accent);
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    keys(cx, "ctrl-b home enter");
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.palette.interface.weight = crowbar_theme::typography::Weight::Bold;
+            s.palette.mono.size = crowbar_theme::typography::Size::Large;
+            let sample = s.preview_palette();
+            assert_eq!(sample.accent, expected.colors.accent);
+            assert_eq!(sample.interface, s.palette.interface);
+            assert_eq!(sample.mono, s.palette.mono);
+            assert_eq!(s.design.as_ref().unwrap().colors(), draft.colors());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Status, "Accent locked").is_some());
+    keys(cx, "ctrl-shift-c");
+    let mut pair = false;
+    for _ in 0..8 {
+        pair = cx.update(|w, _| {
+            w.painted_quads()
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(gpui::rgb(expected.colors.accent).into()))
+                .count()
+                >= 2
+        });
+        if pair {
+            break;
+        }
+        keys(cx, "pagedown");
+    }
+    assert!(pair, "Both Save changes buttons should use the locked accent.");
+    cx.simulate_resize(size(px(800.), px(580.)));
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Status, "Accent locked").is_some());
+    keys(cx, "escape");
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            lock_accent: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keys(cx, "ctrl-r");
+    cx.update(|_, cx| assert_eq!(studio.read(cx).preview_palette().accent, draft.colors().accent));
+    assert!(assert_window_tree(cx).find(Role::Status, "Accent locked").is_none());
+    assert_eq!(
+        drafts::open_draft(&paths, &ideas.choices[0].id).unwrap().colors(),
+        draft.colors()
+    );
+}
