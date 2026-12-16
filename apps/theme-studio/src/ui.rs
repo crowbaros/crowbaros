@@ -78,6 +78,7 @@ enum Action {
     Start(Start),
     Apply(String),
     Delete(String),
+    ConfirmDelete,
     Choose(Pick),
     Show(usize),
     CancelDelete,
@@ -142,7 +143,7 @@ struct Studio {
     message: String,
     error: bool,
     busy: bool,
-    confirm_delete: Option<String>,
+    confirm_delete: Option<Box<crowbar_actions::appearance::ThemeRemoval>>,
     naming_theme: bool,
     pending: Option<Start>,
     focus: FocusHandle,
@@ -375,6 +376,10 @@ impl Studio {
     fn complete(&mut self, outcome: Outcome, w: &mut Window, cx: &mut Context<Self>) {
         match outcome {
             Outcome::Message(message) => self.message = message,
+            Outcome::Removal(review) => {
+                self.confirm_delete = Some(review);
+                self.controls.handle(StudioControl::CancelDelete, cx).focus(w, cx);
+            }
             Outcome::Opened(artwork) => {
                 let duplicate = artwork.draft.id().is_none();
                 self.set_design(artwork, duplicate, w, cx);
@@ -475,7 +480,7 @@ impl Studio {
         }
         if self.draft.confirming_close
             || self.review.is_some() && !matches!(action, Action::Review | Action::StepTheme(_))
-            || self.confirm_delete.is_some() && !matches!(action, Action::CancelDelete | Action::Delete(_))
+            || self.confirm_delete.is_some() && !matches!(action, Action::CancelDelete | Action::ConfirmDelete)
             || self.naming_theme && !matches!(action, Action::CreateTheme | Action::CancelTheme)
         {
             return;
@@ -503,13 +508,12 @@ impl Studio {
                 self.confirm_delete = None;
                 self.controls.handle(StudioControl::Delete, cx).focus(w, cx);
             }
-            Action::Delete(id) if self.confirm_delete.as_ref() != Some(&id) => {
-                self.confirm_delete = Some(id);
-                self.controls.handle(StudioControl::CancelDelete, cx).focus(w, cx);
-            }
-            Action::Delete(id) => {
-                self.confirm_delete = None;
-                self.run_job(Job::Delete(id), w, cx);
+            Action::Delete(id) => self.run_job(Job::ReviewDelete(id), w, cx),
+            Action::ConfirmDelete => {
+                if let Some(review) = self.confirm_delete.take() {
+                    self.controls.handle(self.library.current(), cx).focus(w, cx);
+                    self.run_job(Job::Delete(review), w, cx);
+                }
             }
             Action::Review => {
                 self.library.open = false;

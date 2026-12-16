@@ -120,17 +120,12 @@ impl Studio {
                                 .child(save.px_2()),
                         ),
                 )
-        } else if let Some(id) = self.confirm_delete.clone() {
-            let Some(theme) = self.library.themes.iter().find(|t| t.id == id) else {
-                return div();
-            };
-            let question = if theme.id == self.active {
-                format!(
-                    "Delete “{}” and its wallpapers? The desktop returns to the installed theme or Nullkeel Dark.",
-                    theme.name
-                )
+        } else if let Some(review) = &self.confirm_delete {
+            let name = review.name();
+            let question = if let Some(replacement) = review.replacement_name() {
+                format!("Delete “{name}” and its wallpapers? The desktop will use {replacement}.")
             } else {
-                format!("Delete “{}” and its copied wallpapers?", theme.name)
+                format!("Delete “{name}” and its copied wallpapers?")
             };
             let cancel = self.control(
                 ControlSpec::new("cancel-delete", Control::CancelDelete, "Cancel", Action::CancelDelete),
@@ -142,12 +137,18 @@ impl Studio {
                     "confirm-delete",
                     Control::ConfirmDelete,
                     "Delete theme",
-                    Action::Delete(id),
+                    Action::ConfirmDelete,
                 ),
                 w,
                 cx,
             );
-            confirmation(question, p, width, cancel, delete)
+            div().flex_none().child(
+                div()
+                    .id("delete-question")
+                    .role(Role::Group)
+                    .aria_label(question.clone())
+                    .child(confirmation(question, p, width, cancel, delete)),
+            )
         } else {
             let has_draft = self.design.is_some() && !self.library.standalone();
             if !has_draft && (self.message.is_empty() || self.library.standalone() && short && !self.error) {

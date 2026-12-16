@@ -172,6 +172,33 @@ impl PersonalDesign {
 /// Remove a personal design. An active override gives way to the system
 /// design with the same ID, or to the default if that ID is personal only.
 pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), AppearanceError> {
+    delete_reviewed_theme(paths, review_theme_removal(paths, id)?)
+}
+
+/// A personal design and the exact desktop replacement prepared before confirmation.
+pub struct ThemeRemoval {
+    target: Theme,
+    replacement: Option<PreparedTheme>,
+}
+
+impl ThemeRemoval {
+    pub fn name(&self) -> &str {
+        &self.target.name
+    }
+
+    pub fn replacement_name(&self) -> Option<&str> {
+        self.replacement
+            .as_ref()
+            .map(|replacement| replacement.theme.name.as_str())
+    }
+}
+
+fn selected(choice: &super::AppearanceRevision, id: &str) -> bool {
+    choice.theme_id() == id && choice.choice().personal_theme()
+}
+
+/// Find the design and prepare its replacement without modifying the catalog.
+pub fn review_theme_removal(paths: &AppearancePaths, id: &str) -> Result<ThemeRemoval, AppearanceError> {
     let store = paths.theme_store();
     let folder = store.user_themes_dir().join(id);
     let target = store
@@ -179,8 +206,7 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         .filter(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&folder))
         .ok_or_else(|| ActionError::invalid_input("Choose an installed custom theme."))?;
     let (expected, _) = load_for_edit(paths)?;
-    let selected = |choice: &super::AppearanceRevision| choice.theme_id() == id && choice.choice().personal_theme();
-    let replacement = if selected(&expected) {
+    let replacement = if selected(&expected, id) {
         let theme = store
             .installed_theme(id)
             .or_else(|| store.get_theme("nullkeel-dark"))
@@ -195,9 +221,18 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
     } else {
         None
     };
+    Ok(ThemeRemoval { target, replacement })
+}
+
+/// Delete the reviewed design only if its identity and effect on the desktop still match.
+pub fn delete_reviewed_theme(paths: &AppearancePaths, removal: ThemeRemoval) -> Result<(), AppearanceError> {
+    let ThemeRemoval { target, replacement } = removal;
+    let id = target.id.as_str();
+    let store = paths.theme_store();
+    let folder = store.user_themes_dir().join(id);
     let mut lock = revision::lock(paths)?;
     let (current, before) = revision::read_locked(paths, &lock);
-    if store.get_theme(id).as_ref() != Some(&target) || selected(&current) != replacement.is_some() {
+    if store.get_theme(id).as_ref() != Some(&target) || selected(&current, id) != replacement.is_some() {
         return Err(AppearanceError::Conflict {
             fields: vec![AppearanceField::Theme],
             latest: Box::new(current),

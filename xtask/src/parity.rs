@@ -647,7 +647,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
             (
                 "apps/theme-studio/src/ui/work.rs",
-                &["crowbar_actions::appearance::delete_custom_theme"],
+                &[
+                    "crowbar_actions::appearance::review_theme_removal",
+                    "crowbar_actions::appearance::delete_reviewed_theme",
+                ],
             ),
         ],
         forbidden_writes: &[(

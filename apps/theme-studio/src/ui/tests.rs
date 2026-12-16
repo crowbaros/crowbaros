@@ -946,3 +946,55 @@ fn a_newer_saved_revision_can_be_kept_beside_unsaved_edits(cx: &mut TestAppConte
     assert_eq!(copy.study, Study::Vivid);
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+#[gpui::test]
+fn deletion_identifies_the_replacement_and_stops_when_the_desktop_changes(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{AppearancePaths, save_custom_theme};
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let palette = crowbar_theme::builtin::nord().colors;
+    save_custom_theme(&paths, "Harbor", palette, super::Appearance::Dark, &[], true).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.simulate_keystrokes("ctrl-shift-b end");
+    cx.run_until_parked();
+    let open = |cx: &mut gpui::VisualTestContext| {
+        let tree = assert_window_tree(cx);
+        let button = tree.find(Role::Button, "Delete selected theme").unwrap();
+        let scale = cx.update(|w, _| w.scale_factor());
+        cx.simulate_click(button.center_logical(scale).unwrap(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    open(cx);
+    let question = "Delete “Harbor” and its wallpapers? The desktop will use Nullkeel Dark.";
+    assert!(assert_window_tree(cx).find(Role::Group, question).is_some());
+    cx.update(|w, cx| {
+        assert!(
+            studio
+                .read(cx)
+                .controls
+                .get(&super::StudioControl::CancelDelete)
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(store.load_active().theme_id, "harbor");
+    open(cx);
+    crowbaros_theme_studio::apply_theme(&store, "nullkeel-light", None).unwrap();
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    assert_eq!(store.load_active().theme_id, "nullkeel-light");
+    assert!(store.get_theme("harbor").is_some());
+    cx.update(|_, cx| assert!(studio.read(cx).error));
+    open(cx);
+    let question = "Delete “Harbor” and its copied wallpapers?";
+    assert!(assert_window_tree(cx).find(Role::Group, question).is_some());
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    assert!(store.get_theme("harbor").is_none());
+    assert_eq!(store.load_active().theme_id, "nullkeel-light");
+}

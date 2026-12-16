@@ -15,11 +15,13 @@ pub(super) enum Job {
     Save(u64),
     Create(String),
     Apply(String),
-    Delete(String),
+    ReviewDelete(String),
+    Delete(Box<appearance::ThemeRemoval>),
 }
 
 pub(super) enum Outcome {
     Message(String),
+    Removal(Box<appearance::ThemeRemoval>),
     Opened(Artwork),
     Picture(Artwork, Pick),
     Saved(Draft, u64),
@@ -63,8 +65,11 @@ impl Job {
                 })
                 .map(Outcome::Message)
             }
-            Self::Delete(id) => {
-                crowbaros_theme_studio::saved_message(appearance::delete_custom_theme(&paths, &id), |()| {
+            Self::ReviewDelete(id) => appearance::review_theme_removal(&paths, &id)
+                .map(|review| Outcome::Removal(Box::new(review)))
+                .map_err(|error| error.to_string()),
+            Self::Delete(review) => {
+                crowbaros_theme_studio::saved_message(appearance::delete_reviewed_theme(&paths, *review), |()| {
                     "Theme deleted.".into()
                 })
                 .map(Outcome::Message)
