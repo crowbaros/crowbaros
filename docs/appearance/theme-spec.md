@@ -148,9 +148,51 @@ its attribution.
 Reject nulls, duplicate keys, unknown fields, missing required roles and
 cycles. Count the child toward the limit of eight releases. Across the
 chain allow up to 96 variant and asset declarations combined and 128 MiB
-of encoded images, including previews. Report a missing parent with its
-exact identity. Resolution never fetches or installs anything. Keep the
-dependency versions used at install so preview and Apply agree.
+of encoded artwork, including recipes and previews. Report a missing
+parent with its exact identity. Resolution never fetches or installs
+anything. Keep the dependency versions used at install so preview and
+Apply agree.
+
+## Wallpaper recipes
+
+A wallpaper may refer to a local `.cbart` file in `backgrounds/` for
+v1 or `wallpapers/` for v2. For example, a v2 wallpaper declaration can
+use `{"file":"headland.cbart"}` with the usual attribution and license.
+Previews require image files. The [recipe](../../libs/crowbar-theme/src/artwork.rs)
+is a UTF-8 JSON object of at most 1,024 bytes. Every field below is
+required. Reject duplicate or unknown keys and unsupported versions.
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "generator": "waves",
+    "seed": 104729,
+    "composition": "left",
+    "contrast": "low",
+    "complexity": "high"
+  },
+  "colors": {
+    "canvas": "#090d0e",
+    "text": "#ffffff",
+    "accent": "#8ee6f1",
+    "blue": "#96b4e9",
+    "magenta": "#d99ce3",
+    "gold": "#eac894"
+  }
+}
+```
+
+- Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves`
+  or `patterns`. The seed is an integer from 0 through 4294967295.
+- Composition is `left`, `center` or `right`. Contrast and complexity
+  each take `low`, `medium` or `high`.
+- All six colors are sRGB `#rrggbb` values. Theme Studio captures Canvas,
+  Text, Accent, ANSI 4, ANSI 5 and Warning in that order. The recipe
+  supplies its own colors even when the theme changes.
+- The version specifies the drawing rules as well as the fields.
+  At a given size identical recipes reproduce the same static picture.
+  Keep attribution and redistribution checks when copying these files.
 
 ## Assets and interchange
 
@@ -160,8 +202,8 @@ dependency versions used at install so preview and Apply agree.
   Application files under `applications/` may contain approved color roles.
   CrowbarOS renders the app's own format. Packages cannot supply raw config,
   shell commands, hooks, executable code, shader programs or network loads.
-- A wallpaper can also name a built-in generator with a seed and bounded
-  parameters. Look up fonts by family with a fallback. Fetching optional
+- [Wallpaper recipes](#wallpaper-recipes) select only built-in generators.
+  Look up fonts by family with a fallback. Fetching optional
   assets is a separate explicit action. Missing optional art or an unavailable
   effect must leave a readable desktop.
 - Validate before extraction or activation. Reject traversal, absolute paths,

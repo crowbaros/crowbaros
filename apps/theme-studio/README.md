@@ -31,6 +31,59 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
 
+## Generate a wallpaper
+
+In **Wallpapers**, choose **Generate** (Ctrl+Shift+G). Theme Studio
+draws the preview on this computer using six colors from your draft.
+A new wallpaper starts at **Landscape**, seed 37, with the sun on
+the right and both contrast and complexity at Medium.
+
+![Landscape with the sun above layered hills. A check marks the chosen style in a row of seven thumbnails.](docs/assets/wallpaper-landscape.webp)
+
+- Choose a thumbnail or use the arrow keys to move through the styles.
+  Try a [gradient](docs/assets/wallpaper-gradient.webp),
+  [geometry](docs/assets/wallpaper-geometry.webp),
+  [contours](docs/assets/wallpaper-contours.webp), landscape,
+  [grain](docs/assets/wallpaper-grain.webp), waves or patterns.
+  In a small window, move through the same choices with **Style**.
+- Tab to **Seed**. Enter a whole number from 0 through
+  [4294967295](docs/assets/wallpaper-seed.webp). **Next seed** adds
+  one, wrapping to zero. An [invalid seed](docs/assets/wallpaper-invalid.webp)
+  keeps the last preview visible and disables saving the picture.
+- Tab to the other settings. Click or use the arrows to move the main
+  detail left, center or right with **Composition**. Increase **Contrast**
+  for a stronger difference from the canvas or **Complexity** for more
+  detail. Each has Low, Medium and High settings.
+
+Choose **Add wallpaper** (Ctrl+Enter) to select the finished picture in
+the draft. [The check follows the new picture](docs/assets/wallpaper-compact.webp).
+Escape goes back without adding it. Ctrl+S in the editor saves the draft.
+
+### Make a variation
+
+Select a generated picture and choose **Edit wallpaper** (Ctrl+Shift+G)
+to reopen its settings. For example, try **Waves** with seed 104729,
+Left composition, Low contrast and High complexity.
+
+![Waves with quiet blue and violet bands. The saved settings are visible and Update wallpaper is disabled until something changes.](docs/assets/wallpaper-waves.webp)
+
+The wallpaper keeps its original colors when you edit the draft palette
+or switch tones. If they differ, choose **Use draft colors** to try the
+new palette on the same layout. **Use saved colors** switches back.
+
+![A pattern made with the saved warm paper colors. Use draft colors is available.](docs/assets/wallpaper-saved-colors.webp)
+
+![The same pattern in the dark draft colors. Use saved colors has keyboard focus.](docs/assets/wallpaper-draft-colors.webp)
+
+**Update wallpaper** (Ctrl+Enter) replaces the selected picture.
+**Add as new** keeps [both variations](docs/assets/wallpaper-variations.webp).
+They count toward the same 16-picture limit as imported images.
+
+The draft and personal theme keep the [settings and colors](../../docs/appearance/theme-spec.md#wallpaper-recipes)
+needed to draw each picture again. After saving the draft, use
+[Compare](#compare-drafts) to [try it on the desktop](docs/assets/wallpaper-desktop.webp).
+A pinned photo stays in place until you choose **Follow theme wallpaper**.
+
 ## Edit colors
 
 Choose **Edit colors** (Ctrl+E) and select a role. For example, **Hover**
@@ -267,7 +320,7 @@ choice and name the app. Run [`crowbar appearance sync`](../../libs/crowbar-acti
 to repair settings without repeating the edit.
 
 [Draft commands](../../libs/crowbar-actions/README.md#editable-theme-drafts)
-use the same images, studies and private revisions as the editor. Drafts
+use the same pictures, recipes and private revisions as the editor. Drafts
 live under `$XDG_CONFIG_HOME/crowbaros/theme-drafts/`. Keep this folder
 private. It contains copies of the original pictures, including any
 metadata. Drafts are separate from the installed themes and desktop history.

@@ -523,6 +523,27 @@ A new source picture replaces that starting point. Selecting or adding
 a wallpaper leaves the colors alone. The preview applies the desktop's
 access preferences without changing the authored swatches.
 
+A [wallpaper recipe](theme-spec.md#wallpaper-recipes) captures six
+colors from the resolved draft before any display adjustments. These
+colors travel with the layout. Further palette edits leave the recipe
+alone until the person chooses to recolor it.
+
+The [wallpaper editor](../../apps/theme-studio/src/ui/wallpapers/)
+has one background task per window. It draws a 384 × 216 thumbnail,
+a 960 × 540 preview and seven 144 × 81 style samples. Changing a
+setting cancels obsolete work. The next task takes the latest request.
+Only a finished frame matching every current choice can enter the
+draft. The editor releases superseded images and reuses the accepted
+thumbnail. No timer requests new frames.
+
+A draft or catalog bundle stores the recipe bytes in place of an
+image. Its digest participates in the same checks as an imported
+picture. A wallpaper report reads verified recipes without rendering
+them or reading imported pictures. For a trial or Apply,
+the [appearance actions](../../libs/crowbar-actions/src/appearance/pictures.rs)
+render one 2560 × 1440 picture on a worker. The shell receives static
+RGBA pixels. A personal pin still takes precedence when switching designs.
+
 The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) stores
 explicit choices per tone, a shared map of locked roles and an optional
 source tone for one companion. Resolve the study or duplicate first,
@@ -565,7 +586,7 @@ the remaining count. Accepting it is one undoable operation.
 The [draft store](../../libs/crowbar-actions/src/appearance/drafts/storage.rs)
 lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
 `draft.json` schema 1 records the controls, stable ID, revision, selected
-index, original palette when present and a digest for each image.
+index, original palette when present and a digest for each picture or recipe.
 The optional `plan` holds the editable links, choices and locks.
 Omission means automatic colors with no companion. The complete plan
 participates in revision checks even when the resulting RGB values match.
