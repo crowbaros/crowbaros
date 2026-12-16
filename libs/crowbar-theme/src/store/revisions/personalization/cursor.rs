@@ -135,6 +135,9 @@ impl fmt::Display for CursorChange {
                 (before, after)
             }
         };
+        if before == after {
+            return f.write_str(" · already restored");
+        }
         let locked = matches!(self, Self::Lock { .. });
         if before.family != after.family {
             write!(

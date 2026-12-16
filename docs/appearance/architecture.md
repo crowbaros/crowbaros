@@ -437,8 +437,19 @@ use the latest revision under the lock. No retry publishes a revision.
 
 **Undo.** Keep the operation, time, Agent thread hint and prior values
 of changed fields in each private record. [History and Undo](../../libs/crowbar-actions/README.md#history-and-undo)
-read the last 30 committed choices plus pins. Restore the full choice or
-reverse a named change as a new revision. If any field no longer matches,
+read the last 30 committed choices plus pins. For a dated request, convert
+each saved instant to the current local zone and match its calendar day
+and optional minute. Count every retained match before presenting a
+choice, including both occurrences of a repeated minute. Use revision
+order for pages. Show the resolved date and UTC offsets. Ask the person
+to choose among multiple matches. An empty result never selects a
+different day.
+
+Restore the full choice or reverse a named change as a new revision.
+For an Agent edit, require its recorded Agent hint and the current
+desktop revision. The [review](../../libs/crowbar-actions/src/appearance/history/review.rs)
+uses the same plan as Undo without taking the writer lock. It pairs
+current values with their proposed replacements. If any field no longer matches,
 show the overlaps before writing. Identify each accent edit by design
 ID and origin, even for an inactive design. Report the cross-theme
 lock separately. Bind the decision to the reviewed
@@ -770,10 +781,11 @@ Update the command, generated catalog and readers together.
 | `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
 | `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
-| `appearance history` | Optional older-page cursor | Local changes and the next cursor |
+| `appearance history` | Optional local day, minute on that day, Agent filter and older-page cursor | Local changes, next cursor and, for a search, match count, resolved filters, status and desktop revision |
 | `appearance pin` | Retained revision, optional removal and optional expected revision | Resulting pin state |
 | `appearance remove` | Unpinned prior revision and optional expected revision | Removed revision and unchanged desktop revision |
-| `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts, saved choice and any app updates |
+| `theme undo` | Latest or named edit, optional Agent check, review or overlap decision and expected revision | Proposed or applied changes, overlapping values, saved choice and any app updates |
+| `appearance restore` | Retained revision and optional expected revision | Restored fields, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
 | `theme drafts`, `theme create` | Offset, or name and optional source and choices | Page of draft summaries, or a new draft at revision 1 |
 | `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |

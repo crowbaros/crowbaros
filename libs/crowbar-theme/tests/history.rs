@@ -730,3 +730,46 @@ fn a_comparison_can_read_a_retained_choice_while_neighbors_are_removed() {
     assert_eq!(first.history_choice(1).unwrap(), original);
     assert_eq!(first.appearance_history().unwrap().len(), 2);
 }
+
+#[test]
+fn a_search_counts_all_retained_matches_in_one_snapshot_even_while_a_writer_is_open() {
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let mut writer = first.lock_appearance().unwrap();
+    for _ in 0..34 {
+        let mut prefs = writer.current().preferences();
+        prefs.studio = !prefs.studio;
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+        if writer.current().revision() == 2 {
+            writer.set_pinned(2, true).unwrap();
+        }
+    }
+    writer.remove_history(6).unwrap();
+    writer.remove_history(7).unwrap();
+    let head = fs::read(first.active_path()).unwrap();
+    let mut before = None;
+    let mut revisions = Vec::new();
+    loop {
+        let page = first
+            .search_appearance_history(before, 3, |entry| !entry.after.studio)
+            .unwrap();
+        assert_eq!(page.current_revision, 34);
+        assert_eq!(page.total, 15);
+        assert_eq!(page.entries.len(), 3);
+        for entry in &page.entries {
+            assert_eq!(
+                entry.local_time.unwrap().timestamp(),
+                i64::try_from(entry.unix_seconds).unwrap()
+            );
+            revisions.push(entry.revision);
+        }
+        before = page.next_before;
+        if before.is_none() {
+            break;
+        }
+        assert_eq!(before.as_ref(), revisions.last());
+        assert!(revisions.len() < 15);
+    }
+    assert_eq!(revisions, [34, 32, 30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 2]);
+    assert_eq!(fs::read(first.active_path()).unwrap(), head);
+}

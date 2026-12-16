@@ -3,13 +3,12 @@
 use super::super::{Tools, status};
 use super::{
     Browser, Command, Settings,
-    records::{Card, Change, Comparison, Step},
+    records::{AgentReview, Card, Change, Comparison, Step},
 };
 use crate::{
     pages::common::{PageAction, page_action_button},
     theme::Palette,
 };
-use chrono::{DateTime, Local};
 use crowbar_actions::appearance::{
     ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin,
 };
@@ -18,13 +17,10 @@ use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 fn time(entry: &HistoryEntry) -> String {
-    i64::try_from(entry.unix_seconds)
-        .ok()
-        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-        .map_or_else(
-            || "Time unavailable".into(),
-            |date| date.with_timezone(&Local).format("%b %-d, %Y · %H:%M").to_string(),
-        )
+    entry.local_time.map_or_else(
+        || "Time unavailable".into(),
+        |date| date.format("%b %-d, %Y · %H:%M:%S %:z").to_string(),
+    )
 }
 
 fn source(entry: &HistoryEntry) -> String {
@@ -275,31 +271,33 @@ fn card(
                         .child(format!("{side} · Revision {}", entry.revision)),
                 ),
         )
+        .child(status(
+            p,
+            meta_id,
+            format!("{} · {}", time(entry), source(entry)),
+            if entry.pinned { p.focus } else { p.muted },
+        ))
         .child(
-            status(
-                p,
-                meta_id,
-                format!("{} · {}", time(entry), source(entry)),
-                if entry.pinned { p.focus } else { p.muted },
-            )
-            .truncate(),
-        )
-        .child(
-            div().flex().justify_center().my_2().child(
-                crowbar_ui::styled_desktop_scene(
-                    card.artwork.clone(),
-                    desktop,
-                    width,
-                    desktop.surface_style(entry.after.visuals),
-                )
-                .id(if current { "current-sample" } else { "selected-sample" })
-                .role(Role::Image)
-                .aria_label(if card.artwork.is_some() {
-                    format!("{side} desktop with bundled artwork")
-                } else {
-                    format!("{side} desktop color sample")
-                }),
-            ),
+            div()
+                .flex()
+                .justify_center()
+                .my_2()
+                .when(super::super::short_window(window), gpui::Styled::my_1)
+                .child(
+                    crowbar_ui::styled_desktop_scene(
+                        card.artwork.clone(),
+                        desktop,
+                        width,
+                        desktop.surface_style(entry.after.visuals),
+                    )
+                    .id(if current { "current-sample" } else { "selected-sample" })
+                    .role(Role::Image)
+                    .aria_label(if card.artwork.is_some() {
+                        format!("{side} desktop with bundled artwork")
+                    } else {
+                        format!("{side} desktop color sample")
+                    }),
+                ),
         )
         .child(
             status(
@@ -363,6 +361,37 @@ fn card(
         .when(!shared, |d| d.child(status(p, switch_id, switches(entry), p.muted)))
         .when(!card.scene.in_catalog, |d| {
             d.child(status(p, asset_id, "Design unavailable · saved colors", p.focus))
+        })
+}
+
+fn edit_details(review: &AgentReview, p: Palette) -> Div {
+    let group = |key: &'static str, title: &'static str, lines: &[String]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(status(p, key, title, p.muted).font_weight(p.interface.emphasis()))
+            .children(
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, line)| status(p, (key, i), line.clone(), p.text)),
+            )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .when(!review.changes.is_empty(), |d| {
+            d.child(group("history-agent-changes", "Undo these changes", &review.changes))
+        })
+        .when(!review.overlaps.is_empty(), |d| {
+            let title = if review.changes.is_empty() {
+                "Cancel to keep these later edits"
+            } else {
+                "Keep or replace these later edits?"
+            };
+            d.child(group("history-agent-overlaps", title, &review.overlaps))
         })
 }
 
@@ -451,12 +480,17 @@ impl Browser {
             })
         };
         let question = self.prompt.zip(self.comparison.as_ref()).map(|(prompt, page)| {
+            let review = (prompt.change == Change::Agent).then(|| page.review()).flatten();
+            let compact_choice = stacked && review.is_some();
             let label = match prompt.change {
                 Change::Unpin => "Unpin",
                 Change::Pin => "Pin",
                 Change::Remove => "Remove",
                 Change::Restore => "Confirm restore",
                 Change::Undo => "Undo restore",
+                Change::Agent if prompt.overlap.is_none() => "Undo edit",
+                Change::Agent if compact_choice => "Keep",
+                Change::Agent => "Keep later edits",
             };
             let restore = prompt.change == Change::Restore;
             let title = if restore {
@@ -488,29 +522,45 @@ impl Browser {
                 .flex_col()
                 .gap_1()
                 .child(message)
+                .when_some(review, |d, review| d.child(edit_details(review, p)))
                 .when_some(access_changes(page, prompt.change), |d, note| {
                     d.child(status(p, "history-access", note, p.focus))
                 });
-            let question = if compact {
-                div().flex().flex_col().min_h_0().gap_1().child(
-                    div()
-                        .id("history-question-view")
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .mr(px(-16.))
-                        .child(
-                            div()
-                                .id("history-question-text")
-                                .overflow_y_scroll()
-                                .track_scroll(&self.question_scroll)
-                                .min_h_0()
-                                .pr(px(16.))
-                                .child(with_note(div().flex().flex_col().gap_2().child(message))),
-                        )
-                        .child(crate::scroll::bar(&self.question_scroll, p)),
-                )
+            let question = if compact || review.is_some() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap_1()
+                    .when(!compact, |d| {
+                        d.flex_shrink_0()
+                            .gap_2()
+                            .p_3()
+                            .rounded(px(12.))
+                            .bg(gpui::rgba((signal(p) << 8) | 0x18))
+                    })
+                    .child(
+                        div()
+                            .id("history-question-view")
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .when(compact, |d| d.mr(px(-16.)))
+                            .when(!compact, |d| {
+                                d.max_h((window.viewport_size().height * 0.45).min(px(240.)))
+                            })
+                            .child(
+                                div()
+                                    .id("history-question-text")
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.question_scroll)
+                                    .min_h_0()
+                                    .pr(px(16.))
+                                    .child(div().flex().flex_col().gap_2().child(message).when(compact, with_note)),
+                            )
+                            .child(crate::scroll::bar(&self.question_scroll, p)),
+                    )
             } else {
                 div()
                     .flex()
@@ -525,7 +575,8 @@ impl Browser {
             };
             question.child(
                 row()
-                    .when(compact, |d| d.flex_row_reverse().justify_between())
+                    .when(compact && review.is_none(), |d| d.flex_row_reverse().justify_between())
+                    .when(compact && review.is_some(), |d| d.justify_between().gap_0())
                     .when(!compact, |row| {
                         row.child(div().flex_1().min_w_0().when(restore, |d| {
                             d.text_size(p.interface.px(12.))
@@ -542,21 +593,47 @@ impl Browser {
                             true,
                             false,
                         )
+                        .when(compact_choice, |b| b.px(px(3.)))
                         .when(controls.cancel.is_focused(window), |b| {
                             b.shadow_none().border_2().border_color(rgb(p.text))
                         }),
                     )
-                    .child(
-                        button(
-                            "history-confirm",
-                            label,
-                            &controls.confirm,
-                            Command::Confirm,
-                            true,
-                            true,
+                    .when(review.is_none_or(|edit| !edit.changes.is_empty()), |d| {
+                        d.child(
+                            button(
+                                "history-confirm",
+                                label,
+                                &controls.confirm,
+                                Command::Confirm,
+                                true,
+                                true,
+                            )
+                            .when(prompt.overlap.is_some(), |b| {
+                                b.aria_description("Undo the other changes and keep your later edits.")
+                            })
+                            .when(compact_choice, |b| b.px(px(3.)))
+                            .map(crate::pages::common::fresh_click),
                         )
-                        .map(crate::pages::common::fresh_click),
-                    ),
+                    })
+                    .when(prompt.overlap.is_some(), |d| {
+                        d.child(
+                            button(
+                                "history-replace",
+                                if compact_choice {
+                                    "Replace"
+                                } else {
+                                    "Replace later edits"
+                                },
+                                &controls.replace,
+                                Command::Replace,
+                                true,
+                                false,
+                            )
+                            .aria_description("Undo the Agent edit, including fields you changed later.")
+                            .when(compact_choice, |b| b.px(px(3.)))
+                            .map(crate::pages::common::fresh_click),
+                        )
+                    }),
             )
         });
         let panel = div()
@@ -570,8 +647,9 @@ impl Browser {
                 }
                 let page = &this.pages.appearance;
                 let Some(history) = &page.history else { return };
-                let reading = if history.confirming() && crate::layout::Layout::fit(w) == crate::layout::Layout::Compact
-                {
+                let reading = if history.prompt.is_some_and(|request| {
+                    request.change == Change::Agent || crate::layout::Layout::fit(w) == crate::layout::Layout::Compact
+                }) {
                     crate::scroll::read(&history.question_scroll, event)
                 } else {
                     history.controls.compare.is_focused(w) && crate::scroll::page(&page.scroll, event)
@@ -629,7 +707,7 @@ impl Browser {
                 "Arrow keys browse. Home and End jump within a page. Page Up and Page Down change pages. \
                 Hold Shift with Page Up or Page Down to scroll the comparison. \
                 A cycles through edits to other themes. Enter reviews a restore. P pins or unpins. \
-                Delete removes an entry. U reviews Undo restore.",
+                Delete removes an entry. U reviews Undo restore. E reviews an Agent edit.",
             )
             .flex()
             .flex_col()
@@ -783,6 +861,32 @@ impl Browser {
                         .aria_description(pin_hint)
                         .tooltip(move |_, cx| cx.new(|_| super::super::Hint(pin_hint.into(), p)).into()),
                     );
+                if let Some(agent) = &page.agent {
+                    match agent {
+                        Ok(_) if page.action(Change::Agent).is_some() => {
+                            actions = actions.child(
+                                button(
+                                    "history-agent",
+                                    "Undo Agent edit…",
+                                    &controls.agent,
+                                    Command::Edit(Change::Agent),
+                                    edit(Change::Agent),
+                                    false,
+                                )
+                                .aria_description("Press E to reverse just this edit and review any later changes."),
+                            );
+                        }
+                        Ok(_) => panel = panel.child(status(p, "history-no-edit", "No fields to undo.", p.muted)),
+                        Err(error) => {
+                            panel = panel.child(status(
+                                p,
+                                "history-edit-error",
+                                format!("Cannot undo this edit. {error}"),
+                                p.focus,
+                            ));
+                        }
+                    }
+                }
                 if page.current.entry.source == ChangeSource::Restore {
                     actions = actions.child(button(
                         "history-undo",
