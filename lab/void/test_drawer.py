@@ -208,7 +208,7 @@ class FocusedDrawer(unittest.TestCase):
 
     def drive_projects(self, *, duplicate=False, changed=False, restarted=True, early=False, harness=False,
                        selected='book', started=False, duplicate_clone=False, cancelled='absent', failed='absent',
-                       checkout='cloned', occupied_changed=False, premature=False):
+                       checkout='cloned', occupied_changed=False, premature=False, missing_action=None):
         session = self.session
         stub = agent_threads.StubModelSession(session)
         stub.stub_requests = Mock(return_value=[])
@@ -246,7 +246,14 @@ class FocusedDrawer(unittest.TestCase):
             return [view('project-use-folder'), view('project-dir:' + path), view('project-dir:' + listed)]
 
         def details(projects, selected=None):
-            return dict(view('project-source:add-folder', projects), inspected_project=selected or projects[-1]['id'])
+            project = selected or projects[-1]['id']
+            result = dict(view('project-source:add-folder', projects), inspected_project=project)
+            for app in ['files', 'terminal']:
+                for index in range(2):
+                    control = f'project-{app}:{project}:{index}'
+                    if control != missing_action:
+                        result['controls'].append(dict(id=control))
+            return result
 
         choose = view('project-source:folder')
         use = view('project-use-folder')
@@ -285,7 +292,14 @@ class FocusedDrawer(unittest.TestCase):
                                                       call(root + '/Alias'), call(other), call('drawer-proj'),
                                                       call(root + '/Wait.git'), call(target), call(repo), call(root + '/Occupied'),
                                                       call(root + '/Missing'), call(target), call(repo)])
+        for captured in capture.call_args_list:
+            if captured.args[1] in ('01d-folders', '01g-restored'):
+                self.assertLess(captured.kwargs.get('min_canvas', 0.50), 0.42)
         return [c.args[1] for c in capture.call_args_list]
+
+    def test_the_two_folder_panel_needs_the_additional_terminal_action(self):
+        with self.assertRaisesRegex(AssertionError, 'folder actions'):
+            self.drive_projects(missing_action='project-terminal:book:1')
 
     def test_the_project_walkthrough_uses_both_keys_and_pointer_before_the_first_message(self):
         self.assertEqual(self.drive_projects(), ['01a-add', '01b-repository', '01c-folder', '01d-folders',
