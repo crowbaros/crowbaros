@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Draft, DraftInfo, PictureUse, open_draft, save_draft, storage};
+use super::{ColorChange, ColorReport, Draft, DraftInfo, PictureUse, open_draft, save_draft, storage};
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, THEME_PAGE_LIMIT, ThemeListArgs, themes},
+    appearance::{AppearancePaths, THEME_PAGE_LIMIT, themes},
 };
 use crowbar_theme::{Appearance, extract::Study, personalization::Accent};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeDraftsArgs {
+    #[serde(default)]
+    pub offset: usize,
+    pub colors: Option<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +38,7 @@ pub struct ThemeEditArgs {
     pub add: Option<PathBuf>,
     pub select: Option<usize>,
     pub remove: Option<usize>,
+    pub color: Option<ColorChange>,
     pub variant: Option<Appearance>,
     pub study: Option<Study>,
     pub accent: Option<Accent>,
@@ -47,6 +56,8 @@ pub struct ThemeSaveArgs {
 pub struct DraftPage {
     pub drafts: Vec<DraftInfo>,
     pub next_offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colors: Option<ColorReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -56,7 +67,18 @@ pub struct SavedTheme {
 }
 
 /// Read a page of draft summaries without opening any artwork.
-pub fn list(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<DraftPage, ActionError> {
+pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage, ActionError> {
+    if let Some(id) = &args.colors {
+        if args.offset != 0 {
+            return Err(ActionError::invalid_input("Choose a draft or a page offset."));
+        }
+        let row = storage::summary(paths, id)?;
+        return Ok(DraftPage {
+            colors: Some(row.report()),
+            drafts: vec![row.info],
+            next_offset: None,
+        });
+    }
     let designs = storage::summaries(paths)?;
     let end = args.offset.saturating_add(THEME_PAGE_LIMIT);
     let next_offset = (end < designs.len()).then_some(end);
@@ -66,7 +88,11 @@ pub fn list(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<DraftPage, 
         .take(THEME_PAGE_LIMIT)
         .map(|row| row.info)
         .collect();
-    Ok(DraftPage { drafts, next_offset })
+    Ok(DraftPage {
+        drafts,
+        next_offset,
+        colors: None,
+    })
 }
 
 fn reviewed(paths: &AppearancePaths, id: &str, expected_revision: u64) -> Result<Draft, ActionError> {
@@ -85,10 +111,14 @@ fn finish(
     variant: Option<Appearance>,
     study: Option<Study>,
     accent: Option<Accent>,
+    color: Option<ColorChange>,
 ) -> Result<DraftInfo, ActionError> {
     draft.variant = variant.unwrap_or(draft.variant);
     draft.study = study.unwrap_or(draft.study);
     draft.accent = accent.unwrap_or(draft.accent);
+    if let Some(edit) = color {
+        draft.change_color(edit)?;
+    }
     save_draft(paths, &draft)?
         .saved
         .map(|row| row.info)
@@ -113,7 +143,7 @@ pub fn create(paths: &AppearancePaths, args: &ThemeCreateArgs) -> Result<DraftIn
         picture(&mut draft, path, PictureUse::Study)?;
     }
     draft.name.clone_from(&args.name);
-    finish(paths, draft, args.variant, args.study, args.accent)
+    finish(paths, draft, args.variant, args.study, args.accent, None)
 }
 
 /// Edit only the requested parts of a reviewed draft.
@@ -125,7 +155,12 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
         (None, None, Some(i), None) => draft.select(i)?,
         (None, None, None, Some(i)) => draft.remove(i)?,
         (None, None, None, None) => {
-            if args.name.is_none() && args.variant.is_none() && args.study.is_none() && args.accent.is_none() {
+            if args.name.is_none()
+                && args.variant.is_none()
+                && args.study.is_none()
+                && args.accent.is_none()
+                && args.color.is_none()
+            {
                 return Err(ActionError::invalid_input("Choose something to edit."));
             }
         }
@@ -134,7 +169,7 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
     if let Some(name) = &args.name {
         draft.name.clone_from(name);
     }
-    finish(paths, draft, args.variant, args.study, args.accent)
+    finish(paths, draft, args.variant, args.study, args.accent, args.color)
 }
 
 /// Add the exact reviewed draft to the personal catalog without activating it.

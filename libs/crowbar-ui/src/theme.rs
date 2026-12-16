@@ -31,6 +31,7 @@ pub struct UiPalette {
     pub line: u32,
     pub accent: u32,
     pub on_accent: u32,
+    pub inks: crowbar_theme::details::Inks,
     pub focus: u32,
     pub danger: u32,
     pub warning: u32,
@@ -95,7 +96,7 @@ impl UiPalette {
     }
 
     /// Derive a [`UiPalette`] directly from a [`ThemeColors`] struct and dark/light flag.
-    pub const fn from_colors(colors: &ThemeColors, dark: bool) -> Self {
+    pub fn from_colors(colors: &ThemeColors, dark: bool) -> Self {
         Self {
             canvas: colors.canvas,
             surface: colors.surface,
@@ -105,6 +106,7 @@ impl UiPalette {
             line: colors.line,
             accent: colors.accent,
             on_accent: colors.on_accent,
+            inks: colors.inks(),
             focus: colors.focus,
             danger: colors.danger,
             warning: colors.warning,
@@ -156,7 +158,7 @@ impl UiPalette {
     }
 
     /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
-    pub const fn studio_neutral() -> Self {
+    pub fn studio_neutral() -> Self {
         let neutral = ThemeColors::studio_neutral();
         Self::from_colors(&neutral, true)
     }
@@ -174,7 +176,7 @@ impl UiPalette {
 
     /// Soft translucent fill (`0xRRGGBBAA`) for active/selected list and menu rows.
     pub const fn selection_bg(&self) -> u32 {
-        ((self.focus & 0x00ff_ffff) << 8) | crowbar_theme::color::SELECTION_ALPHA as u32
+        ((self.inks.selection & 0x00ff_ffff) << 8) | crowbar_theme::color::SELECTION_ALPHA as u32
     }
 
     /// High-contrast signal accent for icons and section labels on canvas/surface backgrounds.
@@ -357,6 +359,10 @@ pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
         theme.colors.background = rgb(palette.canvas).into();
         theme.colors.foreground = rgb(palette.text).into();
         theme.colors.border = rgb(palette.line).into();
+        theme.colors.primary = rgb(palette.accent).into();
+        theme.colors.primary_foreground = rgb(palette.on_accent).into();
+        theme.colors.primary_hover = rgb(palette.inks.hover).into();
+        theme.colors.primary_active = rgb(palette.inks.pressed).into();
         theme.colors.ring = rgb(palette.focus).into();
         theme.colors.caret = rgb(palette.focus).into();
         theme.colors.selection = rgba(palette.selection_bg()).into();
@@ -523,7 +529,7 @@ mod tests {
         for (id, palette) in installed.chain([("studio", UiPalette::studio_neutral())]) {
             assert_eq!(palette.contrast, ContrastMode::Standard, "{id}");
             for ground in [palette.canvas, palette.surface, palette.surface_elevated] {
-                let selected = crowbar_theme::color::selection_background(ground, palette.focus);
+                let selected = crowbar_theme::color::selection_background(ground, palette.inks.selection);
                 assert!(contrast_ratio(crate::compact::signal(palette), selected) >= 4.5, "{id}");
             }
             for (opacity, requested) in [(Opacity::Glass, 90), (Opacity::Tinted, 96), (Opacity::Opaque, 100)] {
@@ -794,6 +800,55 @@ mod tests {
                 assert!(!theme.shadow);
                 sync_component_theme(normal, cx);
                 assert_eq!(Theme::global(cx).shadow, shadow);
+            }
+        });
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[gpui::test]
+    fn a_personal_palette_carries_its_own_button_states_and_row_tint_into_controls(cx: &mut gpui::TestAppContext) {
+        use crowbar_theme::color::Rgb;
+        use gpui::{rgb, rgba};
+        use gpui_component::Theme;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut theme = builtin::nullkeel_dark();
+            theme.colors.details.selection = Some(Rgb::from_color(0xb3aaff));
+            theme.colors.details.hover = Some(Rgb::from_color(0xbbffcc));
+            theme.colors.details.pressed = Some(Rgb::from_color(0x99eebb));
+            let palette = UiPalette::from_theme(&theme);
+            sync_component_theme(palette, cx);
+            let colors = &Theme::global(cx).colors;
+            assert_eq!(palette.selection_bg(), 0xb3aaff24);
+            assert_eq!(colors.selection, rgba(0xb3aaff24).into());
+            assert_eq!(colors.primary_hover, rgb(0xbbffcc).into());
+            assert_eq!(colors.primary_active, rgb(0x99eebb).into());
+            assert_eq!(colors.ring, rgb(theme.colors.focus).into());
+        });
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[gpui::test]
+    fn native_and_component_inputs_share_a_visible_selection_on_matching_backgrounds(cx: &mut gpui::TestAppContext) {
+        use crowbar_theme::color::{Rgb, selection_background};
+        use gpui::rgba;
+        use gpui_component::Theme;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mut theme in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+                let c = &theme.colors;
+                for ground in [c.canvas, c.surface, c.surface_elevated] {
+                    theme.colors.details.selection = Some(Rgb::from_color(ground));
+                    let palette = UiPalette::from_theme(&theme);
+                    sync_component_theme(palette, cx);
+                    let ink = palette.inks.selection;
+                    assert_eq!(theme.colors.selection_tint(), ground);
+                    assert_eq!(ink, palette.focus);
+                    assert!(crowbar_theme::contrast_ratio(ink, selection_background(ground, ink)) >= 3.);
+                    assert_eq!(Theme::global(cx).colors.selection, rgba(palette.selection_bg()).into());
+                }
             }
         });
     }

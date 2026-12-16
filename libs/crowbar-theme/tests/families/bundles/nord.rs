@@ -131,6 +131,7 @@ fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
 
     assert_eq!(builtin::nord().colors.ansi, ansi);
     let dark = ThemeColors {
+        details: crowbar_theme::details::Details::LINKED,
         canvas: nord[0],
         surface: mix(nord[0], nord[1], 0.50),
         surface_elevated: nord[1],
@@ -158,6 +159,7 @@ fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
     let magenta = shade(15, 0.60);
     let cyan = shade(8, 0.40);
     let light = ThemeColors {
+        details: crowbar_theme::details::Details::LINKED,
         canvas: nord[6],
         surface: nord[5],
         surface_elevated: nord[4],

@@ -122,41 +122,12 @@ impl<T: Clone> Field<T> {
     }
 }
 
-/// A 24-bit sRGB accent serialized as a six-digit hex color.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Accent(#[serde(with = "crate::color::hex_rgb")] u32);
-
-impl std::str::FromStr for Accent {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        crate::parse_hex(text).map(Self)
-    }
-}
-
-impl std::fmt::Display for Accent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::hex(self.0))
-    }
-}
+pub use crate::color::Rgb as Accent;
 
 impl Accent {
     pub fn adjustment_label(adjustment: Option<Self>) -> String {
         let color = adjustment.map_or_else(|| "Inherited".to_owned(), |value| value.to_string());
         format!("This theme: {color}")
-    }
-
-    pub(crate) fn from_color(rgb: u32) -> Self {
-        Self(rgb)
-    }
-
-    pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
-        Self(crate::from_rgb(red, green, blue))
-    }
-
-    pub fn rgb(self) -> u32 {
-        self.0
     }
 
     pub(crate) fn readable(self, colors: &crate::ThemeColors) -> Self {
@@ -167,27 +138,27 @@ impl Accent {
                 .map(|bg| crate::contrast_ratio(ink, bg))
                 .fold(21., f64::min)
         };
-        let mut best = self.0;
+        let mut best = self.rgb();
         let mut minimum = contrast(best);
         if minimum >= 4.5 {
             return self;
         }
         let repairs = surfaces
             .into_iter()
-            .map(|bg| crate::ensure_contrast(self.0, bg, 4.5))
+            .map(|bg| crate::ensure_contrast(self.rgb(), bg, 4.5))
             .chain([colors.accent]);
         let grays = (0..=255).map(|v| crate::from_rgb(v, v, v));
         for ink in repairs.chain(grays) {
             let score = contrast(ink);
             if score >= 4.5 {
-                return Self(ink);
+                return Self::from_color(ink);
             }
             if score > minimum {
                 best = ink;
                 minimum = score;
             }
         }
-        Self(best)
+        Self::from_color(best)
     }
 }
 
@@ -211,10 +182,10 @@ impl From<Accents> for Field<Accent> {
 
 impl Field<Accent> {
     pub(crate) fn requested_accent(mut self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
-        let default = Accent(colors.accent);
+        let default = Accent::from_color(colors.accent);
         self.author.get_or_insert(default);
         if studio {
-            self.studio = Some(Accent(crate::ThemeColors::studio_neutral().accent));
+            self.studio = Some(Accent::from_color(crate::ThemeColors::studio_neutral().accent));
         }
         self.resolve(default)
     }

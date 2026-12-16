@@ -63,6 +63,7 @@ pub fn builtin_theme(id: &str) -> Option<Theme> {
 /// Neutral palette with muted status and terminal hues used when CrowbarOS Studio Mode is enabled.
 pub const fn studio_neutral_colors() -> ThemeColors {
     ThemeColors {
+        details: crate::details::Details::LINKED,
         canvas: 0x111111,
         surface: 0x212121,
         surface_elevated: 0x2b2b2b,
@@ -86,6 +87,7 @@ pub(crate) fn high_contrast_colors(appearance: Appearance, studio: bool) -> Them
     let dark = studio || appearance.is_dark();
     let mut palette = if dark {
         ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0,
             surface: 0x0e0e0e,
             surface_elevated: 0x191919,
@@ -105,6 +107,7 @@ pub(crate) fn high_contrast_colors(appearance: Appearance, studio: bool) -> Them
         }
     } else {
         ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0xffffff,
             surface: 0xf7f7f7,
             surface_elevated: 0xf0f0f0,
@@ -138,6 +141,7 @@ pub fn nullkeel_dark() -> Theme {
         author: "CrowbarOS".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x080d12,
             surface: 0x17212b,
             surface_elevated: 0x1f2d3a,
@@ -173,6 +177,7 @@ pub fn nullkeel_light() -> Theme {
         author: "CrowbarOS".into(),
         appearance: Appearance::Light,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0xf4f7f9,
             surface: 0xeaf0f3,
             surface_elevated: 0xffffff,
@@ -209,6 +214,7 @@ pub fn nullkeel_black() -> Theme {
         author: "CrowbarOS".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x000000,
             surface: 0x0a1117,
             surface_elevated: 0x111c25,
@@ -240,6 +246,7 @@ pub fn nullkeel_paper() -> Theme {
         author: "CrowbarOS".into(),
         appearance: Appearance::WarmPaper,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0xf6f3eb,
             surface: 0xe9e6db,
             surface_elevated: 0xfffdf6,
@@ -271,6 +278,7 @@ pub fn nullkeel_mono() -> Theme {
         author: "CrowbarOS".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x080808,
             surface: 0x181818,
             surface_elevated: 0x202020,
@@ -302,6 +310,7 @@ pub fn warm_paper() -> Theme {
         author: "CrowbarOS".into(),
         appearance: Appearance::WarmPaper,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0xf7f2e8,
             surface: 0xeae3d7,
             surface_elevated: 0xfcf9f2,
@@ -337,6 +346,7 @@ pub fn catppuccin_mocha() -> Theme {
         author: "Catppuccin Org".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x1e1e2e,
             surface: 0x11111b,
             surface_elevated: 0x181825,
@@ -368,6 +378,7 @@ pub fn tokyo_night() -> Theme {
         author: "Enkia and CrowbarOS".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x1a1b26,
             surface: 0x1e202e,
             surface_elevated: 0x202330,
@@ -399,6 +410,7 @@ pub fn nord() -> Theme {
         author: "Sven Greb".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x2e3440,
             surface: 0x353b49,
             surface_elevated: 0x3b4252,
@@ -430,6 +442,7 @@ pub fn gruvbox_dark() -> Theme {
         author: "Pavel Pertsev and CrowbarOS".into(),
         appearance: Appearance::Dark,
         colors: ThemeColors {
+            details: crate::details::Details::LINKED,
             canvas: 0x282828,
             surface: 0x32302f,
             surface_elevated: 0x3c3836,

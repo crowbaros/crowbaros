@@ -1,7 +1,40 @@
 // SPDX-License-Identifier: MIT
 //! Color conversion, hex serialization, and WCAG 2.1 contrast utilities.
 
-use serde::{Deserialize, Deserializer, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+/// A 24-bit sRGB color serialized as a six-digit hex color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Rgb(#[serde(with = "hex_rgb")] u32);
+
+impl std::str::FromStr for Rgb {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        crate::parse_hex(text).map(Self)
+    }
+}
+
+impl std::fmt::Display for Rgb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::hex(self.0))
+    }
+}
+
+impl Rgb {
+    pub const fn from_color(rgb: u32) -> Self {
+        Self(mask_rgb(rgb))
+    }
+
+    pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self(crate::from_rgb(red, green, blue))
+    }
+
+    pub const fn rgb(self) -> u32 {
+        self.0
+    }
+}
 
 /// Mask a color to 24-bit RGB (`0xRRGGBB`).
 #[inline]
@@ -127,18 +160,22 @@ pub fn selection_background(ground: u32, focus: u32) -> u32 {
     mix(ground, focus, f64::from(SELECTION_ALPHA) / 255.)
 }
 
-/// Compute WCAG 2.1 relative luminance in `[0.0, 1.0]`.
-pub fn relative_luminance(color: u32) -> f64 {
+pub(crate) fn linear_rgb(color: u32) -> [f64; 3] {
     let (r, g, b) = rgb_components(color);
-    let linearize = |c: u8| {
+    [r, g, b].map(|c| {
         let s = f64::from(c) / 255.0;
         if s <= 0.04045 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
         }
-    };
-    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    })
+}
+
+/// Compute WCAG 2.1 relative luminance in `[0.0, 1.0]`.
+pub fn relative_luminance(color: u32) -> f64 {
+    let [r, g, b] = linear_rgb(color);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Choose dark (`0x080d12`) or light (`0xf4f7f9`) foreground ink for `bg`

@@ -2,6 +2,7 @@
 //! Static desktop specimens and the color pairs to check before visual review.
 mod scenes;
 
+pub use crate::details::Syntax;
 pub use scenes::{Frame, NOTIFICATION, SCENES, Sample, Scene};
 
 use crate::{Appearance, ThemeColors, builtin_themes, contrast_ratio, mix};
@@ -46,29 +47,6 @@ impl Status {
             Self::Danger => ("Danger", c.danger),
             Self::Warning => ("Warning", c.warning),
             Self::Success => ("Success", c.success),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Syntax {
-    Plain,
-    Comment,
-    Keyword,
-    Literal,
-    Number,
-    Punctuation,
-}
-
-impl Syntax {
-    pub fn ink(self, c: &ThemeColors) -> (&'static str, u32) {
-        match self {
-            Self::Plain => ("Code", c.text),
-            Self::Comment => ("Comment", c.muted),
-            Self::Keyword => ("Keyword", c.focus),
-            Self::Literal => ("String", c.success),
-            Self::Number => ("Number", c.warning),
-            Self::Punctuation => ("Punctuation", c.muted),
         }
     }
 }
@@ -127,7 +105,7 @@ impl std::fmt::Display for Contrast {
 
 /// The focus tint used by native list selections, composited onto the row's actual ground.
 pub fn selection(c: &ThemeColors, ground: u32) -> u32 {
-    crate::color::selection_background(ground, c.focus)
+    crate::color::selection_background(ground, c.selection_tint())
 }
 
 pub fn ansi(c: &ThemeColors) -> [Contrast; 16] {

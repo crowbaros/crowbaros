@@ -142,7 +142,11 @@ pub fn button<'a>(
         ButtonVariant::Primary => base
             .border_color(rgb(if focused { palette.on_accent } else { palette.accent }))
             .bg(rgb(palette.accent))
-            .when(enabled, |d| d.cursor_pointer().hover(button_hover)),
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| button_hover(s).bg(rgb(palette.inks.hover)))
+                    .active(move |s| s.bg(rgb(palette.inks.pressed)))
+            }),
         ButtonVariant::Secondary => base
             .border_color(rgb(if focused { palette.focus } else { palette.line }))
             .bg(rgb(palette.surface))

@@ -288,6 +288,7 @@ fn an_unreadable_palette_uses_same_tone_defaults_without_losing_the_author_or_lo
         let tone = palette.appearance;
         let fill = if tone.is_dark() { 0 } else { 0xffffff };
         let solid = |fill| ThemeColors {
+            details: crowbar_theme::details::Details::LINKED,
             canvas: fill,
             surface: fill,
             surface_elevated: fill,

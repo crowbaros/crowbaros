@@ -83,6 +83,7 @@ fn the_role_map_starts_from_the_authored_swatches_and_ordered_ansi_inks() {
                 *ink = mix(*ink, 0, f64::from(percent) / 100.0);
             }
             ThemeColors {
+                details: crowbar_theme::details::Details::LINKED,
                 canvas: swatch("base"),
                 surface: mix(swatch("base"), 0xffffff, 0.5),
                 surface_elevated: 0xffffff,
@@ -108,6 +109,7 @@ fn the_role_map_starts_from_the_authored_swatches_and_ordered_ansi_inks() {
                 ansi[9] = mix(ansi[9], 0xffffff, 0.20);
             }
             ThemeColors {
+                details: crowbar_theme::details::Details::LINKED,
                 canvas: swatch("base"),
                 surface: swatch("crust"),
                 surface_elevated: swatch("mantle"),

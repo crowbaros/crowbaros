@@ -182,6 +182,24 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             |_| output.to_string(),
             |page| {
                 let mut lines = page.drafts.iter().map(draft).collect::<Vec<_>>();
+                if let Some(colors) = page.colors {
+                    if let Some(tone) = colors.partner {
+                        lines.push(format!("Companion · {}", tone.label()));
+                    }
+                    for (role, info) in colors.roles {
+                        let after = info.correction.map_or_else(String::new, |value| format!(" → {value}"));
+                        lines.push(format!(
+                            "{}  {}{after} · {}",
+                            role.label(),
+                            info.value,
+                            info.link.label()
+                        ));
+                    }
+                    lines.push(format!(
+                        "Below target · {} pairs · {} after correction",
+                        colors.failing, colors.remaining
+                    ));
+                }
                 if let Some(offset) = page.next_offset {
                     lines.push(format!("More drafts · crowbar theme drafts --offset {offset}"));
                 }

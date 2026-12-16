@@ -36,7 +36,7 @@ pub fn accent_caption(accent: Resolved<Accent>) -> String {
 fn readable_on_panels(p: UiPalette, color: u32, minimum: f64) -> bool {
     [p.canvas, p.surface, p.surface_elevated].into_iter().all(|bg| {
         contrast_ratio(color, bg) >= minimum
-            && contrast_ratio(color, crowbar_theme::color::selection_background(bg, p.focus)) >= minimum
+            && contrast_ratio(color, crowbar_theme::color::selection_background(bg, p.inks.selection)) >= minimum
     })
 }
 
@@ -184,7 +184,10 @@ mod tests {
             let name = sample.name;
             let p = UiPalette::from_colors(&sample.colors, sample.appearance.is_dark());
             for surface in [p.canvas, p.surface, p.surface_elevated] {
-                for bg in [surface, crowbar_theme::color::selection_background(surface, p.focus)] {
+                for bg in [
+                    surface,
+                    crowbar_theme::color::selection_background(surface, p.inks.selection),
+                ] {
                     let mut sample = color_sample(p, bg);
                     let mut raw = div().bg(rgb(bg));
                     assert_eq!(sample.style().background, raw.style().background, "{name}");

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod colors;
 use super::{Root, Studio, ThemeStore, init};
 use gpui::{AppContext, Focusable, TestAppContext};
 
@@ -778,6 +779,7 @@ fn narrow_editors_scroll_to_focused_controls_and_keep_close_choices_visible(cx: 
             ("Dark", 48.),
             ("Light", 48.),
             ("Paper", 48.),
+            ("Edit colors", 60.),
             ("Accent #14b0c8", 26.),
             ("Natural", 100.),
             ("Muted", 100.),

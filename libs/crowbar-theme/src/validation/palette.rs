@@ -20,8 +20,29 @@ pub(super) const ROLES: &[&str] = &[
     "ansi",
 ];
 
+pub(super) const DETAILS: &[&str] = &[
+    "hover",
+    "pressed",
+    "selection",
+    "keyword",
+    "comment",
+    "string",
+    "number",
+    "punctuation",
+];
+
 pub(super) fn fields(colors: &Field<'_>, legacy: bool) -> Result<()> {
-    colors.only(ROLES)?;
+    let mut allowed = ROLES.to_vec();
+    allowed.push("details");
+    colors.only(&allowed)?;
+    if let Some(details) = colors.get("details") {
+        details.only(DETAILS)?;
+        for role in DETAILS {
+            if let Some(field) = details.get(role) {
+                color(&field, legacy)?;
+            }
+        }
+    }
     for role in ROLES {
         let Some(field) = colors.get(role) else { continue };
         if *role == "ansi" {
@@ -49,20 +70,20 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
         let ratio = contrast_ratio(fg, bg);
         if ratio < minimum {
             warnings.push(ContrastWarning {
-                path: colors.child(role),
+                path: format!("{}.{role}", colors.path),
                 against: background.to_owned(),
                 ratio,
                 minimum,
             });
         }
     };
-    for (surface, bg) in [
+    for (ground, bg) in [
         ("canvas", palette.canvas),
         ("surface", palette.surface),
         ("surface_elevated", palette.surface_elevated),
     ] {
-        let selected = selection_background(bg, palette.focus);
-        let surface = colors.child(surface);
+        let selected = selection_background(bg, palette.selection_tint());
+        let surface = colors.child(ground);
         let selection = format!("{surface} (selection)");
         for (role, fg) in [
             ("text", palette.text),
@@ -75,9 +96,37 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
             pair(role, fg, &selection, selected, 4.5);
         }
         pair("accent", palette.accent, &surface, bg, 4.5);
-        pair("focus", palette.focus, &surface, bg, 3.0);
+        pair(
+            "focus",
+            palette.focus,
+            &surface,
+            bg,
+            if ground == "surface" { 4.5 } else { 3. },
+        );
         pair("focus", palette.focus, &selection, selected, 3.0);
         pair("line", palette.line, &surface, bg, 3.0);
+        let d = palette.details;
+        if let Some(tint) = d.selection {
+            pair("details.selection", tint.rgb(), &selection, selected, 3.);
+        }
+        for (role, value) in [("details.hover", d.hover), ("details.pressed", d.pressed)] {
+            if let Some(fill) = value {
+                pair(role, fill.rgb(), &surface, bg, 3.);
+            }
+        }
+        if matches!(ground, "canvas" | "surface") {
+            for (role, value) in [
+                ("details.keyword", d.keyword),
+                ("details.comment", d.comment),
+                ("details.string", d.string),
+                ("details.number", d.number),
+                ("details.punctuation", d.punctuation),
+            ] {
+                if let Some(ink) = value {
+                    pair(role, ink.rgb(), &surface, bg, 4.5);
+                }
+            }
+        }
     }
     pair(
         "on_accent",
@@ -86,6 +135,17 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
         palette.accent,
         4.5,
     );
+    for (role, value) in [("hover", palette.details.hover), ("pressed", palette.details.pressed)] {
+        if let Some(fill) = value {
+            pair(
+                "on_accent",
+                palette.on_accent,
+                &format!("{}.{role}", colors.child("details")),
+                fill.rgb(),
+                4.5,
+            );
+        }
+    }
     Ok(palette)
 }
 

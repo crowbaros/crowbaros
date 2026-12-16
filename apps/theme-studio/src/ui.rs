@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod artwork;
+mod colors;
 mod editor;
 mod library;
 mod review;
@@ -8,6 +9,7 @@ mod tests;
 mod work;
 
 use artwork::Artwork;
+use colors::Command as ColorCommand;
 use crowbar_actions::appearance::drafts::{Draft, PictureUse as Pick};
 use crowbar_actions::appearance::{
     AppearancePaths,
@@ -37,6 +39,10 @@ actions!(
         FullScreen,
         ChooseImage,
         AddImage,
+        EditColors,
+        UndoColor,
+        RedoColor,
+        BrowseColors,
         SaveDraft,
         SaveTheme,
         ToggleMode,
@@ -90,6 +96,7 @@ enum Action {
     Mode(Appearance),
     Study(Study),
     Accent(Accent),
+    Color(ColorCommand),
     Remove,
 }
 
@@ -108,6 +115,7 @@ enum StudioControl {
     KeepEditing,
     DiscardClose,
     Accent(u32),
+    Color(ColorCommand),
     Library,
     Section(Section),
     Row(Section, String),
@@ -119,6 +127,15 @@ enum StudioControl {
     Wallpaper(usize),
     CancelDelete,
     ConfirmDelete,
+}
+
+fn draft_display(draft: &Draft, palette: UiPalette, studio_mode: bool) -> crowbar_theme::accessibility::DisplayColors {
+    let preferences = crowbar_theme::preferences::AppearancePreferences {
+        studio: studio_mode,
+        high_contrast: palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
+        ..Default::default()
+    };
+    preferences.display_colors(draft.variant, &draft.colors(), Default::default())
 }
 
 struct Studio {
@@ -137,6 +154,7 @@ struct Studio {
     design: Option<Draft>,
     previews: Vec<Arc<RenderImage>>,
     review: Option<review::Sheet>,
+    colors: colors::Workspace,
     palette: UiPalette,
     message: String,
     copy_notice: Option<&'static str>,
@@ -205,6 +223,7 @@ impl Studio {
             design: None,
             previews: Vec::new(),
             review: None,
+            colors: colors::Workspace::new(w, cx),
             palette,
             message: String::new(),
             copy_notice: None,
@@ -249,12 +268,7 @@ impl Studio {
 
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
-        let preferences = crowbar_theme::preferences::AppearancePreferences {
-            studio: self.studio_mode,
-            high_contrast: self.palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
-            ..Default::default()
-        };
-        UiPalette::from_display(&preferences.display_colors(draft.variant, &draft.colors(), Default::default()))
+        UiPalette::from_display(&draft_display(draft, self.palette, self.studio_mode))
     }
 
     pub(super) fn browse(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
@@ -392,8 +406,8 @@ impl Studio {
                 }
             }
             Outcome::Picture(artwork, kind) => {
-                self.set_design(artwork, true, w, cx);
                 if kind == Pick::Add {
+                    self.show_artwork(artwork, true, w, cx);
                     let control = if self.previews.len() < PICTURE_LIMIT {
                         StudioControl::AddBackground
                     } else {
@@ -401,6 +415,8 @@ impl Studio {
                     };
                     self.controls.handle(control, cx).focus(w, cx);
                     self.message = "Wallpaper added. The selected picture will appear first.".into();
+                } else {
+                    self.set_design(artwork, true, w, cx);
                 }
             }
             Outcome::Saved(mut draft, revision) => {
@@ -430,7 +446,10 @@ impl Studio {
         if self.busy {
             return false;
         }
-        if self.draft.request_close() {
+        if self
+            .draft
+            .request_close_if(self.draft.is_dirty() || self.colors.pending(cx))
+        {
             return true;
         }
         self.pending = pending;
@@ -449,6 +468,35 @@ impl Studio {
         }
     }
 
+    pub(super) fn color_history_key(&mut self, command: ColorCommand, w: &mut Window, cx: &mut Context<Self>) {
+        if self.colors.open() && !self.colors.pending(cx) {
+            cx.stop_propagation();
+            self.execute(Action::Color(command), w, cx);
+        }
+    }
+
+    fn with_colors<R>(&mut self, update: impl FnOnce(&mut colors::Editor<'_>) -> R) -> Option<R> {
+        let mut editor = colors::Editor {
+            draft: self.design.as_mut()?,
+            colors: &mut self.colors,
+            palette: self.palette,
+            studio_mode: self.studio_mode,
+            previews: &self.previews,
+            controls: &mut self.controls,
+            focus: &self.focus,
+            changed: false,
+        };
+        let result = update(&mut editor);
+        if editor.changed {
+            let restored = editor.draft.unchanged();
+            self.edit_draft();
+            if restored {
+                self.draft.saved(self.draft.revision());
+            }
+        }
+        Some(result)
+    }
+
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -463,7 +511,11 @@ impl Studio {
             Action::KeepEditing => {
                 self.pending = None;
                 self.draft.keep_editing();
-                self.focus_editor(w, cx);
+                if self.colors.open() {
+                    self.with_colors(|e| e.focus_color(w, cx));
+                } else {
+                    self.focus_editor(w, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -484,6 +536,24 @@ impl Studio {
             || self.naming_theme && !matches!(action, Action::CreateTheme | Action::CancelTheme)
         {
             return;
+        }
+        if let Action::Color(command) = action {
+            if command == ColorCommand::Open && self.design.is_some() {
+                self.library.open = false;
+            }
+            self.browsing = false;
+            self.with_colors(|e| e.color_command(command, w, cx));
+            return;
+        }
+        if self.colors.open() {
+            match action {
+                Action::Save | Action::NameTheme if self.with_colors(|e| e.finish_colors(w, cx)) == Some(true) => (),
+                Action::Mode(_) => {
+                    self.with_colors(|e| e.color_command(ColorCommand::Companion, w, cx));
+                    return;
+                }
+                _ => return,
+            }
         }
         if self.library.standalone()
             && matches!(
@@ -587,12 +657,14 @@ impl Studio {
             Action::Remove => self.remove_picture(w, cx),
             Action::Mode(_) | Action::Study(_) | Action::Accent(_) => {
                 if let Some(draft) = &mut self.design {
+                    let before = colors::Snapshot::from(&*draft);
                     match action {
                         Action::Mode(mode) if draft.variant != mode => draft.variant = mode,
                         Action::Study(study) if draft.study != study => draft.study = study,
                         Action::Accent(accent) if draft.accent != accent => draft.accent = accent,
                         _ => return,
                     }
+                    self.colors.record(before);
                     self.edit_draft();
                 }
             }
@@ -609,26 +681,53 @@ impl Studio {
                 StudioControl::CreateTheme | StudioControl::CancelTheme => self.naming_theme,
                 _ => !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme,
             };
-        let danger = matches!(spec.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
         let scroll = matches!(
             spec.key,
             StudioControl::Extract
                 | StudioControl::AddBackground
                 | StudioControl::Mode(_)
                 | StudioControl::RemoveBackground
+                | StudioControl::Color(_)
         ) || spec.key == StudioControl::Blank && self.design.is_none();
-        let focus = self.controls.handle(spec.key, cx).tab_stop(enabled);
+        spec.enabled(enabled)
+            .draw(&mut self.controls, self.palette, scroll, w, cx)
+    }
+}
+fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
+
+struct ControlSpec {
+    id: ElementId,
+    key: StudioControl,
+    label: ButtonLabel,
+    action: Action,
+    enabled: bool,
+    primary: bool,
+}
+impl ControlSpec {
+    fn draw(
+        self,
+        controls: &mut FocusPool<StudioControl>,
+        palette: UiPalette,
+        scroll: bool,
+        w: &Window,
+        cx: &mut Context<Studio>,
+    ) -> Stateful<Div> {
+        let enabled = self.enabled;
+        let danger = matches!(self.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
+        let focus = controls.handle(self.key, cx).tab_stop(enabled);
         let entity = cx.entity().downgrade();
-        let action = spec.action;
+        let action = self.action;
         action_button(
-            spec.id,
+            self.id,
             &focus,
-            spec.label,
-            self.palette,
+            self.label,
+            palette,
             w,
             if danger {
                 ButtonVariant::Danger
-            } else if spec.primary {
+            } else if self.primary {
                 ButtonVariant::Primary
             } else {
                 ButtonVariant::Ghost
@@ -645,16 +744,7 @@ impl Studio {
         .flex_shrink_0()
         .map(|button| crowbar_ui::scroll::target(button, scroll && focus.is_focused(w)))
     }
-}
-struct ControlSpec {
-    id: ElementId,
-    key: StudioControl,
-    label: ButtonLabel,
-    action: Action,
-    enabled: bool,
-    primary: bool,
-}
-impl ControlSpec {
+
     fn new(id: impl Into<ElementId>, key: StudioControl, label: impl Into<ButtonLabel>, action: Action) -> Self {
         Self {
             id: id.into(),
@@ -722,6 +812,11 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-2", Muted, Some("ThemeStudio")),
         KeyBinding::new("ctrl-3", Vivid, Some("ThemeStudio")),
         KeyBinding::new("ctrl-4", Monochrome, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-e", EditColors, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-z", UndoColor, Some("ThemeStudioColors")),
+        KeyBinding::new("ctrl-shift-z", RedoColor, Some("ThemeStudioColors")),
+        KeyBinding::new("ctrl-y", RedoColor, Some("ThemeStudioColors")),
+        KeyBinding::new("ctrl-g", BrowseColors, Some("ThemeStudioColors")),
         KeyBinding::new("ctrl-l", ToggleMode, Some("ThemeStudio")),
         KeyBinding::new("ctrl-r", RefreshThemes, Some("ThemeStudio")),
         KeyBinding::new("escape", CancelClose, Some("ThemeStudio")),

@@ -140,19 +140,26 @@ impl Element for TextElement {
             )
         } else {
             (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() - scroll_x + line.x_for_index(selected_display.start),
-                            bounds.top(),
+                Some(
+                    fill(
+                        Bounds::from_corners(
+                            point(
+                                bounds.left() - scroll_x + line.x_for_index(selected_display.start),
+                                bounds.top(),
+                            ),
+                            point(
+                                bounds.left() - scroll_x + line.x_for_index(selected_display.end),
+                                bounds.bottom(),
+                            ),
                         ),
-                        point(
-                            bounds.left() - scroll_x + line.x_for_index(selected_display.end),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    rgba(input.palette.selection_bg()),
-                )),
+                        rgba(input.palette.selection_bg()),
+                    )
+                    .border_widths(gpui::Edges {
+                        bottom: px(1.),
+                        ..Default::default()
+                    })
+                    .border_color(rgb(input.palette.inks.selection)),
+                ),
                 None,
             )
         };

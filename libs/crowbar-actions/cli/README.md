@@ -22,7 +22,10 @@ on standard input with `--input -`.
 
 [Draft commands](../README.md#editable-theme-drafts) share private designs
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and
-revision for the next edit or catalog save.
+revision for the next edit or catalog save. `crowbar theme drafts
+--colors ID --json` shows the [role values, links and correction preview](../README.md#inspect-and-edit-the-palette).
+Pass one color operation to `theme edit` with the reviewed revision.
+Creating a companion or correcting colors affects only the draft.
 
 ## Build and test
 

@@ -516,8 +516,11 @@ one revision.
 share a private, revisioned design store. Drafts have no active desktop
 reference. The Files context action uses the normal app launcher with
 one local file. The editor takes that path, a file drop or a picker
-result through the same bounded decoder. Catalog publication and
-desktop activation are separate writes. See
+result through the same bounded decoder. The color editor samples that
+local preview or the draft's own palette. [Color plans](../libs/crowbar-theme/src/editing/)
+resolve role links, locks, companion tones and correction proposals in
+`crowbar-theme`. The desktop and Editor draw the shared readable colors.
+Catalog publication and desktop activation are separate writes. See
 [editable drafts](appearance/architecture.md#editable-drafts).
 
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)

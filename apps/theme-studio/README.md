@@ -17,9 +17,10 @@ library. Only **Apply** switches the desktop.
 
 ![A draft with three wallpapers, four color studies and a separate Save draft button.](docs/assets/create.webp)
 
-Pick a color from the circles under **Accent**. The chip and hex value
-above them show the resulting accent after the study and readability
-adjustments. Try **Natural** for the picture's colors, **Muted** for less
+Choose a starting color from the circles below **Edit colors**. The chip
+and hex value show the resulting accent. If you set or lock the accent,
+the circles still change the study and leave that accent alone.
+Try **Natural** for the picture's colors, **Muted** for less
 saturation, **Vivid** for a stronger accent or **Monochrome** for shades
 of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 **Light** and **Paper** set the tone. Ctrl+L switches between dark and light.
@@ -28,6 +29,102 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 **Add image…** (Ctrl+Shift+O) keeps the colors and adds a wallpaper, up to
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
+
+## Edit colors
+
+Choose **Edit colors** (Ctrl+E) and select a role. For example, **Hover**
+shows the fill of a primary button under the pointer. Its source is
+**Accent**. The working preview underlines the example and **Contrast**
+lists the label and backgrounds to check.
+
+![Hover follows Accent. The preview underlines Hover and the four measured pairs pass.](docs/assets/color-roles.webp)
+
+Use Ctrl+G to browse the 36 roles. Up and Down move by role, Left and
+Right by group. Home and End go to the first and last roles. Press Enter
+to edit. A narrow window shows the list and editor one at a time.
+
+| Format | Shortcut | Example |
+| --- | --- | --- |
+| HEX | Ctrl+1 | `#49d7e8` |
+| RGB | Ctrl+2 | `73 215 232` |
+| HSL | Ctrl+3 | `186 78% 60%` |
+| OKLCH | Ctrl+4 | `78% 0.13 186` |
+
+Type a value to preview it. Press Enter to set it or Escape to cancel
+the entry. Choosing another role or format also accepts a valid entry.
+OKLCH reduces chroma when needed to fit sRGB and shows a notice.
+To try a lighter or darker color, Tab to the [row of nine tones](docs/assets/color-tones.webp).
+Use Left and Right to move, then Enter to choose.
+
+### Sample a color
+
+Choose the eyedropper beside the value. Click in the selected wallpaper
+preview, or move the target with the arrow keys and press Enter.
+Shift moves ten pixels at a time. Escape cancels. The coordinates refer
+to the preview, with transparent pixels over the window background.
+A draft without a picture offers its own palette. The eyedropper has
+no access to other windows.
+
+![The target on the sunset reads #db714c at column 204, row 110 of the wallpaper preview.](docs/assets/color-sample.webp)
+
+### Links and companions
+
+- **Linked** follows the design. Setting a value makes it **Custom** in
+  this tone. **Relink** removes the custom choice.
+- **Lock** holds a color in every tone. **Unlock** reveals the custom
+  or linked color underneath. These locks belong to the draft.
+- **Generate light** or **Generate dark** (Ctrl+L) makes a companion.
+  Use Ctrl+L again to switch back. A companion takes its starting
+  accent from the source and adapts custom colors to its own lightness.
+  Local choices and locks win. [A locked accent](docs/assets/color-companion.webp)
+  can pass in one tone and need attention in the other.
+- A draft keeps one pair. Generating from a third tone replaces the
+  link and keeps your custom colors. To put both tones in the library,
+  save the draft in each tone and use **Save as new theme…** with
+  different names.
+
+In the color editor, Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y
+redoes it. The last 128 steps include values, links, locks, studies and
+tone changes. Opening another design or replacing the study picture
+starts a fresh history. The saved draft keeps the choices. Undo history
+lasts only for the editing session.
+
+### Read the preview
+
+The example combines controls, selected rows, status labels, code and
+[all 16 terminal colors](docs/assets/color-terminal.webp). A saved
+theme also supplies the [syntax colors in Editor](docs/assets/color-syntax.webp)
+when you apply it. The working example follows your display settings.
+The swatches and measurements use your design.
+
+**Contrast** checks 80 pairs. Each row shows the measured ratio first
+and its target second. You see the selected role and every pair below
+target. **Selection** sets the tint. The Files save picker also uses
+it to underline the selected part of a filename. If that edge blends
+into the tint, the display uses **Focus**.
+
+An outline needs 3:1 contrast. Editor also uses **Focus** for the active
+line number, which needs 4.5:1 on **Surface**. The desktop aims for
+4.5:1 wherever it draws **Focus**, including selected rows. This is why
+**Contrast adjusted** can appear even when all 80 pairs pass.
+
+Use **Vision** to cycle through protanopia, [deuteranopia](docs/assets/color-vision.webp),
+tritanopia and Original. These simulations illustrate possible changes
+in contrast. They leave the design alone.
+
+Return to **Original** to [review a warning](docs/assets/color-warning.webp).
+When a correction is available, choose **Preview correction**. Compare
+the old and proposed colors. The label beside each role shows whether
+the result stays linked or takes a custom value. Check how many pairs
+still need work. A correction keeps locks and preserves every passing
+pair in this tone.
+Choose **Use correction** ([**Use** in a small window](docs/assets/color-compact.webp))
+to accept it in one undoable step, or Escape to cancel.
+
+![The correction changes Keyword from #171717 to #7e7e7e. Both code backgrounds pass.](docs/assets/color-correction.webp)
+
+Escape returns to the draft. Ctrl+S accepts a valid entry and saves the
+draft. Finish sampling or reviewing a correction before saving.
 
 ## Save and reopen
 
@@ -51,9 +148,10 @@ before applying it.
 
 If another window saves the draft, or the draft folder disappears or changes,
 [**Edit a copy**](docs/assets/draft-conflict.webp) keeps your work under a
-new name, including wallpapers removed in the other window. You can
-[reopen either version](docs/assets/draft-copy.webp). To use the other
-window's version, open it from **Drafts** and confirm **Discard & open**.
+new name, including color locks, the companion and wallpapers removed
+in the other window. You can [reopen either version](docs/assets/draft-copy.webp).
+To use the other window's version, open it from **Drafts** and confirm
+**Discard & open**.
 If access to the draft is temporarily unavailable, restore access and
 press Ctrl+R. If the saved design still matches the one you opened,
 **Save draft** is available for your edits again.
@@ -72,9 +170,9 @@ editing** and Escape return to the draft.
 
 To remove a personal theme, select it in **Themes** and choose the trash
 icon. The [confirmation](docs/assets/delete-theme.webp) names the replacement
-for an active theme. Cancel has focus first. Removing the active design reveals the
-installed theme with the same ID or falls back to Nullkeel Dark. The
-separate draft stays in **Drafts**.
+for an active theme. Cancel has focus first. Removing the active design
+reveals the installed theme with the same ID or falls back to Nullkeel
+Dark. The separate draft stays in **Drafts**.
 
 ## Pictures and contrast
 

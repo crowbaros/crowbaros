@@ -8,6 +8,8 @@ pub mod accessibility;
 pub mod builtin;
 pub mod color;
 pub mod cursor;
+pub mod details;
+pub mod editing;
 pub mod extract;
 pub mod generators;
 pub mod icons;
@@ -48,7 +50,7 @@ const fn default_schema_version() -> u32 {
 }
 
 /// Broad tonal appearance family of a theme.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Appearance {
     #[default]
@@ -113,6 +115,8 @@ pub struct ThemeColors {
     pub success: u32,
     #[serde(with = "color::hex_ansi")]
     pub ansi: [u32; 16],
+    #[serde(default, skip_serializing_if = "details::Details::is_empty")]
+    pub details: details::Details,
 }
 
 impl ThemeColors {

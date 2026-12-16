@@ -2,19 +2,22 @@
 //! Private editable designs, independent of installed themes and the live appearance.
 
 mod actions;
+mod colors;
 mod pictures;
 mod storage;
 #[cfg(test)]
 mod tests;
 
 pub use actions::{
-    DraftPage, SavedTheme, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save, save_as_theme,
+    DraftPage, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save,
+    save_as_theme,
 };
+pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
 pub use storage::{open_draft, save_draft, summaries};
 
 use crate::{ActionError, appearance::AppearancePaths};
-use crowbar_theme::{Appearance, ThemeColors, extract::Study, personalization::Accent, rgb_components, slugify};
+use crowbar_theme::{Appearance, ThemeColors, editing::ColorPlan, extract::Study, personalization::Accent, slugify};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +38,7 @@ pub struct DraftInfo {
 pub struct DraftSummary {
     pub info: DraftInfo,
     pub result_accent: Accent,
+    plan: ColorPlan,
     assets: Vec<pictures::Asset>,
     original: Option<Original>,
 }
@@ -59,13 +63,9 @@ fn copy_name(mut name: String) -> String {
     format!("{} copy", name.trim_end())
 }
 
-fn sample(rgb: u32) -> Accent {
-    let (r, g, b) = rgb_components(rgb);
-    Accent::from_rgb(r, g, b)
-}
-
 #[derive(Clone, Debug)]
 pub struct Draft {
+    pub plan: ColorPlan,
     original: Option<Original>,
     saved: Option<Box<DraftSummary>>,
     pub name: String,
@@ -91,6 +91,7 @@ impl Draft {
         ]
         .map(|(r, g, b)| Accent::from_rgb(r, g, b));
         Self {
+            plan: ColorPlan::default(),
             original: None,
             saved: None,
             name: String::new(),
@@ -116,7 +117,8 @@ impl Draft {
                 .ok_or_else(|| ActionError::unavailable("A picture is missing from this theme."))?;
             pictures.push(Picture::from_theme(&path, name.clone())?);
         }
-        let colors = theme.colors;
+        let mut colors = theme.colors;
+        let plan = ColorPlan::from_palette(theme.appearance, &mut colors);
         let mut samples = Vec::new();
         for color in [
             colors.accent,
@@ -128,7 +130,7 @@ impl Draft {
         .into_iter()
         .chain(colors.ansi)
         {
-            let accent = sample(color);
+            let accent = Accent::from_color(color);
             if !samples.contains(&accent) {
                 samples.push(accent);
             }
@@ -142,7 +144,8 @@ impl Draft {
             name,
             variant: theme.appearance,
             study: Study::Natural,
-            accent: sample(colors.accent),
+            accent: Accent::from_color(colors.accent),
+            plan,
             original: Some(Original {
                 variant: theme.appearance,
                 colors,
@@ -172,6 +175,26 @@ impl Draft {
         self.saved.as_deref() == Some(row)
     }
 
+    /// Whether the working design still matches the last opened or saved revision.
+    pub fn unchanged(&self) -> bool {
+        let Some(saved) = &self.saved else { return false };
+        let info = &saved.info;
+        self.name == info.name
+            && self.study == info.study
+            && self.variant == info.variant
+            && self.accent == info.accent
+            && self.samples == info.samples
+            && self.selected() == info.selected
+            && self.plan == saved.plan
+            && self.original == saved.original
+            && self.pictures.len() == saved.assets.len()
+            && saved
+                .assets
+                .iter()
+                .zip(&self.pictures)
+                .all(|(asset, picture)| asset.matches(picture))
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.saved.as_ref().map(|row| row.info.id.as_str())
     }
@@ -185,17 +208,21 @@ impl Draft {
     }
 
     pub fn colors(&self) -> ThemeColors {
-        palette(self.study, self.variant, self.accent, self.original.as_ref())
+        self.colors_with(&self.plan)
+    }
+
+    fn colors_with(&self, plan: &ColorPlan) -> ThemeColors {
+        plan.palette(
+            self.variant,
+            self.study,
+            self.accent,
+            self.original.as_ref().map(Original::palette),
+        )
     }
 }
 
-fn palette(study: Study, variant: Appearance, accent: Accent, original: Option<&Original>) -> ThemeColors {
-    if let Some(original) = original
-        && study == Study::Natural
-        && variant == original.variant
-        && accent.rgb() == original.colors.accent
-    {
-        return original.colors.clone();
+impl Original {
+    fn palette(&self) -> (Appearance, &ThemeColors) {
+        (self.variant, &self.colors)
     }
-    study.palette(accent.rgb(), variant)
 }

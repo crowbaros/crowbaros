@@ -105,11 +105,30 @@ within permitted content and automatic tonal ramps. Preserve a locked
 value while recomputing linked hover, pressed, focus, selection, foreground,
 ANSI and companion variant roles. Preview the affected controls together.
 
+[Theme Studio's color editor](../../apps/theme-studio/README.md#edit-colors)
+groups the roles by purpose. The swatch and value show the author's
+choice. Underlined examples show where the selected ink or fill appears.
+A row can show both a check for selection and a dashed ring for keyboard
+focus. The tone strip takes one Tab stop. Arrows move between swatches
+without committing a color. In a short, narrow window, group the role and
+format above the field, with one line for feedback. Keep the complete
+error available to assistive technology.
+
+The [draft eyedropper](../../apps/theme-studio/README.md#sample-a-color)
+stays inside the selected picture or the draft palette. Give it a
+two-color target, a sample chip and a hex value. The color vision
+control changes the working example and measurements. Leave the editor
+controls, swatches and saved colors alone.
+
 Test normal and muted text on every intended surface and labels on filled
 controls at 4.5:1 or better. Require 3:1 for focus indicators and meaningful
 control boundaries against adjacent backgrounds. Check transparency after
 compositing. Use text or shape alongside color. Keep the selected state
 distinct from keyboard focus. On pale surfaces use a dedicated focus color.
+Native `TextInput` fields underline the selected range with a solid edge
+at 3:1 against the tinted background. GPUI component inputs share the
+selection tint. Editor uses the focus color for the active line number,
+which needs 4.5:1 against its line.
 
 Show failing pairs, their measured ratios, color vision simulations and a
 one-step repair preview. Allow private low-contrast experiments with a

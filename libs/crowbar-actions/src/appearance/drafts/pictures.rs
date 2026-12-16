@@ -38,6 +38,10 @@ pub(super) struct Asset {
 }
 
 impl Asset {
+    pub(super) fn matches(&self, picture: &Picture) -> bool {
+        self.name == picture.name && self.digest == picture.preview.digest
+    }
+
     fn relative(&self, index: usize) -> PathBuf {
         PathBuf::from(index.to_string()).join(&self.name)
     }
@@ -92,7 +96,7 @@ impl Picture {
         let samples = extract::dominant_colors(pixels.as_raw())
             .map_err(ActionError::invalid_input)?
             .into_iter()
-            .map(super::sample)
+            .map(Accent::from_color)
             .collect();
         let thumb = images::thumbnail_from_pixels(pixels);
         let preview = Arc::new(BackgroundPreview {
