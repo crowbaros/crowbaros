@@ -9,9 +9,10 @@ mod storage;
 mod tests;
 
 pub use actions::{
-    DraftPage, SavedTheme, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save, save_as_theme,
+    DraftPage, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save,
+    save_as_theme,
 };
-pub use colors::ColorChange;
+pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
 pub use storage::{open_draft, save_draft, summaries};
 

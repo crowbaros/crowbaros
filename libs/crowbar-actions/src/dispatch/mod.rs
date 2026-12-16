@@ -9,7 +9,7 @@ pub use human::format_human;
 #[cfg(test)]
 use human::format_window_list;
 
-use crate::appearance::drafts::{self, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs};
+use crate::appearance::drafts::{self, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs};
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
     AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
@@ -207,7 +207,7 @@ pub fn run_json_streaming_in(
             saved_appearance(appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?)?
         }
         ActionId::ThemeDrafts => {
-            let parsed: ThemeListArgs = serde_json::from_value(args)
+            let parsed: ThemeDraftsArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme drafts: {e}")))?;
             serde_json::json!(drafts::list(appearance_paths()?, &parsed)?)
         }

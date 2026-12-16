@@ -447,3 +447,63 @@ fn editable_theme_drafts_cross_command_invocations_without_replacing_a_theme() {
         2
     );
 }
+
+#[test]
+fn theme_commands_inspect_and_edit_draft_roles_without_switching_the_desktop() {
+    let home = TempHome::new("semantic-colors");
+    let run = |args: &[&str]| {
+        let result = home.run(args, None);
+        assert!(
+            result.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let before = run(&["appearance", "get", "--json"]);
+    run(&["theme", "create", "Bluff", "--json"]);
+    let inspect = || run(&["theme", "drafts", "--colors", "bluff", "--json"]);
+    let update = |revision: &str, arguments: &[&str]| {
+        let mut args = vec!["theme", "edit", "bluff", "--expected-revision", revision, "--json"];
+        args.extend(arguments);
+        run(&args)
+    };
+    update("1", &["--color", "accent=#ffbb44"]);
+    update("2", &["--lock-color", "keyword"]);
+    let source = inspect();
+    assert_eq!(source["colors"]["roles"]["accent"]["value"], "#ffbb44");
+    assert_eq!(source["colors"]["roles"]["keyword"]["link"], "locked");
+    assert_eq!(source["colors"]["roles"].as_object().unwrap().len(), 36);
+    assert_eq!(update("3", &["--companion"])["variant"], "light");
+    let paired = inspect();
+    assert_eq!(paired["colors"]["partner"], "dark");
+    assert_eq!(
+        paired["colors"]["roles"]["keyword"],
+        source["colors"]["roles"]["keyword"]
+    );
+    for args in [
+        vec!["--color", "keyword=#123456"],
+        vec!["--relink", "keyword"],
+        vec!["--relink", "ansi16"],
+        vec!["--unlock-color", "keyword", "--companion"],
+        vec!["--color", "keyword=#00000000"],
+    ] {
+        let mut edit = vec!["theme", "edit", "bluff", "--expected-revision", "4"];
+        edit.extend(args);
+        assert!(!home.run(&edit, None).status.success());
+    }
+    assert_eq!(inspect(), paired);
+    update("4", &["--unlock-color", "keyword"]);
+    update("5", &["--color", "text=#ffffff"]);
+    let unsafe_design = inspect();
+    let correction = &unsafe_design["colors"]["roles"]["text"]["correction"];
+    assert!(correction.is_string());
+    update("6", &["--correct"]);
+    assert_eq!(inspect()["colors"]["roles"]["text"]["value"], *correction);
+    update("7", &["--relink", "text"]);
+    assert_eq!(inspect()["colors"]["roles"]["text"]["link"], "linked");
+    let summary = home.run(&["theme", "drafts", "--colors=bluff"], None);
+    let summary = String::from_utf8(summary.stdout).unwrap();
+    assert!(summary.contains("Keyword") && summary.contains("Linked"));
+    assert_eq!(run(&["appearance", "get", "--json"]), before);
+}

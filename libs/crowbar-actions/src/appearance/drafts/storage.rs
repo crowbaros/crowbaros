@@ -154,9 +154,13 @@ fn check_name(paths: &AppearancePaths, root: &Path, draft: &Draft, slug: &str) -
     Ok(())
 }
 
+pub(super) fn summary(paths: &AppearancePaths, id: &str) -> Result<DraftSummary, ActionError> {
+    Ok(record(&directory(paths)?, id)?.summary())
+}
+
 /// Reopen a private design without applying it or reading the active appearance.
 pub fn open_draft(paths: &AppearancePaths, id: &str) -> Result<Draft, ActionError> {
-    open_record(paths, record(&directory(paths)?, id)?.summary())
+    open_record(paths, summary(paths, id)?)
 }
 
 pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<Draft, ActionError> {

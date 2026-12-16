@@ -2,7 +2,7 @@
 
 use super::{ActionDescriptor, ActionId, settings};
 use crate::appearance::{THEME_PAGE_LIMIT, drafts::PICTURE_LIMIT};
-use crowbar_theme::{Appearance, extract::Study};
+use crowbar_theme::{Appearance, editing::Role, extract::Study};
 use serde_json::{Value, json};
 
 fn draft_id() -> Value {
@@ -21,6 +21,31 @@ fn revision() -> Value {
 
 fn accent() -> Value {
     json!({"type":"string","pattern":"^#[0-9a-fA-F]{6}$"})
+}
+
+fn color_edit() -> Value {
+    let role = json!({"type":"string","enum":Role::ALL});
+    json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["action","role","value"],
+         "properties":{"action":{"type":"string","enum":["set"]},"role":role,"value":accent()}},
+        {"type":"object","additionalProperties":false,"required":["action","role"],
+         "properties":{"action":{"type":"string","enum":["lock","unlock","relink"]},"role":role}},
+        {"type":"object","additionalProperties":false,"required":["action"],
+         "properties":{"action":{"type":"string","enum":["companion","correct"]}}}
+    ]})
+}
+
+fn color_report() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["roles","partner","failing","remaining"],
+        "properties":{
+            "partner":{"enum":["dark","light","warm-paper",null]},
+            "roles":{"type":"object","propertyNames":{"enum":Role::ALL},"minProperties":Role::ALL.len(),
+                "additionalProperties":{"type":"object","additionalProperties":false,"required":["value","link"],
+                    "properties":{"value":accent(),"link":{"enum":["linked","custom","locked"]},"correction":accent()}}},
+            "failing":{"type":"integer","minimum":0},"remaining":{"type":"integer","minimum":0}
+        }
+    })
 }
 
 fn variant() -> Value {
@@ -71,10 +96,10 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "List private Theme Studio drafts.",
-        "Read saved draft choices and revision numbers without opening their pictures. Pass next_offset as offset to continue.",
-        json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX}}}),
+        "Read saved choices and revisions without opening pictures. Pass next_offset as offset to continue, or set colors to one draft ID for the current roles, links and a correction preview.",
+        json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX},"colors":draft_id()}}),
         json!({"type":"object","additionalProperties":false,"required":["drafts","next_offset"],
-            "properties":{"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
+            "properties":{"colors":color_report(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
             "next_offset":{"type":["integer","null"],"minimum":0,"maximum":usize::MAX}}}),
     )
 }
@@ -95,10 +120,10 @@ pub(super) fn edit(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Edit a saved draft at a known revision.",
-        "Keep omitted choices. One picture operation per edit. Image replaces the selected picture and samples it for a new accent. Add keeps the palette. Select and remove use zero-based indices. A rename keeps the draft ID. The desktop stays unchanged.",
+        "Keep omitted choices. One picture operation per edit. Image replaces the selected picture and samples it for a new accent. Add keeps the palette. Select and remove use zero-based indices. A rename keeps the draft ID. A color operation follows the variant, study and accent sample. Lock across tones, unlock to reveal the earlier choice, relink to follow the palette, generate or switch to a companion, or correct the failing pairs previewed in theme drafts. The desktop stays unchanged.",
         json!({"type":"object","additionalProperties":false,"required":["id","expected_revision"],
             "properties":{"id":draft_id(),"expected_revision":revision(),"name":name(),"variant":variant(),"study":study(),"accent":accent(),
-            "image":image(),"add":image(),"select":index,"remove":index}}),
+            "image":image(),"add":image(),"select":index,"remove":index,"color":color_edit()}}),
         info(),
     )
 }

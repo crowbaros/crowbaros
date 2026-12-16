@@ -81,7 +81,18 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         },
         ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave => parse_draft_flags(id, flags),
         ActionId::ThemeList | ActionId::ThemeDrafts => {
-            let usage = || ActionError::invalid_input(format!("Usage: crowbar theme {} [--offset <number>]", id.act()));
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            if id == ActionId::ThemeDrafts {
+                match flags {
+                    [flag, value] if flag == "--colors" => return Ok(json!({"colors": value})),
+                    [flag] => {
+                        if let Some(value) = flag.strip_prefix("--colors=") {
+                            return Ok(json!({"colors": value}));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let offset = match flags {
                 [] => return Ok(json!({})),
                 [flag, offset] if flag == "--offset" => offset.as_str(),
@@ -651,6 +662,17 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             }
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--variant" | "--study" | "--accent") => {
                 (&flag[2..], Value::from(value()?))
+            }
+            (ActionId::ThemeEdit, "--color") => {
+                let (role, color) = value()?.split_once('=').ok_or_else(usage)?;
+                ("color", json!({"action":"set","role":role,"value":color}))
+            }
+            (ActionId::ThemeEdit, "--lock-color" | "--unlock-color" | "--relink") => {
+                let action = flag.trim_start_matches("--").trim_end_matches("-color");
+                ("color", json!({"action":action,"role":value()?}))
+            }
+            (ActionId::ThemeEdit, "--companion" | "--correct") if inline.is_none() => {
+                ("color", json!({"action":&flag[2..]}))
             }
             (ActionId::ThemeEdit, "--select" | "--remove") => {
                 (&flag[2..], Value::from(value()?.parse::<usize>().map_err(|_| usage())?))
