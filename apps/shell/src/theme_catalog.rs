@@ -326,17 +326,24 @@ impl Delivery {
         if std::mem::take(&mut self.retry_picture)
             && let Some(last) = &self.sent
             && self.recovery.accepts_snapshot(&last.saved)
-            && let Ok(Some(image)) = wallpaper::load(
+        {
+            let result = wallpaper::load(
                 |revision| stream.picture(launcher, stop, &self.recovery, &last.saved, revision),
                 last.saved.wallpaper.as_ref(),
                 None,
-            )
-            && matches!(wait(stop, Some(stream), Some(Duration::ZERO))?, Wake::Retry)
-        {
-            self.send(Update {
-                saved: last.saved.clone(),
-                image: Some(image),
-            })?;
+            );
+            match wait(stop, Some(stream), Some(Duration::ZERO))? {
+                Wake::Changed => self.retry_picture = true,
+                Wake::Stopped => {}
+                Wake::Retry => {
+                    if let Ok(Some(image)) = result {
+                        self.send(Update {
+                            saved: last.saved.clone(),
+                            image: Some(image),
+                        })?;
+                    }
+                }
+            }
         }
         Ok(())
     }

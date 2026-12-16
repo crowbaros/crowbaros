@@ -429,6 +429,31 @@ fn a_duplicate_notice_during_transfer_does_not_publish_a_missing_picture() {
 }
 
 #[test]
+fn a_duplicate_notice_during_the_only_retry_keeps_the_picture_pending() {
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let bytes = wallpaper::encode(1, 1, [8; 16], &[1, 2, 3, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    let mut selection = choice(7, Theme::Light);
+    selection.wallpaper = Some(info.clone());
+    let request = Request::WallpaperPixels {
+        revision: info.revision,
+    };
+    event(&mut stream, 1, 7);
+    service.reply(&selection);
+    drop(service.request(request.clone()));
+    frames.recv_timeout(TIMEOUT).unwrap();
+    assert!(take(&watcher).image.is_none());
+    let mut interrupted = service.request(request.clone());
+    event(&mut stream, 1, 7);
+    assert_canceled(&mut interrupted);
+    picture(&mut service.request(request), &bytes);
+    assert!(take(&watcher).image.is_some());
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
 fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
     use crowbar_theme::wallpaper;
     let service = Service::new();

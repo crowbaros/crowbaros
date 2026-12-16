@@ -34,7 +34,8 @@ impl CatalogImages {
         entry
     }
 
-    /// Read the same bounded RGBA image for identical source bytes, including concurrent requests.
+    /// Requests for identical source bytes share a decode while the entry is resident.
+    /// Eviction lets existing readers finish and a later request start a new decode.
     pub fn with_pixels<T>(
         &self,
         bytes: Vec<u8>,
