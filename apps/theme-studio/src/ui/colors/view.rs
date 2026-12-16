@@ -193,7 +193,7 @@ impl super::Editor<'_> {
                 .track_focus(&h)
                 .flex_1()
                 .min_w_0()
-                .h(px(32.))
+                .h(px(if small_entry(w) { 26. } else { 32. }))
                 .cursor_pointer()
                 .border_2()
                 .border_color(if focused {
@@ -331,7 +331,7 @@ impl super::Editor<'_> {
         let entry = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(if tight { 2. } else { 4. }))
             .when(tight, |d| d.child(self.small_entry_heading(rgb_value, w, cx)))
             .child(field)
             .when_some(message, |d, (text, brief, color)| {
@@ -352,7 +352,7 @@ impl super::Editor<'_> {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(if tight { 2. } else { 8. }))
             .when(!tight, |d| d.child(self.color_formats(narrow, w, cx)))
             .child(scroll::target(entry, focused))
             .child(self.color_ramp(rgb_value, w, cx))
@@ -407,6 +407,7 @@ impl super::Editor<'_> {
                     )
                     .w(px(30.))
                     .px_0()
+                    .aria_value(role.label())
                     .tooltip(|w, cx| Tooltip::new("Choose role · Ctrl+G").build(w, cx)),
                 )
             });
@@ -438,23 +439,37 @@ impl super::Editor<'_> {
         } else {
             "Generate dark".into()
         };
-        div()
-            .flex()
-            .flex_col()
-            .w(px(width))
-            .gap_2()
-            .when(!tight, |d| d.child(heading))
-            .when(tight, |d| d.child(self.color_entry(color, width, w, cx)))
-            .child(
-                div()
-                    .id("color-usage")
-                    .role(Role::Status)
-                    .aria_label(format!("{} · {}", role.label(), role.usage()))
-                    .text_color(rgb(p.muted))
-                    .child(role.usage()),
-            )
-            .child(states)
-            .when(!locked && !tight, |d| d.child(self.color_entry(color, width, w, cx)))
+        let usage = div()
+            .id("color-usage")
+            .role(Role::Status)
+            .aria_label(format!("{} · {}", role.label(), role.usage()))
+            .text_color(rgb(p.muted))
+            .child(role.usage());
+        let detail = div().flex().flex_col().w(px(width)).gap_2();
+        let detail = if tight {
+            detail
+                .child(self.color_entry(color, width, w, cx))
+                .child(usage)
+                .child(states)
+        } else if locked {
+            let focused = self
+                .controls
+                .get(&Control::Color(Command::Lock))
+                .is_some_and(|h| h.is_focused(w));
+            detail
+                .child(scroll::target(
+                    div().flex().flex_col().gap_1().child(heading).child(states),
+                    focused,
+                ))
+                .child(usage)
+        } else {
+            detail
+                .child(heading)
+                .child(usage)
+                .child(states)
+                .child(self.color_entry(color, width, w, cx))
+        };
+        detail
             .when(locked, |d| {
                 d.child(
                     div()
@@ -518,7 +533,7 @@ impl super::Editor<'_> {
                 .flex()
                 .flex_col()
                 .items_center()
-                .py_3()
+                .py(px(if small_entry(w) { 2. } else { 12. }))
                 .gap_4()
                 .child(panel)
                 .child(checks);

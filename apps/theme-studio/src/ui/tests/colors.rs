@@ -501,3 +501,35 @@ fn the_tone_ramp_is_one_tab_stop_with_arrow_navigation(cx: &mut TestAppContext) 
         assert_eq!(draft.plan.link(draft.variant, Ink::Accent), Link::Linked);
     });
 }
+
+#[gpui::test]
+fn compact_colors_fit_a_complete_ramp_and_keep_the_role_visible_while_locked(cx: &mut TestAppContext) {
+    let cx = compact_colors(cx);
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for keys in ["", "tab tab end"] {
+        if !keys.is_empty() {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        let tree = assert_window_tree(cx);
+        let field = tree.find(Role::TextInput, "Color value").unwrap();
+        let color = crowbar_theme::parse_hex(field.value.as_deref().unwrap()).unwrap();
+        let role = tree.find(Role::Button, "Choose role").unwrap().bounds.unwrap();
+        assert!(role.y0 >= 30. * scale && role.height() >= 24. * scale, "{role:?}");
+        for (i, shade) in crowbar_theme::editing::ramp(color).into_iter().enumerate() {
+            let label = format!("Tone {} · {}", (i + 1) * 10, crowbar_theme::hex(shade));
+            let bounds = tree.find(Role::Button, &label).unwrap().bounds.unwrap();
+            assert!(
+                bounds.y1 <= 133. * scale && bounds.height() >= 23. * scale,
+                "{label} {bounds:?}"
+            );
+        }
+    }
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    let button = tree.find(Role::Button, "Unlock").unwrap().bounds.unwrap();
+    let role = tree.find(Role::Button, "Choose role").unwrap().bounds.unwrap();
+    assert!(role.y0 >= 30. * scale && role.height() >= 24. * scale && role.y1 <= button.y0);
+    assert!(button.y1 <= 133. * scale && button.height() >= 28. * scale);
+}
