@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod colors;
 mod compare;
+mod wallpapers;
 use super::{Root, Studio, init};
 use crowbar_theme::ThemeStore;
 use gpui::{AppContext, Focusable, TestAppContext};
@@ -458,7 +459,7 @@ fn click(cx: &mut gpui::VisualTestContext, name: &str) {
     cx.run_until_parked();
 }
 
-fn window(
+pub(super) fn window(
     cx: &mut TestAppContext,
     store: ThemeStore,
     picture: Option<std::path::PathBuf>,
@@ -803,6 +804,7 @@ fn narrow_editors_scroll_to_focused_controls_and_keep_close_choices_visible(cx: 
             ("Vivid", 100.),
             ("Monochrome", 100.),
             ("Remove", 26.),
+            ("Generate wallpaper", 26.),
             ("Add image…", 26.),
             ("Dune.png", 100.),
             ("Save draft", 26.),

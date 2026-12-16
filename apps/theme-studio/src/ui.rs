@@ -7,6 +7,7 @@ mod library;
 mod review;
 #[cfg(test)]
 mod tests;
+mod wallpapers;
 mod work;
 
 use artwork::Artwork;
@@ -29,6 +30,7 @@ use gpui_component::{
 };
 use library::Library;
 use std::{path::PathBuf, sync::Arc};
+use wallpapers::Command as ArtCommand;
 use work::{Job, Outcome};
 
 actions!(
@@ -41,6 +43,8 @@ actions!(
         FullScreen,
         ChooseImage,
         AddImage,
+        MakeWallpaper,
+        UseWallpaper,
         EditColors,
         CompareDrafts,
         TryDraft,
@@ -102,6 +106,7 @@ enum Action {
     Accent(Accent),
     Color(ColorCommand),
     Compare(CompareCommand),
+    Artwork(ArtCommand),
     Remove,
 }
 
@@ -122,6 +127,7 @@ enum StudioControl {
     Accent(u32),
     Color(ColorCommand),
     Compare(CompareCommand),
+    Artwork(ArtCommand),
     Library,
     Section(Section),
     Row(Section, String),
@@ -165,6 +171,7 @@ struct Studio {
     review: Option<review::Sheet>,
     comparison: Option<compare::Comparison>,
     colors: colors::Workspace,
+    art: wallpapers::Workspace,
     palette: UiPalette,
     message: String,
     copy_notice: Option<&'static str>,
@@ -235,6 +242,7 @@ impl Studio {
             review: None,
             comparison: None,
             colors: colors::Workspace::new(w, cx),
+            art: wallpapers::Workspace::new(w, cx),
             palette,
             message: String::new(),
             copy_notice: None,
@@ -460,10 +468,11 @@ impl Studio {
         self.comparison = None;
         if self
             .draft
-            .request_close_if(self.draft.is_dirty() || self.colors.pending(cx))
+            .request_close_if(self.draft.is_dirty() || self.colors.pending(cx) || self.art.pending(cx))
         {
             return true;
         }
+        self.art.remember_focus(w, cx);
         self.pending = pending;
         self.review = None;
         self.confirm_delete = None;
@@ -540,6 +549,41 @@ impl Studio {
         cx.notify();
     }
 
+    fn artwork_command(&mut self, command: ArtCommand, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if Self::single_row_only(w) {
+            return;
+        }
+        let Some(draft) = &mut self.design else { return };
+        let Some(outcome) = self.art.command(command, forward, draft, w, cx) else {
+            return;
+        };
+        self.library.open = false;
+        self.browsing = false;
+        let focus = match outcome {
+            wallpapers::Outcome::Focus(next) => StudioControl::Artwork(next),
+            wallpapers::Outcome::Accepted { replace, tile } => {
+                let index = if let Some(i) = replace {
+                    let _ = w.drop_image(std::mem::replace(&mut self.previews[i], tile));
+                    i
+                } else {
+                    self.previews.push(tile);
+                    self.previews.len() - 1
+                };
+                self.edit_draft();
+                self.message = if replace.is_some() {
+                    "Wallpaper updated."
+                } else {
+                    "Wallpaper added."
+                }
+                .into();
+                self.artwork_scroll.scroll_to_item(index);
+                StudioControl::Wallpaper(index)
+            }
+        };
+        self.controls.handle(focus, cx).focus(w, cx);
+        cx.notify();
+    }
+
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -554,7 +598,9 @@ impl Studio {
             Action::KeepEditing => {
                 self.pending = None;
                 self.draft.keep_editing();
-                if self.colors.open() {
+                if self.art.open() {
+                    self.art.resume(w, cx);
+                } else if self.colors.open() {
                     self.with_colors(|e| e.focus_color(w, cx));
                 } else {
                     self.focus_editor(w, cx);
@@ -588,6 +634,12 @@ impl Studio {
                 _ => return,
             };
             self.compare_command(command, w, cx);
+            return;
+        }
+        if self.art.open() {
+            if let Action::Artwork(command) = action {
+                self.artwork_command(command, true, w, cx);
+            }
             return;
         }
         if let Action::Color(command) = action {
@@ -626,6 +678,7 @@ impl Studio {
             Action::Browse(section) => self.browse(section, w, cx),
             Action::Back => self.focus_editor(w, cx),
             Action::Compare(command) => self.compare_command(command, w, cx),
+            Action::Artwork(command) => self.artwork_command(command, true, w, cx),
             Action::Refresh => self.run_job(Job::Refresh, w, cx),
             Action::Apply(id) => self.run_job(Job::Apply(id), w, cx),
             Action::CancelDelete => {
@@ -739,6 +792,7 @@ impl Studio {
             spec.key,
             StudioControl::Extract
                 | StudioControl::AddBackground
+                | StudioControl::Artwork(ArtCommand::Open)
                 | StudioControl::Mode(_)
                 | StudioControl::RemoveBackground
                 | StudioControl::Color(_)
@@ -857,6 +911,8 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
         KeyBinding::new("ctrl-o", ChooseImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-g", MakeWallpaper, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-enter", UseWallpaper, Some("ThemeStudioArtwork")),
         KeyBinding::new("ctrl-n", StartBlank, Some("ThemeStudio")),
         KeyBinding::new("ctrl-b", BrowseDrafts, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-b", BrowseThemes, Some("ThemeStudio")),

@@ -145,6 +145,12 @@ impl Recipe {
         }
     }
 
+    /// The six captured sRGB inks in canvas, text, accent, blue, magenta and gold order.
+    pub fn swatches(&self) -> [u32; 6] {
+        let inks = self.colors;
+        [inks.canvas, inks.text, inks.accent, inks.blue, inks.magenta, inks.gold].map(Rgb::rgb)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         serde_json::to_vec(self).map_err(|_| "Cannot encode this wallpaper.".to_owned())
     }

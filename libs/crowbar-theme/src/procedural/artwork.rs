@@ -38,13 +38,13 @@ impl Recipe {
                 let x = column.x;
                 let grain = random(study.seed, col as i32, row as i32) - 0.5;
                 let paint = match generator {
-                    Generator::Gradient => study.gradient(x, relative),
-                    Generator::Geometry => study.geometry(x, relative),
-                    Generator::Contours => study.contours(x, relative),
-                    Generator::Landscape => study.landscape(column, y),
-                    Generator::Grain => study.grain(x, relative, grain),
-                    Generator::Waves => study.waves(column, y),
-                    Generator::Patterns => study.patterns(x, relative),
+                    Generator::Gradient => fields::gradient(&study, x, relative),
+                    Generator::Geometry => forms::geometry(&study, x, relative),
+                    Generator::Contours => fields::contours(&study, x, relative),
+                    Generator::Landscape => horizons::landscape(&study, column, y),
+                    Generator::Grain => fields::grain(&study, x, relative, grain),
+                    Generator::Waves => horizons::waves(&study, column, y),
+                    Generator::Patterns => forms::patterns(&study, x, relative),
                 };
                 let color = study.paper.mix(paint, study.strength * edge);
                 pixels.extend_from_slice(&color.pixel(grain * 1.35));
@@ -137,8 +137,8 @@ impl Study {
             }
             let x = (frame.x(col) - self.anchor) * ASPECT;
             let lines = match generator {
-                Generator::Landscape => self.ridges(x),
-                Generator::Waves => self.crests(x),
+                Generator::Landscape => horizons::ridges(self, x),
+                Generator::Waves => horizons::crests(self, x),
                 _ => [0.; 7],
             };
             columns.push(Column { x, lines });

@@ -2,10 +2,10 @@
 mod footer;
 mod library;
 use super::{
-    Action, AddImage, Appearance, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose, ChooseImage,
-    ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted, Natural, Pick,
-    Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio, StudioControl as Control,
-    Study, Tab, ToggleMode, UndoColor, Vivid, toggled,
+    Action, AddImage, Appearance, ArtCommand, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose,
+    ChooseImage, ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted,
+    Natural, Pick, Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio,
+    StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, toggled,
 };
 use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
 use crowbar_theme::{
@@ -39,7 +39,12 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
 
 impl Studio {
     pub(super) fn drop_picture(&mut self, files: &ExternalPaths, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.interactive() || self.review.is_some() || self.comparison.is_some() || self.colors.open() {
+        if !self.interactive()
+            || self.review.is_some()
+            || self.comparison.is_some()
+            || self.colors.open()
+            || self.art.open()
+        {
             return;
         }
         let [path] = files.paths() else {
@@ -398,7 +403,37 @@ impl Studio {
     fn wallpapers(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let count = self.previews.len();
-        let narrow = width < 402.;
+        let narrow = width < 520.;
+        let tiny = width < 280.;
+        let icon = if tiny { 28. } else { 32. };
+        let editing = draft.selected().is_some_and(|i| draft.pictures()[i].recipe().is_some());
+        let generate = if editing {
+            "Edit wallpaper"
+        } else {
+            "Generate wallpaper"
+        };
+        let make = self
+            .control(
+                ControlSpec::new(
+                    "generate-wallpaper",
+                    Control::Artwork(ArtCommand::Open),
+                    if narrow {
+                        ButtonLabel::icon(if editing { Icon::Pencil } else { Icon::Pictures }, generate)
+                    } else if editing {
+                        "Edit wallpaper".into()
+                    } else {
+                        "Generate".into()
+                    },
+                    Action::Artwork(ArtCommand::Open),
+                )
+                .enabled(editing || count < PICTURE_LIMIT),
+                w,
+                cx,
+            )
+            .aria_label(generate)
+            .aria_keyshortcuts("Control+Shift+G")
+            .when(narrow, |d| d.w(px(icon)).px_0())
+            .tooltip(move |w, cx| Tooltip::new(format!("{generate} · Ctrl+Shift+G")).build(w, cx));
         let enabled = self.interactive();
         let add = self
             .control(
@@ -416,14 +451,15 @@ impl Studio {
                 w,
                 cx,
             )
-            .when(narrow, |d| d.w(px(32.)).px_0())
+            .when(narrow, |d| d.w(px(icon)).px_0())
             .tooltip(|w, cx| Tooltip::new("Add a wallpaper without changing colors · Ctrl+Shift+O").build(w, cx));
         let header = div()
             .flex()
             .items_center()
             .gap_2()
-            .child(heading(p, "Wallpapers"))
-            .when(width >= 260., |d| {
+            .when(tiny, Styled::gap_0)
+            .child(heading(p, "Wallpapers").when(tiny, |d| d.text_size(p.interface.px(13.))))
+            .when(!tiny, |d| {
                 d.child(div().text_color(rgb(p.muted)).child(format!("{count} / 16")))
             })
             .child(div().flex_1())
@@ -443,10 +479,11 @@ impl Studio {
                         w,
                         cx,
                     )
-                    .when(narrow, |d| d.w(px(32.)).px_0())
+                    .when(narrow, |d| d.w(px(icon)).px_0())
                     .tooltip(|w, cx| Tooltip::new("Remove the selected wallpaper").build(w, cx)),
                 )
             })
+            .child(make)
             .child(add);
         let mut strip = div()
             .id("wallpapers")
@@ -459,11 +496,23 @@ impl Studio {
         for (i, item) in draft.pictures().iter().enumerate() {
             let handle = self.controls.handle(Control::Wallpaper(i), cx).tab_stop(enabled);
             let selected = draft.selected() == Some(i);
-            let name = item.name().to_owned();
+            let name = item.recipe().map_or_else(
+                || item.name().to_owned(),
+                |r| format!("{} · {}", r.settings.generator.label(), r.settings.seed),
+            );
             let tile = div()
                 .id(("wallpaper", i))
                 .role(Role::Button)
                 .aria_label(name.clone())
+                .when_some(item.recipe(), |d, r| {
+                    let s = r.settings;
+                    d.aria_description(format!(
+                        "{} composition, {} contrast, {} complexity. Edit with Ctrl+Shift+G.",
+                        s.composition.label(),
+                        s.contrast.label(),
+                        s.complexity.label()
+                    ))
+                })
                 .aria_toggled(toggled(selected))
                 .aria_disabled(!enabled)
                 .track_focus(&handle)
@@ -522,7 +571,7 @@ impl Studio {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))
-                        .child("Add a picture here to keep your colors."),
+                        .child("Add a picture or generate one from your colors."),
                 )
             })
             .child(strip)
@@ -625,7 +674,9 @@ impl Studio {
         } else {
             ("Expand", "Full screen")
         };
-        let tiny = (self.colors.open() || self.comparison.is_some()) && !single && w.viewport_size().width < px(340.);
+        let tiny = (self.colors.open() || self.comparison.is_some() || self.art.open())
+            && !single
+            && w.viewport_size().width < px(340.);
         let label = if tiny {
             ButtonLabel::icon(Icon::Display, name)
         } else {
@@ -764,7 +815,9 @@ impl Render for Studio {
             self.with_colors(|e| e.color_layout(w));
         }
         let editing_colors = self.colors.open();
-        let minimal = (short || editing_colors) && prompting;
+        let generating = self.art.open();
+        let workspace = editing_colors || generating || comparing;
+        let minimal = (short || workspace) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
         let button = |icon, name: &'static str| {
             if icons {
@@ -786,7 +839,7 @@ impl Render for Studio {
             Action::Review,
         );
         let mut toolbar = div().flex().items_center().gap_1();
-        if !comparing && !editing_colors && !reviewing && !sidebar {
+        if !workspace && !reviewing && !sidebar {
             let (icon, title, action) = if back {
                 (Icon::ArrowLeft, "Back to editor", Action::Back)
             } else {
@@ -809,7 +862,7 @@ impl Render for Studio {
                 }),
             );
         }
-        if !comparing && !editing_colors && !reviewing && self.design.is_some() {
+        if !workspace && !reviewing && self.design.is_some() {
             toolbar = toolbar.child(
                 self.control(
                     ControlSpec::new(
@@ -825,20 +878,28 @@ impl Render for Studio {
                 .tooltip(|w, cx| Tooltip::new("Start a blank draft · Ctrl+N").build(w, cx)),
             );
         }
-        let mut color_panel = None;
-        let mut comparison = None;
-        if !single && let Some(view) = &self.comparison {
-            let (bar, panel) = view.view(&mut self.controls, self.palette, self.studio_mode, w, cx);
+        let page = if single || minimal {
+            None
+        } else if let Some(view) = &self.comparison {
+            Some((
+                "Compare drafts",
+                view.view(&mut self.controls, self.palette, self.studio_mode, w, cx),
+            ))
+        } else if generating {
+            self.art
+                .view(&mut self.controls, self.palette, &self.focus, self.browsing, w, cx)
+                .map(|page| ("Theme Studio · Wallpaper", page))
+        } else if editing_colors {
+            self.with_colors(|e| e.color_workspace(w, cx))
+                .map(|page| ("Theme Studio · Colors", page))
+        } else {
+            None
+        };
+        let mut workspace_panel = None;
+        if let Some((title, (bar, panel))) = page {
             toolbar = bar;
-            comparison = Some(panel);
-        } else if editing_colors
-            && !minimal
-            && !single
-            && let Some((bar, panel)) = self.with_colors(|e| e.color_workspace(w, cx))
-        {
-            toolbar = bar;
-            color_panel = Some(panel);
-        } else if !back && !editing_colors {
+            workspace_panel = Some((title, panel));
+        } else if !back && !workspace {
             toolbar = toolbar.child(
                 self.control(toggle, w, cx)
                     .when(icons, |b| b.px_0().w(px(32.)))
@@ -875,10 +936,8 @@ impl Render for Studio {
                     .child(self.footer(w, cx))
                     .into_any_element(),
             )
-        } else if let Some(panel) = comparison {
-            ("Compare drafts".into(), panel.into_any_element())
-        } else if let Some(panel) = color_panel {
-            ("Theme Studio · Colors".into(), panel.into_any_element())
+        } else if let Some((title, panel)) = workspace_panel {
+            (title.into(), panel.into_any_element())
         } else if let Some(sheet) = &self.review {
             (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
         } else {
@@ -896,6 +955,8 @@ impl Render for Studio {
             .key_context(
                 if comparing && (!single || self.comparison.as_ref().is_some_and(super::compare::Comparison::trying)) {
                     "ThemeStudio ThemeStudioCompare"
+                } else if generating && !minimal && !single {
+                    "ThemeStudio ThemeStudioArtwork"
                 } else if editing_colors && !minimal && !single {
                     "ThemeStudio ThemeStudioColors"
                 } else {
@@ -907,6 +968,12 @@ impl Render for Studio {
             }))
             .on_action(
                 cx.listener(|s, _: &super::TryDraft, w, cx| s.execute(Action::Compare(CompareCommand::Try), w, cx)),
+            )
+            .on_action(
+                cx.listener(|s, _: &super::MakeWallpaper, w, cx| s.execute(Action::Artwork(ArtCommand::Open), w, cx)),
+            )
+            .on_action(
+                cx.listener(|s, _: &super::UseWallpaper, w, cx| s.execute(Action::Artwork(ArtCommand::Use), w, cx)),
             )
             .on_action(cx.listener(|s, _: &EditColors, w, cx| s.execute(Action::Color(ColorCommand::Open), w, cx)))
             .on_action(cx.listener(|s, _: &UndoColor, w, cx| s.execute(Action::Color(ColorCommand::Undo), w, cx)))
@@ -954,6 +1021,8 @@ impl Render for Studio {
                     s.execute(Action::CancelTheme, w, cx);
                 } else if s.confirm_delete.is_some() {
                     s.execute(Action::CancelDelete, w, cx);
+                } else if s.art.open() {
+                    s.execute(Action::Artwork(ArtCommand::Back), w, cx);
                 } else if s.colors.open() {
                     s.execute(Action::Color(ColorCommand::Back), w, cx);
                 } else if s.comparison.is_some() {
@@ -979,6 +1048,19 @@ impl Render for Studio {
                     }
                     cx.stop_propagation();
                     cx.notify();
+                } else if s.art.open() && s.interactive() {
+                    if Self::single_row_only(w) {
+                        return;
+                    }
+                    if let Some((command, forward)) = s.art.key(event, &s.controls, w) {
+                        s.artwork_command(command, forward, w, cx);
+                    } else if s.art.page(event) {
+                        s.browsing = true;
+                        cx.notify();
+                    } else {
+                        return;
+                    }
+                    cx.stop_propagation();
                 } else if s.colors.open() && s.interactive() {
                     s.with_colors(|e| e.color_key(event, w, cx));
                 } else if s.interactive()
