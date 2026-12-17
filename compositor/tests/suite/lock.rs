@@ -117,7 +117,7 @@ fn locked_the_lock_screen_is_all_that_shows_and_all_that_hears() {
 }
 
 #[test]
-fn super_l_locks_and_nothing_else_draws_on_another_display() {
+fn super_l_summons_the_agents_surface() {
     let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
         state.add_output("TEST-1", (640, 480), 60_000);
         state.add_output("TEST-2", (640, 480), 60_000);
@@ -127,22 +127,10 @@ fn super_l_locks_and_nothing_else_draws_on_another_display() {
     let _client = focused_window(&compositor);
 
     compositor.chord(&[KEY_SUPER, KEY_L]);
-    assert_eq!(control.message(), r#"{"event":"locked"}"#);
-    let mut shell = compositor.shell();
-    lock_screen(&mut shell);
-
-    assert_eq!(compositor.screen(0).pixel(60, 60), Some(BLUE));
-    let other = compositor.screen(1);
-    assert!(
-        other.pixels.iter().all(|pixel| *pixel == LOCKED_BACKGROUND),
-        "the other display is not blank"
+    assert_eq!(
+        control.message(),
+        r#"{"event":"summon","output":"TEST-1","width":640,"keyboard":false}"#
     );
-
-    compositor.chord(&[KEY_SUPER]);
-    control.send(r#"{"op":"snapshot"}"#);
-    let reply = control.message();
-    assert!(reply.starts_with(r#"{"reply":"snapshot""#), "{reply}");
-    assert!(reply.contains(r#""locked":true"#), "{reply}");
 }
 
 #[test]

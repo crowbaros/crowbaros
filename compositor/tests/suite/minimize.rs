@@ -38,9 +38,9 @@ use crate::common::{
 };
 
 const KEY_A: u32 = 30;
+const KEY_L: u32 = 38;
 const KEY_F: u32 = 33;
 const KEY_M: u32 = 50;
-const KEY_SPACE: u32 = 57;
 const KEY_UP: u32 = 103;
 const KEY_LEFT: u32 = 105;
 const KEY_RIGHT: u32 = 106;
@@ -590,7 +590,7 @@ fn popped_out_agent_surface_minimizes_and_restores_via_summon_and_focus_agent() 
     assert_eq!(snap_window(&snap, "Agent").field("minimized"), &Json::Bool(true));
     assert_eq!(snap.field("active"), &Json::Null);
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     let summon_event = loop {
         let msg = control.message();
         let parsed = Json::read(&msg);

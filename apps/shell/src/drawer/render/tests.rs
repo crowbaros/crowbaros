@@ -3793,7 +3793,7 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
             assert!(
                 tree.nodes
                     .iter()
-                    .any(|(_, n)| n.label() == Some("Put away the drawer (Super+Space)"))
+                    .any(|(_, n)| n.label() == Some("Put away the drawer (Super+L)"))
             );
             let actions = tree
                 .nodes

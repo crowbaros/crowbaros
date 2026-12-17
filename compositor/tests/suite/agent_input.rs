@@ -566,7 +566,7 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
     );
     assert!(
         after_snap.contains(r#""locked":false"#),
-        "Agent Super+L locked desktop: {after_snap}"
+        "Agent Super+L left desktop unlocked: {after_snap}"
     );
     assert!(
         after_snap.contains(&format!(r#""active":"{person_id}""#)),
@@ -575,7 +575,7 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
     while let Some(ev) = shell_control.frame_within(Duration::from_millis(50)) {
         assert!(
             !ev.contains(r#""event":"summon""#),
-            "Agent Super+Space triggered summon: {ev}"
+            "synthetic Agent Super+L triggered summon: {ev}"
         );
     }
 

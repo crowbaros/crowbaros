@@ -1,7 +1,7 @@
 //! Lock: a state of the compositor, in which it shows the shell's
 //! lock screen and nothing else.
 //!
-//! The shell's request, the idle timer, and Super+L each lock the session.
+//! The shell's request, the idle timer, and the shell request and idle timer lock the session.
 //! While it is locked, the lock screen hears the person's keys at once, so
 //! that they type their password with nothing first.
 //!

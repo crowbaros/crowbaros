@@ -78,11 +78,6 @@ impl State {
                 return;
             }
             let super_held = held(&SUPER);
-            if pressed && super_held && key == KEY_L {
-                self.seat.withhold_key(key);
-                self.lock("key");
-                return;
-            }
             if pressed && super_held && key == KEY_ESC {
                 self.seat.withhold_key(key);
                 self.trigger_global_stop_from_key();
@@ -254,12 +249,12 @@ impl State {
     /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
     /// | Super+Down | Restores a maximized, snapped, or fullscreen window to floating, or minimizes a floating window |
     /// | Super+M | Minimizes the window with the keyboard |
-    /// | Super+L | Locks the desktop |
+    /// | Super+L | The summon gesture: tells the shell (see `agent.rs`) |
     /// | Super+Enter | Asks the shell to open the person's default terminal |
     /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |
     /// | Super+V | Toggles the shell clipboard history |
     /// | Super+. | Toggles the shell character picker |
-    /// | Super+Space | The summon gesture: tells the shell (see `agent.rs`) |
+    /// | Super+Space | Asks the shell for its launcher |
     /// | Super+Escape | Stops all Agent input across every window and tells the shell (`stop_agent`) |
     ///
     /// Super tapped alone, pressed and let go with nothing else between,
@@ -272,9 +267,9 @@ impl State {
         }
         match key {
             KEY_ESC => return self.trigger_global_stop_from_key(),
-            KEY_L => return self.lock("key"),
+            KEY_L => return self.summon(),
             KEY_Q => return self.quote_selection(),
-            KEY_SPACE => return self.summon(),
+            KEY_SPACE => return self.control_event("launcher"),
             KEY_W => return self.close_focused_window(),
             47 => return self.control_event("clipboard"),  // Super+V
             52 => return self.control_event("characters"), // Super+.

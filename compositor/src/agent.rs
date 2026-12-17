@@ -5,7 +5,7 @@
 //! and it is then a window of the shell's whose app ID is [`AGENT_APP_ID`],
 //! laid out with the person's other windows. The shell draws it and holds
 //! its state: whether it is up, and which of the two it is. The compositor
-//! owns the gesture that summons it, Super+Space, which no client hears, and
+//! owns the gesture that summons it, Super+L, which no client hears, and
 //! tells the shell of each one. The shell then shows the surface, puts it
 //! away, or moves the keyboard, by asking (see `control/requests.rs`).
 

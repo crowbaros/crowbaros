@@ -52,7 +52,7 @@ required:
 
   --lock-after SECONDS   Locks the session after this long without input,
                          unless a shown surface inhibits idle. Without it,
-                         only the shell and Super+L lock it.
+                         the shell and idle timer lock it.
 
   --unlock-socket PATH   Where the unlock authority connects, from
   --unlock-uid UID       --unlock-uid alone. With it, only the authority
