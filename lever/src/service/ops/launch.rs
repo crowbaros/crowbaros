@@ -121,15 +121,16 @@ impl Service {
                 "Could not save the new thread. No work started.",
             );
         }
-        self.start_recorded_launch(receipt, prepared, log)
+        self.start_recorded_launch(record, prepared, log)
     }
 
     fn start_recorded_launch(
         &mut self,
-        receipt: &crowbar_protocol::lever::ThreadLaunch,
+        record: LaunchRecord<'_>,
         prepared: Option<super::PreparedTurn<'_>>,
         log: &mut Log,
     ) -> RequestOutcome {
+        let receipt = record.receipt;
         let thread = &receipt.thread_id;
         let mut broadcasts = vec![thread_updated(
             thread,
