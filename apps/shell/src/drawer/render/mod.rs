@@ -1094,12 +1094,17 @@ impl Render for AgentSurface {
                     }
                     return;
                 }
-                if !modifiers.modified()
+                if !(modifiers.control || modifiers.alt || modifiers.platform)
                     && let Some(keys) = this.header_keys()
-                    && this.header_menu_key(&keys, key, w, cx)
+                    && this.model.read(cx).agent.header_menu_open()
                 {
-                    cx.stop_propagation();
-                    return;
+                    if !modifiers.modified() && this.header_menu_key(&keys, key, w, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if !matches!(key, "tab" | "enter") {
+                        return;
+                    }
                 }
                 if modifiers.control
                     && !modifiers.alt

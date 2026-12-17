@@ -1109,6 +1109,35 @@ fn the_header_menu_puts_the_share_menu_and_the_picker_away(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_digit_or_page_key_stays_with_an_open_header_menu(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"child","working":true,"cwd":"/work/site",
+            "turns":[{"turn":1,"state":"working","message":"When?","answer":"Monday",
+                "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
+                    "questions":[{"id":"which","prompt":"Which day?","options":[{"id":"first","label":"Monday"}]}]}]}]}),
+    );
+    let chosen = |view: &Entity<AgentSurface>, win: &mut VisualTestContext| {
+        view.read_with(win, |v, cx| {
+            let question = v.model.read(cx).agent.pending_question().unwrap();
+            v.question_advance_task.is_some() || question.is_complete
+        })
+    };
+    click_drawer_control(&view, win, "thread-more");
+    assert!(header_menu_open(&view, win));
+    press(win, "1");
+    press(win, "pagedown");
+    assert!(header_menu_open(&view, win));
+    assert!(!chosen(&view, win));
+    press(win, "escape");
+    assert!(!header_menu_open(&view, win));
+    press(win, "1");
+    assert!(chosen(&view, win));
+}
+
+#[gpui::test]
 fn the_more_button_says_whether_its_menu_is_open(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
     let expanded = |win: &mut VisualTestContext| {
