@@ -40,18 +40,20 @@ Check the comparison and repeat the same command with `--accept CODE`
 using its `review` value. With only the family ID, the command reports
 the current and previous versions. Apply remains a separate step.
 
-[Import local colors](../README.md#import-local-colors) from one YAML
-scheme or an Omarchy folder or its `colors.toml`.
+[Import local colors](../README.md#import-local-colors) from a YAML
+scheme, a Ghostty theme file, an Omarchy folder or its `colors.toml`.
 
 ```sh
 crowbar theme create "Night Ferry" --import base16 ./night.yaml --json
 crowbar theme create "Blue Lagoon" --import base24 ./lagoon.yaml --json
+crowbar theme create "Harbor Light" --import ghostty ./harbor.ghostty --json
 crowbar theme create "Estuary" --import omarchy ./estuary --json
 ```
 
 Review `import` for credits, inferred roles, skipped fields and export
-limits. Base24 includes a desktop and terminal mapping. Omarchy drafts
-include compatible wallpapers. Scripts stay untouched.
+limits. Base24 and Ghostty include desktop and terminal mappings.
+Omarchy drafts include compatible wallpapers. The reader leaves scripts
+and terminal settings alone.
 
 [Draft commands](../README.md#editable-theme-drafts) share private designs
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and

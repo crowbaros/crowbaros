@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Palette, invalid, label, local, on_accent, rgb};
+use super::{ActionError, MAX_FIELDS, MAX_KEY, Palette, label, on_accent, rgb};
 use crowbar_theme::{Appearance, ThemeColors, color::Rgb, details::Details};
 use std::{collections::BTreeMap, path::Path};
 
@@ -187,19 +187,6 @@ fn convert(base: [u32; 16], extended: Option<[u32; 8]>) -> ThemeColors {
     palette
 }
 
-fn keep_independent_colors(draft: &mut super::Draft) -> Result<(), ActionError> {
-    use crowbar_theme::editing::{Group, Role};
-
-    let colors = draft.colors();
-    for role in Group::Terminal.roles().chain([Role::OnAccent, Role::Focus]) {
-        draft
-            .plan
-            .set(draft.variant, role, Rgb::from_color(role.rgb(&colors)))
-            .map_err(ActionError::invalid_input)?;
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum System {
     Base16,
@@ -228,12 +215,7 @@ fn system(fields: &mut BTreeMap<String, String>, requested: Option<System>) -> R
 }
 
 pub(super) fn read(path: &Path, requested: Option<System>) -> Result<super::Draft, ActionError> {
-    let path = local(path)?;
-    let root = path.parent().ok_or_else(invalid)?;
-    let file = Path::new(path.file_name().ok_or_else(invalid)?);
-    let (_, bytes) = super::read(root, file, MAX_PALETTE).map_err(|_| {
-        ActionError::invalid_input("Choose a regular YAML file up to 256 KiB, without links or executable permissions.")
-    })?;
+    let bytes = super::palette_bytes(path, "YAML")?;
     let mut fields = fields(&bytes)?;
     let system = system(&mut fields, requested)?;
     let title = match system {
@@ -296,7 +278,8 @@ pub(super) fn read(path: &Path, requested: Option<System>) -> Result<super::Draf
         pictures: Vec::new(),
     })?;
     if system == System::Base24 {
-        keep_independent_colors(&mut draft)?;
+        use crowbar_theme::editing::{Group, Role};
+        super::independent(&mut draft, Group::Terminal.roles().chain([Role::OnAccent, Role::Focus]))?;
     }
     Ok(draft)
 }

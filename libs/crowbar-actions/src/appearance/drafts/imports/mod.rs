@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 
+mod ghostty;
 mod omarchy;
 mod scheme;
 
 use super::{Draft, PICTURE_LIMIT, Picture, storage};
 use crate::ActionError;
 use crowbar_theme::{
-    Appearance, ThemeColors, contrast_ratio, images, parse_hex, relative_luminance, validate_filename,
-    validation::public_label_issue,
+    Appearance, ThemeColors, color::Rgb, contrast_ratio, editing::Role, images, parse_hex, relative_luminance,
+    validate_filename, validation::public_label_issue,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
@@ -30,6 +31,7 @@ pub enum ImportFormat {
     Omarchy,
     Base16,
     Base24,
+    Ghostty,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -126,7 +128,14 @@ pub fn import_palette(path: &Path, format: Option<ImportFormat>) -> Result<Draft
         Some(ImportFormat::Omarchy) => omarchy::read(path),
         Some(ImportFormat::Base16) => scheme::read(path, Some(scheme::System::Base16)),
         Some(ImportFormat::Base24) => scheme::read(path, Some(scheme::System::Base24)),
+        Some(ImportFormat::Ghostty) => ghostty::read(path),
         None if path.ends_with(omarchy::FILE) => omarchy::read(path),
+        None if path
+            .extension()
+            .is_none_or(|ext| ext.eq_ignore_ascii_case("ghostty") || ext.eq_ignore_ascii_case("conf")) =>
+        {
+            ghostty::read(path)
+        }
         None if path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -135,7 +144,7 @@ pub fn import_palette(path: &Path, format: Option<ImportFormat>) -> Result<Draft
             scheme::read(path, None)
         }
         None => Err(ActionError::invalid_input(
-            "Choose an Omarchy colors.toml or a Base16 or Base24 YAML file.",
+            "Choose a Ghostty theme, an Omarchy colors.toml or a Base16 or Base24 YAML file.",
         )),
     }
 }
@@ -167,6 +176,17 @@ fn draft(palette: Palette) -> Result<Draft, ActionError> {
     draft.import = Some(Box::new(report));
     draft.pictures = palette.pictures;
     Ok(draft)
+}
+
+fn independent(draft: &mut Draft, roles: impl IntoIterator<Item = Role>) -> Result<(), ActionError> {
+    let colors = draft.colors();
+    for role in roles {
+        draft
+            .plan
+            .set(draft.variant, role, Rgb::from_color(role.rgb(&colors)))
+            .map_err(ActionError::invalid_input)?;
+    }
+    Ok(())
 }
 
 fn label(text: &str) -> Result<String, ActionError> {
@@ -228,6 +248,18 @@ fn read(root: &Path, relative: &Path, limit: u64) -> Result<(File, Vec<u8>), Act
         return Err(invalid());
     }
     Ok((file, data))
+}
+
+fn palette_bytes(path: &Path, format: &str) -> Result<Vec<u8>, ActionError> {
+    let path = local(path)?;
+    let root = path.parent().ok_or_else(invalid)?;
+    let file = Path::new(path.file_name().ok_or_else(invalid)?);
+    let (_, bytes) = read(root, file, MAX_PALETTE).map_err(|_| {
+        ActionError::invalid_input(format!(
+            "Choose a regular {format} file up to 256 KiB, without links or executable permissions."
+        ))
+    })?;
+    Ok(bytes)
 }
 
 fn raster(path: &Path) -> Option<String> {
