@@ -551,3 +551,50 @@ fn git_setup_sees_local_edits_and_refuses_a_changed_branch_without_touching_the_
         assert_eq!(fs::read(root.join("text")).unwrap(), b"local edit");
     }
 }
+
+#[test]
+fn an_agent_cannot_start_setup_in_another_root_when_its_own_folder_excludes_it() {
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    let extra = dir.0.join("notes");
+    fs::create_dir(&extra).unwrap();
+    let mut request = bridge_launch("launch");
+    request["arguments"]["workspace"]["folder"] = json!(extra);
+    let steps = json!([request,{"step":"text","text":"Done"}]);
+    let (lever, mut peer, parent, action) = launch_with_actions(&dir.0, "full-access", steps, "printf wrong > runs");
+    let mut person = handshake(&lever.person);
+    let id = &action["project"];
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Start working", &work);
+    assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    assert_eq!(
+        call(
+            &mut person,
+            json!({"op":"add-project-folder","project":id,"path":extra})
+        )["reply"],
+        "project-saved"
+    );
+    let saved = project(&mut person);
+    let edit = call(
+        &mut person,
+        json!({"op":"update-project","project":id,"expected_revision":saved["revision"],
+        "scripts":[{"id":"create","name":"Prepare","command":"printf prepared > runs","folder":extra,"run_on_copy_create":true}]}),
+    );
+    assert_eq!(edit["reply"], "project-updated", "{edit}");
+    let restricted = call(
+        &mut person,
+        json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":work,"allowed":[]}]}),
+    );
+    assert_eq!(restricted["reply"], "ok", "{restricted}");
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &work);
+    let result = read_until(&mut peer, |event| {
+        event["thread"] == parent
+            && event["turn"] == turn
+            && matches!(event["event"].as_str(), Some("request" | "done" | "failed"))
+    });
+    assert_eq!(result["event"], "done", "{result}");
+    assert_eq!(calls(&dir.0), json!([["launch", false]]));
+    assert_eq!(project(&mut person)["copies"], json!([]));
+    assert!(!extra.join("runs").exists());
+    assert!(!work.join("runs").exists());
+    assert_eq!(prompts(&dir.0), 0);
+}

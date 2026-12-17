@@ -154,6 +154,18 @@ impl PendingLaunch {
             let Some(project) = &self.destination.project else {
                 return Ok(());
             };
+            if !matches!(self.workspace, Workspace::Root)
+                && (result.source_matches.len() != folders.rules.len()
+                    || folders.launch_instances(&result.source_matches).is_some_and(|allowed| {
+                        service
+                            .review_parent_slot(&source.thread)
+                            .is_none_or(|slot| !allowed.iter().any(|id| id == slot))
+                    }))
+            {
+                return Err(refused(
+                    "The calling harness cannot prepare a copy under this folder's limits.",
+                ));
+            }
             let owner = service
                 .recorded()
                 .verified_project(&source.thread, &source.cwd, &result.source)

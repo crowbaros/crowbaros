@@ -463,6 +463,7 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     pub(in super::super) source: Vec<Folder>,
+    pub(in super::super) source_matches: Vec<bool>,
     pub(in super::super) other_working_folders: Option<BTreeSet<String>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
@@ -879,15 +880,12 @@ impl Service {
                 let scope = scope
                     .zip(launch_roots.as_ref())
                     .and_then(|((scope, processes), roots)| scope.resolve(processes, &home, roots));
-                let source = source
+                let (source, source_matches) = source
                     .zip(launch_roots)
                     .and_then(|(source, roots)| {
-                        resolve(Some(source.cwd), &[], true, source.process)?.launch_folders(
-                            &home,
-                            &roots,
-                            source.copy.as_deref(),
-                            &[],
-                        )
+                        let mut caller = resolve(Some(source.cwd), &folders, true, source.process)?;
+                        let checked = caller.launch_folders(&home, &roots, source.copy.as_deref(), &folders)?;
+                        Some((checked, caller.matches))
                     })
                     .unwrap_or_default();
                 let _ = tx.send(ProjectResult {
@@ -896,6 +894,7 @@ impl Service {
                     destination,
                     prepared,
                     source,
+                    source_matches,
                     other_working_folders,
                     scope,
                     resolved,

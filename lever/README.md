@@ -3511,10 +3511,12 @@ explicit or project choice, or a harness that cannot confirm access,
 stops the launch.
 
 The harness must be allowed by every limit covering the source or copy,
-including enclosing folders. Lever verifies both folders and the
-recorded Git branch before starting and again before sending. If either
-folder is missing or replaced, check the project and its copies. Lever
-never falls back to the original.
+including enclosing folders. For an Agent's copy launch, the calling
+harness must also be allowed in its own working folder and the source
+of any copy it occupies. Lever verifies both folders and the recorded
+Git branch before starting and again before sending. If either folder
+is missing or replaced, check the project and its copies. Lever never
+falls back to the original.
 
 `Reply::ThreadLaunched` uses `"reply":"thread-launched"`. The bridge
 returns the receipt directly. It includes `thread_id`, `title`, the
