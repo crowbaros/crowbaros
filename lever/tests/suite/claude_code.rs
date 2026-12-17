@@ -2695,6 +2695,8 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
             "cancel_task",
             "task_result",
             "launch_thread",
+            "send_thread",
+            "stop_thread",
         ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), available, "{version} {name}");
         }

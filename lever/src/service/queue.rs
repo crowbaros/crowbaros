@@ -14,6 +14,7 @@ use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, share_kind_is_use,
 };
+use std::time::{Duration, Instant};
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
@@ -23,9 +24,19 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) text: &'a str,
     pub(super) from_surface: bool,
     pub(super) from_person: bool,
+    pub(super) requires_caller: bool,
     pub(super) attached_shares: Option<AttachedSharePayload>,
     pub(super) images: Vec<ImageAttachmentWire>,
     pub(super) documents: Vec<DocumentAttachmentWire>,
+}
+
+impl PendingSteer {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        match self.caller {
+            SendCaller::Action { deadline, .. } => Some(deadline),
+            SendCaller::Person | SendCaller::Thread => None,
+        }
+    }
 }
 
 impl Service {
@@ -189,6 +200,7 @@ impl Service {
             context: None,
             from_surface: client.from_surface,
             from_person: client.caller == SendCaller::Person,
+            requires_caller: matches!(client.caller, SendCaller::Action { .. }),
             had_shares: has_explicit_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
@@ -288,6 +300,7 @@ impl Service {
             ambient.snapshot
         };
         self.turns.push_pending_steer(PendingSteer {
+            checking_queue: false,
             steer,
             caller: client.caller,
             peer_id: Some(client.peer_id),
@@ -439,6 +452,7 @@ impl Service {
                 text,
                 from_surface: client.from_surface,
                 from_person: client.caller == SendCaller::Person,
+                requires_caller: matches!(client.caller, SendCaller::Action { .. }),
                 attached_shares: attached,
                 images: wire_images,
                 documents: wire_documents,
@@ -452,6 +466,86 @@ impl Service {
             subscribe: reply.and_then(|r| r.subscribe),
             broadcasts: effects.broadcasts,
         }
+    }
+
+    pub(super) fn next_steer_check(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.turns
+            .pending_steers()
+            .filter_map(|pending| {
+                let remaining = pending.deadline()?.saturating_duration_since(now);
+                if pending.checking_queue {
+                    let Some(delivery) = self.turns.delivery(&pending.queued.id) else {
+                        return Some(Duration::ZERO);
+                    };
+                    return Some(delivery.check.wait(self).unwrap_or(remaining).min(remaining));
+                }
+                Some(remaining)
+            })
+            .min()
+    }
+
+    pub(super) fn advance_steers(&mut self, now: Instant, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        for pending in self.turns.take_due_steers(now) {
+            if pending.deadline().is_some_and(|deadline| deadline <= now) {
+                effects.extend(self.stop_action_steer(pending, log));
+            } else {
+                effects.extend(self.check_steer_fallback(pending, log));
+            }
+        }
+        effects
+    }
+
+    fn stop_action_steer(&mut self, mut pending: PendingSteer, log: &mut Log) -> Effects {
+        let uncertain = !pending.checking_queue;
+        pending.stopped = true;
+        self.finish_untaken(pending, uncertain, log)
+    }
+
+    pub(super) fn stop_action_steers(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut effects = Effects::default();
+        for pending in self.turns.take_pending_steers() {
+            if matches!(pending.caller, SendCaller::Action { .. }) {
+                effects.extend(self.stop_action_steer(pending, log));
+            } else {
+                self.turns.push_pending_steer(pending);
+            }
+        }
+        self.reply_later_all(effects.replies);
+        effects.broadcasts
+    }
+
+    fn check_steer_fallback(&mut self, mut pending: PendingSteer, log: &mut Log) -> Effects {
+        let id = &pending.queued.id;
+        if !pending.stopped
+            && pending.peer_id.is_some()
+            && let Some(mut delivery) = self.turns.take_delivery(id)
+            && let Ok(Some(meta)) = self.recorded().meta(&pending.thread_id)
+            && meta.latest_turn == Some(pending.turn)
+            && delivery.permit.accepts_queue(self, &meta, &pending.queued)
+        {
+            match delivery.check.poll(self, &mut delivery.permit) {
+                std::task::Poll::Pending => {
+                    self.turns.keep_delivery(id.clone(), delivery);
+                    pending.checking_queue = true;
+                    self.turns.push_pending_steer(pending);
+                    return Effects::default();
+                }
+                std::task::Poll::Ready(Ok(())) => {
+                    if !delivery.permit.caller.bind_queue(self, &delivery.permit.owner) {
+                        pending.stopped = true;
+                        return self.finish_untaken(pending, false, log);
+                    }
+                    delivery.check = Default::default();
+                    self.turns.keep_delivery(id.clone(), delivery);
+                    return self.finish_untaken(pending, false, log);
+                }
+                std::task::Poll::Ready(Err(_)) => {}
+            }
+        }
+        pending.stopped = true;
+        self.finish_untaken(pending, false, log)
     }
 
     pub(super) fn steer_uncertain(&mut self, steer: u64, log: &mut Log) -> Effects {
@@ -474,9 +568,11 @@ impl Service {
             mut queued,
             ..
         } = pending;
+        let action = matches!(caller, SendCaller::Action { .. });
+        let strict = matches!(caller, SendCaller::Action { steer_only: true, .. });
         let to = if uncertain {
             QueuedState::Uncertain
-        } else if stopped {
+        } else if stopped || strict {
             QueuedState::Dropped
         } else {
             QueuedState::Queued
@@ -485,14 +581,27 @@ impl Service {
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
+        let link = self
+            .turns
+            .delivery(&queued.id)
+            .filter(|delivery| delivery.permit.can_report(self))
+            .map(|delivery| delivery.permit.link.clone());
+        if to != QueuedState::Queued {
+            self.turns.take_delivery(&queued.id);
+        }
         if let Err(err) = self.record().settle_steer(&thread_id, &queued, &to) {
+            self.turns.take_delivery(&queued.id);
             store_failed(log, &err);
             return Effects {
                 broadcasts: Vec::new(),
                 replies: peer_id
                     .map(|peer_id| PeerReply {
                         peer_id,
-                        message: error_reply(ErrorCode::StorageError, &err),
+                        message: if action {
+                            super::wire::mcp_result(false, "Could not record the steering result.".into(), None)
+                        } else {
+                            error_reply(ErrorCode::StorageError, &err)
+                        },
                         subscribe: None,
                     })
                     .into_iter()
@@ -517,6 +626,23 @@ impl Service {
         }
         queued.state = to;
         let mut effects = self.announce_queued(peer_id, &thread_id, turn, &queued);
+        if action {
+            for reply in &mut effects.replies {
+                reply.subscribe = None;
+                reply.message = if queued.state == QueuedState::Dropped {
+                    super::wire::mcp_result(
+                        false,
+                        "The active turn did not take the message. It was not queued.".into(),
+                        None,
+                    )
+                } else {
+                    link.as_deref().map_or_else(
+                        || super::wire::thread_failure(&reply.message),
+                        |link| super::wire::thread_receipt(&reply.message, link),
+                    )
+                };
+            }
+        }
         if queued.state == QueuedState::Queued && !is_archived {
             effects
                 .broadcasts
@@ -528,9 +654,12 @@ impl Service {
     pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
         let mut untaken = Effects::default();
         let mut remaining_steers = Vec::new();
-        for pending in self.turns.take_pending_steers() {
+        for mut pending in self.turns.take_pending_steers() {
             if pending.thread_id == tid {
-                let uncertain = pending.queued.state == QueuedState::Confirming;
+                let uncertain = !pending.checking_queue && pending.queued.state == QueuedState::Confirming;
+                if matches!(pending.caller, SendCaller::Action { .. }) {
+                    pending.stopped = true;
+                }
                 let effects = self.finish_untaken(pending, uncertain, log);
                 untaken.replies.extend(effects.replies);
                 untaken.broadcasts.extend(effects.broadcasts);
@@ -553,6 +682,7 @@ impl Service {
             text,
             from_surface,
             from_person,
+            requires_caller,
             attached_shares,
             images,
             documents,
@@ -578,6 +708,7 @@ impl Service {
             context: None,
             from_surface,
             from_person,
+            requires_caller,
             had_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
@@ -656,6 +787,7 @@ impl Service {
             .queued_dropped(thread_id, None)?
             .into_iter()
             .map(|(turn, q)| {
+                self.turns.take_delivery(&q.id);
                 if self
                     .turns
                     .shares_mut()
@@ -697,6 +829,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         }
+        self.turns.take_delivery(id);
         if (!queued.images.is_empty() || !queued.documents.is_empty())
             && let Some(dir) = self.recorded().attachments_dir(thread_id)
         {
@@ -729,13 +862,26 @@ impl Service {
     /// The harness answered a message steered into a turn. One it took is
     /// kept with its turn, at the place in the answer it came to, and told
     /// to who watches the thread; one it did not take is queued behind it.
-    pub(super) fn steer_answered(&mut self, steer: u64, taken: Result<(), String>, log: &mut Log) -> Effects {
+    pub(super) fn steer_answered(
+        &mut self,
+        steer: u64,
+        taken: Result<(), String>,
+        now: Instant,
+        log: &mut Log,
+    ) -> Effects {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
             return Effects::default();
         };
+        if pending.deadline().is_some_and(|deadline| deadline <= now) {
+            return self.stop_action_steer(pending, log);
+        }
         if taken.is_err() {
+            if matches!(pending.caller, SendCaller::Action { steer_only: false, .. }) {
+                return self.check_steer_fallback(pending, log);
+            }
             return self.finish_untaken(pending, false, log);
         }
+        let delivery = self.turns.take_delivery(&pending.queued.id);
         let thread_id = pending.thread_id;
         if let Some((seq, snapshot)) = pending.ambient_snapshot {
             self.turns
@@ -793,11 +939,23 @@ impl Service {
                 .peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: WireReply::Steered {
-                        thread: thread_id.clone(),
-                        turn: pending.turn,
-                    }
-                    .into(),
+                    message: {
+                        let reply = WireReply::Steered {
+                            thread: thread_id.clone(),
+                            turn: pending.turn,
+                        }
+                        .into();
+                        if matches!(pending.caller, SendCaller::Action { .. }) {
+                            delivery
+                                .filter(|delivery| delivery.permit.can_report(self))
+                                .map_or_else(
+                                    || super::wire::thread_failure(&reply),
+                                    |delivery| super::wire::thread_receipt(&reply, &delivery.permit.link),
+                                )
+                        } else {
+                            reply
+                        }
+                    },
                     subscribe: (pending.caller == SendCaller::Person).then(|| thread_id.clone()),
                 })
                 .into_iter()

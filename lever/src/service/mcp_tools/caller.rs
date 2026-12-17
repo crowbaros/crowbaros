@@ -1,8 +1,86 @@
-use super::super::decode::MainCaller;
+use super::super::RequestSender;
+use super::super::decode::{MainCaller, MainProof};
 use super::super::turns::TurnDispatch;
 use super::{HarnessKey, McpCall, Service};
+use crowbar_protocol::lever::{AccessMode, WriteScope};
 
 impl MainCaller {
+    pub(super) fn live_main_mode(&self, service: &Service, thread: &str) -> Option<String> {
+        if !self.valid(service, thread)
+            || service.history_caller(thread, &self.auth, &self.token, &self.session, false) != Some((self.turn, None))
+            || service.recorded().agent_history_access(thread, thread).is_none()
+        {
+            return None;
+        }
+        let active = service.turns.working_turn(thread)?;
+        let slot = service.review_parent_slot(thread)?;
+        let meta = service.recorded().meta(thread).ok()??;
+        let session = &self.session;
+        (meta.mode == active.mode
+            && service.thread_harness(thread)?.session_current_mode(session) == Some(meta.mode.as_str())
+            && !service.session_disputed(slot, session)
+            && !service.session_owned_or_loading_elsewhere(slot, thread, session)
+            && service.task_session_available(slot, thread, session))
+        .then_some(meta.mode)
+    }
+
+    pub(in super::super) fn action_mode(&self, service: &Service, thread: &str) -> Option<String> {
+        let peer = match self.proof {
+            MainProof::Call { process, .. } => process?,
+            MainProof::Queued(process) => process,
+        };
+        if !matches!(service.classify_sender(Some(peer)), RequestSender::Thread(owner) if owner == thread)
+            || crate::sys::start_time(peer.pid) != peer.start_time
+            || !service.allows_machine_turns(thread)
+            || service.session_change_pending(thread)
+        {
+            return None;
+        }
+        let mode = self.live_main_mode(service, thread)?;
+        let harness = service.thread_harness(thread)?;
+        let instance = service.instance_config(service.review_parent_slot(thread)?)?;
+        if harness.is_planning()
+            || instance.kind.configured_access() != harness.bridge_requires_confirmation().is_some()
+            || instance.kind.configured_access()
+                && !service
+                    .recorded()
+                    .source_access(thread, &service.turns.working_turn(thread)?.cwd)
+                    .ok()?
+        {
+            return None;
+        }
+        match mode.as_str() {
+            "ask-first" | "accept-edits" | "auto" | "full-access"
+                if harness.bridge_requires_confirmation().is_none() =>
+            {
+                Some(mode)
+            }
+            _ if AccessMode::parse(&mode).is_some_and(|m| m.writes != WriteScope::ReadOnly)
+                && harness.bridge_requires_confirmation() == Some(mode != "unrestricted") =>
+            {
+                Some(mode)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn bind_queue(&mut self, service: &Service, thread: &str) -> bool {
+        let Some(harness) = service.thread_harness(thread) else {
+            return false;
+        };
+        let (Some(pid), Some(started)) = (harness.pid(), harness.start_time()) else {
+            return false;
+        };
+        if !matches!(self.proof, MainProof::Call { .. }) || self.action_mode(service, thread).is_none() {
+            return false;
+        }
+        self.proof = MainProof::Queued(crate::channel::PeerProcess {
+            pid,
+            start_time: Some(started),
+        });
+        self.action_mode(service, thread).is_some()
+    }
+
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
         let Some(HarnessKey::Thread(owner)) = service.mcp.authenticate(&self.auth) else {
             return false;
@@ -43,7 +121,12 @@ impl MainCaller {
             && parent.cwd == active.cwd
             && parent.harness_session_id.as_ref() == Some(&self.session)
             && session_id == &self.session
-            && harness.review_call_current(session_id, &self.evidence)
+            && match &self.proof {
+                MainProof::Call { evidence, .. } => harness.review_call_current(session_id, evidence),
+                MainProof::Queued(process) => {
+                    harness.pid() == Some(process.pid) && harness.start_time() == process.start_time
+                }
+            }
             && !harness.is_subagent_session(session_id)
             && harness.session_for_thread(thread) == Some(session_id.as_str())
             && harness.thread_for_session(session_id) == Some(thread)
@@ -57,7 +140,7 @@ impl Service {
         call: &McpCall<'_>,
         confirmed: Option<u64>,
     ) -> Option<Box<MainCaller>> {
-        let evidence = call.meta_session?;
+        let evidence = call.meta_session.filter(|id| !id.is_empty())?;
         let harness = self.thread_harness_mut(thread)?;
         if confirmed.is_none()
             && !harness.claim_review_call(evidence, call.tool, call.arguments, !call.session.is_empty())
@@ -67,9 +150,12 @@ impl Service {
         let session = harness.session_for_thread(thread).map(str::to_owned)?;
         let turn = self.recorded().working_turn_number(thread)?;
         let caller = Box::new(MainCaller {
+            proof: MainProof::Call {
+                process: self.peers.request_process(),
+                evidence: evidence.into(),
+            },
             turn,
             session,
-            evidence: evidence.into(),
             auth: call.auth.into(),
             token: call.session.into(),
         });

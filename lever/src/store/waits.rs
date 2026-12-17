@@ -252,6 +252,14 @@ impl Store {
         })
     }
 
+    pub(crate) fn waits_allowed(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT waits_stopped=0 FROM threads WHERE id=?1", [thread], |row| {
+                row.get(0)
+            })
+            .map_err(|e| format!("could not check the thread's Stop: {e}"))
+    }
+
     /// Notes that the person stopped a thread, or every thread: no wait is
     /// set on it until their next message, through a restart.
     pub fn set_waits_stopped(&self, thread_id: Option<&str>, stopped: bool) -> Result<(), String> {

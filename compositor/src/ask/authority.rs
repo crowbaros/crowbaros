@@ -12,6 +12,17 @@ use crate::{State, event_loop::TimerKey, json::Value, log};
 const YOLO_DEADLINE_CHECK: Duration = Duration::from_secs(60);
 
 impl State {
+    pub(crate) fn thread_allowances_covered(&self, caller: &str, target: &str, alias: Option<&str>) -> bool {
+        is_valid_thread_id(caller)
+            && is_valid_thread_id(target)
+            && caller != target
+            && !self.agent_input_stopped()
+            && (self.shares.yolo_mode()
+                || (!self.asks.holds_root_allowance(target) || self.asks.holds_root_allowance(caller))
+                    && self.shares.covered_by(target, caller)
+                    && alias.is_none_or(|id| self.shares.covered_by(id, caller)))
+    }
+
     /// Why an act as root from `caller` passes with no ask, if it does:
     /// YOLO mode, or that thread's root allowance.
     pub(super) fn root_passes(&self, caller: &AskCaller) -> Option<&'static str> {

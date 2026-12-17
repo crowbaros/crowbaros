@@ -1033,43 +1033,9 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
     let content: Value = serde_json::from_str(seen["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
     assert_eq!(content["default_agent"], "crowbar-ask-first");
     let permission = &content["agent"]["crowbar-ask-first"]["permission"];
-    assert_eq!(
-        permission,
-        &json!({
-            "bash": { "*": "ask", "rm *": "deny" },
-            "edit": { "*": "ask" },
-            "crowbar_*": { "*": "ask" },
-            "crowbar_make_project": { "*": "ask" },
-            "crowbar_launch_thread": { "*": "ask" },
-            "crowbar_delegate": { "*": "ask" },
-            "crowbar_cancel_task": { "*": "ask" },
-            "crowbar_set_wait": { "*": "ask" },
-            "crowbar_desktop_context": { "*": "allow" },
-            "crowbar_read_clipboard": { "*": "allow" },
-            "crowbar_read_selection": { "*": "allow" },
-            "crowbar_capture_window": { "*": "allow" },
-            "crowbar_capture_display": { "*": "allow" },
-            "crowbar_capture": { "*": "allow" },
-            "crowbar_click": { "*": "allow" },
-            "crowbar_double_click": { "*": "allow" },
-            "crowbar_drag": { "*": "allow" },
-            "crowbar_scroll": { "*": "allow" },
-            "crowbar_type": { "*": "allow" },
-            "crowbar_key": { "*": "allow" },
-            "crowbar_wait": { "*": "allow" },
-            "crowbar_zoom": { "*": "allow" },
-            "crowbar_read_terminal": { "*": "allow" },
-            "crowbar_read_tree": { "*": "allow" },
-            "crowbar_list_waits": { "*": "allow" },
-            "crowbar_end_wait": { "*": "allow" },
-            "crowbar_run_as_root": { "*": "allow" },
-            "crowbar_run_as_root_in_order": { "*": "allow" },
-            "crowbar_read_thread": { "*": "allow" },
-            "crowbar_wait_thread": { "*": "allow" },
-            "crowbar_list_harnesses": { "*": "allow" },
-            "crowbar_list_threads": { "*": "allow" },
-            "crowbar_review_targets": { "*": "allow" },
-            "crowbar_task_result": { "*": "allow" },
+    let mut expected = json!({
+        "bash": { "*": "ask", "rm *": "deny" },
+        "edit": { "*": "ask" },
             "subagent": {
                 "*": "ask",
                 "general": "deny",
@@ -1077,8 +1043,50 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
                 "crowbar-ask-first-general": "allow",
                 "crowbar-ask-first-explore": "allow"
             }
-        })
-    );
+    });
+    for tool in [
+        "crowbar_*",
+        "crowbar_make_project",
+        "crowbar_launch_thread",
+        "crowbar_delegate",
+        "crowbar_cancel_task",
+        "crowbar_send_thread",
+        "crowbar_stop_thread",
+        "crowbar_set_wait",
+    ] {
+        expected[tool] = json!({ "*": "ask" });
+    }
+    for tool in [
+        "crowbar_desktop_context",
+        "crowbar_read_clipboard",
+        "crowbar_read_selection",
+        "crowbar_capture_window",
+        "crowbar_capture_display",
+        "crowbar_capture",
+        "crowbar_click",
+        "crowbar_double_click",
+        "crowbar_drag",
+        "crowbar_scroll",
+        "crowbar_type",
+        "crowbar_key",
+        "crowbar_wait",
+        "crowbar_zoom",
+        "crowbar_read_terminal",
+        "crowbar_read_tree",
+        "crowbar_list_waits",
+        "crowbar_end_wait",
+        "crowbar_run_as_root",
+        "crowbar_run_as_root_in_order",
+        "crowbar_read_thread",
+        "crowbar_wait_thread",
+        "crowbar_list_harnesses",
+        "crowbar_list_threads",
+        "crowbar_review_targets",
+        "crowbar_task_result",
+    ] {
+        expected[tool] = json!({ "*": "allow" });
+    }
+    assert_eq!(permission, &expected);
     assert_eq!(
         content["agent"]["crowbar-ask-first-general"]["permission"]["bash"],
         json!({ "*": "ask", "rm *": "deny" })

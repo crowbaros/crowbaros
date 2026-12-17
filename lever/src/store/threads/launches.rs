@@ -57,11 +57,12 @@ impl Store {
         if !current || launch.thread_id != thread || launch.project_id != project {
             return Err("The project changed before the first message.".into());
         }
-        let original = launch.instance == instance && launch.mode == mode;
+        let access_matches = launch.instance == instance && launch.mode == mode;
         Ok(Some(crate::store::LaunchFolder {
             fingerprint,
-            configured_access: configured && original,
-            project_baseline: baseline.filter(|_| original),
+            access_matches,
+            configured_access: configured && access_matches,
+            project_baseline: baseline.filter(|_| access_matches),
         }))
     }
 

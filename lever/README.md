@@ -882,6 +882,8 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
+  A supported main session can also
+  [send to or stop another thread in its project](#sending-and-stopping-another-thread).
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
   The ordinary tools include `make_project(name, place?)` (main thread
   only). It creates `~/Projects/<name>` or `<place>/<name>`
@@ -2443,6 +2445,87 @@ sending the brief, Lever checks the folder, session and current offers
 again. Recheck verifies the folder before reopening the reviewer and
 confirms the same assignment is still available and idle. A catalog
 entry alone cannot start a review.
+
+#### Sending and stopping another thread
+
+Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
+`auto`. Slash commands and attached shares are refused.
+
+```json
+{"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
+```
+
+| Delivery | Idle | Working |
+| --- | --- | --- |
+| `auto` | Start a turn | Steer if the harness accepts it, otherwise queue |
+| `queue` | Start a turn | Wait behind the current turn |
+| `steer` | Refuse | Send into the current turn only if the harness accepts it |
+| `restart` | Start a turn | Stop the turn and its subagents, then start another |
+
+A restart waits for cancellation. Finish active assignments and pending
+steers and clear the queue before restarting. If delivery is uncertain,
+Lever will not send the message again. Check the thread before retrying.
+
+Pass `instance`, `model`, `effort` or `mode` only when idle or restarting.
+Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the choices
+in the destination folder before it interrupts work. Switching instances
+uses the same history handoff and move record as a send from the drawer.
+It leaves the person's last pick alone. The destination can keep its
+access or tighten it. Auto and Accept edits are incomparable. Choose
+incomparable access or a new Codex access policy in the drawer.
+
+The result includes `thread_id`, `link`, `state` and `delivered`. A
+`started` or `steered` message includes `turn`. A `queued` message includes
+`queued_id` and a `note` to keep the calling turn open. Lever checks
+the caller's session and authority again before delivery. Ending the
+calling turn or restarting Lever drops the message, and so does a
+refusal when its turn comes. Check the thread before sending again.
+Use the returned link verbatim in a reply.
+
+```json
+{"thread_id":"t-01a2b3c4d5e6","link":"[Chapter two](crowbar-thread://t-01a2b3c4d5e6)","delivered":"started","turn":2,"state":"working"}
+```
+
+`stop_thread` takes only `thread_id`. It uses the thread's Stop, including
+attached work and subagents, drops queued messages and holds waits.
+The result includes `thread_id`, `link`, `state` and `stopped`. A true
+`stopped` means there was work to stop. The state can still be `stopping`
+while a harness cancels. A thread's Stop stands until the person sends
+another message.
+
+Both tools require a live main turn in OpenCode, Codex or Claude Code
+with caller verification. A subagent, an attached reviewer, a Plan or
+read-only caller and a harness without proof of the main session cannot
+use them. Both independent threads must belong to the same known project.
+A thread ID, a link or two threads without a project give no authority.
+An independent launch gives its caller no extra control or history access.
+The first send to an idle launch still checks the original folder and the
+live session's settings. Repeating the launch mode cannot override a later
+restriction in the folder's configuration.
+
+In Ask first, Accept edits and Auto, the person must approve each action
+once. The Request names the thread, project, folder, harness, Model,
+Effort and mode. It shows the delivery and complete message or what Stop
+will affect. The whole detail must fit in 16 KiB. Full access and verified
+unrestricted Codex access skip this Request. Other writable Codex access
+requires it. A harness can also apply its own permission rules.
+
+For both actions, Lever checks the caller, both folders and the harness
+restrictions in Lever Settings and enclosing folders. It rechecks them
+before delivery. If either session began before the project was registered
+and Lever cannot verify the running harness's folder, continue that thread
+from the drawer before trying again.
+
+Fulcrum's version 3 manager must confirm that the caller covers the
+destination's root and share allowances, including pending shares, or that
+YOLO mode is on. A machine-wide Stop blocks both tools. A missing or older
+Fulcrum manager also blocks them. The action transfers no shares or allowances.
+Lever admits up to 16 pending calls. Each call has 180 seconds, including
+time spent waiting for the person to approve it and for a harness to
+acknowledge a steer. If the deadline or Stop All arrives before the
+acknowledgement, delivery is uncertain. A late answer cannot queue the
+message. Check the thread before retrying. Lever keeps up to 64 messages
+awaiting queue or steering delivery. A queued receipt ends the call.
 
 #### `list_harnesses`
 

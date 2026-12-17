@@ -40,18 +40,29 @@ pub(super) struct McpCall<'a> {
     pub(super) arguments: &'a Value,
 }
 
+#[derive(Clone)]
+pub(super) enum MainProof {
+    Call {
+        process: Option<crate::channel::PeerProcess>,
+        evidence: String,
+    },
+    Queued(crate::channel::PeerProcess),
+}
+
+#[derive(Clone)]
 pub(super) struct MainCaller {
+    pub(super) proof: MainProof,
     pub(super) turn: u64,
     pub(super) auth: String,
     pub(super) token: String,
     pub(super) session: String,
-    pub(super) evidence: String,
 }
 
 /// A message for a thread, or one that begins a thread, that passed the
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
 pub(super) struct SendRequest {
+    pub(super) queued_id: Option<String>,
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
     pub(super) draft_key: Option<String>,
@@ -132,6 +143,7 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            queued_id: None,
             catalog_folder: None,
             retry_folders: None,
             draft_key: None,
@@ -1070,6 +1082,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         Some(_) => return refused("Check project preferences only for a first message in a folder."),
     };
     Ok(SendRequest {
+        queued_id: None,
         expected_start,
         catalog_folder: None,
         retry_folders: None,

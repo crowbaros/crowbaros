@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 33;
+pub(super) const SCHEMA_VERSION: u32 = 34;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -321,6 +321,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "ignored_sessions", "thread_id", "TEXT")?;
     ensure_column(conn, "queued", "from_surface", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "queued", "from_person", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "queued", "requires_caller", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "queued", "had_shares", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "shares", "TEXT")?;
     ensure_column(conn, "steers", "shares", "TEXT")?;
@@ -647,6 +648,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
     conn.execute("UPDATE queued SET state = 'uncertain' WHERE state = 'confirming'", [])
         .map_err(|e| format!("could not mark messages with uncertain delivery: {e}"))?;
+    conn.execute(
+        "UPDATE queued SET state = 'dropped' WHERE requires_caller=1 AND state IN ('queued','steering')",
+        [],
+    )
+    .map_err(|e| format!("could not withdraw messages without a live caller: {e}"))?;
     conn.execute("UPDATE queued SET state = 'queued' WHERE state = 'steering'", [])
         .map_err(|e| format!("could not keep steered messages: {e}"))?;
 

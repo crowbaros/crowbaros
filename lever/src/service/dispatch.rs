@@ -24,6 +24,7 @@ pub(super) struct PeerState {
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
+    request_process: Option<PeerProcess>,
     /// The `seq` of the last event Lever sent.
     event_seq: std::cell::Cell<u64>,
 }
@@ -74,6 +75,10 @@ impl PeerState {
     pub(super) fn request_sender(&self) -> Option<&RequestSender> {
         self.request_sender.as_ref()
     }
+
+    pub(super) fn request_process(&self) -> Option<PeerProcess> {
+        self.request_process
+    }
 }
 
 impl Service {
@@ -89,6 +94,7 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let sender = self.classify_sender(peer);
+        self.peers.request_process = peer;
         self.answer_request_as(peer_id, is_person, is_tool, sender, value, log)
     }
 
@@ -112,6 +118,7 @@ impl Service {
             outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(key)));
         }
         self.peers.request_sender = None;
+        self.peers.request_process = None;
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();

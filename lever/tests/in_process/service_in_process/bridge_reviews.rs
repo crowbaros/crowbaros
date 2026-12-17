@@ -46,7 +46,7 @@ fn give(auth: &str) -> serde_json::Value {
     }})
 }
 
-fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &str, answer: &str) {
+pub(super) fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &str, answer: &str) {
     db.execute(
         "INSERT INTO threads (id,title,cwd,waits_stopped,created_at,updated_at) VALUES ('child','Review',?1,1,1,2)",
         [dir.0.to_str().unwrap()],
@@ -325,6 +325,8 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
             "task_result",
             "review_targets",
             "launch_thread",
+            "send_thread",
+            "stop_thread",
         ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), eligible, "{name}");
         }
@@ -335,6 +337,8 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         let reply = ask(&mut svc, &mut log, &targets);
         assert_eq!(reply["ok"], eligible, "{reply}");
         if eligible {
+            let send = tools.iter().find(|t| t["name"] == "send_thread").unwrap();
+            assert!(send["description"].as_str().unwrap().contains("calling turn"));
             let delegate = tools.iter().find(|t| t["name"] == "delegate").unwrap();
             let item = &delegate["inputSchema"]["properties"]["assignments"]["items"];
             assert_eq!(item["required"], json!(["instance", "model", "effort", "brief"]));

@@ -43,6 +43,7 @@ mod suggestions;
 mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
+mod thread_access;
 mod titles;
 mod trees;
 mod turns;
@@ -147,6 +148,7 @@ enum RequestSender {
 enum SendCaller {
     Person,
     Thread,
+    Action { steer_only: bool, deadline: Instant },
 }
 
 #[derive(Clone, Copy)]
@@ -601,6 +603,24 @@ impl Service {
     /// at startup).
     pub fn set_cgroups(&mut self, cgroups: CgroupManager) {
         self.cgroups = cgroups;
+    }
+
+    fn pending_share_alias(&self, target: &str) -> Option<String> {
+        self.turns.shares().alias(target)
+    }
+
+    fn check_thread_allowances(&mut self, caller: &str, target: &str) -> Option<crate::wayland::AllowanceCheck> {
+        self.fulcrum
+            .check_allowances(caller, target, self.pending_share_alias(target))
+    }
+
+    fn thread_allowance_wait(&self, check: &crate::wayland::AllowanceCheck) -> Duration {
+        self.fulcrum.allowance_wait(check)
+    }
+
+    fn poll_thread_allowances(&mut self, check: &crate::wayland::AllowanceCheck) -> std::task::Poll<bool> {
+        self.drain_fulcrum_events();
+        self.fulcrum.poll_allowances(check)
     }
 
     /// Takes what Fulcrum sent on Lever's own connection, and notes whether

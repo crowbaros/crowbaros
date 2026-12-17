@@ -26,6 +26,8 @@ pub const TOOL_REVIEW_TARGETS: &str = "review_targets";
 pub const TOOL_DELEGATE: &str = "delegate";
 pub const TOOL_TASK_RESULT: &str = "task_result";
 pub const TOOL_CANCEL_TASK: &str = "cancel_task";
+pub const TOOL_SEND_THREAD: &str = "send_thread";
+pub const TOOL_STOP_THREAD: &str = "stop_thread";
 /// The MCP tool that makes the calling thread a project.
 pub const TOOL_MAKE_PROJECT: &str = "make_project";
 /// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
@@ -166,6 +168,8 @@ mod tests {
             (TOOL_DELEGATE, "delegate"),
             (TOOL_TASK_RESULT, "task_result"),
             (TOOL_CANCEL_TASK, "cancel_task"),
+            (TOOL_SEND_THREAD, "send_thread"),
+            (TOOL_STOP_THREAD, "stop_thread"),
             (TOOL_MAKE_PROJECT, "make_project"),
             (TOOL_DESKTOP_CONTEXT, "desktop_context"),
             (TOOL_READ_CLIPBOARD, "read_clipboard"),

@@ -6,7 +6,8 @@ mod ops;
 mod projects;
 
 pub(super) use projects::{
-    AutomaticStart, DirectoryRequest, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ReviewFolders,
+    AutomaticStart, DirectoryRequest, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope,
+    ReviewFolders, ScopeCheck, VerifiedScope,
 };
 
 use super::Service;

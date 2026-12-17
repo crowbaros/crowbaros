@@ -13,6 +13,7 @@ pub(crate) struct Research {
     pub reuse_child: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReviewFolder {
     pub cwd: String,
     pub identity: String,
@@ -477,7 +478,7 @@ pub struct NewDiscoveredThread<'a> {
     pub updated: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadMeta {
     pub cwd: String,
     /// Target harness instance ID this thread is configured to run on next.
@@ -610,6 +611,7 @@ pub struct QueuedRecord {
     /// computes a fresh ambient baseline or delta from Fulcrum.
     pub from_surface: bool,
     pub from_person: bool,
+    pub(crate) requires_caller: bool,
     /// True when the person attached an explicit Share when queueing this
     /// message (metadata only; raw payloads live strictly in memory and are
     /// cleared on Lever restart).
@@ -785,6 +787,7 @@ pub(crate) struct LaunchProject {
 pub(crate) struct LaunchFolder {
     pub(crate) fingerprint: crate::project::FolderFingerprint,
     pub(crate) project_baseline: Option<String>,
+    pub(crate) access_matches: bool,
     pub(crate) configured_access: bool,
 }
 

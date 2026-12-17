@@ -129,6 +129,27 @@ impl State {
                 }
                 Ok(())
             }
+            crowbar_agent_manager_v1::Request::CheckThreadAllowances {
+                serial,
+                caller,
+                target,
+                pending_alias,
+            } => {
+                let allowed = pending_alias
+                    .as_deref()
+                    .is_none_or(|alias| validate_thread_id(alias).is_ok())
+                    && self.thread_allowances_covered(&caller, &target, pending_alias.as_deref());
+                if let Some(client) = self.client_mut(client_id) {
+                    client.send(
+                        object,
+                        crowbar_agent_manager_v1::Event::ThreadAllowances {
+                            serial,
+                            allowed: u32::from(allowed),
+                        },
+                    );
+                }
+                Ok(())
+            }
             crowbar_agent_manager_v1::Request::Destroy => Ok(()),
         }
     }

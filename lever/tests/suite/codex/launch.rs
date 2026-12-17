@@ -213,6 +213,8 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     finished(&mut peer, other);
     let read = |id| json!({"name":"read_thread","arguments":{"thread_id":id}});
     let wait = |id| json!({"name":"wait_thread","arguments":{"thread_id":id,"timeout_ms":0}});
+    let send = |id| json!({"name":"send_thread","arguments":{"thread_id":id,"message":"Another question"}});
+    let stop = |id| json!({"name":"stop_thread","arguments":{"thread_id":id}});
     let list_threads = json!({"name":"list_threads","arguments":{}});
     let n = send_calls(
         &dir.0,
@@ -226,7 +228,11 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
             wait(other),
             read("t-absent"),
             shared,
-            plain
+            plain,
+            send(other),
+            stop(other),
+            send("t-absent"),
+            stop("t-absent")
         ]),
     );
     let answers = tool_results(&mut peer, &parent, n);
@@ -251,6 +257,12 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     assert_eq!(replies[6]["thread_id"], notes);
     assert_eq!(replies[6]["state"], "done");
     assert_eq!(replies[7], receipts["replies"][1]);
+    for index in [8, 9] {
+        assert!(replies[index]["error"].is_string());
+        assert_eq!(replies[index], replies[index + 2]);
+        assert!(!replies[index].to_string().contains(other));
+    }
+    assert_eq!(resume(&mut peer, other)["turns"].as_array().unwrap().len(), 1);
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute(
         "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
@@ -261,13 +273,15 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
         &dir.0,
         &mut peer,
         &parent,
-        json!([list_threads, read(notes), wait(notes), shared]),
+        json!([list_threads, read(notes), wait(notes), shared, send(notes), stop(notes)]),
     );
     let hidden = tool_results(&mut peer, &parent, n);
     assert_eq!(hidden["replies"][0]["total"], 1);
     assert_eq!(hidden["replies"][1], replies[5]);
     assert_eq!(hidden["replies"][2], replies[5]);
     assert!(hidden["replies"][3]["error"].is_string(), "{hidden}");
+    assert_eq!(hidden["replies"][4], replies[10]);
+    assert_eq!(hidden["replies"][5], replies[11]);
     assert!(!hidden.to_string().contains(notes));
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |row| row.get::<_, i64>(0))
@@ -1412,4 +1426,487 @@ fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt(
         assert_eq!(same["state"], "failed");
         assert_eq!(resume(&mut person, &original)["turns"].as_array().unwrap().len(), 1);
     }
+}
+
+fn manager_with_allowances(dir: &Path) -> crate::common::fake_fulcrum::FakeFulcrum {
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(dir, Vec::new());
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.manager_version = 3;
+        state.thread_allowances = Some(true);
+    }
+    fulcrum
+}
+
+#[test]
+fn an_idle_launch_rejects_thread_actions_when_its_enclosing_folder_changes() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let shelf = dir.0.join("Shelf");
+    let book = shelf.join("Book");
+    let notes = dir.0.join("Notes");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir(&notes).unwrap();
+    let mut lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let saved = call(
+        &mut peer,
+        json!({"op":"add-project-folder","project":project,"path":notes}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let idle = call(
+        &mut peer,
+        request(json!({"project":project,"instance":"fixture","request_id":"chapter"})),
+    );
+    let target = idle["thread_id"].as_str().unwrap();
+    lever.kill_and_wait();
+    let original = dir.0.join("Original");
+    fs::rename(&shelf, &original).unwrap();
+    fs::create_dir(&shelf).unwrap();
+    fs::rename(original.join("Book"), &book).unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let parent = send_in_mode(&mut peer, &notes, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+    let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Read the original."}});
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([stop, send]));
+    let refused = tool_results(&mut peer, &parent, turn);
+    for index in [0, 1] {
+        assert!(refused["replies"][index]["error"].is_string(), "{refused}");
+        assert!(!refused["replies"][index].to_string().contains(target));
+    }
+    assert_eq!(resume(&mut peer, target)["turns"], json!([]));
+    fs::rename(&book, original.join("Book")).unwrap();
+    fs::remove_dir(&shelf).unwrap();
+    fs::rename(original, shelf).unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([send]));
+    let accepted = tool_results(&mut peer, &parent, turn);
+    assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
+    assert_eq!(finished(&mut peer, target)["turns"][0]["message"], "Read the original.");
+}
+
+#[test]
+fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_changed() {
+    for change_caller in [true, false] {
+        let dir = TempDir::new();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let book = dir.0.join("Book");
+        let notes = book.join("Notes");
+        let chapter = notes.join("Chapter");
+        fs::create_dir_all(&chapter).unwrap();
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let (source, destination) = if change_caller {
+            (&chapter, &book)
+        } else {
+            (&book, &chapter)
+        };
+        let parent = send_in_mode(&mut peer, source, "unrestricted", "Index");
+        let target = send_in_mode(&mut peer, destination, "unrestricted", "Chapter");
+        wait_for_project(&mut peer, &parent, &project);
+        wait_for_project(&mut peer, &target, &project);
+        let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Use the original folder."}});
+        let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+        let hold = dir.0.join("hold-check");
+        fs::write(&hold, "").unwrap();
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, stop]));
+        wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
+        let original = book.join("Original");
+        fs::rename(&notes, &original).unwrap();
+        fs::create_dir(&notes).unwrap();
+        fs::rename(original.join("Chapter"), &chapter).unwrap();
+        fs::remove_file(hold).unwrap();
+        let refused = tool_results(&mut peer, &parent, turn);
+        assert_eq!(refused["replies"].as_array().unwrap().len(), 2);
+        for reply in refused["replies"].as_array().unwrap() {
+            assert!(reply["error"].is_string(), "{change_caller}: {reply}");
+            assert!(!reply.to_string().contains(&target));
+        }
+        assert_eq!(resume(&mut peer, &target)["turns"].as_array().unwrap().len(), 1);
+        let changed = if change_caller { &parent } else { &target };
+        let blocked = call(&mut peer, json!({"op":"send","thread":changed,"text":"Check again"}));
+        assert_eq!(blocked["code"], "project-error", "{blocked}");
+        fs::rename(&chapter, original.join("Chapter")).unwrap();
+        fs::remove_dir(&notes).unwrap();
+        fs::rename(&original, &notes).unwrap();
+        let wait = json!({"name":"wait_thread","arguments":{"thread_id":target,"timeout_ms":5000}});
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, wait, stop]));
+        let accepted = tool_results(&mut peer, &parent, turn);
+        assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
+        assert_eq!(accepted["replies"][1]["state"], "done", "{accepted}");
+        assert_eq!(accepted["replies"][2]["thread_id"], target, "{accepted}");
+        assert_eq!(accepted["replies"][2]["stopped"], false, "{accepted}");
+    }
+}
+
+#[test]
+fn the_main_claude_session_can_send_to_and_stop_codex_but_its_native_helper_cannot() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let log = dir.0.join("claude.log");
+    let script = crate::common::write_script(&dir.0, &json!({"version":"2.1.345"}));
+    let claude =
+        crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, Some(&log));
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let chapter = send_in_mode(&mut peer, &book, "unrestricted", "Chapter");
+    wait_for_project(&mut peer, &chapter, &project);
+    let send = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"send_thread","arguments":{"thread_id":chapter,"message":"wait"}});
+    let stop = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"stop_thread","arguments":{"thread_id":chapter}});
+    crate::common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.345","rules":[{
+            "contains":"Manage this chapter","steps":[
+                {"step":"subagent","task_id":"helper","tool_use_id":"native","description":"Review","prompt":"Check","steps":[
+                    send("helper-send"), stop("helper-stop")
+                ]},
+                send("main-send"), stop("main-stop"), {"step":"text","text":"Finished."}
+            ]
+        }]}),
+    );
+    let first = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude","cwd":book,"mode":"full-access","text":"Index"}),
+    );
+    assert_eq!(first["reply"], "sent", "{first}");
+    let parent = first["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
+    wait_for_project(&mut peer, parent, &project);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Manage this chapter"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, parent, 2);
+    let calls: Vec<_> = crate::common::live_log_entries(&log)
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["helper-send", false],
+            ["helper-stop", false],
+            ["main-send", true],
+            ["main-stop", true]
+        ]),
+        "{events:?}"
+    );
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    wait_until("the chapter to stop", || {
+        resume(&mut peer, &chapter)["turns"][1]["state"] == "stopped"
+    });
+    let record = resume(&mut peer, &chapter);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(record["turns"][1]["message"], "wait");
+}
+
+#[test]
+fn a_queued_claude_message_needs_the_calling_turn_after_the_tool_returns() {
+    for state in ["active", "ended", "revoked"] {
+        let dir = TempDir::new();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        let script = crate::common::write_script(&dir.0, &json!({"version":"2.1.345"}));
+        let log = dir.0.join("claude.log");
+        let claude =
+            crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, Some(&log));
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let mut target = handshake(&lever.person);
+        let chapter = send_in_mode(&mut target, &book, "unrestricted", "Chapter");
+        wait_for_project(&mut peer, &chapter, &project);
+        let rename = call(&mut peer, json!({"op":"rename","thread":chapter,"title":"Chapter one"}));
+        assert_eq!(rename["reply"], "ok", "{rename}");
+        let first = call(&mut target, json!({"op":"send","thread":chapter,"text":"run"}));
+        assert_eq!(first["reply"], "sent", "{first}");
+        let request = read_until(&mut target, |f| {
+            matches!(f["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(request["event"], "request", "{request}");
+        let mut steps = vec![
+            json!({"step":"call_mcp","id":"send","server":"crowbar","tool":"send_thread",
+                "arguments":{"thread_id":chapter,"message":"Read the ending","delivery":"queue"}}),
+            json!({"step":"text","text":"Receipt received."}),
+        ];
+        if state != "ended" {
+            steps.push(json!({"step":"await_steer","timeout_ms":15000}));
+        }
+        crate::common::write_script(
+            &dir.0,
+            &json!({"version":"2.1.345","rules":[{"contains":"Manage the chapter","steps":steps}]}),
+        );
+        let index = call(
+            &mut peer,
+            json!({"op":"send","instance":"claude","cwd":book,"mode":"full-access","text":"Index"}),
+        );
+        let parent = index["thread"].as_str().unwrap();
+        assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
+        wait_for_project(&mut peer, parent, &project);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":parent,"text":"Manage the chapter"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let receipt = read_until(&mut peer, |f| {
+            matches!(f["event"].as_str(), Some("text" | "done" | "failed"))
+        });
+        assert_eq!(receipt["text"], "Receipt received.", "{receipt}");
+        let calls: Vec<_> = crate::common::live_log_entries(&log)
+            .into_iter()
+            .filter(|v| v["event"] == "mcp")
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["ok"], true, "{state}: {calls:?}");
+        if state == "ended" {
+            assert_eq!(turn_events(&mut peer, parent, 2).last().unwrap()["event"], "done");
+        } else if state == "revoked" {
+            fulcrum.state.lock().unwrap().thread_allowances = Some(false);
+        }
+        let queued = read_until(&mut target, |f| f["event"] == "queued");
+        assert_eq!(queued["state"], "queued", "{queued}");
+        let answer = call(
+            &mut peer,
+            json!({"op":"answer","thread":chapter,"request":request["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let delivery = read_until(&mut target, |f| f["event"] == "queued" && f["state"] != "queued");
+        assert_eq!(delivery["queued"], queued["queued"]);
+        if state == "active" {
+            assert_eq!(delivery["state"], "sent", "{delivery}");
+            assert_eq!(text_of(&turn_events(&mut target, &chapter, 3)), "answered");
+            assert_eq!(resume(&mut target, &chapter)["turns"][2]["message"], "Read the ending");
+        } else {
+            assert_eq!(delivery["state"], "dropped", "{state}: {delivery}");
+            assert_eq!(resume(&mut target, &chapter)["turns"].as_array().unwrap().len(), 2);
+        }
+        if state != "ended" {
+            assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+        }
+    }
+}
+
+#[test]
+fn queued_work_rechecks_the_live_claude_folder_for_sessions_opened_before_registration() {
+    for replace in [false, true] {
+        let dir = TempDir::new();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let book = dir.0.join("Book");
+        let draft = book.join("Draft");
+        fs::create_dir_all(&draft).unwrap();
+        let script = crate::common::write_script(
+            &dir.0,
+            &json!({"rules":[
+                {"contains":"First draft","steps":[
+                    {"step":"tool_call","id":"hold","tool":"Bash","input":{"command":"echo draft"}}
+                ]},
+                {"contains":"Read the ending","steps":[{"step":"text","text":"Read it."}]}
+            ]}),
+        );
+        let claude =
+            crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, None);
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+        let mut target = handshake(&lever.person);
+        let sent = call(
+            &mut target,
+            json!({"op":"send","instance":"claude","mode":"ask-first","cwd":draft,"text":"First draft"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let chapter = sent["thread"].as_str().unwrap();
+        let card = read_until(&mut target, |f| {
+            matches!(f["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(card["event"], "request", "{card}");
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+        let mut person = handshake(&lever.person);
+        let waiting = call(
+            &mut person,
+            json!({"op":"send","instance":"fixture","cwd":book,"text":"wait"}),
+        );
+        let other = waiting["thread"].as_str().unwrap();
+        read_until(&mut person, |f| f["event"] == "text");
+        for thread in [chapter, &parent, other] {
+            wait_for_project(&mut person, thread, &project);
+        }
+        let send = json!({"name":"send_thread","arguments":{"thread_id":chapter,"message":"Read the ending","delivery":"queue"}});
+        let wait = json!({"name":"wait_thread","arguments":{"thread_id":other,"timeout_ms":10000}});
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([send, wait]));
+        let queued = read_until(&mut target, |f| f["event"] == "queued");
+        assert_eq!(queued["state"], "queued", "{queued}");
+        if replace {
+            fs::rename(&draft, book.join("Original")).unwrap();
+            fs::create_dir(&draft).unwrap();
+        }
+        let answer = call(
+            &mut person,
+            json!({"op":"answer","thread":chapter,"request":card["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let delivery = read_until(&mut target, |f| f["event"] == "queued" && f["state"] != "queued");
+        assert_eq!(delivery["queued"], queued["queued"]);
+        if replace {
+            assert_eq!(delivery["state"], "dropped", "{delivery}");
+            assert_eq!(resume(&mut target, chapter)["turns"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(delivery["state"], "sent", "{delivery}");
+            assert_eq!(text_of(&turn_events(&mut target, chapter, 2)), "Read it.");
+        }
+        assert_eq!(call(&mut person, json!({"op":"stop","thread":other}))["reply"], "ok");
+        let replies = tool_results(&mut peer, &parent, n);
+        assert_eq!(replies["replies"][0]["queued_id"], queued["queued"], "{replies}");
+    }
+}
+
+#[test]
+fn a_live_main_session_can_send_wait_and_stop_after_an_independent_idle_launch() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let args = json!({"project":project,"title":"Chapter","effort":"high","request_id":"chapter"});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args.clone())]));
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(receipt["state"], "idle", "{receipt}");
+    let child = receipt["thread_id"].as_str().unwrap();
+    let send = json!({"name":"send_thread","arguments":{"thread_id":child,"message":"Check this chapter."}});
+    let wait = json!({"name":"wait_thread","arguments":{"thread_id":child,"timeout_ms":5000}});
+    let stop = json!({"name":"stop_thread","arguments":{"thread_id":child}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send, wait, stop, launch(args)]));
+    let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
+    assert_eq!(replies[0]["delivered"], "started", "{replies}");
+    assert_eq!(replies[0]["turn"], 1);
+    assert_eq!(replies[1]["state"], "done");
+    assert_eq!(replies[2]["stopped"], false);
+    for reply in replies.as_array().unwrap() {
+        assert_eq!(reply["link"], receipt["link"], "{reply}");
+        assert_eq!(reply["thread_id"], child);
+    }
+    let record = finished(&mut peer, child);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(record["turns"][0]["message"], "Check this chapter.");
+    for field in ["cwd", "model", "mode", "effort"] {
+        assert_eq!(record[field], receipt[field], "{field}: {record}");
+    }
+    assert_eq!(list(&mut peer).len(), 2);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([launch(json!({"project":project,"title":"Second"}))]),
+    );
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    let second = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(receipt["mode"], "unrestricted");
+    let send = json!({"name":"send_thread","arguments":{"thread_id":second,"mode":"read-only","message":"Read this chapter."}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send]));
+    let reply = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(reply["delivered"], "started", "{reply}");
+    assert_eq!(finished(&mut peer, second)["mode"], "read-only");
+}
+
+#[test]
+fn repeating_the_launch_mode_in_a_send_cannot_override_tighter_folder_access() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    let other = dir.0.join("other");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("full"), "").unwrap();
+    fs::write(other.join("record-parent"), "").unwrap();
+    fs::write(other.join("workspace"), "other").unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![codex_instance("other", "Other", &other)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let args = json!({"project":project,"title":"Chapter","instance":"other","request_id":"chapter"});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(receipt["mode"], "unrestricted", "{receipt}");
+    let child = receipt["thread_id"].as_str().unwrap();
+    fs::remove_file(other.join("full")).unwrap();
+    let send = json!({"name":"send_thread","arguments":{"thread_id":child,"mode":"unrestricted","message":"Check the draft."}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send]));
+    let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+    assert!(!other.join("parent-prompts").exists());
+}
+
+#[test]
+fn tightening_an_idle_projects_mode_cannot_override_a_stricter_live_folder_after_reset() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    let other = dir.0.join("other");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("full"), "").unwrap();
+    fs::write(other.join("record-parent"), "").unwrap();
+    fs::write(other.join("workspace"), "other").unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![codex_instance("other", "Other", &other)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    wait_for_project(&mut peer, &parent, &project);
+    let modes = call(&mut peer, json!({"op":"models","instance":"other","cwd":book}));
+    assert_eq!(modes["modes"][0]["id"], "unrestricted", "{modes}");
+    let choices = json!({"instance":"other","model":"fixture","effort":"high","mode":"unrestricted"});
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":{},"start":choices}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let start = |key| launch(json!({"project":project,"request_id":key}));
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([start("write"), start("read")]));
+    let receipts = tool_results(&mut peer, &parent, n);
+    for receipt in receipts["replies"].as_array().unwrap() {
+        assert_eq!(receipt["state"], "idle", "{receipt}");
+        for field in ["instance", "model", "effort", "mode"] {
+            assert_eq!(receipt[field], choices[field], "{field}: {receipt}");
+        }
+    }
+    let reset = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":choices,"start":{}}),
+    );
+    assert_eq!(reset["reply"], "project-saved", "{reset}");
+    fs::remove_file(other.join("full")).unwrap();
+    let write = receipts["replies"][0]["thread_id"].as_str().unwrap();
+    let read = receipts["replies"][1]["thread_id"].as_str().unwrap();
+    let send = |thread, mode| json!({"name":"send_thread","arguments":{"thread_id":thread,"mode":mode,"message":"Check the draft."}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send(write, "workspace-write")]));
+    let refused = tool_results(&mut peer, &parent, n);
+    assert!(refused["replies"][0]["error"].is_string(), "{refused}");
+    assert_eq!(resume(&mut peer, write)["turns"][0]["state"], "failed");
+    assert!(!other.join("parent-prompts").exists());
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([send(read, "read-only")]));
+    let accepted = tool_results(&mut peer, &parent, n);
+    assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
+    let record = finished(&mut peer, read);
+    assert_eq!(record["mode"], "read-only", "{record}");
+    assert_eq!(record["effort"], "high", "{record}");
+    assert_eq!(fs::read_to_string(other.join("access")).unwrap(), "readOnly/on-request");
+    assert_eq!(
+        fs::read_to_string(other.join("parent-prompts")).unwrap(),
+        "[\"Check the draft.\"]\n"
+    );
 }

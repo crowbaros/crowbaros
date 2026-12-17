@@ -175,7 +175,23 @@ impl Service {
             }
             return effects;
         }
-        if !can_record_scope(title)
+        let filtered;
+        let action = crate::mcp::thread_action_name(title).is_some();
+        let answers = if action {
+            filtered = answers
+                .iter()
+                .filter(|(id, _)| matches!(id.as_str(), "once" | "no"))
+                .cloned()
+                .collect::<Vec<_>>();
+            filtered.as_slice()
+        } else {
+            answers
+        };
+        if action
+            && (harness_subagent_id.is_some()
+                || answers.is_empty()
+                || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024))
+            || !can_record_scope(title)
             || detail.is_some_and(|s| !can_record_scope(s))
             || path.is_some_and(|s| !can_record_scope(s))
             || !can_record_scope(&serde_json::json!([questions, answers]).to_string())

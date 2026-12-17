@@ -176,6 +176,15 @@ pub(super) fn request_detail(
     fields: &ToolCallUpdateFields,
     home: &Path,
 ) -> (Option<String>, Option<String>) {
+    if let Some(tool) = fields.title.as_deref().and_then(mcp::thread_action_name) {
+        return (
+            fields
+                .raw_input
+                .as_ref()
+                .and_then(|input| mcp::thread_action_request(tool, input)),
+            None,
+        );
+    }
     let content = fields.content.as_deref().unwrap_or(&[]);
     let diffs: Vec<_> = content
         .iter()

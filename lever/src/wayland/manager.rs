@@ -287,7 +287,16 @@ struct OpeningSocket {
     reply: Option<Result<PathBuf, SocketCreateError>>,
 }
 
+pub(crate) struct AllowanceCheck {
+    serial: u32,
+    generation: u64,
+    deadline: Instant,
+}
+
 struct ManagerConn {
+    can_check: bool,
+    serial: u32,
+    checks: HashMap<u32, (Instant, Option<bool>)>,
     raw: RawWayland,
     manager_id: u32,
     thread_asks: String,
@@ -466,6 +475,11 @@ impl FulcrumWaylandManager {
                 break;
             }
         }
+        let can_check = raw
+            .globals()
+            .iter()
+            .find(|g| g.interface == crowbar_agent_manager_v1::NAME)
+            .is_some_and(|g| g.version >= 3);
         let manager_id = raw
             .bind_global(
                 crowbar_agent_manager_v1::NAME,
@@ -488,6 +502,9 @@ impl FulcrumWaylandManager {
             Err(e) => return Err(format!("Fulcrum Wayland tree bridge bind failed: {e}")),
         };
         let conn = self.conn.insert(ManagerConn {
+            can_check,
+            serial: 0,
+            checks: HashMap::new(),
             raw,
             manager_id,
             thread_asks: String::new(),
@@ -517,6 +534,64 @@ impl FulcrumWaylandManager {
             .is_some_and(|conn| conn.thread_asks.lines().any(|id| id == thread))
     }
 
+    pub(crate) fn check_allowances(
+        &mut self,
+        caller: &str,
+        target: &str,
+        pending_alias: Option<String>,
+        timeout: Duration,
+    ) -> Option<AllowanceCheck> {
+        let conn = self.conn.as_mut().filter(|conn| conn.can_check)?;
+        let now = Instant::now();
+        conn.checks.retain(|_, (deadline, _)| *deadline > now);
+        if conn.checks.len() >= 64 {
+            return None;
+        }
+        conn.serial = conn.serial.checked_add(1)?;
+        let serial = conn.serial;
+        let deadline = now + timeout;
+        conn.raw
+            .send_now(
+                conn.manager_id,
+                crowbar_agent_manager_v1::Request::CheckThreadAllowances {
+                    serial,
+                    caller: caller.into(),
+                    target: target.into(),
+                    pending_alias,
+                },
+            )
+            .ok()?;
+        conn.checks.insert(serial, (deadline, None));
+        Some(AllowanceCheck {
+            serial,
+            generation: self.reconnect_generation,
+            deadline,
+        })
+    }
+
+    pub(crate) fn allowance_wait(&self, check: &AllowanceCheck) -> Duration {
+        if self.reconnect_generation == check.generation
+            && let Some((_, None)) = self.conn.as_ref().and_then(|conn| conn.checks.get(&check.serial))
+        {
+            return check.deadline.saturating_duration_since(Instant::now());
+        }
+        Duration::ZERO
+    }
+
+    pub(crate) fn poll_allowances(&mut self, check: &AllowanceCheck) -> Poll<bool> {
+        if !self.allowance_wait(check).is_zero() {
+            return Poll::Pending;
+        }
+        Poll::Ready(
+            self.reconnect_generation == check.generation
+                && self
+                    .conn
+                    .as_mut()
+                    .and_then(|conn| conn.checks.remove(&check.serial))
+                    .is_some_and(|(deadline, reply)| deadline > Instant::now() && reply == Some(true)),
+        )
+    }
+
     fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
         let deadline = Instant::now() + Duration::from_millis(50);
         let _ = conn
@@ -528,10 +603,14 @@ impl FulcrumWaylandManager {
         let obj = msg.header.object;
         let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
         if obj == conn.manager_id {
-            if let Ok(crowbar_agent_manager_v1::Event::ThreadAsks { threads }) =
-                crowbar_agent_manager_v1::Event::decode(msg.header.opcode, &mut reader)
-            {
-                conn.thread_asks = threads;
+            match crowbar_agent_manager_v1::Event::decode(msg.header.opcode, &mut reader) {
+                Ok(crowbar_agent_manager_v1::Event::ThreadAsks { threads }) => conn.thread_asks = threads,
+                Ok(crowbar_agent_manager_v1::Event::ThreadAllowances { serial, allowed }) => {
+                    if let Some((_, reply)) = conn.checks.get_mut(&serial) {
+                        *reply = Some(allowed == 1 && reply.is_none());
+                    }
+                }
+                Err(_) => {}
             }
             return;
         }

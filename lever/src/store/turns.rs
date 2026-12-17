@@ -18,6 +18,7 @@ type ExistingAct = (String, u64, String, String, ActState, Option<String>, Optio
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurnAttachments<'a> {
+    pub queued_id: Option<&'a str>,
     pub draft_key: Option<&'a str>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
@@ -49,6 +50,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) context: Option<&'a str>,
     pub(crate) from_surface: bool,
     pub(crate) from_person: bool,
+    pub(crate) requires_caller: bool,
     pub(crate) had_shares: bool,
     pub(crate) images: Option<&'a str>,
     pub(crate) documents: Option<&'a str>,
@@ -163,6 +165,11 @@ impl Store {
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not begin a turn: {e}"))?;
+        if let Some(id) = attachments.queued_id
+            && !self.set_queued_state(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
+        {
+            return Err("The queued message is no longer waiting.".into());
+        }
         if let Some(thread) = new_thread {
             self.create_thread(thread_id, &thread, now)?;
         }
@@ -715,6 +722,7 @@ impl Store {
             context,
             from_surface,
             from_person,
+            requires_caller,
             had_shares,
             images,
             documents,
@@ -725,8 +733,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, state, created_at, from_person) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, state, created_at, from_person, requires_caller) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         id,
                         thread_id,
@@ -739,7 +747,8 @@ impl Store {
                         documents,
                         state.as_str(),
                         now,
-                        from_person
+                        from_person,
+                        requires_caller
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
@@ -757,6 +766,7 @@ impl Store {
             context: context.and_then(|c| serde_json::from_str(c).ok()),
             from_surface,
             from_person,
+            requires_caller,
             had_shares,
             state,
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
@@ -802,7 +812,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller FROM queued \
                  WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -819,6 +829,7 @@ impl Store {
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
                         from_surface: r.get::<_, i64>(4)? != 0,
                         from_person: r.get(9)?,
+                        requires_caller: r.get(10)?,
                         had_shares: r.get::<_, i64>(5)? != 0,
                         state: QueuedState::from(r.get::<_, String>(6)?),
                         images: raw_images

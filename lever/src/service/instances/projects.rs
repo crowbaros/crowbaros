@@ -6,7 +6,9 @@ use super::super::decode::{MainCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget};
+use crate::project::{
+    CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
+};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ClientRequest, DirectoryIdentity, ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -14,7 +16,87 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in super::super) struct ProjectScope {
+    pub(in super::super) id: String,
+    pub(in super::super) name: String,
+    source: String,
+    pub(in super::super) destination: String,
+    pub(in super::super) revision: u64,
+    rules: Vec<ProjectDelegation>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in super::super) struct VerifiedScope {
+    source: Vec<Folder>,
+    pub(in super::super) destination: Vec<Folder>,
+    restrictions: Vec<ProjectDelegation>,
+}
+
+pub(in super::super) type ScopeCheck = Arc<OnceLock<Option<VerifiedScope>>>;
+
+impl ProjectScope {
+    fn resolve(&self, processes: [Option<PathBuf>; 2], home: &Path, roots: &[Folder]) -> Option<VerifiedScope> {
+        let mut restrictions = Vec::new();
+        let mut inspect = |cwd: &str, process| {
+            let paths = self.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
+            let resolved = resolve(Some(PathBuf::from(cwd)), paths, true, process)?;
+            let folders = resolved.launch_folders(home, roots)?;
+            restrictions.extend(
+                self.rules
+                    .iter()
+                    .zip(resolved.matches)
+                    .filter(|(_, applies)| *applies)
+                    .map(|(rule, _)| rule.clone()),
+            );
+            Some(folders)
+        };
+        let [source, destination] = processes;
+        Some(VerifiedScope {
+            source: inspect(&self.source, source)?,
+            destination: inspect(&self.destination, destination)?,
+            restrictions,
+        })
+    }
+}
+
+impl VerifiedScope {
+    pub(in super::super) fn matches(
+        &self,
+        service: &Service,
+        caller: &str,
+        target: &str,
+        scope: &ProjectScope,
+    ) -> bool {
+        let record = service.recorded();
+        [
+            (caller, &scope.source, &self.source),
+            (target, &scope.destination, &self.destination),
+        ]
+        .into_iter()
+        .all(|(thread, cwd, folders)| {
+            let current = match service.session_catalog_folder(thread) {
+                Some(expected) => expected == FolderFingerprint::checked(folders),
+                None => service.thread_harness(thread).is_none_or(|harness| {
+                    harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
+                }),
+            };
+            current
+                && record
+                    .verified_project(thread, cwd, folders)
+                    .is_ok_and(|owner| owner.as_ref() == Some(&scope.id))
+        })
+    }
+
+    pub(in super::super) fn permits(&self, instance: &str) -> bool {
+        self.restrictions
+            .iter()
+            .all(|rule| rule.allowed.iter().any(|id| id == instance))
+    }
+}
 
 pub(in super::super) struct ReviewFolders {
     pub(in super::super) cwd: String,
@@ -142,6 +224,11 @@ pub(in super::super) enum ProjectCheck {
         session: String,
         folders: ReviewFolders,
     },
+    Scope {
+        scope: Box<ProjectScope>,
+        processes: [Option<PathBuf>; 2],
+        checked: ScopeCheck,
+    },
     Evidence {
         child: String,
         task: String,
@@ -197,6 +284,7 @@ impl ProjectCheck {
             | Self::Capture { .. }
             | Self::Catalog { .. }
             | Self::Probe { .. }
+            | Self::Scope { .. }
             | Self::Folders(_)
             | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
@@ -329,6 +417,7 @@ fn resolve(
 pub(in super::super) struct ProjectResult {
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
+    pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     pub(in super::super) source: Vec<Folder>,
     resolved: Option<FolderCheck>,
@@ -477,6 +566,48 @@ impl Service {
         )
     }
 
+    pub(in super::super) fn project_scope(&self, caller: &str, target: &str) -> Option<ProjectScope> {
+        let record = self.recorded();
+        let crate::store::HistoryAccess::Project(id) = record.agent_history_access(caller, target)? else {
+            return None;
+        };
+        let project = record.launch_project(Some(&id), None).ok()?;
+        Some(ProjectScope {
+            id,
+            name: project.name,
+            source: record.meta(caller).ok()??.cwd,
+            destination: record.meta(target).ok()??.cwd,
+            revision: self.instances.settings.project_revision(),
+            rules: self.project_delegation().to_vec(),
+        })
+    }
+
+    pub(in super::super) fn check_scope(
+        &mut self,
+        scope: &ProjectScope,
+        caller: &str,
+        target: &str,
+    ) -> Result<ScopeCheck, RequestOutcome> {
+        let checked = ScopeCheck::default();
+        let processes = [caller, target].map(|thread| {
+            self.thread_harness(thread)
+                .and_then(crate::harness::Harness::review_process_cwd)
+        });
+        let started = self.start_project_check(
+            None,
+            ProjectCheck::Scope {
+                scope: Box::new(scope.clone()),
+                processes,
+                checked: checked.clone(),
+            },
+        );
+        if started.reply.is_some() {
+            Err(started)
+        } else {
+            Ok(checked)
+        }
+    }
+
     pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
         ReviewFolders {
             cwd,
@@ -592,6 +723,10 @@ impl Service {
             },
             _ => None,
         };
+        let scope = match &check {
+            ProjectCheck::Scope { scope, processes, .. } => Some((scope.clone(), processes.clone())),
+            _ => None,
+        };
         let job = match &check {
             ProjectCheck::Folders(job) => Some(job.clone()),
             _ => None,
@@ -611,7 +746,7 @@ impl Service {
             _ => None,
         };
         let launch_roots = match &check {
-            ProjectCheck::Launch { .. } | ProjectCheck::LaunchPrompt { .. } => {
+            ProjectCheck::Launch { .. } | ProjectCheck::LaunchPrompt { .. } | ProjectCheck::Scope { .. } => {
                 match self.recorded().reserved_project_folders() {
                     Ok(roots) => Some(roots),
                     Err(error) => return error_outcome(error.code(), error.message()),
@@ -656,6 +791,9 @@ impl Service {
                         .map(Ok),
                     None => destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved)),
                 };
+                let scope = scope
+                    .zip(launch_roots.as_ref())
+                    .and_then(|((scope, processes), roots)| scope.resolve(processes, &home, roots));
                 let source = source
                     .zip(launch_roots)
                     .and_then(|((cwd, process), roots)| {
@@ -666,6 +804,7 @@ impl Service {
                     destination,
                     prepared,
                     source,
+                    scope,
                     resolved,
                     observation,
                     folders: folders_result,

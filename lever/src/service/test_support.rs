@@ -277,6 +277,10 @@ impl Service {
         self.actions = ActionCatalog::new(Some(bin));
     }
 
+    pub fn set_cgroup_root_for_test(&mut self, root: PathBuf, log: &mut Log) {
+        self.set_cgroups(crate::cgroup::CgroupManager::init(root, log));
+    }
+
     fn answer_request(
         &mut self,
         peer_id: u64,
@@ -391,6 +395,21 @@ impl Service {
 
     pub fn thread_harness_stale(&self, thread: &str) -> bool {
         self.slot_is_stale(&HarnessKey::Thread(thread.into()))
+    }
+
+    pub fn answer_steer_after(
+        &mut self,
+        steer: u64,
+        taken: Result<(), String>,
+        elapsed: Duration,
+        log: &mut Log,
+    ) -> Effects {
+        self.steer_answered(steer, taken, std::time::Instant::now() + elapsed, log)
+            .into()
+    }
+
+    pub fn check_steers_after(&mut self, elapsed: Duration, log: &mut Log) -> Effects {
+        self.advance_steers(std::time::Instant::now() + elapsed, log).into()
     }
 
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {

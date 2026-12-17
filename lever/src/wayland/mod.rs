@@ -16,6 +16,7 @@ use capture_session::RawFrame;
 pub(crate) use capture_session::{CaptureOutcome, CaptureTarget, LogicalCrop, UnchangedCapture};
 #[cfg(test)]
 use encode::{CAPTURE_LOSSLESS_BUDGET_BYTES, encode_capture_frame, encode_capture_frame_with_budget};
+pub(crate) use manager::AllowanceCheck;
 #[cfg(test)]
 use manager::{ContextCache, refresh_tree_watch_scales};
 pub use manager::{FulcrumWaylandManager, TreeBridgeEvent};

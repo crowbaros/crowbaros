@@ -92,6 +92,9 @@ impl Service {
             self.next_held_start_wait(),
             self.next_project_check(),
             self.next_copy_deadline(),
+            self.next_thread_action(),
+            self.next_authorized_prompt(),
+            self.next_steer_check(),
             self.next_catalog_search(),
             self.next_change_wait(),
             self.next_launch_check(),
@@ -137,6 +140,7 @@ impl Service {
         self.give_up_unanswered_live_list(log);
         self.trigger_due_discovery(log);
         effects.broadcasts.extend(self.retry_stops(log));
+        effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
@@ -195,6 +199,10 @@ impl Service {
                     effects
                         .broadcasts
                         .extend(self.checked_launch_prompt(&thread, turn, session, &folders, &result, log));
+                    continue;
+                }
+                ProjectCheck::Scope { checked, .. } => {
+                    let _ = checked.set(result.scope);
                     continue;
                 }
                 ProjectCheck::Assign {
@@ -266,6 +274,9 @@ impl Service {
         }
         self.advance_catalog_searches(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
+        effects.extend(self.advance_steers(std::time::Instant::now(), log));
+        effects.broadcasts.extend(self.resume_authorized_prompts(log));
+        self.advance_thread_actions(&mut effects, log);
         self.match_known_projects(log);
         effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.replies.extend(self.drain_peer_replies());

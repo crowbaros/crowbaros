@@ -56,35 +56,9 @@ impl Source {
     fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
         let stale = || error_outcome(ErrorCode::Unauthorized, STALE);
         let thread = &self.thread;
-        if !self.caller.valid(service, thread)
-            || service.history_caller(
-                thread,
-                &self.caller.auth,
-                &self.caller.token,
-                &self.caller.session,
-                false,
-            ) != Some((self.caller.turn, None))
-            || service.recorded().agent_history_access(thread, thread).is_none()
-        {
-            return Err(stale());
-        }
         let active = service.turns.working_turn(thread).ok_or_else(stale)?;
         let harness = service.thread_harness(thread).ok_or_else(stale)?;
-        let slot = service.review_parent_slot(thread).ok_or_else(stale)?;
-        let session = &self.caller.session;
-        if active.mode != self.mode
-            || active.cwd != self.cwd
-            || harness.session_current_mode(session) != Some(self.mode.as_str())
-            || service
-                .recorded()
-                .meta(thread)
-                .ok()
-                .flatten()
-                .is_none_or(|m| m.mode != self.mode)
-            || service.session_disputed(slot, session)
-            || service.session_owned_or_loading_elsewhere(slot, thread, session)
-            || !service.task_session_available(slot, thread, session)
-        {
+        if active.cwd != self.cwd || self.caller.live_main_mode(service, thread).as_ref() != Some(&self.mode) {
             return Err(stale());
         }
         if self.identity.is_none()
@@ -253,6 +227,7 @@ impl Service {
     fn check_launch(&mut self, peer: u64, launch: PendingLaunch) -> RequestOutcome {
         if self.mcp.launches.len() >= MAX_LAUNCHES
             || self.mcp.launches.contains_key(&peer)
+            || self.pending_thread_calls().any(|other| other == peer)
             || self.mcp.confirmations.contains_key(&peer)
         {
             return refused("Other launches are still being checked. Try again shortly.");

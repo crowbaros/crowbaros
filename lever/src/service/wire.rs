@@ -271,6 +271,36 @@ pub(super) fn subagent_text_event(
     .into()
 }
 
+pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
+    let value = match reply.as_reply() {
+        Some(wire::Reply::Sent { thread, turn }) => {
+            serde_json::json!({"thread_id":thread,"link":link,"delivered":"started","turn":turn,"state":"working"})
+        }
+        Some(wire::Reply::Steered { thread, turn }) => {
+            serde_json::json!({"thread_id":thread,"link":link,"delivered":"steered","turn":turn,"state":"working"})
+        }
+        Some(wire::Reply::Queued { thread, queued, .. }) => {
+            serde_json::json!({
+                "thread_id": thread, "link": link, "delivered": "queued", "queued_id": queued, "state": "working",
+                "note": "Lever drops this message if the calling turn ends before delivery."
+            })
+        }
+        _ => return thread_failure(reply),
+    };
+    mcp_result(true, value.to_string(), None)
+}
+
+pub(super) fn thread_failure(reply: &ReplyFrame) -> ReplyFrame {
+    mcp_result(
+        false,
+        reply
+            .refusal_message()
+            .unwrap_or("Lever could not complete the thread action.")
+            .into(),
+        None,
+    )
+}
+
 pub(super) fn mcp_result(ok: bool, text: String, image: Option<wire::McpImageBlock>) -> ReplyFrame {
     wire::Reply::McpResult { ok, text, image }.into()
 }

@@ -39,7 +39,7 @@
     to the person's apps.
   </description>
 
-  <interface name="crowbar_agent_manager_v1" version="2">
+  <interface name="crowbar_agent_manager_v1" version="3">
     <description summary="create and manage per-thread Wayland sockets and thread lifecycle">
       Offered only on Lever's own Wayland connection to Fulcrum. Never offered
       to the shell, the person's apps, or clients of a thread's socket.
@@ -85,6 +85,26 @@
         sends a replacement whenever the set changes.
       </description>
       <arg name="threads" type="string"/>
+    </event>
+
+    <request name="check_thread_allowances" since="3">
+      <description summary="check the caller's access for a send or Stop">
+        Check the target's root allowance and all shares, including shares
+        still under a pending alias. The check consumes no shares.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="caller" type="string"/>
+      <arg name="target" type="string"/>
+      <arg name="pending_alias" type="string" allow-null="true"/>
+    </request>
+
+    <event name="thread_allowances" since="3">
+      <description summary="answer a thread allowance check">
+        Echo the request serial. Allowed is 1 when the caller covers the
+        target's access or YOLO mode is on. Stop overrides both.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="allowed" type="uint"/>
     </event>
   </interface>
 

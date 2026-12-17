@@ -141,7 +141,7 @@ fn opencode_instance(
     })
 }
 
-fn claude_instance(id: &str, name: &str, config_dir: &Path, script: &Path, log: Option<&Path>) -> Value {
+pub(super) fn claude_instance(id: &str, name: &str, config_dir: &Path, script: &Path, log: Option<&Path>) -> Value {
     write_atomic(
         &config_dir.join("account.json"),
         &serde_json::to_vec(&json!({

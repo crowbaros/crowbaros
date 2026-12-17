@@ -197,6 +197,8 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_LAUNCH_THREAD,
         crate::mcp::TOOL_DELEGATE,
         crate::mcp::TOOL_CANCEL_TASK,
+        crate::mcp::TOOL_SEND_THREAD,
+        crate::mcp::TOOL_STOP_THREAD,
     ] {
         let key = prefixed_tool_name(tool);
         permission.insert(key.clone(), rules_for(documents, agent_name, &key));

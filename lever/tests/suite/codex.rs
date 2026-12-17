@@ -1863,7 +1863,14 @@ fn bridge_reviews_require_a_live_main_session_and_return_one_receipt() {
         ]),
     );
     let result = tool_results(&mut peer, &parent, n);
-    for tool in ["review_targets", "delegate", "task_result", "cancel_task"] {
+    for tool in [
+        "review_targets",
+        "delegate",
+        "task_result",
+        "cancel_task",
+        "send_thread",
+        "stop_thread",
+    ] {
         assert!(result["tools"].as_array().unwrap().contains(&json!(tool)), "{tool}");
     }
     let replies = &result["replies"];
@@ -2137,5 +2144,141 @@ fn codex_surface_compact_on_resume_leaves_the_snapshot_for_the_next_prompt() {
             context,
             "{text}"
         );
+    }
+}
+
+fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> RunningLever {
+    std::fs::write(dir.join("full"), "").unwrap();
+    std::fs::write(dir.join("workspace"), "example").unwrap();
+    let file = dir.join("settings.json");
+    instances.push(codex_instance("fixture", "Fixture", dir));
+    let settings = json!({"version":1,"instances":instances,"new_thread":{}});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            file.display().to_string(),
+            "--cgroup-dir".into(),
+            dir.join("no-cgroups").display().to_string(),
+            "--fulcrum-wayland-socket".into(),
+            socket.display().to_string(),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn a_scripted_bridge_send_requires_the_live_main_process_and_an_affirmative_fulcrum_reply() {
+    for (version, coverage) in [(1, None), (2, None), (3, Some(false)), (3, Some(true))] {
+        let dir = TempDir::new();
+        let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, Vec::new());
+        {
+            let mut state = fulcrum.state.lock().unwrap();
+            state.manager_version = version;
+            state.thread_allowances = coverage;
+        }
+        let project = dir.0.join("Book");
+        std::fs::create_dir(&project).unwrap();
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut peer = handshake(&lever.person);
+        let id = call(&mut peer, json!({"op":"open-project","path":project}))["project"].clone();
+        assert!(id.is_string());
+        let mut start = |text: &str| {
+            let sent = call(
+                &mut peer,
+                json!({"op":"send","cwd":project,"instance":"fixture","text":text}),
+            );
+            let thread = sent["thread"].as_str().unwrap().to_owned();
+            assert_eq!(text_of(&turn_events(&mut peer, &thread, 1)), "answered");
+            thread
+        };
+        let main = start("Index");
+        let target = start("Chapter");
+        let renamed = call(
+            &mut peer,
+            json!({"op":"rename","thread":target,"title":"Chapter [two]"}),
+        );
+        assert_eq!(renamed["reply"], "ok", "{renamed}");
+        crate::common::wait_until("two recognized threads", || {
+            let list = call(&mut peer, json!({"op":"list"}));
+            list["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| t["project"] == id)
+                .count()
+                == 2
+        });
+        let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Revise this chapter."}});
+        let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+        let mut calls = Vec::new();
+        for tool in [&send, &stop] {
+            for caller in ["absent", "worker"] {
+                let mut denied = tool.clone();
+                denied["caller"] = json!(caller);
+                calls.push(denied);
+            }
+        }
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &target);
+        calls.push(send);
+        let turn = send_calls(&dir.0, &mut peer, &main, json!(calls));
+        let response = tool_results(&mut peer, &main, turn);
+        let replies = response["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 5);
+        assert!(replies[..4].iter().all(|r| r["error"].is_string()), "{replies:?}");
+        if coverage == Some(true) {
+            assert_eq!(replies[4]["delivered"], "started", "{replies:?}");
+            assert_eq!(replies[4]["thread_id"], target);
+            assert_eq!(
+                replies[4]["link"],
+                format!(r"[Chapter \[two\]](crowbar-thread://{target})")
+            );
+            assert_eq!(text_of(&turn_events(&mut watcher, &target, 2)), "answered");
+        }
+        let turn = send_calls(&dir.0, &mut peer, &main, json!([stop]));
+        let stopped = tool_results(&mut peer, &main, turn);
+        let result = &stopped["replies"][0];
+        if coverage == Some(true) {
+            assert_eq!(result["thread_id"], target, "{result}");
+            assert_eq!(result["stopped"], false);
+            assert_eq!(result["state"], "done");
+        } else {
+            for reply in [&replies[4], result] {
+                assert!(
+                    reply["error"].as_str().is_some_and(|e| e.contains("Fulcrum")),
+                    "{reply}"
+                );
+            }
+        }
+        if coverage == Some(true) {
+            let plan = call(&mut peer, json!({"op":"send","thread":main,"text":"/plan on"}));
+            assert!(text_of(&turn_events(&mut peer, &main, plan["turn"].as_u64().unwrap())).contains("Planning on"));
+            let n = send_calls(
+                &dir.0,
+                &mut peer,
+                &main,
+                json!([
+                    {"name":"send_thread","arguments":{"thread_id":target,"message":"Plan must not send."}},
+                    {"name":"stop_thread","arguments":{"thread_id":target}}
+                ]),
+            );
+            let blocked = tool_results(&mut peer, &main, n);
+            for reply in blocked["replies"].as_array().unwrap() {
+                assert!(
+                    reply["error"].as_str().is_some_and(|err| err.contains("Plan")),
+                    "{reply}"
+                );
+            }
+        }
+        let record = resume(&mut peer, &target);
+        let turns = record["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), if coverage == Some(true) { 2 } else { 1 });
+        if let Some(follow_up) = turns.get(1) {
+            assert_eq!(follow_up["message"], "Revise this chapter.");
+        }
     }
 }

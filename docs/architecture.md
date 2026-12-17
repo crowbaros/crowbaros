@@ -370,6 +370,13 @@ that takes no other program's word for who is asking.
   request only while the desktop is unlocked, the Agent's surface is showing,
   and it has just seen the person's own input there. Shares are kept in
   memory alone, and end when Lever or Fulcrum restarts.
+  Version 3 of Lever's private `crowbar_agent_manager_v1` lets Lever ask
+  whether one thread covers another's root and share allowances before
+  a send or Stop. Fulcrum checks both threads and the destination's pending
+  share alias together. It compares the resource, kind of access and pinned
+  workspace, including one-use shares. The check grants, transfers and
+  consumes no access. Lever accepts a reply only for the pending serial
+  on the same connection, before its deadline.
 - **An app is offered what a program is on any desktop**, ordinary screencopy
   included. It is refused the capture and the list of windows that go by
   shares, virtual input, the actions on windows, and every one of the Agent's
@@ -1015,6 +1022,16 @@ today from the deliveries that establish these guarantees.
   or visible Asks on version 2 of the private Wayland manager. Use that
   set for pending root decisions. A helper connecting or an automatic
   allowance needs no answer from the person.
+- **A thread action needs a live caller.** Bind the bridge call to its
+  process, authenticated harness, main session and turn. Require the
+  same project membership as a history read and verify both folders and
+  their enclosing limits. Neither a launch receipt nor an action grants
+  access to history. Fulcrum's version 3 manager checks root and share
+  allowances. A Request covers one action with its exact destination,
+  settings and message. Recheck after approval, at restart, before steering
+  or queueing and before handing a prompt to the harness. Keep authority
+  in memory. Mark queued messages that depend on it so recovery drops them.
+  See [Lever's thread tools](../lever/README.md#sending-and-stopping-another-thread).
 - **Fork at a fixed message.** Fork and Branch from here use one operation.
   Resolve the latest completed reply or the selected message when the
   person invokes it. Persist the source thread and message IDs with the
