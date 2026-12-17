@@ -326,6 +326,29 @@ fn a_long_action_reports_output_keeps_stop_responsive_and_dies_when_the_caller_g
 }
 
 #[test]
+fn stopping_an_idle_thread_stops_the_persons_attached_project_action() {
+    let dir = TempDir::new();
+    let (lever, mut peer, thread, request) = launch_with_actions(
+        &dir.0,
+        "ask-first",
+        json!([]),
+        "printf ready; sleep 2; printf late > unexpected",
+    );
+    let mut drawer = watch(&lever);
+    let mut person = handshake(&lever.person);
+    write_frame(&mut peer, &request).unwrap();
+    let progress = read_until(&mut drawer, |v| {
+        v["event"] == "project-script" && v["stdout"] == "ready"
+    });
+    assert_eq!(progress["thread_id"], thread);
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let result = read_until(&mut peer, |v| v["reply"] == "project-script");
+    assert_eq!(result["run_id"], progress["run_id"]);
+    assert_eq!(result["status"], "stopped", "{result}");
+    assert!(!dir.0.join("work/unexpected").exists());
+}
+
+#[test]
 fn a_clean_lever_shutdown_stops_an_action_before_the_first_turn_and_its_children() {
     let dir = TempDir::new();
     let command = "trap '' TERM; sleep 4 & echo $! > child; printf ready; wait";
