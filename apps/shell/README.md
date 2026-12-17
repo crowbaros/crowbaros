@@ -1067,8 +1067,9 @@ historical behavior evidence, not a current Fedora workflow.
 - The new thread opens with an empty message box in the same project or
   in **No project**. Follow **From** to the exact message and the link
   under it to return. The source keeps its draft, pending requests,
-  queued messages, Shares and root allowance. Stop applies to the thread
-  you are looking at.
+  queued messages, Shares and root allowance. The fork starts in the
+  source's mode, so a source in **Full access** makes a fork in Full
+  access. Stop applies to the thread you are looking at.
 - Both threads work in the same folder unless you choose **Separate copy**
   in the fork before its first send. Choose a saved copy or ask to create
   one. Only creating a copy can create a Git branch or worktree. Forking

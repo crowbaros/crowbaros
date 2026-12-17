@@ -3498,7 +3498,9 @@ or restart. Another point needs a new key.
 Lever saves the conversation text through that point, including the
 answer up to a selected follow-up. The `fork` field in the list and on
 resume identifies the source and point. The source keeps its draft,
-queue, permissions, shares, requests and running work. Neither action
+queue, root allowance, shares, requests and running work. The fork
+starts with the source's mode, Model and effort, so a source in Full
+access makes a fork in Full access. Neither action
 starts a harness, edits files or makes a Git branch. Stop applies to
 each thread independently. If the source owns a managed copy, it keeps
 that copy. The fork starts in the registered folder the copy came from.

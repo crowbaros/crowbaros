@@ -264,7 +264,7 @@ impl AgentSurface {
             .line_height(px(17.))
             .text_color(rgb(p.muted))
             .child(detail)
-            .child("Attachments, desktop context, tool activity, shares and permissions stay with the source.")
+            .child("Attachments, desktop context, tool activity, shares and root allowance stay with the source. The mode carries over.")
             .child(div().text_color(rgb(p.text)).child(label));
         if fresh && row.project.is_some() {
             let action = ThreadAction::ForkFolder(FolderAction::Show);
