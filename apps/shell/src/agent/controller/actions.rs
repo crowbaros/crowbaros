@@ -680,6 +680,9 @@ impl AgentController {
                 if !self.state.connected() {
                     return false;
                 }
+                if let Some(view) = &mut self.unfolded.changes {
+                    view.previous_requested = true;
+                }
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns {
                     thread: thread.to_owned(),
                     before,

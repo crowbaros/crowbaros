@@ -116,6 +116,52 @@ fn changes_remain_optional_and_select_the_latest_turn_with_files() {
 }
 
 #[test]
+fn the_previous_arrow_opens_an_earlier_comparison_as_soon_as_its_page_arrives() {
+    for intent in ["previous", "restore", "dismiss", "switch"] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(event(json!({"reply":"resumed","thread":"t-1","more":true,"turns":[
+            {"turn":3,"message":"Edit","state":"done","changes":{"files":1,"incomplete":false}},
+            {"turn":4,"message":"Read","state":"done","changes":{"files":0,"incomplete":false}}
+        ]})));
+        act(&mut ctrl, ThreadAction::ChangeView);
+        if intent != "restore" {
+            let effects = act(&mut ctrl, ThreadAction::EarlierTurns);
+            assert!(has_command(&effects, |cmd| matches!(
+                cmd, AgentCommand::EarlierTurns { thread, before: 3 } if thread == "t-1"
+            )));
+        }
+        if intent == "dismiss" {
+            ctrl.handle_intent(AgentIntent::Dismiss);
+        } else if intent == "switch" {
+            act(
+                &mut ctrl,
+                ThreadAction::Changes {
+                    thread: "t-1".into(),
+                    turn: 4,
+                    file: None,
+                },
+            );
+        }
+        let effects = ctrl.handle_event(event(json!({"reply":"turns","thread":"t-1","turns":[
+            {"turn":1,"message":"Write","state":"done","changes":{"files":3,"incomplete":false}},
+            {"turn":2,"message":"Question","state":"done"}
+        ]})));
+        let shown = ctrl.render_snapshot().changes.map(|view| view.turn);
+        assert_eq!(
+            shown,
+            match intent {
+                "previous" => Some(1),
+                "restore" => Some(3),
+                "switch" => Some(4),
+                _ => None,
+            },
+            "{intent}"
+        );
+        assert_eq!(reads(&effects, None), intent == "previous");
+    }
+}
+
+#[test]
 fn a_late_reply_cannot_replace_a_different_file_or_reopen_a_closed_view() {
     let mut ctrl = controller_with_two_threads();
     assert!(!reads(&ctrl.handle_event(resumed()), None));

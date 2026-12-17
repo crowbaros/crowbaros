@@ -240,11 +240,7 @@ impl AgentSurface {
             previous,
             "earlier-change",
             "chevron-left",
-            if earlier.is_none() && state.earlier_before().is_some() {
-                "Load earlier turns"
-            } else {
-                "Previous turn"
-            },
+            "Previous turn",
             &back,
         ))
         .child(div().font(face).text_size(px(style::UI)).child(number))

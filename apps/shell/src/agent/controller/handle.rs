@@ -225,7 +225,14 @@ impl AgentController {
                 | AgentEvent::ReviewParent { .. }
                 | AgentEvent::EarlierTurns { .. }
         );
+        let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
         let changed = self.state.apply(event, self.drawer_up);
+        if earlier
+            && changed
+            && let Some(command) = self.unfolded.earlier_changes(&self.state)
+        {
+            effects.push(AgentEffect::SendLeverCommand(command));
+        }
         if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
                 "The available choices changed. Check them and send again.".into(),

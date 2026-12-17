@@ -27,6 +27,7 @@ pub(crate) struct OpenChanges {
     pub(crate) summary: ChangeSummary,
     pub(crate) thread: String,
     pub(crate) turn: u64,
+    pub(super) previous_requested: bool,
     pub(crate) files: ChangeRead<Vec<ChangedFile>>,
     pub(crate) diff: Option<(u32, ChangeRead<String>)>,
 }
@@ -116,6 +117,16 @@ impl Unfolded {
         self.header_menu = false;
     }
 
+    pub(super) fn earlier_changes(&mut self, state: &AgentState) -> Option<AgentCommand> {
+        let view = self.changes.as_mut()?;
+        if !std::mem::take(&mut view.previous_requested) {
+            return None;
+        }
+        let turn = state.change_turns().rev().find(|t| t.turn < view.turn)?.turn;
+        let thread = view.thread.clone();
+        self.toggle_changes(state, thread, turn, None)
+    }
+
     pub(super) fn toggle_changes(
         &mut self,
         state: &AgentState,
@@ -140,6 +151,7 @@ impl Unfolded {
             if files.get(index as usize)?.detail != ChangeDetail::Text {
                 return None;
             }
+            view.previous_requested = false;
             if view.diff.as_ref().is_some_and(|(shown, _)| *shown == index) {
                 view.diff = None;
                 return None;
@@ -153,6 +165,7 @@ impl Unfolded {
                 summary,
                 thread: thread.clone(),
                 turn,
+                previous_requested: false,
                 files: if summary.files > 0 {
                     ChangeRead::Loading
                 } else if summary.incomplete {
