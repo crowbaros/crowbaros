@@ -25,6 +25,10 @@ impl Pair {
     }
 
     fn with_instances(mode: &str, other: bool) -> Self {
+        Self::in_project(mode, other, None)
+    }
+
+    fn in_project(mode: &str, other: bool, before_registration: Option<&str>) -> Self {
         let dir = TempDir::new();
         let fulcrum = FakeShareFulcrum::start(&dir.0);
         let state = dir.0.join("state");
@@ -57,22 +61,35 @@ impl Pair {
             catalog::settle_instances(&mut service, &mut log);
         }
         let project = dir.0.join("Book");
+        let start = |service: &mut Service, log: &mut Log, session: &str| {
+            let (text, mode) = if session == "main" {
+                ("Index", mode)
+            } else {
+                ("Chapter", "ask-first")
+            };
+            let send = json!({"op":"send","text":text,"cwd":project,"mode":mode,"instance":"fake"});
+            let reply = service
+                .handle_request(2, true, false, &send, log)
+                .reply
+                .unwrap_or_else(|| project_reply(service, log, 2));
+            assert_eq!(reply["reply"], "sent", "{reply}");
+            let thread = reply["thread"].as_str().unwrap().to_owned();
+            drive_init_and_session(service, &harness, log, &thread, session, mode);
+            thread
+        };
+        let early = before_registration.map(|session| {
+            std::fs::create_dir(&project).unwrap();
+            let thread = start(&mut service, &mut log, session);
+            std::fs::rename(&project, dir.0.join("Original")).unwrap();
+            (session, thread)
+        });
         let open = json!({"op":"open-project","path":project,"create":true});
         assert!(service.handle_request(1, true, false, &open, &mut log).reply.is_none());
         project_reply(&mut service, &mut log, 1);
-        let mut start = |text: &str, session: &str, mode: &str| {
-            let send = json!({"op":"send","text":text,"cwd":project,"mode":mode,"instance":"fake"});
-            let reply = service
-                .handle_request(2, true, false, &send, &mut log)
-                .reply
-                .unwrap_or_else(|| project_reply(&mut service, &mut log, 2));
-            assert_eq!(reply["reply"], "sent", "{reply}");
-            let thread = reply["thread"].as_str().unwrap().to_owned();
-            drive_init_and_session(&mut service, &harness, &mut log, &thread, session, mode);
-            thread
-        };
-        let caller = start("Index", "main", mode);
-        let target = start("Chapter", "chapter", "ask-first");
+        let [caller, target] = ["main", "chapter"].map(|session| match &early {
+            Some((first, thread)) if session == *first => thread.clone(),
+            _ => start(&mut service, &mut log, session),
+        });
         let (auth, token) = mcp_credentials(&harness, &caller);
         let deadline = Instant::now() + Duration::from_secs(2);
         while db
@@ -366,6 +383,41 @@ fn auto_waits_behind_a_non_steerable_turn_and_checks_again_at_drain_and_prompt()
     pair.finish();
     pair.wait_for(|c| matches!(c,RecordedCall::SendPrompt{turn:2,text,..} if text.contains("footnotes")));
     assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 3);
+}
+
+#[test]
+fn a_message_from_the_person_follows_a_dropped_thread_send_in_the_same_queue() {
+    let mut pair = Pair::new("full-access");
+    let queued = result(&pair.response(&pair.send("queue")));
+    let message = json!({"op":"send","thread":pair.target,"text":"Keep the conclusion."});
+    let person = pair
+        .service
+        .handle_request(3, true, false, &message, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(person["reply"], "queued", "{person}");
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &pair.caller, 1);
+    pair.finish();
+    let prompt = pair.wait_for(|c| matches!(c, RecordedCall::SendPrompt { .. }));
+    assert!(
+        matches!(prompt, RecordedCall::SendPrompt { thread_id, turn: 2, text, .. }
+        if thread_id == pair.target && text == "Keep the conclusion.")
+    );
+    let history = pair
+        .service
+        .handle_request(
+            4,
+            true,
+            false,
+            &json!({"op":"resume","thread":pair.target}),
+            &mut pair.log,
+        )
+        .reply
+        .unwrap();
+    let pending = &history["turns"][0]["queued"];
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["queued"], queued["queued_id"]);
+    assert_eq!(pending[0]["state"], "dropped");
 }
 
 #[test]
@@ -1377,6 +1429,18 @@ fn a_catalog_probe_cannot_finish_a_restart_after_the_main_session_changed() {
     pair.catalog("alpha", &["ask-first", "plan"]);
     assert_eq!(pair.next()["ok"], false);
     pair.assert_no_delivery();
+}
+
+#[test]
+fn a_session_opened_before_registration_cannot_send_or_stop_work_in_a_replacement_folder() {
+    for session in ["main", "chapter"] {
+        let mut pair = Pair::in_project("full-access", false, Some(session));
+        let refused = pair.response(&pair.call(json!({"thread_id":"t-ffffffffffff"})));
+        assert_eq!(pair.response(&pair.send("queue")), refused, "{session}");
+        assert_eq!(pair.response(&pair.stop()), refused, "{session}");
+        pair.assert_no_delivery();
+        assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    }
 }
 
 #[test]

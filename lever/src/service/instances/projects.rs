@@ -78,9 +78,13 @@ impl VerifiedScope {
         ]
         .into_iter()
         .all(|(thread, cwd, folders)| {
-            service
-                .session_catalog_folder(thread)
-                .is_none_or(|expected| expected == FolderFingerprint::checked(folders))
+            let current = match service.session_catalog_folder(thread) {
+                Some(expected) => expected == FolderFingerprint::checked(folders),
+                None => service.thread_harness(thread).is_none_or(|harness| {
+                    harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
+                }),
+            };
+            current
                 && record
                     .verified_project(thread, cwd, folders)
                     .is_ok_and(|owner| owner.as_ref() == Some(&scope.id))

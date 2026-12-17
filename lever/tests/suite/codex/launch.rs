@@ -1508,13 +1508,17 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
         let target = send_in_mode(&mut peer, destination, "unrestricted", "Chapter");
         wait_for_project(&mut peer, &parent, &project);
         wait_for_project(&mut peer, &target, &project);
+        let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Use the original folder."}});
+        let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+        let hold = dir.0.join("hold-check");
+        fs::write(&hold, "").unwrap();
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, stop]));
+        wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
         let original = book.join("Original");
         fs::rename(&notes, &original).unwrap();
         fs::create_dir(&notes).unwrap();
         fs::rename(original.join("Chapter"), &chapter).unwrap();
-        let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Use the original folder."}});
-        let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
-        let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, stop]));
+        fs::remove_file(hold).unwrap();
         let refused = tool_results(&mut peer, &parent, turn);
         assert_eq!(refused["replies"].as_array().unwrap().len(), 2);
         for reply in refused["replies"].as_array().unwrap() {
@@ -1522,6 +1526,9 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
             assert!(!reply.to_string().contains(&target));
         }
         assert_eq!(resume(&mut peer, &target)["turns"].as_array().unwrap().len(), 1);
+        let changed = if change_caller { &parent } else { &target };
+        let blocked = call(&mut peer, json!({"op":"send","thread":changed,"text":"Check again"}));
+        assert_eq!(blocked["code"], "project-error", "{blocked}");
         fs::rename(&chapter, original.join("Chapter")).unwrap();
         fs::remove_dir(&notes).unwrap();
         fs::rename(&original, &notes).unwrap();

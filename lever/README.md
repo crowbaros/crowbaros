@@ -2510,10 +2510,14 @@ requires it. A harness can also apply its own permission rules.
 
 For both actions, Lever checks the caller, both folders and the harness
 restrictions in Lever Settings and enclosing folders. It rechecks them
-before delivery. Fulcrum's version 3 manager must confirm that the caller covers the destination's
-root and share allowances, including pending shares, or that YOLO mode
-is on. A machine-wide Stop blocks both tools. A missing or older Fulcrum
-manager also blocks them. The action transfers no shares or allowances.
+before delivery. If either session began before the project was registered
+and Lever cannot verify the running harness's folder, continue that thread
+from the drawer before trying again.
+
+Fulcrum's version 3 manager must confirm that the caller covers the
+destination's root and share allowances, including pending shares, or that
+YOLO mode is on. A machine-wide Stop blocks both tools. A missing or older
+Fulcrum manager also blocks them. The action transfers no shares or allowances.
 Lever admits up to 16 pending calls with a 180-second deadline and keeps
 up to 64 messages awaiting queue or steering delivery.
 
