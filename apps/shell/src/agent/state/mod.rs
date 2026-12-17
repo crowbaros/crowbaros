@@ -1393,6 +1393,7 @@ impl AgentState {
         self.cwd.chosen = true;
         self.restore_new_thread_pick(
             Some(&source.instance),
+            false,
             Some(&source.model),
             Some("read-only+never".into()),
             Some(source.effort.clone()),
