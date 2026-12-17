@@ -921,8 +921,13 @@ historical behavior evidence, not a current Fedora workflow.
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once
   (`end_root_allowance`). When the thread is narrow the three sit
-  in one menu (`thread-more`), and the amber chip stays in the header.
-  Tab reaches each, and Enter takes it. Fulcrum's ask for a thread's act also offers
+  in one menu under **More** (`thread-more`), and the amber chip stays in
+  the header. Enter on More opens the menu on its first item that can be
+  taken. Tab and Shift+Tab or Down and Up move among its items only, Enter
+  takes one, and Escape closes the menu and returns to More. A taken item
+  returns the keyboard to More, or to the message box when the pointer
+  opened the menu. The menu closes when the header grows wide enough to
+  show the three itself. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for
   (`thread_title`), so the ask names the thread by its title beside its ID. Fulcrum's `root` event says what is on; the shell
