@@ -1803,7 +1803,7 @@ impl Service {
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
         match self.resume_snapshot(thread_id) {
             Ok(Some(record)) => RequestOutcome {
-                reply: Some(WireReply::Resumed(record).into()),
+                reply: Some(WireReply::Resumed(Box::new(record)).into()),
                 subscribe: Some(thread_id.to_string()),
                 broadcasts: Vec::new(),
             },

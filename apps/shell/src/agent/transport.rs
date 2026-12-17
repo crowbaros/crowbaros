@@ -870,7 +870,7 @@ fn resume_thread_before(
         });
     }
     match read_bootstrap_reply(stream, deadline) {
-        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(r)))),
+        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r)))),
         Ok(Reply::Error {
             code: ErrorCode::NoThread,
             thread: None,

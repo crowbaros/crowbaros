@@ -554,7 +554,7 @@ pub enum Reply {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]
         threads: Vec<ThreadSummary>,
     },
-    Resumed(ResumedWire),
+    Resumed(Box<ResumedWire>),
     RequestSource {
         link: RequestLink,
         #[serde(default, skip_serializing_if = "Option::is_none")]

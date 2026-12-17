@@ -195,7 +195,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             threads,
             finished: false,
         }),
-        WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
+        WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
         WireReply::Text(slice) if slice.text == crowbar_protocol::lever::TurnText::Answer => {
             Some(AgentEvent::AnswerSlice(slice))
