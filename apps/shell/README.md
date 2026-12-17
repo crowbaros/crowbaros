@@ -917,11 +917,21 @@ historical behavior evidence, not a current Fedora workflow.
   [Duration menu in One Light](docs/assets/yolo-duration.webp) ·
   [Keyboard focus in One Dark](docs/assets/yolo-duration-dark.webp)
 
-  A thread's header holds its root allowance beside **Make a project**:
+  A thread's header holds **Fork** and its root allowance beside **Make a project**:
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once
-  (`end_root_allowance`). When the thread is narrow the two sit
-  in one menu (`thread-more`), and the amber chip stays in the header. Fulcrum's ask for a thread's act also offers
+  (`end_root_allowance`). When the thread is narrow the three sit
+  in one menu under **More** (`thread-more`), and the amber chip stays in
+  the header. Enter on More opens the menu on its first item that can be
+  taken. Tab and Shift+Tab or Down and Up move among its items only, Enter
+  takes one, and Escape closes the menu and returns to More. Other plain
+  keys stay with the open menu. A taken item returns the keyboard to More,
+  or to the message box when the pointer opened the menu. A click outside
+  the menu only closes it. Opening the menu puts away Share and the model
+  picker. The request chooser, Ctrl+K, Ctrl+L to the list beside and the
+  model picker put the menu away in turn. The menu closes when the header
+  grows wide enough to show the three itself, and the keyboard on More or
+  in the menu moves to the message box. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for
   (`thread_title`), so the ask names the thread by its title beside its ID. Fulcrum's `root` event says what is on; the shell
@@ -1054,6 +1064,28 @@ historical behavior evidence, not a current Fedora workflow.
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
+- To continue independently, choose **Fork** in the thread menu or the thread's header, or press
+  `Ctrl+K`, type `fork` and press Enter. The menu shows the last completed
+  reply. You can fork while the Agent works on a later turn. Before the
+  first reply finishes, there is no reply to fork from. To start at an
+  earlier reply, a question or a follow-up, open **…** on that message or
+  right-click it and choose **Branch from here**. An attached Side offers
+  neither until it is made independent, and its Fork reads **Make
+  independent first**. A thread whose project Lever cannot decide reads
+  **Choose project first**, an archived thread reads **Restore first**,
+  and a child thread reads **Not for a child thread**.
+- The new thread opens with an empty message box in the same project or
+  in **No project**. Follow **From** to the exact message and the link
+  under it to return. The source keeps its draft, pending requests,
+  queued messages, Shares and root allowance. The fork starts in the
+  source's mode, so a source in **Full access** makes a fork in Full
+  access. Stop applies to the thread you are looking at.
+- Both threads work in the same folder unless you choose **Separate copy**
+  in the fork before its first send. Choose a saved copy or ask to create
+  one. Only creating a copy can create a Git branch or worktree. Forking
+  copies conversation text and leaves the files alone. If the harness
+  cannot fork at the chosen reply, a new session starts with up to 64 KiB
+  of that text. The Agent can read more of the saved conversation on demand.
 - **New thread**, `/new` or `Ctrl+N` opens a draft in the focused project.
   In **All projects** it opens a draft in **No project**. Its first message
   starts in the person's home, even after working in a project.

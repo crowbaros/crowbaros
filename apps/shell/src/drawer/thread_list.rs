@@ -2,7 +2,7 @@
 mod menu;
 mod position;
 mod requests;
-use crowbar_protocol::lever::UpdateProject;
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
 pub(super) use requests::control_id as request_control;
 use std::collections::{HashMap, HashSet};
@@ -95,6 +95,10 @@ pub(crate) enum Rename {
 pub(crate) struct ThreadMenu {
     id: String,
     kind: RowKind,
+    reply: Option<u64>,
+    message: Option<ForkPoint>,
+    query: Option<String>,
+    from_row: bool,
     /// Where the pointer was, or the row is, from the surface's corner.
     pub(crate) at: Point<Pixels>,
     /// The item the keys are on, counted through the menu's groups.
@@ -107,6 +111,30 @@ pub(crate) struct ThreadMenu {
     pub(crate) copy_beside: bool,
     /// The item of that menu the keys are on.
     pub(crate) copy_row: Option<usize>,
+}
+
+impl ThreadMenu {
+    /// The control of the row the menu belongs to.
+    fn source(&self) -> String {
+        match &self.kind {
+            RowKind::Thread => format!("thread:{}", self.id),
+            RowKind::Draft => self.id.clone(),
+            RowKind::Project { source } => source.clone(),
+        }
+    }
+
+    fn groups(&self, row: &agent::types::ThreadSummary, connected: bool) -> Vec<Vec<MenuEntry>> {
+        if self.message.is_some() {
+            return rows::message_menu(connected);
+        }
+        let mut thread = row.clone();
+        thread.last_reply = self.reply;
+        if let Some(query) = &self.query {
+            rows::commands(&thread, connected, query)
+        } else {
+            rows::thread_menu(&thread, connected)
+        }
+    }
 }
 
 /// The next item a key moves to from `from`, skipping what cannot be taken.
@@ -706,6 +734,7 @@ impl AgentSurface {
                     && !self.navigation().rows.is_empty()
                     && style::layout_for(w.viewport_size().width.into()) == style::Layout::Split
                 {
+                    self.put_away_header_menus(w, cx);
                     self.focus_list_start(w, cx);
                     return true;
                 }

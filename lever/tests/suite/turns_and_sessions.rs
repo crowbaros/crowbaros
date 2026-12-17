@@ -706,7 +706,9 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "cancel-project-copy",
                 "cancel-project-script",
                 "run-project-script",
+                "choose-fork-copy",
                 "create-project-copy",
+                "fork-thread",
                 "delete",
                 "commands",
                 "efforts",
@@ -762,6 +764,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "efforts",
                 "error",
                 "free-models",
+                "forked",
+                "fork-folder",
                 "list",
                 "mode-set",
                 "model-set",
@@ -1344,6 +1348,25 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
     record(starting, &mut seen_replies, &mut seen_events);
     record(completed, &mut seen_replies, &mut seen_events);
+    let sent = ask_lever(
+        &mut person,
+        json!({"op":"send","project":opened["project"],"cwd":book.0,"text":"Read"}),
+    );
+    let source = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, source, 1);
+    let mut fork = example("fork-thread");
+    fork["thread"] = json!(source);
+    fork["point"]["turn"] = json!(1);
+    let forked = ask_lever(&mut person, fork);
+    assert_eq!(forked["reply"], "forked", "{forked}");
+    let mut choose = example("choose-fork-copy");
+    choose["thread"] = forked["thread"].clone();
+    choose["project"] = opened["project"].clone();
+    choose["copy"] = seen_replies["project-copy"]["copy"]["id"].clone();
+    let folder = ask_lever(&mut person, choose);
+    assert_eq!(folder["reply"], "fork-folder", "{folder}");
+    record(forked, &mut seen_replies, &mut seen_events);
+    record(folder, &mut seen_replies, &mut seen_events);
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     assert_eq!(seen_reply_names, doc_replies);

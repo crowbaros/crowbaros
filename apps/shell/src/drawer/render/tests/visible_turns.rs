@@ -279,6 +279,19 @@ fn keyboard_navigation_can_reach_an_earlier_link_in_a_long_thread(cx: &mut TestA
     for _ in 0..3 {
         next_frame(win);
     }
+    let on_link = |win: &mut gpui::VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.role() == gpui::Role::Link)
+    };
+    for _ in 0..90 {
+        if on_link(win) {
+            break;
+        }
+        win.simulate_keystrokes("shift-tab");
+        next_frame(win);
+    }
     view.read_with(win, |v, _| {
         assert!(
             crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
@@ -301,6 +314,7 @@ fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppCo
         let remember = |thread: &str, turn| AgentIntent::RememberPlace {
             thread: thread.into(),
             place: ReadingPlace {
+                message: None,
                 offset: 0,
                 turn,
                 distance: -20,
@@ -534,6 +548,7 @@ fn a_large_wheel_step_from_a_saved_place_does_not_skip_to_the_end(cx: &mut TestA
         m.agent.handle_intent(AgentIntent::RememberPlace {
             thread: "parent".into(),
             place: ReadingPlace {
+                message: None,
                 offset: 0,
                 turn: 64,
                 distance: -20,

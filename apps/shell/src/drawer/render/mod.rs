@@ -43,6 +43,7 @@ mod changes;
 mod chrome;
 mod controls;
 mod evidence;
+mod forks;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -53,7 +54,7 @@ mod side;
 mod tests;
 mod turn;
 
-use super::reading::NEWEST_HEIGHT;
+use super::{focus::HeaderMenuFocus, reading::NEWEST_HEIGHT};
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
@@ -78,6 +79,7 @@ use quotes::{
 };
 pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands, quote_preview};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
+use std::rc::Rc;
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
 use turn::{
@@ -100,6 +102,27 @@ fn top_fade(p: Palette) -> Div {
 }
 
 impl AgentSurface {
+    fn header_keys(&self) -> Option<Rc<HeaderMenuFocus>> {
+        self.scroll.header_menu.clone()
+    }
+
+    /// Tab or Shift+Tab: to the request chooser first, then an open menu or
+    /// quote, then the header menu, and otherwise along the drawer.
+    fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.request_key(if forward { "down" } else { "up" }, window, cx)
+            || self.thread_menu_open()
+            || self.has_quote_popover()
+        {
+            return;
+        }
+        if let Some(keys) = self.header_keys()
+            && self.step_header_menu(&keys, forward, window, cx)
+        {
+            return;
+        }
+        self.step_focus(forward, window, cx);
+    }
+
     fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if forward {
             Window::focus_next
@@ -120,6 +143,11 @@ impl AgentSurface {
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.clear_selection_frame_for_render();
+        let header_keys = self
+            .scroll
+            .header_menu
+            .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
+            .clone();
         let (p, mark_asset, controller, agent_view, mut widths) = {
             let m = self.model.read(cx);
             (
@@ -220,6 +248,16 @@ impl Render for AgentSurface {
         } else {
             style::layout_for(viewport_width)
         };
+        let header_layout = if split { Layout::Split } else { layout };
+        let inline_actions = chrome::header_shows_actions(
+            header_layout,
+            view == View::Thread && state.beside_parent().is_some(),
+            main_width,
+        );
+        if inline_actions && (controller.header_menu || header_keys.holds_keyboard(window)) {
+            let keys = header_keys.clone();
+            cx.defer_in(window, move |this, w, cx| this.fold_header_menu(&keys, w, cx));
+        }
         let column = main_width.min(style::COLUMN_MAX);
         let changes = controller
             .changes
@@ -486,6 +524,7 @@ impl Render for AgentSurface {
                     let mut body = column_body(range.start == 0, last);
                     let sel_ctx = surface.selection_render_ctx(state, &surface.scroll.active.handle, p, cx);
                     let turn_view = TurnView {
+                        reading: &surface.scroll.active,
                         short,
                         compact: layout == Layout::Single || column < 520.,
                         now,
@@ -508,6 +547,7 @@ impl Render for AgentSurface {
                             body = body.child(surface.review_group(&controller, group, p, now, cx));
                         }
                     }
+                    let mut fork_note = surface.fork_history_note(&controller, p, cx);
                     for turn in &state.turns()[range] {
                         for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
                             body = body.child(surface.move_divider_committed(state, moved, p));
@@ -518,6 +558,9 @@ impl Render for AgentSurface {
                                 .active
                                 .track(turn.turn, surface.turn(&controller, turn, &turn_view, window, cx)),
                         );
+                        if let Some((_, note)) = fork_note.take_if(|(boundary, _)| *boundary == turn.turn) {
+                            body = body.child(note);
+                        }
                     }
                     if last && let Some(pending) = state.pending_move() {
                         body = body.child(surface.move_divider_pending(state, pending, p));
@@ -739,10 +782,11 @@ impl Render for AgentSurface {
                 HeaderContext {
                     beside: parent.is_some(),
                     width: main_width,
-                    layout: if split { Layout::Split } else { layout },
+                    layout: header_layout,
                     view,
                     mark: mark(),
                     palette: p,
+                    keys: header_keys.clone(),
                 },
                 window,
                 cx,
@@ -767,6 +811,9 @@ impl Render for AgentSurface {
                     && !self.picker_open,
                 |main| main.child(self.project_bar(&controller, column, p, cx)),
             )
+            .when(in_thread && !self.picker_open, |main| {
+                main.children(self.fork_origin(&controller, p, cx))
+            })
             .when(
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
@@ -924,16 +971,8 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Next, w, cx| {
-                if !this.request_key("down", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
-                    this.step_focus(true, w, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Previous, w, cx| {
-                if !this.request_key("up", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
-                    this.step_focus(false, w, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &Next, w, cx| this.tab_step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| this.tab_step(false, w, cx)))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
                 if !this.request_key("up", w, cx) && !this.step_share_menu(true, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);
@@ -973,7 +1012,9 @@ impl Render for AgentSurface {
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) {
                     return;
                 }
-                if this.input.read(cx).has_context_menu() {
+                if this.thread_menu.is_some() {
+                    this.thread_menu_key("escape", w, cx);
+                } else if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                 } else if this.quote_comment_entity().read(cx).has_context_menu() {
                     this.quote_comment_entity()
@@ -1005,6 +1046,13 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if this.model.read(cx).agent.fork_folders_open() {
+                    if key == "escape" {
+                        this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.request_key(key, w, cx) {
                     cx.stop_propagation();
                     return;
@@ -1040,8 +1088,34 @@ impl Render for AgentSurface {
                     return;
                 }
                 if this.thread_menu.is_some() {
-                    if this.thread_menu_key(key, w, cx) {
+                    let chord = modifiers.control || modifiers.alt || modifiers.platform;
+                    if !chord && this.thread_menu_key(key, w, cx) {
                         cx.stop_propagation();
+                    }
+                    return;
+                }
+                if !(modifiers.control || modifiers.alt || modifiers.platform)
+                    && let Some(keys) = this.header_keys()
+                    && this.model.read(cx).agent.header_menu_open()
+                {
+                    if !modifiers.modified() && this.header_menu_key(&keys, key, w, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if !matches!(key, "tab" | "enter") {
+                        return;
+                    }
+                }
+                if modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && key == "k"
+                    && this.renaming.is_none()
+                    && !this.has_lightbox()
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.open_commands(w, cx);
                     }
                     return;
                 }
@@ -1373,7 +1447,9 @@ impl Render for AgentSurface {
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)));
-        let root = if showing_project_form {
+        let root = if let Some(folder) = controller.fork_folders.as_ref() {
+            root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
+        } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
@@ -1396,7 +1472,10 @@ impl Render for AgentSurface {
             )
             .children(self.selection_pill(state, p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
-            .children(self.header_menu_layer(&controller, p, cx))
+            .children(
+                self.header_menu_layer(&controller, &header_keys, p, cx)
+                    .filter(|_| !inline_actions),
+            )
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(self.request_layer(&controller, p, window, cx))

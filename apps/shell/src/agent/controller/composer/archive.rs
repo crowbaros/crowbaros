@@ -48,10 +48,14 @@ impl Composer {
     }
 
     pub(in crate::agent::controller) fn next_key(&mut self, owner: &str) -> Option<String> {
-        let archive = self.archive.as_mut()?;
         if !self.unsent_threads.iter().any(|draft| draft.id == owner) {
             return None;
         }
+        self.operation_key()
+    }
+
+    pub(in crate::agent::controller) fn operation_key(&mut self) -> Option<String> {
+        let archive = self.archive.as_mut()?;
         let key = archive.next_key;
         archive.next_key = key.wrapping_add(1);
         Some(format!("{key:032x}"))

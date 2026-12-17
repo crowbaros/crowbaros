@@ -201,6 +201,40 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForkMessage {
+    Message,
+    Steer(u32),
+    Reply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkPoint {
+    pub turn: u64,
+    pub message: ForkMessage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkThread {
+    pub thread: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<ForkPoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkOrigin {
+    pub thread: String,
+    pub point: ForkPoint,
+    #[serde(default)]
+    pub native: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WorkingFolderIdentity {
@@ -248,6 +282,10 @@ pub struct ThreadSummary {
     pub copy: Option<Box<super::copies::ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Box<ForkOrigin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -933,6 +971,8 @@ pub struct PromptSuggestion {
 pub struct ResumedWire {
     #[serde(flatten)]
     pub copy: Option<Box<super::copies::ThreadCopy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Box<ForkOrigin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<PromptSuggestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

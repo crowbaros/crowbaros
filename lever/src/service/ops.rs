@@ -489,6 +489,7 @@ impl Service {
         from_harness: Option<&str>,
     ) -> Option<String> {
         let reason = match kind {
+            HandoffKind::Fork => handoff::HandoffReason::Fork,
             HandoffKind::Tasks => return None,
             HandoffKind::Project => handoff::HandoffReason::Project { new_cwd: cwd },
             HandoffKind::Harness => handoff::HandoffReason::Harness {
@@ -1168,7 +1169,15 @@ impl Service {
                 "Check the project folder and send the Share again.",
             ));
         }
-        let outcome = self.start_project_check(None, ProjectCheck::Capture { id, cwd, reserved });
+        let outcome = self.start_project_check(
+            None,
+            ProjectCheck::Capture {
+                id,
+                thread: request.thread.clone(),
+                cwd,
+                reserved,
+            },
+        );
         if outcome.reply.is_some() {
             return Err(outcome);
         }
@@ -1794,7 +1803,7 @@ impl Service {
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
         match self.resume_snapshot(thread_id) {
             Ok(Some(record)) => RequestOutcome {
-                reply: Some(WireReply::Resumed(record).into()),
+                reply: Some(WireReply::Resumed(Box::new(record)).into()),
                 subscribe: Some(thread_id.to_string()),
                 broadcasts: Vec::new(),
             },
@@ -3653,7 +3662,11 @@ impl Service {
         if self.review_slot(&target.thread_id).is_some() {
             self.stop_harness_slot(&thread_key, "to verify the review session again", log);
         }
-        let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
+        let harness_start = if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
+            Err("Lever could not read the saved fork history. No message was sent.".into())
+        } else {
+            self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log)
+        };
         if harness_start.is_ok() {
             let folder = launch
                 .as_ref()

@@ -65,6 +65,21 @@ pub(crate) struct CatalogScope {
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    Forked {
+        key: String,
+        thread: String,
+        origin: crowbar_protocol::lever::ForkOrigin,
+    },
+    ForkFolder {
+        thread: String,
+        cwd: String,
+        copy: Option<String>,
+    },
+    ProjectCopies {
+        copies: Vec<crowbar_protocol::lever::ProjectCopyStatus>,
+        before: Option<String>,
+    },
+    ProjectCopy(Box<crowbar_protocol::lever::ProjectCopy>),
     PromptSuggestion {
         thread: String,
         turn: u64,
@@ -364,6 +379,10 @@ pub(crate) enum AgentCommand {
         thread: String,
         parent: String,
     },
+    Fork(crowbar_protocol::lever::ForkThread),
+    ProjectCopies(crowbar_protocol::lever::ProjectCopies),
+    CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
+    ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy),
     Promote {
         thread: String,
         task: String,

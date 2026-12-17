@@ -172,17 +172,20 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT l.folder_fingerprint,l.receipt,t.project_id,l.configured_access,l.project_baseline,
-                    t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
+                "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
+                    coalesce(l.configured_access,0),l.project_baseline,
+                    t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
                         AND f.path=t.cwd AND f.identity=l.folder_identity)),
-                    t.copy_id, NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
-             FROM thread_launches l JOIN threads t ON t.id=l.thread WHERE l.thread=?1",
-                [thread],
+                    t.copy_id, l.thread IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
+             FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
+             WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL)",
+                params![thread, cwd],
                 |r| {
                     Ok((
                         FolderFingerprint::from_bytes(r.get(0)?),
-                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<String>>(4)?,
@@ -200,6 +203,18 @@ impl Store {
         if !first && copy.is_none() {
             return Ok(None);
         }
+        let Some(receipt) = receipt else {
+            if !current || project.is_none() {
+                return Err("The project no longer matches the fork’s copy.".into());
+            }
+            return Ok(Some(crate::store::LaunchFolder {
+                first: false,
+                fingerprint,
+                access_matches: false,
+                configured_access: false,
+                project_baseline: None,
+            }));
+        };
         let launch: ThreadLaunch =
             serde_json::from_str(&receipt).map_err(|_| "Could not read the launch destination.")?;
         if launch.cwd != cwd && copy.is_none() {
@@ -316,10 +331,7 @@ impl Store {
                 {
                     return Err("The selected copy no longer matches the launch.".into());
                 }
-                self.conn.execute(
-                    "UPDATE project_copies SET setup='\"used\"' WHERE project=?1 AND id=?2",
-                    params![id, copy.id],
-                ).map_err(|e| format!("could not record the copy's first use: {e}"))?;
+                self.mark_copy_used(&copy).map_err(|error| error.message().to_owned())?;
                 ThreadProject::Chosen(id.to_owned())
             } else {
                 self.check_direct_folder(launch.folders).map_err(|error| error.message().to_owned())?;

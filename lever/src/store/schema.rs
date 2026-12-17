@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 39;
+pub(super) const SCHEMA_VERSION: u32 = 40;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -650,6 +650,30 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         )
         .map_err(|e| format!("could not prepare Side threads: {e}"))?;
     ensure_column(&migration, "projects", "icon", "TEXT NOT NULL DEFAULT 'folder'")?;
+    if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
+        migration
+            .execute("DROP TABLE thread_forks", [])
+            .map_err(|e| format!("could not replace the earlier thread forks: {e}"))?;
+    }
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS thread_forks (
+                 thread_id TEXT PRIMARY KEY,
+                 request_key TEXT UNIQUE NOT NULL,
+                 source TEXT NOT NULL,
+                 boundary INTEGER NOT NULL,
+                 message TEXT NOT NULL,
+                 latest INTEGER NOT NULL,
+                 native INTEGER NOT NULL DEFAULT 0,
+                 folder_identity TEXT,
+                 folder_fingerprint BLOB
+             );
+             CREATE INDEX IF NOT EXISTS completed_replies ON turns(thread_id,turn_number)
+             WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';",
+        )
+        .map_err(|e| format!("could not prepare thread forks: {e}"))?;
+    ensure_column(&migration, "thread_forks", "folder_identity", "TEXT")?;
+    ensure_column(&migration, "thread_forks", "folder_fingerprint", "BLOB")?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(
@@ -710,9 +734,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices ON main.threads
+         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd ON main.threads
          WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
            OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
+           OR NEW.cwd IS NOT OLD.cwd
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;

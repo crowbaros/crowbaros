@@ -3471,6 +3471,76 @@ The reply is `project-saved` with the original project ID. A missing subfolder
 still needs attention before a turn can start. Browse saved history
 even when the folder is unavailable. A stale or conflicting choice
 returns `project-error`.
+#### `fork-thread` and `choose-fork-copy`
+
+The person can start an independent conversation in the same project
+or without a project if the source has none. Both client sockets accept
+the request. The thread list includes `last_reply` when a completed
+answer is available. Use that turn for **Fork** so the displayed choice
+stays fixed even while the next turn finishes.
+
+```json
+{"op":"fork-thread","thread":"t-book","key":"ending-2","point":{"turn":2,"message":"reply"}}
+```
+
+```json
+{"reply":"forked","key":"ending-2","thread":"t-ending","origin":{"thread":"t-book","point":{"turn":2,"message":"reply"},"native":false}}
+```
+
+Omitting `point` chooses the latest completed reply at receipt. Until
+one exists Lever explains why Fork is unavailable. **Branch from here**
+takes an explicit point. Use `"message"` for the person's opening message
+in a turn, `{"steer":0}` for the first follow-up within it, or `"reply"`
+for the completed answer. Supply a unique key of up to 128 bytes.
+Repeat the same request to recover the same thread after a lost reply
+or restart. Another point needs a new key.
+
+Lever saves the conversation text through that point, including the
+answer up to a selected follow-up. The `fork` field in the list and on
+resume identifies the source and point. The source keeps its draft,
+queue, root allowance, shares, requests and running work. The fork
+starts with the source's mode, Model and effort, so a source in Full
+access makes a fork in Full access. Neither action
+starts a harness, edits files or makes a Git branch. Stop applies to
+each thread independently. If the source owns a managed copy, it keeps
+that copy. The fork starts in the registered folder the copy came from.
+
+On the first ordinary message, Codex can fork up to 32 plain text turns
+within 64 KiB when both threads share a project choice and working
+folder and neither owns a copy. Lever checks the account, folder, turn
+references, text, detached session, goal and access. A later answer
+cannot enter the fork.
+The origin's `native` flag records successful native continuation.
+When native history cannot be established, a separate session receives
+the current working folder and conversation in a handoff of up to
+64 KiB, with omissions marked. Longer history remains available through
+the thread reading tools. Attachments,
+desktop context, tool activity and task details stay behind. If a
+returned session fails verification, Lever withholds the message.
+
+Before the first send, choose a verified [project copy](#create-project-copy-project-copies-cancel-project-copy).
+Creating a copy is a separate action.
+
+```json
+{"op":"choose-fork-copy","thread":"t-ending","project":"p-book","copy":"c-edits","original":false}
+```
+
+```json
+{"reply":"fork-folder","thread":"t-ending","cwd":"/work/copies/c-edits","copy":"c-edits"}
+```
+
+Choose an available copy of the fork’s project folder. Lever refuses a
+reserved copy or one in use by another thread, including archived
+threads and threads working through an alias or in a subfolder. Finish
+any pending setup review or recovery first. Choosing the copy runs no
+setup and marks it as used so a later launch cannot replay setup.
+
+Repeat the choice to recover the same reply. Pass `"original":true`
+with the selected copy ID to release it and return to the project
+folder. The fork’s origin, `list` and `resume` show the current choice.
+Before each prompt, Lever checks the copy, the registered source, the
+Git branch and the limits on both folders. Moving away releases the
+copy. [Undo](#move-to-project) checks it again before reclaiming it.
 
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 

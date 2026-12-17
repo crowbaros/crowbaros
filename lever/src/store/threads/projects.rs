@@ -337,7 +337,7 @@ impl Store {
     pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         let mut query = self.conn.prepare(
             "SELECT path,identity FROM project_folders
-             UNION SELECT t.cwd,l.folder_identity FROM threads t JOIN thread_launches l ON l.thread=t.id
+             UNION SELECT t.cwd,json_extract(c.details,'$.working.identity') FROM threads t JOIN project_copies c ON c.id=t.copy_id
                WHERE t.copy_id IS NOT NULL
              UNION SELECT json_extract(c.details,'$.working.path'),json_extract(c.details,'$.working.identity')
                FROM launch_requests r JOIN project_copies c ON c.id=r.preparing_copy

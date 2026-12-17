@@ -52,6 +52,33 @@ fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
     }
 }
 
+struct HeaderFork {
+    label: String,
+    control: String,
+    action: Option<ThreadAction>,
+}
+
+/// `control`, taken by a click or by Enter while it has the focus.
+fn chosen(
+    control: Stateful<Div>,
+    take: impl Fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + Clone + 'static,
+    cx: &mut Context<AgentSurface>,
+) -> Stateful<Div> {
+    let key = take.clone();
+    control
+        .on_click(cx.listener(move |this, _, w, cx| take(this, w, cx)))
+        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+            cx.stop_propagation();
+            key(this, w, cx);
+        }))
+}
+
+/// Whether a thread's header has room for Fork, Act as root and Make a
+/// project as buttons of their own, not in a menu under More.
+pub(super) fn header_shows_actions(layout: Layout, beside_parent: bool, width: f32) -> bool {
+    layout == Layout::Split && !beside_parent && width >= 520.
+}
+
 /// Why one of the header's further actions cannot be taken now.
 pub(super) fn header_action_off(connected: bool) -> &'static str {
     if connected {
@@ -137,6 +164,7 @@ pub(super) struct HeaderContext {
     pub(super) view: View,
     pub(super) mark: ImageSource,
     pub(super) palette: Palette,
+    pub(super) keys: Rc<HeaderMenuFocus>,
 }
 
 impl AgentSurface {
@@ -413,6 +441,7 @@ impl AgentSurface {
             view,
             mark,
             palette: p,
+            keys,
         } = meta;
         let state = &controller.state;
         let free = !state.is_busy() && !controller.project.saving;
@@ -420,7 +449,8 @@ impl AgentSurface {
             .beside_parent()
             .filter(|_| view == View::Thread)
             .map(str::to_owned);
-        let split = layout == Layout::Split && back_to.is_none();
+        let beside_parent = back_to.is_some();
+        let split = layout == Layout::Split && !beside_parent;
         let titled = matches!(view, View::Thread | View::Form);
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -600,13 +630,21 @@ impl AgentSurface {
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        let show_actions = split && width >= 520.;
+        let show_actions = header_shows_actions(layout, beside_parent, width);
         if in_thread && show_actions {
             let can_root = state.connected();
             let why_not = header_action_off(state.connected());
-            let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+            let labelled = move |id: &'static str,
+                                 glyph: &'static str,
+                                 text: &'static str,
+                                 label: SharedString,
+                                 enabled: bool,
+                                 tip: Option<SharedString>| {
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_disabled(!enabled)
                     .relative()
                     .flex_none()
                     .h(px(style::CONTROL))
@@ -617,53 +655,103 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .tab_index(0)
                     .text_size(px(style::SMALL))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.muted))
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .when(enabled, |b| {
-                        b.cursor_pointer()
+                        b.tab_index(0)
+                            .cursor_pointer()
                             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
                     })
-                    .when(!enabled, |b| {
-                        b.opacity(0.55)
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(why_not, p)).into())
+                    .when(!enabled, |b| b.opacity(0.55))
+                    .when_some(tip, |b, tip| {
+                        b.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     })
                     .child(icon(glyph, p.muted, 15.))
-                    .child(label)
+                    .child(text)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             };
-            if !state.thread_has_root_allowance() {
-                bar = bar.child(
-                    labelled("agent-root-allowance", "shield-root", "Act as root", can_root)
-                        .child(tracked(&self.frame, "root-allowance".into(), false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if can_root {
-                                this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
-                            }
-                        })),
-                );
-            }
-            bar = bar.child(
-                labelled("agent-make-project", "folder-plus", "Make a project", can_project)
-                    .child(tracked(&self.frame, "make-project".into(), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if can_project {
-                            this.action(ThreadAction::AskMakeProject, w, cx);
+            if let Some((fork, enabled)) = self.header_fork(controller) {
+                let label: SharedString = fork.label.into();
+                let tip = if state.connected() {
+                    label.clone()
+                } else {
+                    why_not.into()
+                };
+                bar = bar.child(chosen(
+                    labelled("agent-fork", "copy", "Fork", label, enabled, Some(tip))
+                        .aria_keyshortcuts("Control+K")
+                        .child(tracked(&self.frame, fork.control, false)),
+                    move |this, w, cx| {
+                        if enabled && let Some(action) = fork.action.clone() {
+                            this.action(action, w, cx);
                         }
-                    })),
-            );
+                    },
+                    cx,
+                ));
+            }
+            if !state.thread_has_root_allowance() {
+                bar = bar.child(chosen(
+                    labelled(
+                        "agent-root-allowance",
+                        "shield-root",
+                        "Act as root",
+                        "Act as root".into(),
+                        can_root,
+                        (!can_root).then_some(why_not.into()),
+                    )
+                    .child(tracked(&self.frame, "root-allowance".into(), false)),
+                    move |this, w, cx| {
+                        if can_root {
+                            this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                        }
+                    },
+                    cx,
+                ));
+            }
+            bar = bar.child(chosen(
+                labelled(
+                    "agent-make-project",
+                    "folder-plus",
+                    "Make a project",
+                    "Make a project".into(),
+                    can_project,
+                    (!can_project).then_some(why_not.into()),
+                )
+                .child(tracked(&self.frame, "make-project".into(), false)),
+                move |this, w, cx| {
+                    if can_project {
+                        this.action(ThreadAction::AskMakeProject, w, cx);
+                    }
+                },
+                cx,
+            ));
         }
         if in_thread && !show_actions {
             bar = bar.child(
-                style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
+                style::untipped_icon_button("agent-thread-more", "more", "More for this thread".into(), true, p)
+                    .aria_expanded(controller.header_menu)
+                    .track_focus(&keys.more)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(controller.header_menu, |b| b.bg(rgb(style::hover_fill(p))))
+                    .when(!controller.header_menu, |b| {
+                        b.tooltip(move |_, cx| cx.new(|_| style::Tip::new("More for this thread", p)).into())
+                    })
                     .child(tracked(&self.frame, "thread-more".into(), false))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.action(ThreadAction::HeaderMenu, w, cx);
-                    })),
+                    .on_click({
+                        let keys = keys.clone();
+                        cx.listener(move |this, event: &ClickEvent, w, cx| {
+                            this.open_header_menu(&keys, matches!(event, ClickEvent::Keyboard(_)), w, cx);
+                        })
+                    })
+                    .on_action({
+                        let keys = keys.clone();
+                        cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.open_header_menu(&keys, true, w, cx);
+                        })
+                    }),
             );
         }
         let dock_button = style::icon_button(
@@ -739,12 +827,134 @@ impl AgentSurface {
         bar.child(dock_button.mr(px(8.))).child(controls)
     }
 
+    /// Fork for the thread in front, through its last completed reply, and
+    /// whether it can be taken now.
+    fn header_fork(&self, controller: &AgentRenderSnapshot) -> Option<(HeaderFork, bool)> {
+        let state = &controller.state;
+        let thread = state
+            .threads()
+            .iter()
+            .find(|t| Some(t.thread.as_str()) == state.thread())?;
+        let enabled = rows::fork_entry(thread, state.connected()).enabled && !state.is_busy() && !controller.forking;
+        let action = thread.last_reply.map(|turn| ThreadAction::Fork {
+            thread: thread.thread.clone(),
+            point: crowbar_protocol::lever::ForkPoint {
+                turn,
+                message: crowbar_protocol::lever::ForkMessage::Reply,
+            },
+        });
+        Some((
+            HeaderFork {
+                label: rows::fork_label(thread, thread.last_reply),
+                control: format!("fork:{}:{}", thread.thread, thread.last_reply.unwrap_or_default()),
+                action,
+            },
+            enabled,
+        ))
+    }
+
+    /// Which of the header menu's items can be taken now: Fork, Act as root
+    /// and Make a project.
+    fn header_menu_takes(&self, controller: &AgentRenderSnapshot) -> [bool; 3] {
+        let state = &controller.state;
+        [
+            self.header_fork(controller).is_some_and(|(_, enabled)| enabled),
+            !state.thread_has_root_allowance() && state.connected(),
+            state.connected() && !state.mode_locked(),
+        ]
+    }
+
+    /// Opens or closes the header menu from More, which takes the keys so
+    /// that they reach the menu. Opened with the keys, it starts on its
+    /// first item that can be taken.
+    fn open_header_menu(&mut self, keys: &HeaderMenuFocus, by_keys: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_open {
+            self.close_picker(false, window, cx);
+        }
+        self.action(ThreadAction::HeaderMenu, window, cx);
+        keys.from_more.set(by_keys);
+        window.focus(&keys.more, cx);
+        if by_keys {
+            self.step_header_menu(keys, true, window, cx);
+        }
+    }
+
+    /// Moves the keyboard to the next or previous item of the open header
+    /// menu. Says whether the menu is open.
+    pub(super) fn step_header_menu(
+        &mut self,
+        keys: &HeaderMenuFocus,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let agent = &self.model.read(cx).agent;
+        if !agent.header_menu_open() {
+            return false;
+        }
+        let takes = self.header_menu_takes(&agent.render_snapshot());
+        if let Some(item) = keys.step(takes, forward, window) {
+            window.focus(&item, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    /// Closes the open header menu and returns the keyboard to More. Says
+    /// whether the menu was open.
+    fn close_header_menu(&mut self, keys: &HeaderMenuFocus, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.model.read(cx).agent.header_menu_open() {
+            return false;
+        }
+        self.action(ThreadAction::HeaderMenu, window, cx);
+        window.focus(&keys.more, cx);
+        true
+    }
+
+    /// A key while the header menu is open. Says whether the menu took it.
+    pub(super) fn header_menu_key(
+        &mut self,
+        keys: &HeaderMenuFocus,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
+            "escape" => self.close_header_menu(keys, window, cx),
+            "up" | "down" => self.step_header_menu(keys, key == "down", window, cx),
+            _ => false,
+        }
+    }
+
+    /// Returns the keyboard from the header menu as it goes: to More when
+    /// the menu came up from it, or else to the composer.
+    fn leave_header_menu(&mut self, keys: &HeaderMenuFocus, window: &mut Window, cx: &mut Context<Self>) {
+        if keys.from_more.get() {
+            window.focus(&keys.more, cx);
+        } else {
+            self.focus_composer(window, cx);
+        }
+    }
+
+    /// Closes a header menu the header now shows as buttons of their own,
+    /// with the keyboard on the composer if it was on More or in the menu.
+    pub(super) fn fold_header_menu(&mut self, keys: &HeaderMenuFocus, window: &mut Window, cx: &mut Context<Self>) {
+        let held = keys.holds_keyboard(window);
+        if self.model.read(cx).agent.header_menu_open() {
+            self.action(ThreadAction::HeaderMenu, window, cx);
+        }
+        if held {
+            self.focus_composer(window, cx);
+        }
+    }
+
     /// The further actions of a thread, under its header where the drawer is
-    /// too narrow to show each as its own control: letting it act as root,
-    /// and making it a project.
+    /// too narrow to show each as its own control: forking it, letting it act
+    /// as root, and making it a project.
     pub(super) fn header_menu_layer(
         &self,
         controller: &AgentRenderSnapshot,
+        keys: &Rc<HeaderMenuFocus>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
@@ -752,12 +962,26 @@ impl AgentSurface {
         if !controller.header_menu || state.thread().is_none() || !state.thread_options_available() {
             return None;
         }
-        let can_root = state.connected();
-        let can_project = state.connected() && !state.mode_locked();
+        let [_, can_root, can_project] = self.header_menu_takes(controller);
         let why_not = header_action_off(state.connected());
-        let item = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+        let focus = keys.items.clone();
+        let item = move |index: usize,
+                         id: &'static str,
+                         glyph: &'static str,
+                         label: String,
+                         enabled: bool,
+                         reason: &'static str| {
             div()
                 .id(id)
+                .role(Role::MenuItem)
+                .aria_label(label.clone())
+                .aria_disabled(!enabled)
+                .when(enabled, |d| {
+                    d.track_focus(&focus[index])
+                        .tab_index(0)
+                        .focus(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                })
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .relative()
                 .w_full()
                 .min_h(px(32.))
@@ -774,23 +998,18 @@ impl AgentSurface {
                         .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
                 })
                 .child(div().flex_none().child(icon(glyph, p.muted, 15.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(label)
-                        .when(!enabled, |col| {
-                            col.child(
-                                div()
-                                    .text_size(px(style::META))
-                                    .line_height(px(15.))
-                                    .text_color(rgb(p.muted))
-                                    .child(why_not),
-                            )
-                        }),
-                )
+                .child(div().flex_1().min_w_0().flex().flex_col().child(label).when(
+                    !enabled && !reason.is_empty(),
+                    |col| {
+                        col.child(
+                            div()
+                                .text_size(px(style::META))
+                                .line_height(px(15.))
+                                .text_color(rgb(p.muted))
+                                .child(reason),
+                        )
+                    },
+                ))
         };
         let mut menu = div()
             .id("agent-thread-menu")
@@ -808,27 +1027,70 @@ impl AgentSurface {
             .flex_col()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if !state.thread_has_root_allowance() {
-            menu = menu.child(
-                item("agent-root-allowance", "shield-root", "Act as root", can_root)
-                    .child(tracked(&self.frame, "root-allowance".into(), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if can_root {
-                            this.action(ThreadAction::HeaderMenu, w, cx);
-                            this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
-                        }
-                    })),
-            );
-        }
-        menu = menu.child(
-            item("agent-make-project", "folder-plus", "Make a project", can_project)
-                .child(tracked(&self.frame, "make-project".into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if can_project {
-                        this.action(ThreadAction::AskMakeProject, w, cx);
+        if let Some((fork, enabled)) = self.header_fork(controller) {
+            let leave = keys.clone();
+            menu = menu.child(chosen(
+                item(
+                    0,
+                    "agent-fork",
+                    "copy",
+                    fork.label,
+                    enabled,
+                    if state.connected() { "" } else { why_not },
+                )
+                .aria_keyshortcuts("Control+K")
+                .child(tracked(&self.frame, fork.control, false)),
+                move |this, w, cx| {
+                    if enabled && let Some(action) = fork.action.clone() {
+                        this.leave_header_menu(&leave, w, cx);
+                        this.action(action, w, cx);
                     }
-                })),
-        );
+                },
+                cx,
+            ));
+        }
+        if !state.thread_has_root_allowance() {
+            let leave = keys.clone();
+            menu = menu.child(chosen(
+                item(
+                    1,
+                    "agent-root-allowance",
+                    "shield-root",
+                    "Act as root".into(),
+                    can_root,
+                    why_not,
+                )
+                .child(tracked(&self.frame, "root-allowance".into(), false)),
+                move |this, w, cx| {
+                    if can_root {
+                        this.leave_header_menu(&leave, w, cx);
+                        this.action(ThreadAction::HeaderMenu, w, cx);
+                        this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                    }
+                },
+                cx,
+            ));
+        }
+        let leave = keys.clone();
+        menu = menu.child(chosen(
+            item(
+                2,
+                "agent-make-project",
+                "folder-plus",
+                "Make a project".into(),
+                can_project,
+                why_not,
+            )
+            .child(tracked(&self.frame, "make-project".into(), false)),
+            move |this, w, cx| {
+                if can_project {
+                    this.leave_header_menu(&leave, w, cx);
+                    this.action(ThreadAction::AskMakeProject, w, cx);
+                }
+            },
+            cx,
+        ));
+        let keys = keys.clone();
         Some(
             deferred(
                 div()
@@ -838,9 +1100,13 @@ impl AgentSurface {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, w, cx| {
+                        cx.listener(move |this, _, w, cx| {
                             cx.stop_propagation();
+                            let in_menu = keys.item_focused(w);
                             this.action(ThreadAction::HeaderMenu, w, cx);
+                            if in_menu {
+                                this.leave_header_menu(&keys, w, cx);
+                            }
                         }),
                     )
                     .child(menu),

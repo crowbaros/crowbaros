@@ -155,6 +155,7 @@ impl AgentSurface {
         if !state.list_view() {
             self.remember_place(Some(w), cx);
         }
+        self.put_away_header_menus(w, cx);
         self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
         let previous = w.focused(cx);
         let focus = cx.focus_handle();

@@ -1052,6 +1052,7 @@ mod tests {
             copy: None,
             project: None,
             side: None,
+            fork: None,
             parent: None,
             id: "t-1".into(),
             title: title.into(),

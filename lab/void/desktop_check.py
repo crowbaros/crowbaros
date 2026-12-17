@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
-from scenarios import drafts, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes
+from scenarios import drafts, forks, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes
 
 void_base = guest.void_base
 
@@ -94,6 +94,10 @@ def run_drawer(session, built, scenario=drawer):
 
 def run_drafts(session, built):
     run_drawer(session, built, drafts)
+
+
+def run_forks(session, built):
+    run_drawer(session, built, forks)
 
 
 def run_project_history(session, built):
@@ -194,7 +198,7 @@ def run_snapshots(session, built):
 
 
 ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
-        'drafts': run_drafts, 'editor': run_editor,
+        'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks,
         'portal': run_portal, 'launcher': run_launcher_entries,
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'project-moves': run_project_moves,

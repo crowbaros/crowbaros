@@ -1049,6 +1049,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 op.as_str(),
                 "notified"
                     | "resolve-draft"
+                    | "fork-thread"
+                    | "choose-fork-copy"
                     | "create-project-copy"
                     | "project-copies"
                     | "cancel-project-copy"

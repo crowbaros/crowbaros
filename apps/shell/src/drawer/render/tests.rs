@@ -9,6 +9,7 @@ use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer,
 use crate::drawer::style::Layout;
 
 mod changes;
+mod forks;
 mod side;
 mod thread_links;
 mod visible_turns;

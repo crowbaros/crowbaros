@@ -205,6 +205,7 @@ pub(in super::super) enum ProjectCheck {
     },
     Capture {
         id: u64,
+        thread: Option<String>,
         cwd: String,
         reserved: Vec<Folder>,
     },
@@ -289,6 +290,27 @@ pub(in super::super) enum ProjectCheck {
 }
 
 impl ProjectCheck {
+    fn destination_thread(&self) -> Option<&str> {
+        match self {
+            Self::Destination { request, .. } => match request.as_ref() {
+                DirectoryRequest::Client(
+                    ClientRequest::Resume { thread }
+                    | ClientRequest::SetMode { thread, .. }
+                    | ClientRequest::SetModel { thread, .. }
+                    | ClientRequest::SetEffort { thread, .. },
+                ) => Some(thread),
+                other => other.send_thread()?.as_deref(),
+            },
+            Self::Automatic { start, .. } => Some(&start.thread),
+            Self::Capture { thread, .. } => thread.as_deref(),
+            Self::Review { thread, .. } => Some(thread),
+            Self::Assign { request, .. } => Some(&request.thread),
+            Self::Prompt { child, .. } => Some(child),
+            Self::Steer { request, .. } => request.thread.as_deref(),
+            _ => None,
+        }
+    }
+
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
             Self::Destination { .. }
@@ -756,6 +778,7 @@ impl Service {
         let moving = match &check {
             ProjectCheck::Make(request) => Some(request.thread.clone()),
             ProjectCheck::Folders(FolderJob::Move(request, ..)) => Some(request.thread.clone()),
+            ProjectCheck::Folders(FolderJob::ForkCopy(plan, ..)) => Some(plan.choice.thread.clone()),
             _ => None,
         };
         if moving.is_some() && pending.iter().any(|job| job.moving == moving) {
@@ -815,6 +838,14 @@ impl Service {
         let scope = match &check {
             ProjectCheck::Scope { scope, processes, .. } => Some((scope.clone(), processes.clone())),
             _ => None,
+        };
+        let destination_copy = match check
+            .destination_thread()
+            .map(|thread| self.recorded().thread_copy(thread))
+            .transpose()
+        {
+            Ok(copy) => copy.flatten(),
+            Err(error) => return error_outcome(error.code(), error.message()),
         };
         let job = match &check {
             ProjectCheck::Folders(job) => Some(job.clone()),
@@ -915,7 +946,12 @@ impl Service {
                         .as_mut()
                         .and_then(|check| check.launch_folders(&home, roots, copy.as_deref(), &folders))
                         .map(Ok),
-                    None => destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved)),
+                    None => destination.map(|(path, reserved)| {
+                        if let Some(copy) = destination_copy {
+                            crate::project::copies::verify_launch(&copy)?;
+                        }
+                        Folder::for_start(&path, &home, &reserved)
+                    }),
                 };
                 let scope = scope
                     .zip(launch_roots.as_ref())

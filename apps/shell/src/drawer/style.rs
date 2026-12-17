@@ -230,6 +230,7 @@ impl Render for Tip {
         let p = self.palette;
         div().pt(px(6.)).child(
             div()
+                .debug_selector(|| format!("Tip: {}", self.label))
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(RADIUS_S))
@@ -254,6 +255,23 @@ pub(crate) fn icon_button(
     p: Palette,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    untipped_icon_button(id, name, label.clone(), enabled, p).tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            label: label.clone(),
+            palette: p,
+        })
+        .into()
+    })
+}
+
+/// An icon button with no tip of its own.
+pub(crate) fn untipped_icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: SharedString,
+    enabled: bool,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -272,13 +290,6 @@ pub(crate) fn icon_button(
         .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(rgb(hover_fill(p)))))
         .when(!enabled, |s| s.opacity(0.4))
         .child(icon(name, p.muted, 16.))
-        .tooltip(move |_, cx| {
-            cx.new(|_| Tip {
-                label: label.clone(),
-                palette: p,
-            })
-            .into()
-        })
 }
 
 /// Whether a thread is one the person is looking for: every word they

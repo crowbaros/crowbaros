@@ -585,6 +585,17 @@ impl AgentSurface {
         self.question_advance_task = None;
     }
 
+    /// Puts the header and Share menus away for something else that takes
+    /// the keyboard, leaving it on More if it was in the header menu.
+    fn put_away_header_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(keys) = &self.scroll.header_menu
+            && keys.item_focused(window)
+        {
+            window.focus(&keys.more, cx);
+        }
+        self.dispatch_intent(AgentIntent::MenuOpened, window, cx);
+    }
+
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).agent.project_form_open() {
             match self.project_step {
@@ -730,6 +741,8 @@ impl AgentSurface {
                 | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
                 | ThreadAction::BackFromRequest
+                | ThreadAction::Fork { .. }
+                | ThreadAction::OpenOrigin { .. }
                 | ThreadAction::OpenAssignment { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,

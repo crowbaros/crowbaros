@@ -5,6 +5,7 @@
 //! stream — zero GPUI windows, sockets, or global state required.
 
 mod changes;
+mod forks;
 mod projects;
 mod requests;
 mod side;
@@ -534,6 +535,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 copy: None,
                 side: None,
                 order: None,
+                last_reply: None,
+                fork: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,
@@ -562,6 +565,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 copy: None,
                 side: None,
                 order: None,
+                last_reply: None,
+                fork: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,
@@ -1033,6 +1038,18 @@ fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
             .iter()
             .any(|e| matches!(e, AgentEffect::SetComposerText(text) if text.is_empty()))
     );
+}
+
+#[test]
+fn opening_the_picker_puts_the_header_menu_away() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::New);
+    act(&mut ctrl, ThreadAction::HeaderMenu);
+    assert!(ctrl.render_snapshot().header_menu);
+    let opened = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert!(!ctrl.render_snapshot().header_menu);
+    assert!(opened.contains(&AgentEffect::SyncAgentView), "{opened:?}");
 }
 
 #[test]
@@ -5885,6 +5902,8 @@ fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
         copy: None,
         side: None,
         order: None,
+        last_reply: None,
+        fork: None,
         project: None,
         project_choices: Vec::new(),
         parent: None,
@@ -8989,6 +9008,7 @@ fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
     ctrl.handle_event(resume(4));
     let place = ReadingPlace {
+        message: None,
         offset: -200,
         turn: 4,
         distance: -8,

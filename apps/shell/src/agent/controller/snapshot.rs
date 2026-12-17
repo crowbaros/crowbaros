@@ -10,6 +10,8 @@ use crate::agent::types::ListSnapshot;
 #[derive(Clone, Debug)]
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
+    pub(crate) fork_folders: Option<ForkFolders>,
+    pub(crate) forking: bool,
     pub(crate) place: Option<ReadingPlace>,
     pub(crate) back_from_request: bool,
     pub(crate) parent_place: Option<ReadingPlace>,
@@ -85,6 +87,18 @@ pub(crate) struct AgentRenderSnapshot {
 }
 
 impl AgentController {
+    pub(crate) fn fork_folders_open(&self) -> bool {
+        self.in_hand.forks.folders_for(&self.state).is_some()
+    }
+
+    pub(crate) fn header_menu_open(&self) -> bool {
+        self.unfolded.header_menu
+    }
+
+    pub(crate) fn forking(&self) -> bool {
+        self.in_hand.forks.pending()
+    }
+
     /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
     /// frame without cloning saved drafts, submission tracking, or fetch guards.
     pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
@@ -105,6 +119,8 @@ impl AgentController {
         }
         AgentRenderSnapshot {
             state: self.state.clone(),
+            fork_folders: self.in_hand.forks.folders_for(&self.state).cloned(),
+            forking: self.forking(),
             place: self.in_hand.place(&self.state),
             back_from_request: self.in_hand.before_request.is_some(),
             parent_place: review_parent.as_deref().and_then(|p| self.in_hand.place(p)),

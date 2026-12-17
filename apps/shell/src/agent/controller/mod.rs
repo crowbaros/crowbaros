@@ -14,6 +14,7 @@ mod asks;
 mod composer;
 mod desktop;
 mod fetches;
+mod forks;
 mod fulcrum;
 mod handle;
 mod project;
@@ -38,6 +39,7 @@ use desktop::Desktop;
 use fetches::CatalogFetches;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
+pub(crate) use forks::ForkFolders;
 #[cfg(test)]
 pub(crate) use project::browse_start_path;
 pub(crate) use project::{

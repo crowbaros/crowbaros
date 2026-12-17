@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
 use crate::agent::{AgentState, ReadingPlace};
+use crowbar_protocol::lever::ForkPoint;
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -12,6 +13,7 @@ const FULL_THREAD_TURNS: usize = 16;
 pub(super) const NEWEST_HEIGHT: f32 = 68.;
 
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
+type MessageBounds = Vec<(ForkPoint, Bounds<Pixels>)>;
 
 #[derive(Default)]
 pub(super) struct ScrollState {
@@ -23,6 +25,7 @@ pub(super) struct ScrollState {
     pub(super) composer_focused: bool,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
+    pub(super) header_menu: Option<Rc<super::focus::HeaderMenuFocus>>,
 }
 
 #[derive(Default, Clone)]
@@ -37,6 +40,7 @@ pub(super) struct Reading {
     first: u64,
     size: Size<Pixels>,
     turns: Rc<RefCell<TurnBounds>>,
+    messages: Rc<RefCell<MessageBounds>>,
     #[cfg(test)]
     pub(super) built: Rc<std::cell::Cell<usize>>,
 }
@@ -150,6 +154,20 @@ impl Reading {
         )
     }
 
+    pub(super) fn message(&self, point: ForkPoint, row: Div) -> Div {
+        let messages = self.messages.clone();
+        row.relative().child(
+            canvas(
+                move |bounds, _, _| messages.borrow_mut().push((point, bounds)),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
     pub(super) fn near_bottom(&self) -> bool {
         if let Some(list) = &self.list {
             return list.logical_scroll_top().item_ix == list.item_count()
@@ -165,6 +183,7 @@ impl Reading {
         Some((
             self.thread.clone()?,
             ReadingPlace {
+                message: None,
                 offset: f32::from(self.offset()).round() as i32,
                 turn,
                 distance: f32::from(bounds.top() - top).round() as i32,
@@ -185,8 +204,24 @@ impl Reading {
 
     fn restore(&self, place: ReadingPlace) {
         let turns = self.turns.borrow();
-        let y = if let Some((_, bounds)) = turns.iter().find(|(n, _)| *n == place.turn) {
-            let delta = bounds.top() - self.bounds().top() - distance(place, *bounds);
+        let message = place.message.and_then(|message| {
+            let point = ForkPoint {
+                turn: place.turn,
+                message,
+            };
+            self.messages
+                .borrow()
+                .iter()
+                .find(|(p, _)| *p == point)
+                .map(|(_, bounds)| bounds.top() - self.bounds().top() - px(8.))
+        });
+        let target = message.or_else(|| {
+            turns
+                .iter()
+                .find(|(n, _)| *n == place.turn)
+                .map(|(_, bounds)| bounds.top() - self.bounds().top() - distance(place, *bounds))
+        });
+        let y = if let Some(delta) = target {
             if let Some(list) = &self.list {
                 list.scroll_by(delta);
                 return;
@@ -283,6 +318,7 @@ impl Reading {
             self.to_bottom();
         }
         self.turns.borrow_mut().clear();
+        self.messages.borrow_mut().clear();
     }
 }
 

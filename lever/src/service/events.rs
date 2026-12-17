@@ -539,6 +539,7 @@ impl Service {
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         let protected = self.review_slot(thread_id).is_some()
+            || self.recorded().is_fork(thread_id)
             || self
                 .turns
                 .working_turn(thread_id)
@@ -706,9 +707,13 @@ impl Service {
             let ck_opt = session_key
                 .as_deref()
                 .or_else(|| (!ck.is_empty()).then_some(ck.as_str()));
-            if let Err(err) = self
-                .record()
-                .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt)
+            let native_fork = self.review_slot(thread_id).is_none()
+                && self
+                    .thread_harness(thread_id)
+                    .is_some_and(|h| h.forked_session(session_id));
+            if let Err(err) =
+                self.record()
+                    .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt, native_fork)
             {
                 store_failed(log, &err);
                 self.dispute_session(thread_id, scope_instance, session_id);
@@ -724,6 +729,15 @@ impl Service {
                 return effects;
             }
             self.settle_session(scope_instance, session_id);
+            if native_fork {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.handoff_prompt = None;
+                    active.handoff_pending = false;
+                }
+                effects
+                    .broadcasts
+                    .push(thread_updated(thread_id, ThreadChange::default()));
+            }
             if afresh {
                 let after_turn = !self.turns.has_working_turn(thread_id);
                 effects.broadcasts.extend(self.record_note(

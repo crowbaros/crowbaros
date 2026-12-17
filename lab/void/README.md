@@ -22,6 +22,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
+| [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
@@ -409,6 +410,29 @@ Open `drawer-changes-*.png` in order.
 | Click Back to thread, send the draft, open Changes and select the first file | 07-layout | The long path and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
 | Press End and open the last page | 08-last | The chapter folds. The last page and its added line appear above the composer. |
 | Press Shift+Tab and Enter | 09-keyboard | The preceding file opens and the keyboard focus ring stays on its header. |
+
+### Review a fork
+
+Run `lab/void/desktop_check.py --only forks`. The
+[scenario](scenarios/forks.py) uses OpenCode with a local scripted Model
+in a disposable Git project. It grants the source a clipboard Share and
+a root allowance through the drawer, then turns both off. The scripted
+commands only print a fixed word. Open `drawer-forks-*.png` in order.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Open the thread menu and try Ctrl+K before answering the first request. | 01 | Fork is dimmed and explains why. The request still waits. |
+| Allow the first command, correct Monday to Tuesday and leave a later command waiting. Type a draft, then use Ctrl+K and Fork. | 02 → 03 | Fork names reply 2. The independent thread ends on Tuesday with a source link, an empty message box and a notice about missing context. |
+| Follow the source link, finish the command, then open the menu on reply 1 and choose **Branch from here**. | 04 → 05 | The menu belongs to Monday. The copy chooser names the project folder and explains when a Git branch is created. |
+| Choose **Create and use a copy** before sending. | 06 | The chosen folder is separate. The original thread still has its draft and allowances. |
+| Stop a new source turn, restart Lever and the shell, and follow both links for each thread. Send the first message in each. | 07 → 10 | Both jumps land on the selected answer. Only the latest fork includes Tuesday. Neither includes Friday. Each new answer appears in its own thread. |
+
+Check `results.json` for the unchanged files and Git branches before
+explicit copy creation, the source's request and allowances, and the
+two bounded handoffs. The scripted Codex protocol check runs separately
+with `cargo test --locked --all-features -p crowbar-lever --test suite codex::forks`.
+The in-process check for queued work, retry and Stop is
+`cargo test --locked --all-features -p crowbar-lever --test in_process service_in_process::forks`.
 
 ### Review project history
 

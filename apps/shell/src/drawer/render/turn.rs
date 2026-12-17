@@ -5,6 +5,7 @@ use super::markdown_view::{
     said_blocks,
 };
 use super::*;
+use crowbar_protocol::lever::{ForkMessage, ForkPoint};
 
 /// The fill of what the person said.
 /// The amber YOLO mode and a root allowance show in: the theme's warning
@@ -346,6 +347,7 @@ fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Pale
 
 /// Per-frame rendering parameters passed into [`AgentSurface::turn`].
 pub(super) struct TurnView<'a> {
+    pub(super) reading: &'a super::super::reading::Reading,
     pub(super) short: bool,
     pub(super) compact: bool,
     pub(super) now: i64,
@@ -879,12 +881,27 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let TurnView {
+            reading,
             short,
             compact,
             now,
             palette: p,
             sel,
         } = *view;
+        let branch = |row: Div, message: ForkMessage, window: &mut Window, cx: &mut Context<Self>| {
+            let point = ForkPoint {
+                turn: turn.turn,
+                message,
+            };
+            reading.message(point, self.branch_message(controller, point, row, view, window, cx))
+        };
+        let steer_row = |scope: &str, steer: &agent::types::Steer, window: &mut Window, cx: &mut Context<Self>| {
+            let row = self.steered_message_block(controller.state.thread(), scope, steer, p, sel, cx);
+            let Some(index) = turn.steered.iter().position(|s| std::ptr::eq(s, steer)) else {
+                return row;
+            };
+            branch(row, ForkMessage::Steer(index as u32), window, cx)
+        };
         let working = matches!(turn.state, agent::TurnState::Working);
         let assignment = turn.assignment.as_ref().or_else(|| {
             controller
@@ -991,7 +1008,7 @@ impl AgentSurface {
                 turn_col = turn_col.child(docs);
             }
             if !turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()) {
-                turn_col = turn_col.child(message_bubble_with(
+                let bubble = message_bubble_with(
                     &format!("turn-user-{}", turn.turn),
                     turn.message.clone(),
                     in_quotes,
@@ -999,7 +1016,10 @@ impl AgentSurface {
                     p,
                     &self.quote_sources(cx),
                     sel,
-                ));
+                );
+                turn_col = turn_col.child(branch(bubble, ForkMessage::Message, window, cx));
+            } else {
+                turn_col = turn_col.child(branch(div(), ForkMessage::Message, window, cx));
             }
         }
         let elapsed = turn.elapsed(now).map(|seconds| match seconds {
@@ -1251,14 +1271,9 @@ impl AgentSurface {
                         }
                     }
                     agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
-                    agent::WorkPart::Steered(steer) => self.steered_message_block(
-                        controller.state.thread(),
-                        &format!("turn-steer-{}-{part_ix}", turn.turn),
-                        steer,
-                        p,
-                        sel,
-                        cx,
-                    ),
+                    agent::WorkPart::Steered(steer) => {
+                        steer_row(&format!("turn-steer-{}-{part_ix}", turn.turn), steer, window, cx)
+                    }
                 });
             }
             turn_col = turn_col.child(list);
@@ -1268,12 +1283,10 @@ impl AgentSurface {
                 if let agent::WorkPart::Said(text) = part {
                     markdown::skip_part(text, &mut fence);
                 } else if let agent::WorkPart::Steered(steer) = part {
-                    turn_col = turn_col.child(self.steered_message_block(
-                        controller.state.thread(),
+                    turn_col = turn_col.child(steer_row(
                         &format!("turn-steer-{}-{part_ix}", turn.turn),
                         steer,
-                        p,
-                        sel,
+                        window,
                         cx,
                     ));
                 }
@@ -1332,6 +1345,11 @@ impl AgentSurface {
                     .child(format!("{heading} · Turn {}", turn.turn)),
             );
         }
+        let completed_reply = matches!(turn.state, agent::TurnState::Done) && turn.ended.is_some();
+        let last_text = parts
+            .answer
+            .iter()
+            .rposition(|part| matches!(part, agent::AnswerPart::Text(_)));
         for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
                 agent::AnswerPart::Text(text) => {
@@ -1340,22 +1358,22 @@ impl AgentSurface {
                     } else {
                         format!("md-{}-{part_ix}", turn.turn)
                     };
-                    answer_blocks(
+                    let answer = answer_blocks(
                         &prefix,
                         markdown::answer_part(text, &mut fence),
                         p,
                         &self.code_view(cx),
                         sel,
-                    )
+                    );
+                    if completed_reply && last_text == Some(part_ix) {
+                        branch(answer, ForkMessage::Reply, window, cx)
+                    } else {
+                        answer
+                    }
                 }
-                agent::AnswerPart::Steered(steer) => self.steered_message_block(
-                    controller.state.thread(),
-                    &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
-                    steer,
-                    p,
-                    sel,
-                    cx,
-                ),
+                agent::AnswerPart::Steered(steer) => {
+                    steer_row(&format!("turn-ans-steer-{}-{part_ix}", turn.turn), steer, window, cx)
+                }
             });
         }
         if turn.next_answer_offset().is_some()

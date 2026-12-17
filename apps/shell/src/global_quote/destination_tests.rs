@@ -172,6 +172,7 @@ fn a_click_stages_only_on_the_named_existing_thread_in_the_chosen_project(cx: &m
 fn reviewing_a_quote_focuses_the_message_box_even_when_the_thread_was_left_reading(cx: &mut TestAppContext) {
     let model = with_draft(cx);
     let place = crate::agent::ReadingPlace {
+        message: None,
         offset: -200,
         turn: 1,
         distance: -8,

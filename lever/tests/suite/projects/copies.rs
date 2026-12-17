@@ -1162,3 +1162,108 @@ fn current_work_refuses_ambiguous_ignore_classes_without_publishing_any_files() 
         fs::remove_file(source.join(rules)).unwrap();
     }
 }
+
+#[test]
+fn fork_and_branch_preserve_project_files_and_can_run_in_a_checked_copy() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    let head = repo(&source);
+    fs::write(source.join("text"), "editing").unwrap();
+    let report_folder = json!({"steps":[{"kind":"text","text":"{cwd}"}]});
+    let script = write_script(&dir.0, &json!({"turns":[report_folder,report_folder,report_folder]}));
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.surface);
+    let project = open(&mut peer, &source);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","text":"Read","project":project,"cwd":source}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let initial = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, initial, 1)), source.to_str().unwrap());
+    let state = || {
+        [
+            git(&source, &["status", "--porcelain"]),
+            git(&source, &["branch", "--list"]),
+            git(&source, &["worktree", "list"]),
+        ]
+    };
+    let before = state();
+    let latest = ask_lever(&mut peer, json!({"op":"fork-thread","thread":initial,"key":"last"}));
+    let branch = ask_lever(
+        &mut peer,
+        json!({"op":"fork-thread","thread":initial,"key":"before",
+        "point":{"turn":1,"message":"message"}}),
+    );
+    assert_eq!(latest["reply"], "forked", "{latest}");
+    assert_eq!(branch["reply"], "forked", "{branch}");
+    assert_eq!(state(), before);
+    assert_eq!(git(&source, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fs::read(source.join("text")).unwrap(), b"editing");
+    assert!(listed(&mut peer, &project).is_empty());
+    let all = ask_lever(&mut peer, json!({"op":"list"}));
+    for row in all["threads"].as_array().unwrap() {
+        assert_eq!(row["project"], project);
+        assert_eq!(row["cwd"], json!(source));
+    }
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"separate"}),
+    );
+    let path = working(&copy);
+    let after_copy = state();
+    let choose = |id: &Value, original| json!({"op":"choose-fork-copy","thread":id,"project":project,"copy":copy["id"],"original":original});
+    assert_eq!(ask_lever(&mut peer, choose(&sent["thread"], false))["reply"], "error");
+    let child = &latest["thread"];
+    for original in [false, true, false] {
+        let chosen = ask_lever(&mut peer, choose(child, original));
+        assert_eq!(chosen["reply"], "fork-folder", "{chosen}");
+        assert_eq!(chosen["cwd"], if original { json!(source) } else { json!(path) });
+    }
+    let alias = dir.0.join("Alias");
+    symlink(path, &alias).unwrap();
+    fs::create_dir(path.join("Notes")).unwrap();
+    for cwd in [path, &alias, &alias.join("Notes")] {
+        let denied = ask_lever(&mut peer, json!({"op":"send","cwd":cwd,"text":"Open separately"}));
+        assert_eq!(denied["reply"], "error", "{denied}");
+    }
+    assert_eq!(ask_lever(&mut peer, choose(child, false))["reply"], "fork-folder");
+    let occupied = ask_lever(&mut peer, choose(&branch["thread"], false));
+    assert_eq!(occupied["reply"], "error", "{occupied}");
+    let owned = resume(&mut peer, child.as_str().unwrap());
+    assert_eq!(owned["copy_id"], copy["id"], "{owned}");
+    assert_eq!(owned["fork"]["copy"], copy["id"]);
+    let again = ask_lever(&mut peer, json!({"op":"fork-thread","thread":initial,"key":"last"}));
+    assert_eq!(again["thread"], *child, "{again}");
+    assert_eq!(again["origin"]["copy"], copy["id"], "{again}");
+    let saved = dir.0.join("saved-copy");
+    fs::rename(path, &saved).unwrap();
+    fs::create_dir(path).unwrap();
+    let rejected = ask_lever(&mut peer, json!({"op":"send","thread":child,"text":"wrong folder"}));
+    assert_eq!(rejected["code"], "project-error", "{rejected}");
+    assert_eq!(ask_lever(&mut peer, choose(&branch["thread"], false))["reply"], "error");
+    fs::remove_dir(path).unwrap();
+    fs::rename(&saved, path).unwrap();
+    let changed = dir.0.join("saved-source");
+    fs::rename(&source, &changed).unwrap();
+    fs::create_dir(&source).unwrap();
+    let rejected = ask_lever(&mut peer, json!({"op":"send","thread":child,"text":"changed source"}));
+    assert_eq!(rejected["code"], "project-error", "{rejected}");
+    fs::remove_dir(&source).unwrap();
+    fs::rename(&changed, &source).unwrap();
+    let child = child.as_str().unwrap();
+    let record = resume(&mut peer, child);
+    assert_eq!(record["fork"]["copy"], copy["id"]);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    let (_, n) = send(&mut peer, Some(child), "continue");
+    assert_eq!(text_of(&turn_events(&mut peer, child, n)), path.to_str().unwrap());
+    assert_eq!(ask_lever(&mut peer, choose(&latest["thread"], true))["reply"], "error");
+    assert_eq!(resume(&mut peer, initial)["cwd"], json!(source));
+    let next = ask_lever(&mut peer, json!({"op":"fork-thread","thread":child,"key":"another"}));
+    assert_eq!(next["reply"], "forked", "{next}");
+    let next = resume(&mut peer, next["thread"].as_str().unwrap());
+    assert_eq!(next["cwd"], json!(source));
+    assert!(next.get("copy_id").is_none());
+    assert!(next["fork"].get("copy").is_none());
+    assert_eq!(state(), after_copy);
+}

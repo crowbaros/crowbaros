@@ -1929,6 +1929,7 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
     let resumed_with_moves = ResumedWire {
         copy: None,
         side: None,
+        fork: None,
         suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),

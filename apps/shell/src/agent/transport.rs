@@ -298,6 +298,10 @@ pub(super) fn start_with_stream_clone(
                 save_active_thread(path_for_cmds.as_deref(), thread);
             }
             let op = match &cmd {
+                AgentCommand::Fork(_) => "fork-thread",
+                AgentCommand::ProjectCopies(_) => "project-copies",
+                AgentCommand::CreateProjectCopy(_) => "create-project-copy",
+                AgentCommand::ChooseForkCopy(_) => "choose-fork-copy",
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::RememberThread(_) => continue,
@@ -345,6 +349,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Notified { .. } => "notified",
             };
             let request = match cmd {
+                AgentCommand::Fork(request) => ClientRequest::ForkThread(request),
+                AgentCommand::ProjectCopies(request) => ClientRequest::ProjectCopies(request),
+                AgentCommand::CreateProjectCopy(request) => ClientRequest::CreateProjectCopy(request),
+                AgentCommand::ChooseForkCopy(request) => ClientRequest::ChooseForkCopy(request),
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
                 AgentCommand::SideParent { thread } => ClientRequest::SideParent { thread },
                 AgentCommand::AskSide(request) => ClientRequest::AskSide(*request),
@@ -556,6 +564,7 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 let request_id = match request {
+                    ClientRequest::ForkThread(request) => Some(request.key),
                     ClientRequest::AnswerShare { request, .. } => Some(request),
                     ClientRequest::ResolveDraft { key } => Some(key),
                     _ => None,
@@ -577,8 +586,21 @@ pub(super) fn start_with_stream_clone(
                             request: None,
                         });
                     }
-                    "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
-                    | "set-model" | "set-effort" | "efforts" | "end-wait" | "resolve-draft" => {
+                    "fork-thread"
+                    | "project-copies"
+                    | "create-project-copy"
+                    | "choose-fork-copy"
+                    | "answer"
+                    | "answer-share"
+                    | "set-mode"
+                    | "set-default-mode"
+                    | "set-free-models"
+                    | "models"
+                    | "set-model"
+                    | "set-effort"
+                    | "efforts"
+                    | "end-wait"
+                    | "resolve-draft" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -848,7 +870,7 @@ fn resume_thread_before(
         });
     }
     match read_bootstrap_reply(stream, deadline) {
-        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(r)))),
+        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r)))),
         Ok(Reply::Error {
             code: ErrorCode::NoThread,
             thread: None,

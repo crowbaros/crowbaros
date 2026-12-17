@@ -51,6 +51,19 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Side { quote: None, .. } => "side".into(),
         ThreadAction::Side { quote: Some(_), .. } => "ask-in-side".into(),
         ThreadAction::AddToConversation { .. } => "add-to-conversation".into(),
+        ThreadAction::Fork { thread, point } => format!("fork:{thread}:{}", point.turn),
+        ThreadAction::OpenOrigin { thread, point } => format!("fork-origin:{thread}:{}", point.turn),
+        ThreadAction::ForkFolder(action) => {
+            use crate::agent::controller::FolderAction;
+            match action {
+                FolderAction::Show => "fork-copies".into(),
+                FolderAction::Create => "fork-copy-new".into(),
+                FolderAction::Original => "fork-copy-original".into(),
+                FolderAction::More => "fork-copy-more".into(),
+                FolderAction::Close => "fork-copy-close".into(),
+                FolderAction::Choose(id) => format!("fork-copy:{id}"),
+            }
+        }
         ThreadAction::New => "new-thread".to_string(),
         ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
@@ -237,6 +250,15 @@ impl AgentSurface {
         tracked(&self.frame, id, in_thread)
     }
 
+    pub(super) fn control_anchor(&self, id: &str) -> Option<Point<Pixels>> {
+        self.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(name, _, _)| name == id)
+            .map(|(_, bounds, _)| bounds.bottom_left())
+    }
+
     pub(super) fn thread_control(&self, id: String) -> impl IntoElement {
         self.control(id, true)
     }
@@ -332,26 +354,29 @@ impl AgentSurface {
         } = spec;
         let click = action.clone();
         let control = control_id(&action);
-        let in_thread = !matches!(
-            action,
-            ThreadAction::FocusProject(_)
-                | ThreadAction::AddProject
-                | ThreadAction::ChangeView
-                | ThreadAction::CloneProject
-                | ThreadAction::ReviewClone
-                | ThreadAction::ConfirmClone
-                | ThreadAction::EditClone
-                | ThreadAction::CancelClone
-                | ThreadAction::OpenClone
-                | ThreadAction::FindDestination { .. }
-                | ThreadAction::InspectProject(_)
-                | ThreadAction::AskMove(_)
-                | ThreadAction::AskChooseProject
-                | ThreadAction::ConfirmMakeProject
-        ) && !matches!(
-            action,
-            ThreadAction::Changes {file: None, ..} | ThreadAction::EarlierTurns if self.showing_changes()
-        );
+        let in_thread = !matches!(&action, ThreadAction::ForkFolder(choice)
+            if *choice != crate::agent::controller::FolderAction::Show)
+            && !matches!(
+                action,
+                ThreadAction::FocusProject(_)
+                    | ThreadAction::AddProject
+                    | ThreadAction::ChangeView
+                    | ThreadAction::CloneProject
+                    | ThreadAction::ReviewClone
+                    | ThreadAction::ConfirmClone
+                    | ThreadAction::EditClone
+                    | ThreadAction::CancelClone
+                    | ThreadAction::OpenClone
+                    | ThreadAction::FindDestination { .. }
+                    | ThreadAction::InspectProject(_)
+                    | ThreadAction::AskMove(_)
+                    | ThreadAction::AskChooseProject
+                    | ThreadAction::ConfirmMakeProject
+            )
+            && !matches!(
+                action,
+                ThreadAction::Changes {file: None, ..} | ThreadAction::EarlierTurns if self.showing_changes()
+            );
         div()
             .id(id)
             .role(Role::Button)

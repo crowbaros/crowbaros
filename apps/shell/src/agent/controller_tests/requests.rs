@@ -134,6 +134,7 @@ fn choosing_a_share_keeps_the_readers_place_and_the_answer_in_its_own_thread() {
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_intent(AgentIntent::DraftChanged("My notes".into()));
     let place = ReadingPlace {
+        message: None,
         offset: 56,
         turn: 4,
         distance: 3,
@@ -177,6 +178,7 @@ fn a_request_in_the_thread_being_read_keeps_a_separate_return_position() {
     act(&mut ctrl, ThreadAction::Open("second".into()));
     ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"second","turns":[]})).unwrap());
     let original = ReadingPlace {
+        message: None,
         offset: -310,
         turn: 1,
         distance: -23,

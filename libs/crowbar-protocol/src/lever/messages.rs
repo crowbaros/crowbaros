@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use super::copies::{CancelProjectCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus};
+use super::copies::{
+    CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
+};
 use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -14,10 +16,10 @@ use super::serde_helpers::{
 };
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
-    ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire,
-    PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument,
-    SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
-    TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
+    ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ForkOrigin, ForkThread,
+    ImageAttachmentWire, NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire,
+    ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire,
+    ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -232,6 +234,8 @@ pub enum ClientRequest {
         #[serde(default)]
         offset: u64,
     },
+    ForkThread(ForkThread),
+    ChooseForkCopy(ChooseForkCopy),
     ResolveDraft {
         key: String,
     },
@@ -550,7 +554,7 @@ pub enum Reply {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]
         threads: Vec<ThreadSummary>,
     },
-    Resumed(ResumedWire),
+    Resumed(Box<ResumedWire>),
     RequestSource {
         link: RequestLink,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -572,6 +576,16 @@ pub enum Reply {
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
     Text(TextSliceWire),
+    ForkFolder {
+        thread: String,
+        cwd: String,
+        copy: Option<String>,
+    },
+    Forked {
+        key: String,
+        thread: String,
+        origin: ForkOrigin,
+    },
     DraftResolved {
         key: String,
         thread: Option<String>,
