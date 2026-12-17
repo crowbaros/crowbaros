@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+
+impl Navigation {
+    pub(in crate::drawer) fn from_place(place: agent::controller::ListPlace) -> Self {
+        Self {
+            expanded: place.expanded,
+            details: place.details,
+            pages: place.pages,
+            restore_offset: Some(place.offset),
+            restore_focus: place.focus,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::drawer) fn restore_position(&mut self, place: &agent::controller::ListPlace) {
+        self.restore_focus.clone_from(&place.focus);
+        self.restore_offset = Some(place.offset);
+    }
+
+    pub(in crate::drawer) fn place(
+        &self,
+        window: Option<&Window>,
+        filter: &Entity<crowbar_ui::TextInput>,
+        cx: &App,
+    ) -> agent::controller::ListPlace {
+        let focus = if let Some(w) = window {
+            if filter.focus_handle(cx).is_focused(w) {
+                Some("filter".to_owned())
+            } else {
+                self.focused(w).map(|i| self.rows[i].id.clone())
+            }
+        } else {
+            self.last_focus.clone()
+        };
+        agent::controller::ListPlace {
+            expanded: self.expanded.clone(),
+            details: self.details.clone(),
+            pages: self.pages.clone(),
+            filter: filter.read(cx).text().to_owned(),
+            offset: f32::from(self.sidebar.offset().y).round() as i32,
+            focus,
+        }
+    }
+
+    pub(super) fn expanded(&self, id: &str) -> bool {
+        if self.query.is_empty() {
+            self.expanded.contains(id) != id.is_empty()
+        } else {
+            !self.search_folded.contains(id)
+        }
+    }
+
+    pub(in crate::drawer) fn restore_project_row(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<AgentSurface>,
+    ) -> bool {
+        let Some(source) = self.settings_return.take() else {
+            return false;
+        };
+        let Some(row) = self.rows.iter().find(|row| row.id == source) else {
+            return false;
+        };
+        window.focus(&row.focus, cx);
+        true
+    }
+
+    pub(in crate::drawer) fn focused(&self, window: &Window) -> Option<usize> {
+        self.rows.iter().position(|row| row.focus.is_focused(window))
+    }
+
+    pub(in crate::drawer) fn change_scope(&mut self, id: Option<&str>) {
+        self.restore_offset = Some(0);
+        self.restore_focus = None;
+        self.focus_first = true;
+        self.dirty = true;
+        if let Some(id) = id {
+            self.expanded.insert(id.to_owned());
+        }
+    }
+
+    pub(super) fn focus_row(
+        &self,
+        frame: &crate::drawer::ControlFrame,
+        row: &ListControl,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let scroll = &self.sidebar;
+        let area = scroll.bounds();
+        if let Some((_, bounds, _)) = frame.controls.iter().find(|(key, _, _)| *key == row.id) {
+            let delta = if bounds.top() < area.top() {
+                area.top() - bounds.top()
+            } else {
+                (area.bottom() - bounds.bottom()).min(px(0.))
+            };
+            let mut offset = scroll.offset();
+            offset.y += delta;
+            scroll.set_offset(offset);
+        }
+        w.focus(&row.focus, cx);
+    }
+
+    pub(super) fn targets(&self, window: &Window) -> HashMap<String, Vec<(usize, String)>> {
+        let mut targets: HashMap<_, Vec<_>> = HashMap::new();
+        let mut index = 0;
+        let mut owner = None;
+        for row in &self.rows {
+            if row.heading {
+                index = 0;
+                owner = None;
+            } else if let Some(id) = row.id.strip_prefix("thread:") {
+                owner = Some((index, id));
+                index += 1;
+            }
+            if (self.keeps_focus(&row.focus, window) || self.pointer.as_ref() == Some(&row.id))
+                && let Some((index, id)) = owner.take()
+            {
+                let project = row.project.clone().unwrap_or_default();
+                targets.entry(project).or_default().push((index, id.to_owned()));
+            }
+        }
+        targets
+    }
+}

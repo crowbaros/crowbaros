@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod moves;
+mod organization;
 
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
 use crate::{
@@ -163,7 +164,7 @@ fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a
     win.simulate_keystrokes("enter");
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.current_draft(), "Notes");
-        assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
         assert!(!m.agent.state().harness_started());
         assert!(!m.agent.state().sending());
     });
@@ -1031,6 +1032,11 @@ fn using_the_list_cancels_a_project_request_still_on_its_way(cx: &mut TestAppCon
         }
         deliver(&view, win, threads);
         win.simulate_keystrokes("ctrl-l");
+        if action == "scroll" {
+            for _ in 0..2 {
+                click_drawer_control(&view, win, "show-more:none");
+            }
+        }
         click_drawer_control(&view, win, "project-waiting:two");
         if action == "down" {
             win.simulate_keystrokes("down");
@@ -1262,6 +1268,14 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             let model = new_thread_before_inventory(cx);
             model.update(cx, |m, _| {
                 m.preferences.theme = theme;
+                let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+                catalog.active = crate::theme::embedded(&m.preferences);
+                crowbar_theme::typography::FontEdits {
+                    interface_size: Some(crowbar_theme::typography::Size::Large),
+                    ..Default::default()
+                }
+                .apply(&mut catalog.active.typography);
+                m.themes = Some(catalog);
                 m.drawer_columns.threads = std::num::NonZeroU16::new(224);
             });
             let (view, win) =

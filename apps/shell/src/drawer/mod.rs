@@ -320,7 +320,7 @@ pub(crate) struct AgentSurface {
     /// The menu of a thread's row, where the person asked for it.
     pub(crate) thread_menu: Option<thread_list::ThreadMenu>,
     /// The thread whose title the person is typing over, in its row.
-    pub(crate) renaming: Option<String>,
+    pub(crate) renaming: Option<thread_list::Rename>,
     /// The title the field opened with: left as it is, it names nothing.
     pub(crate) rename_was: String,
     pub(crate) rename_input: Entity<crowbar_ui::TextInput>,
@@ -698,9 +698,10 @@ impl AgentSurface {
 
     fn remember_list(&self, window: Option<&Window>, cx: &mut App) {
         let place = self.navigation().place(window, &self.filter_input, cx);
-        self.model.update(cx, |model, _| {
+        let effects = self.model.update(cx, |model, _| {
             model.agent.handle_intent(AgentIntent::RememberList(place))
         });
+        effects::apply_effects_from_app(&self.model, effects, cx);
     }
 
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {
@@ -708,9 +709,10 @@ impl AgentSurface {
             self.input.focus_handle(cx).is_focused(w)
         });
         if let Some((thread, place)) = self.scroll.active.position(composer) {
-            self.model.update(cx, |m, _| {
-                m.agent.handle_intent(AgentIntent::RememberPlace { thread, place });
+            let effects = self.model.update(cx, |m, _| {
+                m.agent.handle_intent(AgentIntent::RememberPlace { thread, place })
             });
+            effects::apply_effects_from_app(&self.model, effects, cx);
         }
     }
 
@@ -736,6 +738,7 @@ impl AgentSurface {
                 | ThreadAction::OpenDraft(_)
                 | ThreadAction::New
                 | ThreadAction::NewInProject(_)
+                | ThreadAction::FocusProject(_)
                 | ThreadAction::List
                 | ThreadAction::AskDelete
                 | ThreadAction::AskDeleteThread(_),
@@ -753,6 +756,9 @@ impl AgentSurface {
             _ => false,
         };
         if leaving {
+            if !self.navigation().choosing_request() && self.model.read(cx).agent.state().list_view() {
+                self.remember_list(Some(window), cx);
+            }
             if !self.model.read(cx).agent.state().list_view() && !self.navigation().choosing_request() {
                 self.remember_place(Some(window), cx);
             }
@@ -960,7 +966,18 @@ impl AgentSurface {
             window.focus(&self.project_search.focus_handle(cx), cx);
         }
         let back = matches!(action, ThreadAction::BackFromRequest);
+        let scope = match &action {
+            ThreadAction::FocusProject(id) => Some(id.clone()),
+            _ => None,
+        };
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        if let Some(id) = scope
+            && self.model.read(cx).agent.focused_project() == id.as_deref()
+        {
+            self.filter_input.update(cx, |field, cx| field.set_text("", cx));
+            self.navigation_mut().change_scope(id.as_deref());
+            cx.notify();
+        }
         if back && self.model.read(cx).agent.state().list_view() {
             let place = self.model.read(cx).agent.list_place();
             self.navigation_mut().restore_position(place);

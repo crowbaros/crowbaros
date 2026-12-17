@@ -4,7 +4,9 @@ use super::{Stand, project_name, row_title_or_untitled};
 use crate::agent::{AgentRenderSnapshot, UnsentThreadDraft, display_folder_path};
 use crate::drawer::style::thread_matches;
 use crowbar_protocol::lever::{ProjectSummary, RequestLink, ThreadState, ThreadSummary};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const PAGE_SIZE: usize = 5;
 
 #[derive(Default)]
 pub(crate) struct Activity {
@@ -70,9 +72,11 @@ pub(crate) struct Group<'a> {
     pub(crate) threads: Vec<&'a ThreadSummary>,
     pub(crate) activity: Activity,
     pub(crate) current: Option<String>,
+    pub(crate) selected: Option<&'a str>,
+    keep: HashSet<&'a str>,
 }
 
-impl Group<'_> {
+impl<'a> Group<'a> {
     pub(crate) fn name(&self, projects: &[ProjectSummary]) -> String {
         match self.project {
             Some(project) => project_name(project, projects),
@@ -83,6 +87,38 @@ impl Group<'_> {
 
     pub(crate) fn key(&self) -> &str {
         self.id.unwrap_or_default()
+    }
+
+    pub(crate) fn page(&mut self, pages: usize, targets: &[(usize, String)]) -> Option<&'a str> {
+        let mut hidden = None;
+        let mut extra = pages.saturating_mul(PAGE_SIZE);
+        let mut recent = 0;
+        self.threads.retain(|thread| {
+            recent += 1;
+            let id = thread.thread.as_str();
+            if recent <= PAGE_SIZE || self.keep.contains(id) {
+                true
+            } else if extra > 0 {
+                extra -= 1;
+                true
+            } else if targets.iter().any(|(_, key)| key == id) {
+                true
+            } else {
+                hidden.get_or_insert(id);
+                false
+            }
+        });
+        let held: Vec<_> = targets
+            .iter()
+            .filter_map(|(index, id)| {
+                let i = self.threads.iter().position(|t| &t.thread == id)?;
+                Some((*index, self.threads.remove(i)))
+            })
+            .collect();
+        for (index, thread) in held {
+            self.threads.insert(index.min(self.threads.len()), thread);
+        }
+        hidden
     }
 }
 
@@ -153,8 +189,18 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     };
     for thread in state.threads().iter().filter(|t| !t.archived) {
         if let Some(group) = groups.get_mut(&project_of(thread)) {
-            if state.thread() == Some(thread.thread.as_str()) {
+            let id = thread.thread.as_str();
+            let row = thread
+                .parent
+                .as_ref()
+                .filter(|p| query.is_empty() && !p.independent && owners.contains_key(p.thread.as_str()))
+                .map_or(id, |p| p.thread.as_str());
+            if controller.selected_thread.as_deref() == Some(id) {
                 group.current = Some(row_title_or_untitled(&thread.title));
+                group.selected = Some(row);
+            }
+            if thread.waiting || group.selected == Some(row) || controller.draft_threads.contains(id) {
+                group.keep.insert(row);
             }
             group
                 .activity
@@ -170,6 +216,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     let home = controller.project.browse_home.as_deref();
     order
         .into_iter()
+        .filter(|key| controller.focused_project.as_deref().is_none_or(|id| *key == Some(id)))
         .filter_map(|key| {
             let mut group = groups.remove(&key)?;
             let name_matches = query.is_empty()

@@ -119,7 +119,6 @@ impl AgentSurface {
 
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        *self.frame.borrow_mut() = ControlFrame::default();
         self.clear_selection_frame_for_render();
         let (p, mark_asset, controller, agent_view, mut widths) = {
             let m = self.model.read(cx);
@@ -134,6 +133,8 @@ impl Render for AgentSurface {
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         self.settle_quote_tray(&controller.staged_quotes, cx);
         let state = &controller.state;
+        self.track_list_target(state.list_revision(), window);
+        *self.frame.borrow_mut() = ControlFrame::default();
         self.reachable = state.configured() && state.connected();
         self.home.clone_from(&controller.project.browse_home);
         self.act_outcomes = act_outcomes(state.turns());
@@ -411,6 +412,22 @@ impl Render for AgentSurface {
         } else if state.list_view() {
             if split {
                 let free = !state.is_busy() && !controller.project.saving;
+                let (label, action) = controller
+                    .focused_project
+                    .as_deref()
+                    .and_then(|id| controller.project.get(id))
+                    .map_or_else(
+                        || ("New thread".to_string(), ThreadAction::New),
+                        |project| {
+                            (
+                                format!(
+                                    "New thread in {}",
+                                    rows::project_name(project, &controller.project.saved)
+                                ),
+                                ThreadAction::NewInProject(project.id.clone()),
+                            )
+                        },
+                    );
                 body = body.child(
                     div()
                         .pt(px(12.))
@@ -428,16 +445,17 @@ impl Render for AgentSurface {
                                 .text_size(px(style::UI))
                                 .line_height(px(20.))
                                 .text_color(rgb(p.muted))
-                                .child("Pick a thread from the list, or start a new one in your home folder."),
+                                .child("Pick a thread from the list, or start a new one."),
                         )
-                        .child(div().pt(px(4.)).flex().child(self.primary_button(
-                            "list-new-thread",
-                            "New thread",
-                            ThreadAction::New,
-                            free,
-                            p,
-                            cx,
-                        ))),
+                        .child(
+                            div().pt(px(4.)).flex().max_w_full().child(
+                                self.primary_button("list-new-thread", "", action, free, p, cx)
+                                    .aria_label(label.clone())
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .child(div().min_w_0().text_ellipsis().child(label)),
+                            ),
+                        ),
                 );
             } else {
                 body = body.px(px(6.)).pt(px(6.));
@@ -728,6 +746,9 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(view != View::Form && !split, |main| {
+                main.children(self.scope_bar(&controller, p, cx))
+            })
             .when(view == View::List && !split, |main| {
                 main.child(
                     div()
@@ -1418,7 +1439,10 @@ impl Render for AgentSurface {
                     let scrolled = surface.clone();
                     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture && event.delta.pixel_delta(px(1.)) != Default::default() {
-                            let _ = scrolled.update(cx, |this, cx| this.cancel_request_open(window, cx));
+                            let _ = scrolled.update(cx, |this, cx| {
+                                this.cancel_request_open(window, cx);
+                                this.save_position(window, cx);
+                            });
                         }
                     });
                     let moved = surface.clone();

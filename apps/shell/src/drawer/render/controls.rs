@@ -52,7 +52,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Side { quote: Some(_), .. } => "ask-in-side".into(),
         ThreadAction::AddToConversation { .. } => "add-to-conversation".into(),
         ThreadAction::New => "new-thread".to_string(),
-        ThreadAction::NewInProject(id) => format!("new-thread-in:{id}"),
+        ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
         ThreadAction::FocusProject(None) => "all-projects".into(),
         ThreadAction::MoveProject { project, up } => format!("move-project:{project}:{up}"),

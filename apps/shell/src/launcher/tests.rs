@@ -661,7 +661,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
     let (model, handle, mut win) = opened(cx);
     let books = |id: &str, primary: &str, folders| ProjectSummary {
         pinned: false,
-        icon: Default::default(),
+        icon: if id == "one" { "pencil" } else { "unknown" }.into(),
         id: id.into(),
         name: "Books".into(),
         primary: primary.into(),
@@ -691,6 +691,10 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
             assert!(view.menu.is_none());
             assert_eq!(view.matches.len(), 1);
             assert_eq!(view.selected_app().unwrap().name, "work/Books");
+            assert_eq!(
+                view.selected_app().unwrap().builtin_icon(),
+                Some(crowbar_ui::Icon::Pencil)
+            );
         })
         .unwrap();
     win.simulate_keystrokes("enter");
@@ -705,6 +709,10 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
     cx.update(|cx| toggle(model.clone(), cx));
     win.simulate_input("Books");
     win.run_until_parked();
+    assert_eq!(
+        crate::catalog::project_icon(&"unknown".into()),
+        crowbar_ui::Icon::Folder
+    );
     let at = control_center(&mut win, gpui::Role::ListBoxOption, "other/Books");
     win.simulate_click(at, Default::default());
     win.run_until_parked();

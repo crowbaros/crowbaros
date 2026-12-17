@@ -72,7 +72,10 @@ fn renaming_owns_the_keys_only_after_the_spelling_menu_closes(cx: &mut TestAppCo
         let v = view.read(cx);
         assert!(v.rename_input.focus_handle(cx).is_focused(w));
         assert_eq!(v.rename_input.read(cx).text(), "installation");
-        assert_eq!(v.renaming.as_deref(), Some("parent"));
+        assert_eq!(
+            v.renaming,
+            Some(crate::drawer::thread_list::Rename::Thread("parent".into()))
+        );
     });
     win.simulate_keystrokes("ctrl-z");
     assert_eq!(

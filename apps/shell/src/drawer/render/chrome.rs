@@ -165,21 +165,86 @@ impl AgentSurface {
             .child(tracked(&self.frame, "filter".into(), false))
     }
 
+    pub(super) fn scope_bar(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let project = controller.project.get(controller.focused_project.as_deref()?)?;
+        let name = rows::project_name(project, &controller.project.saved);
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    self.button(
+                        "all-projects",
+                        "",
+                        ThreadAction::FocusProject(None),
+                        !controller.state.is_busy() && !controller.project.saving,
+                        p,
+                        cx,
+                    )
+                    .flex_none()
+                    .px(px(5.))
+                    .gap(px(4.))
+                    .aria_label("All projects")
+                    .child(icon("chevron-left", p.text, 12.))
+                    .child("All projects"),
+                )
+                .child(
+                    p.icon(crate::catalog::project_icon(&project.icon), p.text, 15.)
+                        .flex_none(),
+                )
+                .child(
+                    div()
+                        .id("focused-project")
+                        .role(Role::Label)
+                        .aria_label(format!("Focused on {name}"))
+                        .min_w_0()
+                        .flex_1()
+                        .text_ellipsis()
+                        .text_size(p.interface.px(style::UI))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                ),
+        )
+    }
+
     /// The control that starts a thread: in the header, and at the head of
     /// the list where it is beside a thread.
     pub(super) fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        style::icon_button("new-agent-thread", "new-thread", "New thread (Ctrl+N)", enabled, p)
+        let agent = &self.model.read(cx).agent;
+        let label = agent
+            .focused_project()
+            .and_then(|id| agent.project().get(id))
+            .map_or_else(
+                || "New thread (Ctrl+N)".to_owned(),
+                |project| {
+                    format!(
+                        "New thread in {} (Ctrl+N)",
+                        rows::project_name(project, &agent.project().saved)
+                    )
+                },
+            );
+        style::icon_button("new-agent-thread", "new-thread", label, enabled, p)
+            .aria_keyshortcuts("Control+N")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(tracked(&self.frame, "new-thread".into(), false))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
-                    this.action(ThreadAction::New, w, cx);
+                    this.action(this.model.read(cx).agent.new_thread_action(), w, cx);
                 }
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
                 if enabled {
-                    this.action(ThreadAction::New, w, cx);
+                    this.action(this.model.read(cx).agent.new_thread_action(), w, cx);
                 }
             }))
     }
@@ -904,6 +969,7 @@ impl AgentSurface {
                     .pt(px(12.))
                     .child(self.filter_field(p, window, cx)),
             )
+            .children(self.scope_bar(controller, p, cx))
             .children(self.activity_strip(controller, p, window, cx))
             .child(list)
             .child(self.thread_list_footer("sidebar-settings", p, cx))
