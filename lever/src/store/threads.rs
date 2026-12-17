@@ -357,6 +357,24 @@ impl Store {
             .map_err(|e| format!("could not read the child's task: {e}"))
     }
 
+    pub(crate) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
+        let failed = |e| format!("could not read earlier tasks: {e}");
+        self.conn
+            .prepare(&format!(
+                "SELECT g.seq,{TASK_COLUMNS}
+                 FROM (SELECT DISTINCT group_id FROM tasks WHERE ended_at IS NULL) active
+                 CROSS JOIN task_groups g ON g.id=active.group_id
+                 JOIN tasks t ON t.group_id=g.id
+                 WHERE g.parent_thread=?1 AND g.parent_turn<?2
+                 ORDER BY g.parent_turn,g.seq,t.position"
+            ))
+            .map_err(failed)?
+            .query_map(params![thread, before as i64], task_summary)
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
     fn attach_tasks(&self, thread: &str, first: i64, last: i64, turns: &mut [TurnRecord]) -> Result<(), String> {
         let failed = |e| format!("could not read the turns' tasks: {e}");
         let mut stmt = self
@@ -2431,6 +2449,30 @@ impl Store {
         self.get_thread_turns(thread_id, 0, u64::MAX)
     }
 
+    pub(crate) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, Option<u64>), String> {
+        self.conn
+            .query_row(
+                "WITH recent AS (
+                     SELECT turn_number FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT ?2
+                 ), live AS (
+                     SELECT turn_number FROM turns WHERE thread_id=?1 AND state='working'
+                     UNION ALL SELECT turn_number FROM subagents WHERE thread_id=?1 AND state='working'
+                     UNION ALL SELECT turn_number FROM requests INDEXED BY waiting_requests
+                               WHERE thread_id=?1 AND state='waiting'
+                     UNION ALL SELECT turn_number FROM queued WHERE thread_id=?1 AND state='queued'
+                 )
+                 SELECT COALESCE((SELECT MIN(turn_number) FROM recent),0), MIN(turn_number) FROM live",
+                params![thread, count as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get::<_, Option<i64>>(1)?.map(|n| n as u64),
+                    ))
+                },
+            )
+            .map_err(|e| format!("could not find the first turns to resume: {e}"))
+    }
+
     /// The number of a thread's newest turn before turn `before`, if it has
     /// one.
     pub fn turn_before(&self, thread_id: &str, before: u64) -> Result<Option<u64>, String> {
@@ -2587,7 +2629,7 @@ impl Store {
             }
         }
 
-        for (turn_number, request) in self.requests_of(thread_id, None)? {
+        for (turn_number, request) in self.requests_in(thread_id, None, first, last)? {
             if let Some(turn) = turns.iter_mut().find(|t| t.turn == turn_number) {
                 turn.requests.push(request);
             }
@@ -2687,7 +2729,7 @@ impl Store {
             }
         }
 
-        for (turn_number, queued) in self.queued_of(thread_id, true)? {
+        for (turn_number, queued) in self.queued_in(thread_id, true, first, last)? {
             if let Some(turn) = turns.iter_mut().find(|t| t.turn == turn_number) {
                 turn.queued.push(queued);
             }

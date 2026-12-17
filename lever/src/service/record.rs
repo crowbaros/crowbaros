@@ -526,6 +526,23 @@ impl<'a> Recorded<'a> {
         self.store.thread_meta(thread_id)
     }
 
+    pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64), String> {
+        let (recent, live) = self.store.resume_starts(thread, count)?;
+        let first = self
+            .turns
+            .shares()
+            .waiting_shares()
+            .filter(|s| s.thread_id == thread)
+            .map(|s| s.turn)
+            .chain(live)
+            .fold(recent, u64::min);
+        Ok((recent, first))
+    }
+
+    pub(super) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
+        self.store.earlier_tasks(thread, before)
+    }
+
     /// The number of a thread's newest turn before turn `before`, if it has
     /// one.
     pub(super) fn turn_before(&self, thread_id: &str, before: u64) -> Result<Option<u64>, String> {

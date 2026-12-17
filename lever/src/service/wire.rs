@@ -414,18 +414,10 @@ pub(super) fn resumed_thread(
     pending_move: Option<PendingMoveWire>,
     part: RecordPart,
 ) -> ResumedWire {
-    let first = part.turns.first().map_or(0, |turn| turn.turn);
-    let earlier_tasks = r
-        .turns
-        .iter()
-        .take_while(|turn| turn.turn < first)
-        .flat_map(|turn| wire::TaskSummary::active_groups(&turn.tasks))
-        .cloned()
-        .collect();
     ResumedWire {
         suggestion: None,
         parent: r.parent.clone().map(Box::new),
-        earlier_tasks,
+        earlier_tasks: part.earlier_tasks,
         thread: r.id.clone(),
         title: r.title.clone(),
         cwd: r.cwd.clone(),
@@ -449,6 +441,7 @@ pub(super) fn resumed_thread(
 /// The turns of a part of a thread's record, the `seq` it was read at, and
 /// whether turns older than its first are left to read.
 pub(super) struct RecordPart {
+    pub(super) earlier_tasks: Vec<wire::TaskSummary>,
     pub(super) turns: Vec<TurnWire>,
     pub(super) seq: u64,
     pub(super) more: bool,

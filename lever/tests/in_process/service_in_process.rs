@@ -5626,6 +5626,48 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
 }
 
 #[test]
+fn resume_reaches_a_waiting_share_even_when_the_store_has_only_finished_turns() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut service, handle, mut log, database) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = service.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"send","text":"check clipboard"}),
+        &mut log,
+    );
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut service, &handle, &mut log, &thread, "session", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let paused = service.handle_request(
+        50,
+        true,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,"tool":"read_clipboard","arguments":{}}),
+        &mut log,
+    );
+    assert!(paused.reply.is_none());
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute("UPDATE turns SET state='done',ended_at=2 WHERE thread_id=?1", [&thread])
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE numbers(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM numbers WHERE n < 100)
+         INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+         SELECT ?1,n,'Question','Answer','done',1,2 FROM numbers",
+        [&thread],
+    )
+    .unwrap();
+    let resumed = service.handle_request(2, false, false, &json!({"op":"resume","thread":thread}), &mut log);
+    let record = resumed.reply.unwrap();
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 100);
+    assert_eq!(turns[0]["share_requests"][0]["state"], "waiting");
+    assert_eq!(turns[0]["share_requests"][0]["kind"], "clipboard");
+}
+
+#[test]
 fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);

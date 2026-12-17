@@ -1214,7 +1214,9 @@ impl Service {
     }
 
     fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
-        let Some(record) = self.thread_as_it_stands(thread_id, 0, u64::MAX)? else {
+        let recorded = self.recorded();
+        let (recent, first) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
+        let Some(record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
             return Ok(None);
         };
         let name = self.resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
@@ -1235,9 +1237,21 @@ impl Service {
             .find(|turn| can_change(turn, Some(turn.turn) == newest))
             .map(|turn| turn.turn);
         let mut part = Part::new(PART_BYTES, keep_from, newest);
-        let more = !record.turns.iter().rev().all(|turn| part.take(turn));
+        let from = keep_from.map_or(recent, |live| live.min(recent));
+        let more = !record
+            .turns
+            .iter()
+            .rev()
+            .all(|turn| turn.turn >= from && part.take(turn))
+            || recorded.turn_before(thread_id, first)?.is_some();
+        let turns = part.into_turns();
+        let earlier_tasks = match turns.first() {
+            Some(turn) if more => recorded.earlier_tasks(thread_id, turn.turn)?,
+            _ => Vec::new(),
+        };
         let part = RecordPart {
-            turns: part.into_turns(),
+            earlier_tasks,
+            turns,
             seq: self.event_seq(),
             more,
         };

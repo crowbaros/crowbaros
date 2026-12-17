@@ -3200,7 +3200,7 @@ A `queued` event with `"state":"removed"` follows. Errors: `no-thread`,
 Reads a thread's record from Lever's database (without starting a harness),
 newest turns first, and subscribes this connection to future events for that
 thread. The reply holds the thread and the newest part of its record: the
-newest turns whose JSON fits in 1 MiB, and at least one. It reaches back to
+newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
 works, or holds a request, a Share card, or a message that waits, or the
 newest turn while an act of it is still open), however long that makes it.
