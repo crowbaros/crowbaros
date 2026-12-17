@@ -133,6 +133,50 @@ fn the_summary_list_and_diff_survive_a_restart_without_reopening_the_project_or_
 }
 
 #[test]
+fn upgrading_a_version_29_thread_keeps_old_turns_and_compares_the_next_one() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    h.finish(1, TurnOutcome::Done);
+    h.svc.shutdown(&mut h.log).unwrap();
+    let database = h.state.0.join("lever.db");
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE turn_diffs;
+             DROP TABLE turn_changes;
+             DROP INDEX folders_by_path;
+             UPDATE meta SET value='29' WHERE key='schema_version';",
+        )
+        .unwrap();
+    (h.svc, h.handle, h.log, _) = build_service(&h.state, full_capabilities(), None);
+    let version: u32 = Connection::open(&database)
+        .unwrap()
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(version > 29);
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["message"], "Revise");
+    assert!(resumed["turns"][0].get("changes").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Continue"}));
+    assert_eq!(sent["turn"], 2);
+    drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &h.thread, "book", "ask-first");
+    h.wait_for_prompt(2);
+    fs::write(h.root.0.join("chapter"), "next draft\n").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert!(
+        h.patch(2, 0)["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-first draft\n+next draft")
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_comparison_older_than_the_resume_page_stays_available_without_a_harness() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);
