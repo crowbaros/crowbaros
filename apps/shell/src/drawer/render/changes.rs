@@ -56,6 +56,43 @@ pub(super) fn label(summary: ChangeSummary) -> String {
     }
 }
 
+pub(super) fn path_parts(path: &str) -> (&str, &str) {
+    let count = path.chars().count();
+    let folder = path.rfind('/').unwrap_or(0);
+    let split = path
+        .char_indices()
+        .enumerate()
+        .filter(|(_, (byte, ch))| *byte >= folder && matches!(ch, '/' | '-' | '_'))
+        .map(|(index, (byte, _))| (index + 1, byte + 1))
+        .filter(|(at, _)| *at * 3 >= count && *at * 3 <= count * 2)
+        .min_by_key(|(at, _)| (at * 2).abs_diff(count))
+        .map_or(path.len(), |(_, byte)| byte);
+    path.split_at(split)
+}
+
+fn file_name(path: &str, p: Palette) -> Div {
+    let (first, rest) = path_parts(path);
+    let folder = first
+        .rfind('/')
+        .map(|end| (0..end + 1, HighlightStyle::color(rgb(p.muted).into())));
+    div()
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .text_size(px(style::UI))
+        .text_color(rgb(p.text))
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .max_w_full()
+                .min_w_0()
+                .child(StyledText::new(first.to_owned()).with_highlights(folder)),
+        )
+        .when(!rest.is_empty(), |d| {
+            d.child(div().max_w_full().min_w_0().child(rest.to_owned()))
+        })
+}
+
 impl AgentSurface {
     fn change_button(
         &self,
@@ -400,23 +437,12 @@ impl AgentSurface {
                 ChangeDetail::Unavailable => Some("Diff unavailable"),
                 ChangeDetail::Text => None,
             };
-            let folder = file
-                .path
-                .rfind('/')
-                .map(|end| (0..end + 1, HighlightStyle::color(rgb(p.muted).into())));
-            let name = StyledText::new(file.path.clone()).with_highlights(folder);
             let path = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .text_size(px(style::UI))
-                        .text_color(rgb(p.text))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name),
-                )
+                .child(file_name(&file.path, p))
                 .when_some(extra, |d, description| {
                     d.child(div().text_color(rgb(p.muted)).child(description))
                 });

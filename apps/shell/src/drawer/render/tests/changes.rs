@@ -371,6 +371,25 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
 }
 
 #[test]
+fn a_long_name_can_wrap_near_its_middle_without_losing_the_directory_or_unicode() {
+    use super::super::changes::path_parts;
+    assert_eq!(
+        path_parts("chapters/04-the-ferry-crossing-at-dawn.txt"),
+        ("chapters/04-the-ferry-", "crossing-at-dawn.txt")
+    );
+    for path in [
+        "épisodes/船-旅-の-始まり.txt",
+        "a/b/c/d/海.jpg",
+        "notes",
+        "folder/.draft",
+    ] {
+        let (first, rest) = path_parts(path);
+        assert_eq!(format!("{first}{rest}"), path);
+        assert!(!rest.contains('/'));
+    }
+}
+
+#[test]
 fn unavailable_and_partial_histories_are_distinct_from_complete_counts() {
     use crowbar_protocol::lever::ChangeSummary;
     let label = |files, incomplete| super::super::changes::label(ChangeSummary { files, incomplete });
