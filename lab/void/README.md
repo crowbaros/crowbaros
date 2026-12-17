@@ -394,7 +394,8 @@ The [scenario](scenarios/project_moves.py) runs OpenCode with a local
 scripted Model in a disposable guest. Open `drawer-moves-*.png` in order.
 The manuscript starts in a subfolder. Each repository gives the harness
 a different instruction through `AGENTS.md`. Only matching instructions
-let the scripted Model ask the shell for `pwd`.
+let the scripted Model ask the shell for `pwd`. When Ask first pauses
+that command, the scenario answers **Allow once** for that turn alone.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |

@@ -139,13 +139,29 @@ class DrawerMoves:
                             for row in [*saved, *(t for t in shown if t['thread'] == BOOK)]))
         self.session.wait('Lever and the drawer agree on one saved conversation and its destination', matches)
 
+    def finished(self, thread, turn, prompt):
+        row = self.row(thread)
+        if not row or row['turns'] != turn:
+            return False
+        if row.get('waiting'):
+            saved = self.stub.lever_surface({'op': 'resume', 'thread': thread})['turns'][-1]
+            waiting = [r for r in saved.get('requests', []) if r['state'] == 'waiting']
+            if (prompt not in PROBES or saved['turn'] != turn or len(waiting) != 1
+                    or waiting[0]['kind'] != 'command' or waiting[0].get('detail') != 'pwd'):
+                raise AssertionError('Only a scripted working folder check should need permission')
+            reply = self.stub.lever_surface({'op': 'answer', 'thread': thread,
+                                             'request': waiting[0]['request'], 'answer': 'once'})
+            self.session.check('the working folder check has permission for this command only', reply['reply'] == 'ok')
+            return False
+        return row['state'] == 'done'
+
     def send(self, prompt, **destination):
         before = len(self.stub.stub_requests())
         sent = self.stub.lever_surface({'op': 'send', 'text': prompt, **destination})
         self.session.check('Lever accepted the message', sent['reply'] == 'sent')
         thread = sent['thread']
-        self.session.wait('OpenCode finishes the scripted turn', lambda: (row := self.row(thread))
-                          and row['turns'] == sent['turn'] and row['state'] == 'done', timeout=60)
+        self.session.wait('OpenCode finishes the scripted turn',
+                          lambda: self.finished(thread, sent['turn'], prompt), timeout=60)
         return thread, self.stub.stub_requests()[before:]
 
     def read(self, thread, visible):
@@ -182,9 +198,10 @@ class DrawerMoves:
                            and not drawer.first_messages(self.stub.stub_requests()[before:]))
         self.capture('02-draft')
         self.session.key('ret')
-        fresh = self.session.wait('the new thread finishes its own first turn', lambda: (v := self.session.agent_view())
-                                  and len(v['state']['turns']) == 1 and v['state']['turns'][0]['state']['kind'] == 'done'
-                                  and v['state']['thread'], timeout=60)
+        fresh = self.session.wait('the new thread starts its own first turn', lambda: (v := self.session.agent_view())
+                                  and len(v['state']['turns']) == 1 and FRESH in v['state']['turns'][0]['message']
+                                  and v['state']['thread'] != BOOK and v['state']['thread'], timeout=60)
+        self.session.wait('the fresh thread checks its own folder', lambda: self.finished(fresh, 1, FRESH), timeout=60)
         calls = self.stub.stub_requests()[before:]
         row = self.row(fresh)
         self.session.check('only the excerpt reached a new ID with the edition instructions and working folder',

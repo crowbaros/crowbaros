@@ -56,6 +56,34 @@ class ProjectMoves(unittest.TestCase):
         calls[0]['forbidden_hit_count'] = 2
         self.assertTrue(moves.verified(calls, moves.CONTINUE, '/work/Edition'))
 
+    def test_the_guest_answers_only_the_expected_pwd_request_once_on_the_current_turn(self):
+        stub = Mock()
+        driver = moves.DrawerMoves(stub, 'source', 'dest', {'source': 'p-1', 'dest': 'p-2'})
+        row = {'thread': moves.BOOK, 'turns': 2, 'waiting': True, 'state': 'working'}
+        request = {'kind': 'command', 'detail': 'pwd', 'request': 'r-1', 'state': 'waiting'}
+        for prompt, turn, detail in [(moves.CONTINUE, 2, 'pwd'), (moves.CONTINUE, 2, 'pwd && echo unexpected'),
+                                     (moves.READ, 2, 'pwd'), (moves.CONTINUE, 1, 'pwd')]:
+            with self.subTest(prompt=prompt, turn=turn, detail=detail):
+                operations = []
+                messages = {'turns': [{'turn': turn, 'requests': [dict(request, detail=detail)]}]}
+
+                def respond(op):
+                    operations.append(op)
+                    return {'list': {'threads': [row]}, 'resume': messages, 'answer': {'reply': 'ok'}}[op['op']]
+
+                stub.lever_surface.side_effect = respond
+                if prompt == moves.CONTINUE and turn == 2 and detail == 'pwd':
+                    self.assertFalse(driver.finished(moves.BOOK, 2, prompt))
+                    self.assertEqual(operations[-1], {'op': 'answer', 'thread': moves.BOOK,
+                                                      'request': 'r-1', 'answer': 'once'})
+                    self.assertEqual(sum(op['op'] == 'answer' for op in operations), 1)
+                else:
+                    with self.assertRaises(AssertionError):
+                        driver.finished(moves.BOOK, 2, prompt)
+                    self.assertFalse(any(op['op'] == 'answer' for op in operations))
+        row.update(state='done', waiting=False)
+        self.assertTrue(driver.finished(moves.BOOK, 2, moves.CONTINUE))
+
     def test_the_interrupted_move_requires_an_unchanged_set_of_threads_and_turn_counts(self):
         rows = [{'thread': moves.BOOK, 'turns': 1}, {'thread': 'observer', 'turns': 3}]
         expected = moves.saved_turns(rows)
