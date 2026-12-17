@@ -150,6 +150,9 @@ pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
         "Imported colors".into()
     };
     let mut draft = Draft::from_palette(name, palette.tone, palette.colors, None);
+    if matches!(source.format, ImportFormat::Base24) {
+        scheme::keep_independent_colors(&mut draft)?;
+    }
     draft.import = Some(Box::new(report));
     draft.pictures = palette.pictures;
     Ok(draft)

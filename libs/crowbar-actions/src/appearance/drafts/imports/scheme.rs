@@ -187,6 +187,19 @@ fn convert(base: [u32; 16], extended: Option<[u32; 8]>) -> ThemeColors {
     palette
 }
 
+pub(super) fn keep_independent_colors(draft: &mut super::Draft) -> Result<(), ActionError> {
+    use crowbar_theme::editing::{Group, Role};
+
+    let colors = draft.colors();
+    for role in Group::Terminal.roles().chain([Role::OnAccent, Role::Focus]) {
+        draft
+            .plan
+            .set(draft.variant, role, Rgb::from_color(role.rgb(&colors)))
+            .map_err(ActionError::invalid_input)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum System {
     Base16,

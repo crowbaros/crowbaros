@@ -56,3 +56,35 @@ fn base24_keeps_all_twenty_four_colors_in_the_saved_draft_and_orders_the_bright_
     assert_eq!(run("list", json!({})), before);
     assert!(paths.theme_store().saved_appearance().unwrap().is_none());
 }
+
+#[test]
+fn changing_a_desktop_role_keeps_the_schemes_bright_colors_and_independent_inks() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let file = home.path().join("scheme.yml");
+    fs::write(&file, LAGOON).unwrap();
+    let run = |act, args| run_json("theme", act, args, &paths).unwrap().1;
+    let draft = run("create", json!({"name":"Cay","import":{"format":"base24","path":file}}));
+    let original = open_draft(&paths, "cay").unwrap().colors();
+    for (i, role) in ["accent", "danger", "warning", "success", "muted", "text"]
+        .iter()
+        .enumerate()
+    {
+        let edit = json!({"id":"cay","expected_revision":i+1,"color":{"action":"set","role":role,"value":"#d8d5ed"}});
+        assert_eq!(run("edit", edit)["import"], draft["import"]);
+        let current = open_draft(&paths, "cay").unwrap().colors();
+        assert_eq!(current.ansi, original.ansi, "{role}");
+        assert_eq!((current.focus, current.on_accent), (0xe9f8fa, 0x061017));
+    }
+    let edit = json!({"id":"cay","expected_revision":7,"color":{"action":"set","role":"ansi10","value":"#b9f59c"}});
+    run("edit", edit);
+    let mut expected = original.ansi;
+    expected[10] = 0xb9f59c;
+    run("save", json!({"id":"cay","expected_revision":8}));
+    let store = paths.theme_store();
+    let theme = store.get_theme("cay").unwrap();
+    assert_eq!(theme.colors.ansi, expected);
+    assert_eq!(theme.colors.success, 0xd8d5ed);
+    assert_eq!(theme.credits.as_deref(), draft["import"]["credits"].as_str());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
