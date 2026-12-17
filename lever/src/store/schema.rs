@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 37;
+pub(super) const SCHEMA_VERSION: u32 = 38;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -629,6 +629,26 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS thread_working_folder ON threads(cwd);",
         )
         .map_err(|e| format!("could not index thread copies: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS thread_sides (
+                 child TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 parent TEXT NOT NULL,
+                 parent_turn INTEGER NOT NULL,
+                 independent INTEGER NOT NULL DEFAULT 0,
+                 instance TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 effort TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 folder_id TEXT NOT NULL,
+                 access TEXT NOT NULL,
+                 native_source TEXT,
+                 context TEXT NOT NULL DEFAULT 'checking' CHECK(context IN ('checking','handoff','native')),
+                 history TEXT
+             );
+             CREATE INDEX IF NOT EXISTS attached_sides ON thread_sides(parent) WHERE independent=0;",
+        )
+        .map_err(|e| format!("could not prepare Side threads: {e}"))?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(

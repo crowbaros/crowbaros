@@ -74,7 +74,7 @@ pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
     HarnessEvent::SessionFailed {
         thread_id: thread.to_owned(),
         turn,
-        message: "The harness could not verify the folder, Model, effort and read-only review permissions.".into(),
+        message: "The harness could not verify the folder, Model, effort and read-only permissions.".into(),
         no_models: false,
     }
 }

@@ -242,6 +242,10 @@ pub(in super::super) enum ProjectCheck {
         task: String,
         cwd: String,
     },
+    Side {
+        request: Box<crowbar_protocol::lever::AskSide>,
+        folders: ReviewFolders,
+    },
     Assign {
         caller: Option<Box<MainCaller>>,
         request: Box<ReviewGroup>,
@@ -301,6 +305,7 @@ impl ProjectCheck {
             }
             Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
+            | Self::Side { folders, .. }
             | Self::Assign { folders, .. }
             | Self::Prompt { folders, .. }
             | Self::Steer { folders, .. } => (
@@ -704,6 +709,19 @@ impl Service {
                 pending.request = None;
                 continue;
             }
+            if turn.is_none()
+                && let Some((Some(peer), ProjectCheck::Side { request, .. })) = &pending.request
+                && thread.is_none_or(|id| id == request.source.thread)
+            {
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, "Side was stopped before it began.")
+                        .for_draft(Some(request.draft_key.clone())),
+                    subscribe: None,
+                });
+                pending.request = None;
+                continue;
+            }
             if let Some((Some(peer), ProjectCheck::Assign { request, .. })) = &pending.request
                 && thread.is_none_or(|id| id == request.thread)
                 && turn.is_none_or(|n| n == request.turn)
@@ -773,6 +791,10 @@ impl Service {
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::Review { cwd, .. }
+            | ProjectCheck::Side {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            }
             | ProjectCheck::Assign {
                 folders: ReviewFolders { cwd, .. },
                 ..
@@ -857,6 +879,7 @@ impl Service {
             check,
             ProjectCheck::Launch { .. }
                 | ProjectCheck::LaunchPrompt { .. }
+                | ProjectCheck::Side { .. }
                 | ProjectCheck::Assign { .. }
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Steer { .. }

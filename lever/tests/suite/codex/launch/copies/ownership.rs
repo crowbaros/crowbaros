@@ -281,3 +281,50 @@ fn making_the_current_copy_a_project_cannot_silently_release_its_session_or_owne
         "{sessions:?}"
     );
 }
+
+#[test]
+fn side_is_refused_for_a_thread_in_a_managed_copy_and_leaves_it_untouched() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "book").unwrap();
+    for flag in ["full", "with-forks"] {
+        fs::write(dir.0.join(flag), "").unwrap();
+    }
+    fs::write(dir.0.join("workspace"), "example").unwrap();
+    let lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &book);
+    let receipt = call(
+        &mut drawer,
+        request(json!({"project":project,"request_id":"work","instance":"fixture",
+            "workspace":{"type":"copy"},"message":"Read the book"})),
+    );
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let parent = receipt["thread_id"].as_str().unwrap();
+    let path = receipt["copy_path"].clone();
+    let before = finished(&mut drawer, parent);
+    call(&mut drawer, json!({"op":"instances"}));
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":path}));
+    let threads = list(&mut drawer).len();
+    let ask = json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Which chapter?",
+        "source":{"thread":parent,"instance":"fixture","cwd":path,"model":before["model"],
+            "effort":before["effort"],"project":project}});
+    let reply = call(&mut drawer, ask);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(
+        reply["message"],
+        "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread."
+    );
+    assert!(!dir.0.join("review-opened").exists());
+    assert_eq!(list(&mut drawer).len(), threads);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let sides: i64 = db
+        .query_row("SELECT count(*) FROM thread_sides", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sides, 0);
+    assert_eq!(resume(&mut drawer, parent), before);
+    let followup = call(&mut drawer, json!({"op":"send","thread":parent,"text":"Next page"}));
+    assert_eq!(followup["reply"], "sent", "{followup}");
+    assert_eq!(text_of(&turn_events(&mut drawer, parent, 2)), "answered");
+}

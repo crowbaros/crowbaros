@@ -476,8 +476,15 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn in_side(&self) -> bool {
+        self.thread_instance.side.is_some() || self.thread_instance.side_draft.is_some()
+    }
+
     pub(crate) fn thread_options_available(&self) -> bool {
-        !self.loading && !self.thread_instance.awaiting_history && self.thread_instance.parent.is_none()
+        !self.loading
+            && !self.thread_instance.awaiting_history
+            && self.thread_instance.parent.is_none()
+            && !self.in_side()
     }
 
     /// The thread's mode, Model, and effort cannot change now.

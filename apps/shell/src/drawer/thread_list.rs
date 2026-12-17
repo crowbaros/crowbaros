@@ -606,15 +606,22 @@ impl AgentSurface {
             }
             for child in place.state.threads().iter().filter(|child| {
                 !child.archived
-                    && child
+                    && (child
                         .parent
                         .as_ref()
                         .is_some_and(|parent| !parent.independent && parent.thread == place.id)
+                        || child
+                            .side
+                            .as_ref()
+                            .is_some_and(|side| !side.independent && side.thread == place.id))
             }) {
                 let control = format!("attached:{}", child.thread);
                 let action = ThreadAction::Open(child.thread.clone());
                 let enter = action.clone();
-                let name = rows::row_title_or_untitled(&child.title);
+                let mut name = rows::row_title_or_untitled(&child.title);
+                if child.side.is_some() {
+                    name = format!("Side · {name}");
+                }
                 let enabled = place.enabled;
                 detail = detail.child(
                     div()
@@ -1140,14 +1147,14 @@ impl AgentSurface {
                         .model
                         .as_deref()
                         .and_then(|model| state.offered_model_label(draft.instance.as_deref(), model));
-                    let row = rows::draft_row(draft, state.instances(), model_name);
+                    let row = rows::draft_row(draft, state.instances(), &controller.project.saved, model_name);
                     let place = RowPlace {
                         id: &draft.id,
                         project: group.id,
                         draft: true,
                         current: state.thread().is_none() && controller.active_unsent.as_ref() == Some(&draft.id),
                         enabled: ready,
-                        folder: draft.project.as_ref().map_or("Home folder", |p| p.primary.as_str()),
+                        folder: draft.folder().unwrap_or("Home folder"),
                         model: draft.model.as_deref(),
                         effort: draft.effort.as_deref(),
                         state,
@@ -1155,8 +1162,7 @@ impl AgentSurface {
                     section = section.child(self.compact_row(row, place, &mut controls, p, cx));
                 }
                 for thread in group.threads {
-                    let parent =
-                        query.is_empty() && state.attached_parent().is_some_and(|link| thread.thread == link.thread);
+                    let parent = query.is_empty() && state.beside_parent() == Some(thread.thread.as_str());
                     let model_name = thread
                         .model
                         .as_deref()

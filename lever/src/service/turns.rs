@@ -370,6 +370,7 @@ pub(super) struct TurnTracker {
     /// begins, as what reports to it was.
     held_stops: HashSet<String>,
     task_parents: HashMap<String, (String, Option<u64>)>,
+    side_parents: HashMap<String, String>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashSet<String>>,
@@ -800,6 +801,14 @@ impl TurnTracker {
         self.held_stops.remove(thread_id)
     }
 
+    pub(super) fn remember_side(&mut self, child: &str, parent: Option<&str>) {
+        if let Some(parent) = parent {
+            self.side_parents.insert(child.into(), parent.into());
+        } else {
+            self.side_parents.remove(child);
+        }
+    }
+
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
         if let Some((parent, task)) = assignment.filter(|(_, task)| !task.independent) {
             self.task_parents.insert(
@@ -830,6 +839,11 @@ impl TurnTracker {
 
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
         let mut attached: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (child, parent) in &self.side_parents {
+            if parent != thread || turn.is_none() || turn == self.working_turn_number(thread) {
+                attached.entry(parent).or_default().push(child);
+            }
+        }
         for (child, (parent, active)) in &self.task_parents {
             if parent != thread || turn.is_none() || turn == *active {
                 attached.entry(parent).or_default().push(child);
@@ -1201,7 +1215,7 @@ impl Service {
             || record.being_deleted(thread)
             || record.archived(thread) != Ok(false)
             || record.latest_turn(thread) != Ok(Some((candidate.turn, TurnState::Done, None)))
-            || record.review_thread(thread).ok()?.is_some()
+            || record.read_only_thread(thread).ok()?.is_some()
             || !record.attached_children(thread, None).ok()?.is_empty()
         {
             return None;
@@ -1856,6 +1870,9 @@ impl Service {
             if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
             }
+            let fork = (turn == 1 && effective_existing.is_none() && self.review_slot(thread_id).is_some())
+                .then(|| self.recorded().native_side(thread_id, &slot_instance))
+                .flatten();
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
                 .thread_harness(thread_id)
@@ -1865,6 +1882,7 @@ impl Service {
                 return Vec::new();
             };
             // Re-seed historical act/subagent IDs so a restarted harness's references resolve cleanly.
+            harness.prepare_fork(fork);
             harness.remember_turn_references(references);
             if let Some(ids) = tool_ids {
                 harness.remember_tool_ids(thread_id, ids);

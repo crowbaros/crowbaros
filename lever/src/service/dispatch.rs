@@ -111,7 +111,7 @@ impl Service {
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
         if !is_person
             && !is_tool
-            && value["op"] == "send"
+            && matches!(value["op"].as_str(), Some("send" | "ask-side"))
             && outcome.reply.as_ref().is_some_and(wire::ReplyFrame::is_error)
             && let Some(key) = value.get("draft_key").and_then(|key| decode::draft_key(key).ok())
         {
@@ -237,6 +237,16 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
+        if matches!(
+            request,
+            ClientRequest::AskSide(_) | ClientRequest::SideParent { .. } | ClientRequest::PromoteSide { .. }
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can ask in Side or make it independent.",
+            );
+        }
         if (is_person || from_thread)
             && matches!(
                 request,
@@ -442,6 +452,9 @@ impl Service {
                     "Only the drawer can open, check or recheck this review.",
                 )
             }
+            ClientRequest::AskSide(request) => self.handle_side(peer_id, request),
+            ClientRequest::SideParent { thread } => self.handle_side_parent(thread, log),
+            ClientRequest::PromoteSide { thread, parent } => self.promote_side(&thread, &parent),
             ClientRequest::ReviewParent { thread } => self.handle_review_parent(thread, log),
             ClientRequest::Promote { .. } if from_thread => error_outcome(
                 ErrorCode::Unauthorized,
@@ -613,7 +626,8 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "remove-instance-secret"
         | "set-new-thread"
         | "terminal-text" => is_person,
-        "notified" | "open-request" | "review-parent" | "review-evidence" | "recheck" | "resolve-draft" => !is_person,
+        "notified" | "ask-side" | "side-parent" | "open-request" | "review-parent" | "review-evidence" | "recheck"
+        | "resolve-draft" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
     }

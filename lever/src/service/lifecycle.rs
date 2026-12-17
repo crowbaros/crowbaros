@@ -175,7 +175,7 @@ impl Service {
         {
             let active_ck = self.effective_session_continuation_key(&meta);
             let private_review = active_ck.as_deref().is_some_and(crate::factory::private_review_store)
-                && match self.recorded().review_thread(thread) {
+                && match self.recorded().read_only_thread(thread) {
                     Ok(link) => link.is_some(),
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 };
@@ -240,7 +240,7 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let private_review = private_store
-            && match self.recorded().review_thread(thread) {
+            && match self.recorded().read_only_thread(thread) {
                 Ok(link) => link.is_some(),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };

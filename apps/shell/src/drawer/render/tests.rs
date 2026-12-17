@@ -9,6 +9,7 @@ use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer,
 use crate::drawer::style::Layout;
 
 mod changes;
+mod side;
 mod thread_links;
 mod visible_turns;
 
@@ -1057,6 +1058,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Move".into(),
@@ -1238,6 +1240,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-3".into(),
             title: "Fallback".into(),

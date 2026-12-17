@@ -1,0 +1,582 @@
+use super::*;
+use crate::agent::controller::{DraftArchive, ReadingPlace, SideQuote};
+use crate::agent::wire::parse_agent_event;
+use serde_json::{Value, json};
+
+fn receive(ctrl: &mut AgentController, frame: Value) -> Vec<AgentEffect> {
+    ctrl.handle_event(parse_agent_event(&frame).unwrap_or_else(|| panic!("frame {frame}")))
+}
+
+fn connect(saved: DraftArchive) -> AgentController {
+    let mut ctrl = AgentController::restore(saved, 17);
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl
+}
+
+fn parent() -> Value {
+    json!({"thread":"source","title":"Check dates","instance":"opencode","session_instance":"opencode",
+        "model":"example","effort":"high","mode":"unrestricted","cwd":"/work/site","working":true,
+        "turns":[{"turn":1,"message":"Which day?","state":"done","answer":"Monday"},
+                 {"turn":2,"message":"Check again","state":"working","answer":"Looking"}]})
+}
+
+fn resume(ctrl: &mut AgentController, mut record: Value) -> Vec<AgentEffect> {
+    record["reply"] = json!("resumed");
+    receive(ctrl, record)
+}
+
+fn list(ctrl: &mut AgentController, project: Option<&str>, sides: &[&str]) {
+    let mut rows = vec![
+        json!({"thread":"source","title":"Check dates","project":project,"cwd":"/work/site","working":true,"turns":2,
+                                "instance":"opencode","model":"example","effort":"high"}),
+    ];
+    for id in sides {
+        rows.push(
+            json!({"thread":id,"title":format!("Aside {id}"),"working":true,"project":project,
+            "side":{"thread":"source","turn":2,"independent":false,"context":"handoff"}}),
+        );
+    }
+    receive(ctrl, json!({"event":"threads","threads":rows}));
+}
+
+fn aside(id: &str) -> Value {
+    json!({"thread":id,"title":"Aside","mode":"read-only+never","instance":"opencode","model":"example","effort":"high","cwd":"/work/site",
+        "side":{"thread":"source","turn":2,"independent":false,"context":"handoff"},
+        "turns":[{"turn":1,"message":"When?","state":"working","answer":"Monday afternoon."}],"working":true})
+}
+
+fn with_parent(project: Option<&str>) -> AgentController {
+    let mut ctrl = connect(DraftArchive::default());
+    list(&mut ctrl, project, &[]);
+    act(&mut ctrl, ThreadAction::Open("source".into()));
+    resume(&mut ctrl, parent());
+    ctrl
+}
+
+fn quote() -> Box<SideQuote> {
+    Box::new(SideQuote {
+        preview: "Monday".into(),
+        markdown: "**Monday**".into(),
+        is_code: false,
+        code_language: None,
+    })
+}
+
+fn start(ctrl: &mut AgentController, quote: Option<Box<SideQuote>>) -> Vec<AgentEffect> {
+    act(
+        ctrl,
+        ThreadAction::Side {
+            thread: "source".into(),
+            quote,
+        },
+    )
+}
+
+fn saved(effects: &[AgentEffect]) -> DraftArchive {
+    let draft = effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SaveDrafts(snapshot) => Some(snapshot.as_ref()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("draft missing: {effects:?}"));
+    let decoded: DraftArchive = serde_json::from_slice(&serde_json::to_vec(draft).unwrap()).unwrap();
+    assert!(decoded.valid());
+    decoded
+}
+
+fn no_turn(effects: &[AgentEffect]) {
+    assert!(
+        !has_command(effects, |cmd| matches!(
+            cmd,
+            AgentCommand::Send { .. } | AgentCommand::AskSide(_) | AgentCommand::Stop { .. } | AgentCommand::StopAll
+        )),
+        "{effects:?}"
+    );
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::Root(_) | AgentEffect::SendWithShare { .. } | AgentEffect::ResumeAndSend { .. }
+    )));
+}
+
+fn place(composer: bool) -> ReadingPlace {
+    ReadingPlace {
+        turn: 1,
+        offset: 21,
+        distance: 20,
+        height: 200,
+        at_bottom: false,
+        composer,
+    }
+}
+
+#[test]
+fn ask_in_side_stages_text_keeps_parent_working_and_never_inherits_authority() {
+    for project in [None, Some("book")] {
+        let mut ctrl = with_parent(project);
+        ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+            thread: "source".into(),
+            kind: "clipboard".into(),
+            target: None,
+            turn_only: false,
+        }]));
+        ctrl.handle_intent(AgentIntent::RootState {
+            yolo: false,
+            until: None,
+            allowances: vec!["source".into()],
+        });
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep this draft".into()));
+        ctrl.handle_intent(AgentIntent::RememberPlace {
+            thread: "source".into(),
+            place: place(false),
+        });
+        assert!(ctrl.state().working() && ctrl.state().thread_has_root_allowance());
+        let opened = start(&mut ctrl, Some(quote()));
+        no_turn(&opened);
+        let snapshot = ctrl.render_snapshot();
+        assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+        assert!(has_command(
+            &opened,
+            |cmd| matches!(cmd,AgentCommand::SideParent{thread} if thread=="source")
+        ));
+        assert_eq!(snapshot.state.thread(), None);
+        assert_eq!(snapshot.state.side_parent(), Some("source"));
+        assert_eq!(snapshot.staged_quotes[0].markdown, "**Monday**");
+        assert!(snapshot.draft.is_empty());
+        assert_eq!(ctrl.draft_for("source"), Some("Keep this draft"));
+        assert!(!ctrl.state().can_share() && !ctrl.state().thread_has_root_allowance());
+        assert!(!snapshot.can_change_destination && !ctrl.state().thread_options_available());
+        assert!(ctrl.state().has_clipboard_allowance("source"));
+        let preview = receive(
+            &mut ctrl,
+            json!({"reply":"review-parent","thread":"source","parent":parent()}),
+        );
+        no_turn(&preview);
+        let preview = ctrl.render_snapshot();
+        assert_eq!(preview.parent_place, Some(place(false)));
+        assert!(preview.review_parent.unwrap().working());
+        receive(
+            &mut ctrl,
+            json!({"event":"text","thread":"source","turn":2,"text":" now"}),
+        );
+        assert_eq!(
+            ctrl.render_snapshot().review_parent.unwrap().turns()[1].answer,
+            "Looking now"
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Which week?".into()));
+        let pending = ctrl.handle_intent(AgentIntent::Enter);
+        no_turn(&pending);
+        let archive = saved(&pending);
+        let key = archive.key().unwrap().to_owned();
+        assert_eq!(archive.followups["source"], "Keep this draft");
+        let sent = ctrl.handle_event(AgentEvent::DraftStorage {
+            key: Some(key.clone()),
+            saved: true,
+        });
+        assert!(
+            has_command(&sent, |cmd| matches!(cmd,AgentCommand::AskSide(ask)
+             if ask.source.project.as_deref()==project && ask.source.thread=="source" && ask.source.model=="example"
+                && ask.source.instance=="opencode" && ask.source.effort=="high" && ask.source.cwd=="/work/site"
+                && ask.draft_key==key && ask.text.contains("**Monday**") && ask.text.contains("Which week?")
+                && !ask.text.contains("Keep this draft"))),
+            "{sent:?}"
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("What about Tuesday?".into()));
+        receive(&mut ctrl, json!({"reply":"sent","thread":"child","turn":1}));
+        assert_eq!(ctrl.state().side_parent(), Some("source"));
+        assert!(!ctrl.state().can_share() && !ctrl.state().thread_has_root_allowance());
+        assert_eq!(ctrl.current_draft(), "What about Tuesday?");
+        assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+        list(&mut ctrl, project, &["child"]);
+        assert_eq!(
+            ctrl.state()
+                .listed(false)
+                .map(|r| r.thread.as_str())
+                .collect::<Vec<_>>(),
+            ["source"]
+        );
+        assert_eq!(ctrl.state().listed(true).count(), 2);
+        let back = act(&mut ctrl, ThreadAction::Open("source".into()));
+        no_turn(&back);
+        assert!(back.contains(&AgentEffect::Focus(FocusTarget::Surface)));
+        resume(&mut ctrl, parent());
+        assert_eq!(ctrl.render_snapshot().place, Some(place(false)));
+        assert_eq!(ctrl.current_draft(), "Keep this draft");
+        assert!(ctrl.state().working() && ctrl.state().thread_has_root_allowance());
+        assert!(ctrl.state().has_clipboard_allowance("source"));
+        assert_eq!(ctrl.draft_for("child"), Some("What about Tuesday?"));
+    }
+}
+
+#[test]
+fn slash_commands_only_stage_the_question_and_empty_side_leaves_no_draft() {
+    for command in ["/side", "/btw", "/side Why?", "/btw Why?"] {
+        let mut ctrl = with_parent(None);
+        ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
+        let opened = ctrl.handle_intent(AgentIntent::Enter);
+        no_turn(&opened);
+        assert_eq!(ctrl.state().side_parent(), Some("source"), "{command} {opened:?}");
+        assert_eq!(ctrl.current_draft(), if command.contains(' ') { "Why?" } else { "" });
+        assert_eq!(ctrl.draft_for("source"), None);
+        ctrl.handle_intent(AgentIntent::DraftChanged("A draft".into()));
+        let draft = ctrl.render_snapshot().active_unsent.unwrap();
+        ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+        let close = act(&mut ctrl, ThreadAction::Open("source".into()));
+        no_turn(&close);
+        assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+        assert!(!ctrl.state().in_side());
+        resume(&mut ctrl, parent());
+        act(&mut ctrl, ThreadAction::New);
+        assert!(!ctrl.state().in_side());
+        assert_ne!(ctrl.render_snapshot().active_unsent.as_ref(), Some(&draft));
+    }
+}
+
+#[test]
+fn reconnect_never_retargets_an_open_side_to_the_resumed_parent() {
+    for quoted in [false, true] {
+        let mut ctrl = with_parent(None);
+        ctrl.handle_intent(AgentIntent::DraftChanged("Parent notes".into()));
+        start(&mut ctrl, quoted.then(quote));
+        let id = ctrl.render_snapshot().active_unsent.unwrap();
+        ctrl.handle_event(AgentEvent::Disconnected);
+        let mut frame = parent();
+        frame["reply"] = json!("resumed");
+        let Some(AgentEvent::Resumed(record)) = parse_agent_event(&frame) else {
+            unreachable!()
+        };
+        let connected = ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: Some(Box::new(record)),
+            preserved_thread: None,
+            resume_error: None,
+        });
+        no_turn(&connected);
+        assert!(has_command(&connected, |cmd| matches!(
+            cmd, AgentCommand::SideParent { thread } if thread == "source"
+        )));
+        assert_eq!(ctrl.render_snapshot().active_unsent.as_deref(), Some(id.as_str()));
+        assert_eq!(ctrl.render_snapshot().staged_quotes.len(), usize::from(quoted));
+        assert_eq!(ctrl.state().thread(), None);
+        assert!(!ctrl.state().can_share());
+        assert_eq!(ctrl.draft_for("source"), Some("Parent notes"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("What time?".into()));
+        let archive = saved(&ctrl.handle_intent(AgentIntent::Enter));
+        let sent = ctrl.handle_event(AgentEvent::DraftStorage {
+            key: archive.key().map(str::to_owned),
+            saved: true,
+        });
+        assert!(has_command(&sent, |cmd| matches!(
+            cmd, AgentCommand::AskSide(ask) if ask.source.thread == "source" && ask.text.contains("What time?")
+                && ask.text.contains("**Monday**") == quoted && !ask.text.contains("Parent notes")
+        )));
+        assert!(!has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
+}
+
+#[test]
+fn side_drafts_and_quotes_survive_restart_without_sending_or_retargeting() {
+    let mut ctrl = with_parent(Some("book"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep me".into()));
+    let draft = saved(&start(&mut ctrl, Some(quote())));
+    let mut ctrl = connect(draft);
+    list(&mut ctrl, Some("book"), &["one", "two"]);
+    assert_eq!(ctrl.state().side_parent(), Some("source"));
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    let original = ctrl.render_snapshot().active_unsent.unwrap();
+    for thread in ["one", "two"] {
+        let effects = act(&mut ctrl, ThreadAction::Open(thread.into()));
+        no_turn(&effects);
+        let effects = resume(&mut ctrl, aside(thread));
+        assert!(has_command(
+            &effects,
+            |cmd| matches!(cmd,AgentCommand::SideParent{thread} if thread=="source")
+        ));
+        assert!(!has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::ReviewEvidence { .. }
+        )));
+        ctrl.handle_intent(AgentIntent::RememberPlace {
+            thread: thread.into(),
+            place: place(thread == "two"),
+        });
+        ctrl.handle_intent(AgentIntent::DraftChanged(format!("Question {thread}")));
+    }
+    let stored = saved(&act(&mut ctrl, ThreadAction::OpenDraft(original.clone())));
+    assert_eq!(stored.active.as_ref(), Some(&original));
+    let mut ctrl = connect(stored);
+    list(&mut ctrl, Some("book"), &["one", "two"]);
+    assert_eq!(ctrl.draft_for("source"), Some("Keep me"));
+    for thread in ["two", "one"] {
+        act(&mut ctrl, ThreadAction::Open(thread.into()));
+        resume(&mut ctrl, aside(thread));
+        assert_eq!(ctrl.current_draft(), format!("Question {thread}"));
+    }
+    let staged = act(
+        &mut ctrl,
+        ThreadAction::AddToConversation {
+            thread: "one".into(),
+            quote: quote(),
+        },
+    );
+    no_turn(&staged);
+    assert_eq!(ctrl.current_draft(), "Keep me");
+    assert_eq!(ctrl.state().thread(), Some("source"));
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].preview, "Monday");
+    assert_eq!(ctrl.draft_for("one"), Some("Question one"));
+    assert!(staged.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+}
+
+#[test]
+fn attached_sides_make_parent_stop_available_and_promotion_needs_an_explicit_confirmation() {
+    let mut ctrl = with_parent(None);
+    list(&mut ctrl, None, &["one"]);
+    assert!(ctrl.state().attached_work());
+    let stop = ctrl.handle_intent(AgentIntent::StopTurn);
+    assert!(has_command(
+        &stop,
+        |cmd| matches!(cmd,AgentCommand::Stop{thread,turn:None} if thread=="source")
+    ));
+    act(&mut ctrl, ThreadAction::Open("one".into()));
+    resume(&mut ctrl, aside("one"));
+    receive(
+        &mut ctrl,
+        json!({"reply":"review-parent","thread":"source","parent":parent()}),
+    );
+    let stop = ctrl.handle_intent(AgentIntent::StopParent {
+        child: "one".into(),
+        parent: "source".into(),
+    });
+    assert!(has_command(
+        &stop,
+        |cmd| matches!(cmd,AgentCommand::Stop{thread,turn:None} if thread=="source")
+    ));
+    let ask = act(&mut ctrl, ThreadAction::AskPromotion("one".into()));
+    no_turn(&ask);
+    assert!(!has_command(&ask, |cmd| matches!(
+        cmd,
+        AgentCommand::PromoteSide { .. }
+    )));
+    assert!(ctrl.confirm_promotion());
+    let promote = act(&mut ctrl, ThreadAction::ConfirmPromotion("one".into()));
+    assert!(has_command(
+        &promote,
+        |cmd| matches!(cmd,AgentCommand::PromoteSide{thread,parent} if thread=="one"&&parent=="source")
+    ));
+    receive(
+        &mut ctrl,
+        json!({"event":"threads","threads":[{"thread":"source"},{"thread":"one","working":true,
+        "side":{"thread":"source","turn":2,"independent":true,"context":"handoff"}}]}),
+    );
+    assert_eq!(ctrl.state().listed(false).count(), 2);
+    assert!(ctrl.state().side().unwrap().independent);
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    assert!(!ctrl.state().can_share());
+}
+
+#[test]
+fn refusing_side_keeps_the_reason_and_both_drafts_after_the_receipt_check() {
+    let mut ctrl = with_parent(None);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
+    start(&mut ctrl, Some(quote()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Question".into()));
+    let pending = saved(&ctrl.handle_intent(AgentIntent::Enter));
+    let key = pending.key().unwrap().to_owned();
+    ctrl.handle_event(AgentEvent::DraftStorage {
+        key: Some(key.clone()),
+        saved: true,
+    });
+    let reason = "This harness cannot verify read-only access for Side. Nothing was sent.";
+    let refused = receive(
+        &mut ctrl,
+        json!({"reply":"error","code":"refused","request":key,"message":reason}),
+    );
+    assert!(has_command(
+        &refused,
+        |cmd| matches!(cmd, AgentCommand::ResolveDraft { key: wanted } if wanted == &key)
+    ));
+    let resolved = ctrl.handle_event(AgentEvent::DraftResolved { key, thread: None });
+    no_turn(&resolved);
+    assert_eq!(ctrl.state().error(), Some(reason));
+    assert_eq!(ctrl.current_draft(), "Question");
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    assert_eq!(ctrl.draft_for("source"), Some("Parent draft"));
+    assert!(!ctrl.state().sending());
+    assert!(saved(&resolved).pending.is_none());
+}
+
+#[test]
+fn a_thread_in_a_managed_copy_offers_no_side_and_keeps_the_draft_and_quote() {
+    const REASON: &str = "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.";
+    let copy = json!({"copy_id":"copy-a","copy_path":"/work/site","copy_source":"/work/book"});
+    let mut ctrl = connect(DraftArchive::default());
+    let mut row = json!({"thread":"source","title":"Check dates","project":"book","cwd":"/work/site","turns":2,
+        "instance":"opencode","model":"example","effort":"high"});
+    let mut record = parent();
+    for view in [&mut row, &mut record] {
+        view.as_object_mut().unwrap().extend(copy.as_object().unwrap().clone());
+    }
+    receive(&mut ctrl, json!({"event":"threads","threads":[row]}));
+    act(&mut ctrl, ThreadAction::Open("source".into()));
+    resume(&mut ctrl, record);
+    assert!(ctrl.state().side_source().is_none());
+    for command in ["/side Which day?", "/btw"] {
+        ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
+        no_turn(&ctrl.handle_intent(AgentIntent::Enter));
+        assert_eq!(ctrl.state().error(), Some(REASON), "{command}");
+        assert_eq!(ctrl.current_draft(), command);
+        assert!(!ctrl.state().in_side());
+    }
+    ctrl.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
+    no_turn(&start(&mut ctrl, Some(quote())));
+    assert_eq!(ctrl.state().error(), Some(REASON));
+    assert_eq!(ctrl.current_draft(), "Parent draft");
+    assert!(!ctrl.state().in_side());
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+}
+
+#[test]
+fn only_the_open_side_draft_can_stop_its_visible_parent() {
+    let mut ctrl = with_parent(None);
+    start(&mut ctrl, None);
+    let first = ctrl.render_snapshot().active_unsent.unwrap();
+    receive(
+        &mut ctrl,
+        json!({"reply":"review-parent","thread":"source","parent":parent()}),
+    );
+    let stop = AgentIntent::StopParent {
+        child: first,
+        parent: "source".into(),
+    };
+    assert!(has_command(
+        &ctrl.handle_intent(stop.clone()),
+        |cmd| matches!(cmd, AgentCommand::Stop { thread, turn: None } if thread == "source")
+    ));
+    act(&mut ctrl, ThreadAction::BackFromSide);
+    resume(&mut ctrl, parent());
+    start(&mut ctrl, None);
+    receive(
+        &mut ctrl,
+        json!({"reply":"review-parent","thread":"source","parent":parent()}),
+    );
+    no_turn(&ctrl.handle_intent(stop));
+}
+
+fn two_harnesses(ctrl: &mut AgentController, default: &str) {
+    use crate::agent::tests::harness_instance;
+    ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+        project_delegation: vec![],
+        delegation: Default::default(),
+        instances: vec![
+            harness_instance("opencode", "opencode", "OpenCode"),
+            harness_instance("claude", "claude-code", "Claude Code"),
+        ],
+        new_thread: crowbar_protocol::lever::NewThreadStart {
+            instance: Some(default.into()),
+            ..Default::default()
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+        titles: Default::default(),
+    }));
+}
+
+#[test]
+fn side_keeps_the_parents_harness_over_a_different_default_or_new_thread_pick() {
+    for explicit in [false, true] {
+        let mut ctrl = connect(DraftArchive::default());
+        two_harnesses(&mut ctrl, "claude");
+        if explicit {
+            act(&mut ctrl, ThreadAction::New);
+            ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
+                instance: "claude".into(),
+                model: "beta/pro".into(),
+            }));
+            assert_eq!(ctrl.state().active_instance(), Some("claude"));
+        }
+        list(&mut ctrl, None, &[]);
+        act(&mut ctrl, ThreadAction::Open("source".into()));
+        resume(&mut ctrl, parent());
+        start(&mut ctrl, None);
+        assert_eq!(
+            ctrl.state().active_instance(),
+            Some("opencode"),
+            "explicit pick: {explicit}"
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Which harness?".into()));
+        let archive = saved(&ctrl.handle_intent(AgentIntent::Enter));
+        let sent = ctrl.handle_event(AgentEvent::DraftStorage {
+            key: archive.key().map(str::to_owned),
+            saved: true,
+        });
+        assert!(
+            has_command(&sent, |cmd| matches!(
+                cmd, AgentCommand::AskSide(ask) if ask.source.instance == "opencode"
+            )),
+            "explicit pick: {explicit} {sent:?}"
+        );
+    }
+}
+
+#[test]
+fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_project() {
+    for (project, slash) in [(None, true), (Some("book"), false)] {
+        let mut ctrl = connect(DraftArchive::default());
+        two_harnesses(&mut ctrl, "claude");
+        ctrl.handle_event(AgentEvent::Projects(
+            vec![crowbar_protocol::lever::ProjectSummary {
+                id: "book".into(),
+                name: "Books".into(),
+                primary: "/work".into(),
+                folder_identities: Default::default(),
+                start: Default::default(),
+                folders: vec![],
+            }],
+            None,
+        ));
+        list(&mut ctrl, project, &[]);
+        act(&mut ctrl, ThreadAction::Open("source".into()));
+        resume(&mut ctrl, parent());
+        let query = if slash {
+            ctrl.handle_intent(AgentIntent::DraftChanged("/side Why Monday?".into()));
+            ctrl.handle_intent(AgentIntent::Enter);
+            "why monday"
+        } else {
+            start(&mut ctrl, Some(quote()));
+            "monday"
+        };
+        assert!(ctrl.state().in_side(), "{project:?}");
+        let snapshot = ctrl.render_snapshot();
+        let groups = crate::drawer::rows::groups(&snapshot, query);
+        let mut drafts = groups.iter().flat_map(|g| g.drafts.iter().map(move |d| (g, *d)));
+        let (group, draft) = drafts.next().unwrap_or_else(|| panic!("no draft for {query}"));
+        assert!(drafts.next().is_none());
+        assert_eq!(group.id, project);
+        let model = draft
+            .model
+            .as_deref()
+            .and_then(|m| snapshot.state.offered_model_label(draft.instance.as_deref(), m));
+        let row = crate::drawer::rows::draft_row(draft, snapshot.state.instances(), &snapshot.project.saved, model);
+        assert_eq!(row.harness.name, "OpenCode", "{project:?}");
+        assert_eq!(row.model, "example", "{project:?}");
+        assert_eq!(row.has_project, project.is_some());
+        assert_eq!(row.project, if project.is_some() { "Books" } else { "No project" });
+        assert_eq!(row.notes.as_deref(), Some("Side"));
+        assert_eq!(draft.effort.as_deref(), Some("high"));
+        assert_eq!(draft.folder(), Some("/work/site"));
+        assert_eq!(
+            crate::drawer::rows::groups(&snapshot, "/work/site")
+                .iter()
+                .map(|g| g.drafts.len())
+                .sum::<usize>(),
+            1
+        );
+    }
+}

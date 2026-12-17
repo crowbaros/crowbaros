@@ -312,7 +312,10 @@ impl Store {
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
         self.conn
             .query_row(
-                &format!("{REVIEW_THREADS} SELECT instance,model,effort,cwd,access FROM reviews WHERE child_thread=?1"),
+                &format!(
+                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access FROM reviews WHERE child_thread=?1
+                      UNION ALL SELECT instance,model,effort,cwd,access FROM thread_sides WHERE child=?1"
+                ),
                 [thread],
                 |row| {
                     Ok((

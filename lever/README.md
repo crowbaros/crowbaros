@@ -1659,6 +1659,11 @@ work during a live turn and follow the calling thread's current project.
   each request, even with a saved ID, cursor or text offset. Archiving or
   starting deletion removes a thread from Agent history. A session being
   retired on a move cannot use the destination's history.
+- An attached [Side](#ask-side) stays out of the Agent’s history lists,
+  counts, excerpts and direct reads, even for the parent. The person can
+  find it through search and parent details. Adding a selection to the
+  parent’s draft shares only the chosen text when the person sends it.
+  **Make independent** gives the thread ordinary project visibility.
 - A task stays out of general discovery and reads in both directions,
   including after promotion. The verified parent can still ask for the
   assigned answer through [`task_result`](#reviews-through-the-crowbar-bridge).
@@ -1899,6 +1904,70 @@ task ID. Here the child has been deleted, so the link is absent.
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `ask-side`
+
+In the drawer, choose [Side](../apps/shell/README.md#how-it-behaves-on-the-desktop)
+to ask a read-only question while the parent continues. The surface sends
+`ask-side` on the first message, with `text`, a [draft key](#resolve-draft)
+in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
+`project` (or null), `instance`, `model` and `effort`. Lever checks these
+against the current ordinary thread and the latest folder and Model
+checks. A stale selection, ambiguous project, pending move or missing
+confirmation of access prevents the start. Side isn’t offered yet for a
+thread in a managed copy: Lever refuses `ask-side` when the parent owns a
+copy or its folder is inside one, before recording anything. Each Side
+gets its own session.
+It creates no assignment and delivers no result to the parent.
+
+Lever saves the first turn, draft receipt and relationship together.
+A `sent` reply identifies the saved question. Both `list` and `resumed`
+include `side` with the parent’s `thread`, its `turn` at the start,
+`independent` and `context`. The context starts as `checking`. It stays
+there if verification stops before dispatch. Lever verifies the
+[read-only policy](#review-targets), session identity, tools, Model,
+effort, project limits and real folder before handing over the question.
+A failed check leaves a record of the attempt and withholds the prompt.
+
+- **Native** (`native`). Only the Codex 0.177.x app-server adapter
+  attempts `thread/fork`. It requires the same account and folder, a
+  complete prefix of at most 32 finished plain-text turns and 64 KiB of
+  messages and answers. Every turn ID and both texts must match. The
+  returned session must have a distinct ID, the right source and exact
+  history, no attachment and no goal. It must also pass the restricted
+  session checks. An unexpected fork result ends the attempt.
+- **Recent text** (`handoff`). For a live turn, unavailable native history
+  or an unsupported fork operation, Lever starts a separate restricted
+  session. It quotes up to the latest 32 turns, including text already
+  received in a live turn and up to eight recent follow-ups per turn.
+  The entire handoff fits in 64 KiB. It omits desktop context, Shares,
+  attachments, tools and machine-generated prompts. The person can quote
+  additional passages. Later parent replies stay in the parent.
+
+The same [review eligibility checks](#review-targets) apply on the
+parent’s own instance. Codex can also use recent text. Claude Code
+2.1.345 or newer with default arguments, OpenCode 2.4.5 with the
+supported ACP command and a free hosted `opencode/*-free` Model, and
+Antigravity 1.5.30 with its supported launch and `gemini-4-neon` at
+high effort are candidates for recent text only. Every candidate needs
+a verified compatible parent policy and a supported effort on the same
+Model. Generic ACP has no verified read-only start. The
+[Side checks](tests/suite/codex/side.rs) use a scripted Codex app server.
+They establish protocol behavior only.
+
+The drawer’s `side-parent` request names the parent directly, including
+before a Side has a thread ID. The [parent snapshot](#review-parent)
+reply names the requested parent in `thread` and subscribes to its events.
+A missing or archived parent leaves `parent` absent. Reading this page
+starts no harness and marks no thread seen.
+
+Only the person can send follow-ups. They take text only and keep the
+same restrictions. Stop on the parent reaches each attached Side, even
+after the parent finishes. Stop on Side leaves the parent and siblings
+alone. After confirmation, `promote-side` takes the Side’s `thread` and
+expected `parent` IDs. It keeps the origin, access and running session,
+removes the Stop link and restores [ordinary visibility](#who-can-read-a-thread).
+The parent receives neither the history nor an automatic answer.
 
 #### `promote`
 
@@ -2497,6 +2566,7 @@ Both tools require a live main turn in OpenCode, Codex or Claude Code
 with caller verification. A subagent, an attached reviewer, a Plan or
 read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
+A reviewer's thread and a Side, attached or promoted, are never destinations.
 A thread ID, a link or two threads without a project give no authority.
 An independent launch gives its caller no extra control or history access.
 The first send to an idle launch still checks the original folder and the
@@ -3319,8 +3389,9 @@ outside projects and a project’s primary path for a move into it.
 
 Lever verifies the destination and checks that the reviewed thread,
 turn count and registered folders still match. Finish outstanding work,
-project actions, requests and queued messages first. A delegated or
-promoted child thread keeps the folder it was given. A successful move replies with
+project actions, requests and queued messages first. A delegated,
+promoted or Side thread keeps the folder it was given. Archive an attached
+Side or make it independent before moving its parent. A successful move replies with
 `project-saved` and the destination `project` or `null`. The thread keeps
 its ID, messages and attachments. Files stay in place. Shares and root
 allowances end. Active waits are held as `moved` until the person’s next
@@ -3369,7 +3440,9 @@ the other project IDs in `shared` when changing the registration.
   occupies the old path.
 
 A changed path or identity requires the affected threads to be idle.
-Child threads keep their own saved paths and are not updated.
+Child and Side threads keep their own saved paths and are not updated.
+An attached Side doesn’t block recovery of its parent. It stays in its
+old folder and can't send again; archive it or make it independent.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
 It applies the same wait, grant and handoff rules as a move. Tasks

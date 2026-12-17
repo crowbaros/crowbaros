@@ -249,6 +249,7 @@ pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) ->
     ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: thread.into(),
         title: title.into(),
@@ -696,6 +697,7 @@ pub(super) fn summary(
 ) -> ThreadSummary {
     ThreadSummary {
         copy: None,
+        side: None,
         order: None,
         project: None,
         project_choices: Vec::new(),
@@ -1041,6 +1043,7 @@ pub(super) fn moved_thread() -> ResumedThread {
     ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-moved".into(),
         title: "Audit lock screen unlock focus restore".into(),

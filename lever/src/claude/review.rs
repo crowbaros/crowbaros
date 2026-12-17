@@ -81,9 +81,9 @@ impl Review {
             || body["commands"] != json!([])
             || body["session_state"] != "idle"
         {
-            return Err("Claude Code did not confirm a restricted review session.");
+            return Err("Claude Code did not confirm a restricted read-only session.");
         }
-        let error = "Claude Code did not offer the review's Model and effort.";
+        let error = "Claude Code did not offer the requested Model and effort.";
         let mut models = body["models"]
             .as_array()
             .ok_or(error)?
@@ -168,11 +168,11 @@ impl Review {
                     .is_some_and(|s| s.starts_with("task_") || s == "commands_changed")
                     || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
         {
-            return Err("Claude Code changed access or started a helper during the review.");
+            return Err("Claude Code changed access or started a helper during the read-only session.");
         }
         if msg["type"] == "system" && msg["subtype"] == "init" {
             if !self.tools(msg) {
-                return Err("Claude Code did not confirm the review folder, Model and read-only tools.");
+                return Err("Claude Code did not confirm the session’s folder, Model and read-only tools.");
             }
             if matches!(self.step, Step::Tools) {
                 self.step = Step::Result;
@@ -203,14 +203,14 @@ impl Review {
             return Ok(Progress::Checking);
         }
         if msg["type"] == "control_request" {
-            return Err("Claude Code requested access during the review check.");
+            return Err("Claude Code requested access during the read-only check.");
         }
         if msg["type"] != "control_response" {
             return Ok(Progress::Checking);
         }
         let response = &msg["response"];
         if response["request_id"] != self.request || response["subtype"] != "success" {
-            return Err("Claude Code could not verify the review settings.");
+            return Err("Claude Code could not verify the read-only settings.");
         }
         let body = &response["response"];
         match self.step {
@@ -220,7 +220,7 @@ impl Review {
             }
             Step::Rules => {
                 if !self.rules(&body["state"]) {
-                    return Err("Claude Code did not confirm the review folder and tool restrictions.");
+                    return Err("Claude Code did not confirm the session’s folder and tool restrictions.");
                 }
                 self.ask(transport, Step::Hooks, "get_hooks_listing");
             }
@@ -249,7 +249,7 @@ impl Review {
                     || applied["ultracode"] != false
                     || !applied.get("advisor").is_some_and(Value::is_null)
                 {
-                    return Err("Claude Code did not confirm the review's Model, effort and settings.");
+                    return Err("Claude Code did not confirm the session’s Model, effort and settings.");
                 }
                 let catalog = self
                     .catalog
@@ -262,7 +262,7 @@ impl Review {
                     catalog,
                 });
             }
-            _ => return Err("Unexpected reply during the Claude Code review check."),
+            _ => return Err("Unexpected reply during the Claude Code read-only check."),
         }
         Ok(Progress::Checking)
     }

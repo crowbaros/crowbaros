@@ -203,6 +203,7 @@ impl AgentController {
 
     fn can_change_destination(&self) -> bool {
         self.state.thread().is_none()
+            && !self.state.in_side()
             && !self.state.list_view()
             && !self.state.is_busy()
             && !self.project.saving
@@ -227,6 +228,7 @@ impl AgentController {
             && !self.confirm_delete()
             && !self.confirm_promotion()
             && self.state.task_parent().is_none()
+            && !self.state.in_side()
     }
 
     pub(crate) fn project_form_open(&self) -> bool {
@@ -333,7 +335,15 @@ impl AgentController {
     pub(crate) fn accepts_image_quote(&self, target: &QuoteTarget) -> bool {
         match target {
             QuoteTarget::Thread(thread) => self.state.accepts_attachments(thread),
-            QuoteTarget::Draft(_) | QuoteTarget::NewThread | QuoteTarget::NewInProject(_) => true,
+            QuoteTarget::Draft(key) => {
+                !self
+                    .composer
+                    .unsent_threads
+                    .iter()
+                    .any(|draft| &draft.id == key && draft.side.is_some())
+                    && !(self.state.in_side() && self.composer.active_unsent.as_ref() == Some(key))
+            }
+            QuoteTarget::NewThread | QuoteTarget::NewInProject(_) => true,
         }
     }
 

@@ -31,6 +31,7 @@ pub(crate) enum Link {
 /// Snapshot needed to render the floating selection pill.
 #[derive(Clone, Debug)]
 pub(crate) struct SelectionPillSnapshot {
+    pub(crate) in_parent: bool,
     pub(crate) extracted: ExtractedSelection,
     pub(crate) anchor: Bounds<Pixels>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,

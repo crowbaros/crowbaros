@@ -33,6 +33,14 @@ fn condition<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AskSide {
+    pub draft_key: String,
+    pub source: super::thread::SideSource,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReviewRequest {
     pub thread: String,
     pub turn: u64,
@@ -172,6 +180,14 @@ pub enum ClientRequest {
     },
     OpenRequest {
         link: RequestLink,
+    },
+    AskSide(AskSide),
+    SideParent {
+        thread: String,
+    },
+    PromoteSide {
+        thread: String,
+        parent: String,
     },
     ReviewParent {
         thread: String,

@@ -154,6 +154,16 @@ pub(crate) enum ReviewTarget {
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
+    BackFromSide,
+    SideChoices(Option<usize>),
+    Side {
+        thread: String,
+        quote: Option<Box<SideQuote>>,
+    },
+    AddToConversation {
+        thread: String,
+        quote: Box<SideQuote>,
+    },
     List,
     New,
     NewInProject(String),
@@ -618,9 +628,19 @@ pub(crate) struct StagedQuote {
     pub(crate) images: Vec<StagedImage>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SideQuote {
+    pub(crate) preview: String,
+    pub(crate) markdown: String,
+    pub(crate) is_code: bool,
+    pub(crate) code_language: Option<String>,
+}
+
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UnsentThreadDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) side: Option<Box<crowbar_protocol::lever::SideSource>>,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
     pub(crate) effort: Option<String>,
     pub(crate) mode: Option<String>,
@@ -634,6 +654,35 @@ pub(crate) struct UnsentThreadDraft {
 }
 
 impl UnsentThreadDraft {
+    pub(crate) fn for_side(id: String, source: crowbar_protocol::lever::SideSource, text: String) -> Self {
+        Self {
+            instance: Some(source.instance.clone()),
+            model: Some(source.model.clone()),
+            effort: Some(source.effort.clone()),
+            side: Some(Box::new(source)),
+            id,
+            text,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn project_in<'a>(
+        &'a self,
+        projects: &'a [crowbar_protocol::lever::ProjectSummary],
+    ) -> Option<&'a crowbar_protocol::lever::ProjectSummary> {
+        match &self.side {
+            Some(side) => projects.iter().find(|p| side.project.as_deref() == Some(p.id.as_str())),
+            None => self.project.as_ref(),
+        }
+    }
+
+    pub(crate) fn folder(&self) -> Option<&str> {
+        self.side
+            .as_deref()
+            .map(|s| s.cwd.as_str())
+            .or_else(|| self.project.as_ref().map(|p| p.primary.as_str()))
+    }
+
     /// First non-empty trimmed line of the draft text (or first quote fallback), used as the row's title.
     pub(crate) fn title(&self) -> String {
         self.text

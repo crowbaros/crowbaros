@@ -111,15 +111,25 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
             ..Group::default()
         });
     };
-    for draft in &controller.unsent_threads {
-        group(draft.project.as_ref().map(|p| p.id.as_str()));
+    let drafts = controller
+        .unsent_threads
+        .iter()
+        .filter(|d| d.side.is_none() || !query.is_empty());
+    let draft_project = |d: &'a UnsentThreadDraft| {
+        d.side
+            .as_deref()
+            .and_then(|s| s.project.as_deref())
+            .or_else(|| d.project.as_ref().map(|p| p.id.as_str()))
+    };
+    for draft in drafts.clone() {
+        group(draft_project(draft));
     }
     for thread in state.threads().iter().filter(|t| !t.archived) {
         group(thread.project.as_deref());
     }
     order.push(None);
-    for draft in &controller.unsent_threads {
-        if let Some(group) = groups.get_mut(&draft.project.as_ref().map(|p| p.id.as_str())) {
+    for draft in drafts {
+        if let Some(group) = groups.get_mut(&draft_project(draft)) {
             if controller.active_unsent.as_ref() == Some(&draft.id) {
                 group.current = Some(draft.title());
             }
@@ -171,7 +181,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
             if !name_matches {
                 group
                     .drafts
-                    .retain(|d| thread_matches(&d.title(), d.project.as_ref().map_or("", |p| &p.primary), query));
+                    .retain(|d| thread_matches(&d.title(), d.folder().unwrap_or_default(), query));
                 group
                     .threads
                     .retain(|t| thread_matches(&t.title, &display_folder_path(&t.cwd, home), query));

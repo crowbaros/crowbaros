@@ -464,7 +464,7 @@ impl ClaudeHarness {
         if self.options.review.is_some() {
             self.send_json(&deny_control_response(
                 request_id,
-                "A review is read-only.",
+                "This session is read-only.",
                 false,
                 can_use.tool_use_id.as_deref(),
             ));

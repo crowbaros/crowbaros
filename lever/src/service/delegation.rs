@@ -2,7 +2,7 @@ use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
 use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
-use super::wire::{RequestOutcome, default_cwd, error_outcome};
+use super::wire::{RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::project::FolderFingerprint;
@@ -127,7 +127,7 @@ pub(super) fn check_review_change(
     project_change: Option<&ThreadMeta>,
 ) -> Result<(), (ErrorCode, String)> {
     let storage = |err| (ErrorCode::StorageError, err);
-    if record.review_thread(thread).map_err(storage)?.is_some() {
+    if record.read_only_thread(thread).map_err(storage)?.is_some() {
         return Err((
             ErrorCode::Refused,
             "A read-only child keeps its original folder, harness, Model, effort and access.".into(),
@@ -169,14 +169,22 @@ impl ReviewGroup {
 
 impl Service {
     pub(super) fn handle_promote(&mut self, child: &str, expected: &str) -> RequestOutcome {
+        self.make_independent(child, Some(expected), None)
+    }
+
+    pub(super) fn promote_side(&mut self, child: &str, parent: &str) -> RequestOutcome {
+        self.make_independent(child, None, Some(parent))
+    }
+
+    fn make_independent(&mut self, child: &str, task: Option<&str>, parent: Option<&str>) -> RequestOutcome {
         let record = self.recorded();
-        let (source, instance) = match record.review_thread(child) {
+        let (source, instance) = match record.read_only_thread(child) {
             Ok(Some(review)) => review,
             Ok(None) => return refused("Choose a child thread that is still attached."),
             Err(err) => return storage(err),
         };
-        if source.task != expected || source.independent {
-            return refused("The assignment changed or this thread is already independent.");
+        if source.task.as_deref() != task || parent.is_some_and(|id| id != source.thread) || source.independent {
+            return refused("This thread changed or is already independent.");
         }
         if [child, &source.thread]
             .into_iter()
@@ -199,12 +207,22 @@ impl Service {
                     .session_for_thread(child)
                     .is_some_and(|sid| harness.session_current_mode(sid) != Some(&REVIEW_ACCESS.id()))
             {
-                return refused("The child’s session no longer matches its read-only assignment.");
+                return refused("The child’s session no longer matches its read-only access.");
             }
         }
-        match self.record().promote(child, expected) {
+        let promoted = match task {
+            Some(expected) => self.record().promote(child, expected),
+            None => self.record().promote_side(child, &source.thread).map(|changed| {
+                if changed {
+                    vec![thread_updated(child, ThreadChange::default())]
+                } else {
+                    Vec::new()
+                }
+            }),
+        };
+        match promoted {
             Ok(broadcasts) if broadcasts.is_empty() => {
-                refused("Check the assignment, access and Stop status before making this thread independent.")
+                refused("Check the thread’s access and Stop status before making it independent.")
             }
             Ok(broadcasts) => RequestOutcome {
                 reply: Some(Reply::Ok.into()),
@@ -253,6 +271,87 @@ impl Service {
             return Err((ErrorCode::Refused, move_access_refusal(&parent).into()));
         }
         Ok(())
+    }
+
+    pub(super) fn handle_side(&mut self, peer: u64, request: crowbar_protocol::lever::AskSide) -> RequestOutcome {
+        if let Err(outcome) = self.side_source(&request) {
+            return outcome;
+        }
+        self.check_project_folders(
+            peer,
+            ProjectCheck::Side {
+                folders: self.review_folders(request.source.cwd.clone()),
+                request: Box::new(request),
+            },
+        )
+    }
+
+    fn side_source(&self, request: &crowbar_protocol::lever::AskSide) -> Result<ThreadMeta, RequestOutcome> {
+        let source = &request.source;
+        let record = self.recorded();
+        if record.draft_settled(&request.draft_key).map_err(storage)? {
+            return Err(refused("This Side draft is already settled."));
+        }
+        if record.in_managed_copy(&source.thread, &source.cwd).map_err(storage)? {
+            return Err(refused(
+                "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.",
+            ));
+        }
+        if !record.side_source_matches(source).map_err(storage)?
+            || record.being_deleted(&source.thread)
+            || record.stop_pending(Some(&source.thread))
+        {
+            return Err(refused(
+                "Check the parent’s folder, harness, Model and effort before asking in Side.",
+            ));
+        }
+        let parent = self.review_parent(&source.thread)?;
+        let Some(instance) = self.instance_config(&source.instance) else {
+            return Err(refused("The parent’s harness is unavailable."));
+        };
+        let status = self.instance_status(instance);
+        if factory::review_efforts(instance, status.version.as_deref()).is_empty() {
+            return Err(refused(
+                "This harness cannot verify read-only access for Side. Nothing was sent.",
+            ));
+        }
+        if let Some(harness) = self.thread_harness(&source.thread) {
+            let sid = parent.harness_session_id.as_deref().unwrap_or_default();
+            if self.review_parent_slot(&source.thread) != Some(source.instance.as_str())
+                || harness.session_for_thread(&source.thread) != Some(sid)
+                || harness.thread_for_session(sid) != Some(source.thread.as_str())
+                || harness.is_subagent_session(sid)
+                || harness.session_current_model(sid) != Some(&source.model)
+                || harness.session_current_mode(sid) != Some(&parent.mode)
+                || !harness.session_effort(sid).is_some_and(|e| e.current == source.effort)
+            {
+                return Err(refused(
+                    "Side needs the parent’s current session, Model, effort and access. Check the parent and try again.",
+                ));
+            }
+        }
+        Ok(parent)
+    }
+
+    pub(super) fn plan_side(
+        &self,
+        request: &crowbar_protocol::lever::AskSide,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+    ) -> Result<(u64, String, Option<FolderFingerprint>), RequestOutcome> {
+        let source = &request.source;
+        let parent = self.side_source(request)?;
+        let turn = parent
+            .latest_turn
+            .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
+        let limits = self.review_limits(&source.thread, &parent, &source.cwd, false, folders, result.matches())?;
+        let directory = self.review_directory(Some(&source.thread), &source.cwd, result)?;
+        match self.review_choice(&source.instance, &source.model, &source.effort, directory, &limits)? {
+            ReviewChoice::Available(name) => Ok((turn, name, directory.folders.map(FolderFingerprint::checked))),
+            ReviewChoice::Unavailable(reason) => {
+                Err(refused(&format!("Side needs a verified read-only session. {reason}")))
+            }
+        }
     }
 
     pub(super) fn handle_review(
@@ -539,16 +638,28 @@ impl Service {
         let resolved = result.matches();
         let record = self.recorded();
         let (source, assigned_instance) = record
-            .review_thread(child)
+            .read_only_thread(child)
             .map_err(storage)?
-            .ok_or_else(|| refused("The assignment is no longer available."))?;
+            .ok_or_else(|| refused("This read-only thread is no longer available."))?;
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
             || assigned_instance != instance
             || record.review_session(child, instance).map_err(storage)?.as_ref() != Some(session)
         {
-            return Err(refused("The task or its harness changed before the message was sent."));
+            return Err(refused(
+                "The thread or its harness changed before the message was sent.",
+            ));
+        }
+        if source.task.is_none() {
+            let folder = result
+                .folder()
+                .ok_or_else(|| refused("Side could not verify its folder."))?;
+            if !record.side_folder_matches(child, folder).map_err(storage)? {
+                return Err(refused(
+                    "Side’s folder, project or access changed before the message was sent.",
+                ));
+            }
         }
         let limits = if source.independent {
             self.review_project_limits(&session.cwd, folders, resolved)?
@@ -561,7 +672,7 @@ impl Service {
         if session.cwd != default_cwd()
             && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
         {
-            return Err(refused("The review session is no longer in the checked folder."));
+            return Err(refused("The read-only session is no longer in the checked folder."));
         }
         match self.review_choice(instance, &session.model, &session.effort, directory, &limits)? {
             ReviewChoice::Available(_) => Ok(()),
@@ -814,7 +925,7 @@ impl Service {
     }
 
     fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
-        if self.recorded().review_thread(thread).map_err(storage)?.is_some() {
+        if self.recorded().read_only_thread(thread).map_err(storage)?.is_some() {
             return Err(refused("A read-only child cannot delegate another task."));
         }
         match self.recorded().meta(thread) {

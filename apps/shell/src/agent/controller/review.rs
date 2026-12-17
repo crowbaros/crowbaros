@@ -62,10 +62,16 @@ pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String
     format!("{focus} What changed and what still holds?")
 }
 
+#[derive(Debug)]
+enum ParentRequest {
+    Side(String),
+    Task { child: String, parent: String },
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Review {
     pub(super) promotion: Option<String>,
-    waiting: Option<(String, String)>,
+    waiting: Option<ParentRequest>,
     parent: Option<Arc<AgentState>>,
     pub(super) evidence: Option<Arc<ReviewEvidence>>,
     pub(super) details: bool,
@@ -79,16 +85,16 @@ impl Review {
         state.connected()
             && !state.list_view()
             && state
-                .task_parent()
-                .is_some_and(|link| !link.independent && self.promotion.as_ref() == Some(&link.task))
+                .promotion_source()
+                .is_some_and(|id| self.promotion.as_deref() == Some(id))
     }
 
     pub(super) fn parent(&self, state: &AgentState) -> Option<Arc<AgentState>> {
-        let link = state.visible_parent()?;
-        self.parent
-            .as_ref()
-            .filter(|p| p.thread() == Some(&link.thread))
-            .cloned()
+        let thread = state
+            .visible_parent()
+            .map(|p| p.thread.as_str())
+            .or_else(|| state.beside_parent())?;
+        self.parent.as_ref().filter(|p| p.thread() == Some(thread)).cloned()
     }
 
     pub(super) fn clear(&mut self) {
@@ -120,10 +126,24 @@ impl Review {
         }));
     }
 
+    pub(super) fn open_side(&mut self, parent: &str, effects: &mut Vec<AgentEffect>) {
+        self.clear();
+        self.waiting = Some(ParentRequest::Side(parent.to_owned()));
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::SideParent {
+            thread: parent.to_owned(),
+        }));
+    }
+
     fn open(&mut self, child: &ResumedThread, effects: &mut Vec<AgentEffect>) {
+        if let Some(side) = child.side.as_ref().filter(|s| !s.independent) {
+            return self.open_side(&side.thread, effects);
+        }
         self.clear();
         if let Some(link) = &child.parent {
-            self.waiting = Some((child.thread.clone(), link.thread.clone()));
+            self.waiting = Some(ParentRequest::Task {
+                child: child.thread.clone(),
+                parent: link.thread.clone(),
+            });
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
                 thread: child.thread.clone(),
             }));
@@ -134,14 +154,18 @@ impl Review {
     }
 
     fn receive(&mut self, state: &AgentState, thread: &str, parent: Option<&ResumedThread>) -> bool {
-        let Some((child, expected)) = self.waiting.as_ref() else {
-            return false;
+        let expected = match &self.waiting {
+            Some(ParentRequest::Side(id)) if thread == id && state.beside_parent() == Some(id) => id,
+            Some(ParentRequest::Task { child, parent })
+                if thread == child
+                    && state.thread() == Some(thread)
+                    && state.task_parent().is_some_and(|link| &link.thread == parent) =>
+            {
+                parent
+            }
+            _ => return false,
         };
-        if thread != child
-            || state.thread() != Some(thread)
-            || state.task_parent().is_none_or(|link| &link.thread != expected)
-            || parent.is_some_and(|p| &p.thread != expected || p.parent.is_some())
-        {
+        if parent.is_some_and(|p| &p.thread != expected || p.parent.is_some() || p.side.is_some()) {
             return false;
         }
         self.waiting = None;
@@ -218,9 +242,14 @@ impl Review {
                 return true;
             }
             AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
+            AgentEvent::Connected { resumed: None, .. } if let Some(side) = state.side_draft() => {
+                self.open_side(&side.thread, effects);
+            }
             AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => *self = Self::default(),
             AgentEvent::Lifecycle { thread, .. }
-                if state.thread() == Some(thread) || state.task_parent().is_some_and(|p| &p.thread == thread) =>
+                if state.thread() == Some(thread)
+                    || state.side_parent() == Some(thread)
+                    || state.task_parent().is_some_and(|p| &p.thread == thread) =>
             {
                 self.clear();
                 return true;

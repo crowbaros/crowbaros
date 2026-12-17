@@ -211,6 +211,9 @@ impl Asks {
         if let Some(unusable) = state.instance_unusable() {
             return unusable.placeholder(state.has_other_enabled_instance());
         }
+        if state.in_side() && !has_quotes {
+            return "Ask in Side".to_owned();
+        }
         if state.task_parent().is_some_and(|task| task.kind.is_review()) && !has_quotes {
             return "Message this reviewer".to_owned();
         }

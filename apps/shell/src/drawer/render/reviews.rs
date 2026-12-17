@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{PROMOTION_EXPLANATION, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{
+    PROMOTION_EXPLANATION, SideContext, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary,
+};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -244,7 +246,7 @@ pub(super) enum ReviewLink<'a> {
 }
 
 impl AgentSurface {
-    pub(super) fn review_identity(
+    pub(super) fn related_identity(
         &self,
         controller: &AgentRenderSnapshot,
         column: f32,
@@ -280,7 +282,7 @@ impl AgentSurface {
         let promote = state
             .thread()
             .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
-        let stop = state.can_stop();
+        let stop = state.can_stop() && !state.in_side();
         let compact = column < 420.;
         let metadata = div()
             .min_w_0()
@@ -301,25 +303,33 @@ impl AgentSurface {
                     .child(identity)
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
             )
-            .when_some(state.shown_mode(), |line, mode| {
-                let name = agent::mode_name(&mode, state.modes());
-                line.child(
-                    div()
-                        .id("review-access")
-                        .role(Role::Label)
-                        .aria_label(name.clone())
-                        .aria_description("Access to this folder")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .when(!compact, |d| d.px(px(4.)))
-                        .h(px(22.))
-                        .child(icon("shield", p.muted, 13.))
-                        .child(name)
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
-                )
-            });
+            .when_some(
+                if state.side_draft().is_some() || state.side().is_some_and(|s| s.context == SideContext::Checking) {
+                    Some("Read-only required".into())
+                } else if state.side().is_some() {
+                    Some("Read-only".into())
+                } else {
+                    state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))
+                },
+                |line, name| {
+                    line.child(
+                        div()
+                            .id("review-access")
+                            .role(Role::Label)
+                            .aria_label(name.clone())
+                            .aria_description("Access to this folder")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .when(!compact, |d| d.px(px(4.)))
+                            .h(px(22.))
+                            .child(icon("shield", p.muted, 13.))
+                            .child(name)
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
+                    )
+                },
+            );
         div()
             .flex_none()
             .w(px(column))

@@ -27,7 +27,7 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink, RequestState,
-    ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
+    ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -45,6 +45,12 @@ pub(super) struct Recorder<'a> {
     store: &'a Store,
     journal: &'a mut WriteBehindJournal,
     turns: &'a mut TurnTracker,
+}
+
+pub(super) struct ReadOnlyLink {
+    pub(super) thread: String,
+    pub(super) independent: bool,
+    pub(super) task: Option<String>,
 }
 
 pub(super) struct RecordedReviews {
@@ -134,6 +140,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn child_thread(&self, thread: &str) -> Result<bool, ProjectError> {
         self.store.child_thread(thread)
+    }
+
+    pub(super) fn has_attached_side(&self, parent: &str) -> Result<bool, String> {
+        self.store.has_attached_side(parent)
     }
 
     pub(super) fn copy_for_move(
@@ -693,8 +703,47 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
-    pub(super) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
-        self.store.review_thread(thread)
+    pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
+        if let Some((parent, instance)) = self.store.review_thread(thread)? {
+            return Ok(Some((
+                ReadOnlyLink {
+                    thread: parent.thread,
+                    independent: parent.independent,
+                    task: Some(parent.task),
+                },
+                instance,
+            )));
+        }
+        Ok(self.store.side_link(thread)?.map(|(thread, independent, instance)| {
+            (
+                ReadOnlyLink {
+                    thread,
+                    independent,
+                    task: None,
+                },
+                instance,
+            )
+        }))
+    }
+
+    pub(super) fn side_origin(&self, child: &str) -> Result<Option<crowbar_protocol::lever::SideOrigin>, String> {
+        self.store.side_origin(child)
+    }
+
+    pub(super) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+        self.store.in_managed_copy(thread, cwd)
+    }
+
+    pub(super) fn side_source_matches(&self, source: &crowbar_protocol::lever::SideSource) -> Result<bool, String> {
+        self.store.side_source_matches(source)
+    }
+
+    pub(super) fn side_folder_matches(&self, child: &str, folder: &ReviewFolder) -> Result<bool, String> {
+        self.store.side_folder_matches(child, folder)
+    }
+
+    pub(super) fn native_side(&self, child: &str, instance: &str) -> Option<crate::harness::NativeFork> {
+        self.store.native_side(child, instance).ok().flatten()
     }
 
     pub(super) fn review_evidence(
@@ -1149,6 +1198,25 @@ impl<'a> Recorder<'a> {
         self.store.set_waits_stopped(thread, true)
     }
 
+    pub(super) fn begin_side(&mut self, start: &crate::store::SideStart<'_>, now: i64) -> Result<u64, String> {
+        let turn = self.store.begin_side(start, now)?;
+        self.turns
+            .remember_side(start.child, Some(&start.request.source.thread));
+        Ok(turn)
+    }
+
+    pub(super) fn side_prompt(&self, child: &str, native: bool) -> Result<Option<String>, String> {
+        self.store.side_prompt(child, native)
+    }
+
+    pub(super) fn promote_side(&mut self, child: &str, parent: &str) -> Result<bool, String> {
+        let promoted = self.store.promote_side(child, parent)?;
+        if promoted {
+            self.turns.remember_side(child, None);
+        }
+        Ok(promoted)
+    }
+
     pub(super) fn promote(&mut self, thread: &str, task: &str) -> Result<Vec<Broadcast>, String> {
         let assignments = self.store.promote(thread, task)?;
         if !assignments.is_empty() {
@@ -1241,6 +1309,9 @@ impl<'a> Recorder<'a> {
         now: i64,
     ) -> Result<u64, String> {
         if new_thread.is_none() {
+            if let Some(side) = self.store.side_origin(thread_id)?.filter(|s| !s.independent) {
+                self.turns.remember_side(thread_id, Some(&side.thread));
+            }
             self.turns
                 .remember_parent(thread_id, self.store.task_for_child(thread_id)?.as_ref());
         }
@@ -1487,6 +1558,7 @@ impl<'a> Recorder<'a> {
         self.store.delete_thread(thread_id, unix_now())?;
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
+        self.turns.remember_side(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
         self.turns.forget_deliveries(thread_id);
         self.turns.lift_held_stop(thread_id);

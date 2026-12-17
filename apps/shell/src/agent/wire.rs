@@ -106,6 +106,7 @@ pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
     ResumedThread {
         suggestion: resumed.suggestion,
         parent: resumed.parent,
+        side: resumed.side,
         earlier_tasks: resumed.earlier_tasks,
         thread: resumed.thread,
         title: resumed.title,

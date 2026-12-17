@@ -723,6 +723,9 @@ impl AgentSurface {
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::BackFromSide
+                | ThreadAction::Side { .. }
+                | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
                 | ThreadAction::BackFromRequest
                 | ThreadAction::OpenAssignment { .. }
@@ -737,9 +740,12 @@ impl AgentSurface {
                 | ThreadAction::AskDelete
                 | ThreadAction::AskDeleteThread(_),
             )
-            | AgentIntent::Pick(agent::slash::Run::New | agent::slash::Run::Threads | agent::slash::Run::Delete) => {
-                true
-            }
+            | AgentIntent::Pick(
+                agent::slash::Run::New
+                | agent::slash::Run::Side(_)
+                | agent::slash::Run::Threads
+                | agent::slash::Run::Delete,
+            ) => true,
             AgentIntent::Enter | AgentIntent::TakeMenuRow | AgentIntent::ClickMenuRow(_) => {
                 let agent = &self.model.read(cx).agent;
                 agent.current_draft().starts_with('/') && agent.pending_question().is_none()
@@ -1218,6 +1224,7 @@ impl AgentSurface {
         let extracted = frame.extract(sel)?;
         let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel))?;
         Some(selection::SelectionPillSnapshot {
+            in_parent: sel.scope.starts_with("parent-"),
             extracted,
             anchor,
             thread_area: frame.area_for(Some(anchor)),

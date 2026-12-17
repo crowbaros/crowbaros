@@ -409,6 +409,69 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     h.svc.shutdown(&mut h.log).unwrap();
 }
 
+impl History {
+    fn attach_side(&self, child: &str, parent: &str) {
+        self.db
+            .execute(
+                "INSERT INTO thread_sides (child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
+                 SELECT id,?2,1,coalesce(harness_instance,'fake'),coalesce(model,'m'),coalesce(effort,'high'),
+                        cwd,'folder','read-only' FROM threads WHERE id=?1",
+                [child, parent],
+            )
+            .unwrap();
+    }
+
+    fn cwd_of(&self, thread: &str) -> String {
+        self.db
+            .query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_side_keeps_its_folder_and_its_parent_moves_once_the_side_is_independent() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let (caller, target) = (h.caller.clone(), h.target.clone());
+    h.attach_side(&target, &caller);
+    let refused = h.person(request.clone());
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("child thread"),
+        "{refused}"
+    );
+    h.assert_at(&request["from"]);
+    h.db.execute_batch("DELETE FROM thread_sides;").unwrap();
+    h.attach_side(&caller, &target);
+    let refused = h.person(request.clone());
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("make it independent"),
+        "{refused}"
+    );
+    h.assert_at(&request["from"]);
+    h.db.execute("UPDATE thread_sides SET independent=1 WHERE child=?1", [&caller])
+        .unwrap();
+    h.project(request.clone());
+    h.assert_at(&request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_archived_side_does_not_hold_its_parent_in_place() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let (caller, target) = (h.caller.clone(), h.target.clone());
+    h.attach_side(&caller, &target);
+    h.db.execute("UPDATE threads SET archived=1 WHERE id=?1", [&caller])
+        .unwrap();
+    h.project(request.clone());
+    assert_eq!(h.cwd_of(&target), request["to"]["cwd"].as_str().unwrap());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
 #[test]
 fn a_running_or_unconfirmed_project_action_blocks_a_move() {
     let mut h = History::start();

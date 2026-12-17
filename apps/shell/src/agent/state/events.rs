@@ -86,6 +86,7 @@ impl AgentState {
                 self.forget_changes();
             }
             self.thread_instance.parent = selected.parent.clone();
+            self.thread_instance.side = selected.side.clone();
             self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
             if !selected.cwd.is_empty() {
                 self.set_cwd(Some(selected.cwd.clone()));
@@ -340,7 +341,26 @@ impl AgentState {
                     let start = self.resolved_start();
                     self.mode = start.mode;
                     let target = start.instance;
+                    let side = self.side_draft().map(|source| {
+                        self.threads
+                            .iter()
+                            .find(|t| t.thread == thread)
+                            .and_then(|t| t.side.clone())
+                            .unwrap_or_else(|| {
+                                Box::new(crowbar_protocol::lever::SideOrigin {
+                                    turn: self
+                                        .threads
+                                        .iter()
+                                        .find(|t| t.thread == source.thread)
+                                        .map_or(0, |t| t.turns),
+                                    thread: source.thread.clone(),
+                                    independent: false,
+                                    context: crowbar_protocol::lever::SideContext::Checking,
+                                })
+                            })
+                    });
                     self.thread_instance.clear();
+                    self.thread_instance.side = side;
                     self.thread_instance.set_target(target.clone());
                     self.thread_instance.session = target;
                     self.thread_harness_name = self
@@ -1366,9 +1386,8 @@ impl AgentState {
                     }
                     return true;
                 }
-                let project_send_refused = self.sending && code == ErrorCode::ProjectError;
                 self.loading = false;
-                self.sending = false;
+                let was_sending = std::mem::take(&mut self.sending);
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
                         request.sending = None;
@@ -1378,7 +1397,7 @@ impl AgentState {
                     }
                 }
                 if self.modes_loading
-                    && !project_send_refused
+                    && !was_sending
                     && !(matches!(code, ErrorCode::NoModel | ErrorCode::NoThread) || code.as_str() == DISCONNECTED)
                 {
                     self.modes_loading = false;

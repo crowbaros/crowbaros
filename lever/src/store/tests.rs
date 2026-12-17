@@ -3,6 +3,7 @@ mod launches;
 mod projects;
 mod promotion;
 mod resume;
+mod sides;
 mod thread_reads;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {

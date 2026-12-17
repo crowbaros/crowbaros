@@ -152,6 +152,10 @@ struct ThreadInstanceState {
     awaiting_history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<Box<TaskParent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    side: Option<Box<crowbar_protocol::lever::SideOrigin>>,
+    #[serde(skip)]
+    side_draft: Option<Box<crowbar_protocol::lever::SideSource>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earlier_tasks: Vec<TaskSummary>,
     #[serde(skip)]
@@ -496,10 +500,14 @@ impl AgentState {
     fn child_work(&self, owner: Option<&str>) -> bool {
         self.threads.iter().any(|child| {
             (child.working || child.waiting)
-                && child
+                && (child
                     .parent
                     .as_ref()
                     .is_some_and(|parent| !parent.independent && Some(parent.thread.as_str()) == owner)
+                    || child
+                        .side
+                        .as_ref()
+                        .is_some_and(|side| !side.independent && Some(side.thread.as_str()) == owner))
         })
     }
 
@@ -511,9 +519,7 @@ impl AgentState {
         self.connected
             && !self.list_view()
             && !self.loading()
-            && self
-                .attached_parent()
-                .is_some_and(|p| Some(p.thread.as_str()) == parent.thread())
+            && self.beside_parent().is_some_and(|id| Some(id) == parent.thread())
             && (parent.working()
                 || parent.waiting()
                 || parent.has_active_attached_task()
@@ -1003,6 +1009,8 @@ impl AgentState {
             suggestion: resumed.suggestion,
             awaiting_history: false,
             parent: resumed.parent,
+            side: resumed.side,
+            side_draft: None,
             earlier_tasks: resumed.earlier_tasks,
             reached_start: false,
             target: resumed.instance,
@@ -1088,7 +1096,10 @@ impl AgentState {
     }
 
     pub(crate) fn listed(&self, searching: bool) -> impl Iterator<Item = &ThreadSummary> {
-        let visible = self.threads.iter().filter(|t| !t.archived);
+        let visible = self
+            .threads
+            .iter()
+            .filter(move |t| !t.archived && (searching || t.side.as_ref().is_none_or(|s| s.independent)));
         let parents: std::collections::HashMap<_, _> = visible
             .clone()
             .filter(|t| !searching && t.parent.as_ref().is_none_or(|link| link.independent))
@@ -1165,7 +1176,7 @@ impl AgentState {
     }
 
     pub(crate) fn draft_problem(&self) -> Option<String> {
-        if !self.destination_chosen() {
+        if self.in_side() || !self.destination_chosen() {
             return None;
         }
         if self.draft_project().is_some()
@@ -1274,6 +1285,7 @@ impl AgentState {
             && !last.from_wait
             && !last.from_harness
             && self.task_parent().is_none()
+            && !self.in_side()
             && self.pending_move().is_none()
             && self.can_send()
             && !self.working()
@@ -1318,6 +1330,86 @@ impl AgentState {
     pub(crate) fn enabled_harness_name(&self, instance: &str) -> Option<&str> {
         let index = self.enabled_instance_ids.iter().position(|id| id == instance)?;
         self.harnesses.get(index).map(String::as_str).filter(|s| !s.is_empty())
+    }
+
+    pub(crate) fn side(&self) -> Option<&crowbar_protocol::lever::SideOrigin> {
+        self.thread_instance.side.as_deref()
+    }
+
+    pub(crate) fn side_draft(&self) -> Option<&crowbar_protocol::lever::SideSource> {
+        self.thread_instance.side_draft.as_deref()
+    }
+
+    pub(crate) fn promotion_source(&self) -> Option<&str> {
+        self.task_parent()
+            .filter(|p| !p.independent)
+            .map(|p| p.task.as_str())
+            .or_else(|| self.side().filter(|s| !s.independent).map(|s| s.thread.as_str()))
+    }
+
+    pub(crate) fn side_parent(&self) -> Option<&str> {
+        self.side_draft()
+            .map(|s| s.thread.as_str())
+            .or_else(|| self.side().map(|s| s.thread.as_str()))
+    }
+
+    pub(crate) fn beside_parent(&self) -> Option<&str> {
+        self.attached_parent().map(|p| p.thread.as_str()).or_else(|| {
+            self.side_parent().filter(|id| {
+                self.side().is_none_or(|s| !s.independent)
+                    && (!self.list_received || self.threads.iter().any(|t| &t.thread == id && !t.archived))
+            })
+        })
+    }
+
+    pub(crate) fn side_refusal(&self) -> &'static str {
+        let in_copy = self
+            .thread()
+            .is_some_and(|id| self.threads.iter().any(|t| t.thread == id && t.copy.is_some()));
+        if in_copy {
+            "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread."
+        } else {
+            "Side needs an open conversation with a known folder, harness, Model and effort."
+        }
+    }
+
+    pub(crate) fn side_source(&self) -> Option<crowbar_protocol::lever::SideSource> {
+        let thread = self.thread()?;
+        if !self.connected()
+            || self.list_view()
+            || self.is_busy()
+            || self.task_parent().is_some()
+            || self.in_side()
+            || self.pending_move().is_some()
+            || self.turns.is_empty()
+        {
+            return None;
+        }
+        let row = self
+            .threads
+            .iter()
+            .find(|t| t.thread == thread && !t.archived && t.project_choices.is_empty() && t.copy.is_none())?;
+        Some(crowbar_protocol::lever::SideSource {
+            thread: thread.to_owned(),
+            cwd: self.cwd()?.to_owned(),
+            project: row.project.clone(),
+            instance: self.thread_instance()?.to_owned(),
+            model: self.model.clone().or_else(|| row.model.clone())?,
+            effort: self.effort.clone().or_else(|| row.effort.clone())?,
+        })
+    }
+
+    pub(crate) fn begin_side(&mut self, source: &crowbar_protocol::lever::SideSource) {
+        self.set_cwd(Some(source.cwd.clone()));
+        self.cwd.chosen = true;
+        self.restore_new_thread_pick(
+            Some(&source.instance),
+            false,
+            Some(&source.model),
+            Some("read-only+never".into()),
+            Some(source.effort.clone()),
+        );
+        self.thread_instance.side_draft = Some(Box::new(source.clone()));
     }
 
     pub(crate) fn task_parent(&self) -> Option<&TaskParent> {
@@ -1380,7 +1472,9 @@ impl AgentState {
         if self.thread() == Some(thread) {
             self.thread_options_available()
         } else {
-            self.threads.iter().any(|t| t.thread == thread && t.parent.is_none())
+            self.threads
+                .iter()
+                .any(|t| t.thread == thread && t.parent.is_none() && t.side.is_none())
         }
     }
 

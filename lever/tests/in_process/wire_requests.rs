@@ -38,6 +38,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::PromoteSide { .. }
         | ClientRequest::Promote { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
@@ -106,6 +107,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::OpenRequest { .. }
+        | ClientRequest::SideParent { .. }
+        | ClientRequest::AskSide(_)
         | ClientRequest::ReviewParent { .. }
         | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
@@ -151,6 +154,23 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 share: true,
             },
         },
+        ClientRequest::AskSide(crowbar_protocol::lever::AskSide {
+            source: crowbar_protocol::lever::SideSource {
+                thread: thread(),
+                cwd: "/tmp".into(),
+                project: None,
+                instance: "fixture".into(),
+                model: "fixture".into(),
+                effort: "high".into(),
+            },
+            text: "Why?".into(),
+            draft_key: "1".repeat(32),
+        }),
+        ClientRequest::PromoteSide {
+            thread: thread(),
+            parent: "source".into(),
+        },
+        ClientRequest::SideParent { thread: thread() },
         ClientRequest::ReviewParent { thread: thread() },
         ClientRequest::Promote {
             thread: thread(),

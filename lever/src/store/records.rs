@@ -20,6 +20,14 @@ pub(crate) struct RecoveredThread {
     pub session: Option<String>,
 }
 
+pub(crate) struct SideStart<'a> {
+    pub request: &'a crowbar_protocol::lever::AskSide,
+    pub child: &'a str,
+    pub parent_turn: u64,
+    pub title: &'a str,
+    pub folder: &'a ReviewFolder,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReviewFolder {
     pub cwd: String,
@@ -220,6 +228,7 @@ pub struct ThreadSummary {
     pub project: Option<String>,
     pub project_choices: Vec<String>,
     pub parent: Option<TaskParent>,
+    pub side: Option<crowbar_protocol::lever::SideOrigin>,
     pub archived: bool,
     pub id: String,
     pub title: String,
@@ -538,6 +547,7 @@ pub struct ThreadRecord {
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub project: Option<String>,
     pub parent: Option<TaskParent>,
+    pub side: Option<crowbar_protocol::lever::SideOrigin>,
     pub id: String,
     pub title: String,
     pub cwd: String,

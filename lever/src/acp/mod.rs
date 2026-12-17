@@ -583,7 +583,7 @@ impl AcpHarness {
                         thread_id: thread_id.clone(),
                         turn: *turn,
                         outcome: crate::harness::TurnOutcome::Failed(
-                            "The harness reported unexpected activity during a read-only review.".into(),
+                            "The harness reported unexpected activity during a read-only session.".into(),
                         ),
                     }),
                     PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(review::failed(thread_id, *turn)),

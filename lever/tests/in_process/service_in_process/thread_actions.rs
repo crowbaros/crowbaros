@@ -1020,6 +1020,30 @@ fn another_project_a_guessed_id_and_two_unassigned_threads_give_no_authority_or_
 }
 
 #[test]
+fn a_side_attached_or_promoted_is_never_sent_to_or_stopped_by_another_thread() {
+    let mut pair = Pair::new("full-access");
+    let mut guess = pair.stop();
+    guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+    let refused = pair.response(&guess);
+    assert_eq!(refused["ok"], false);
+    for independent in [false, true] {
+        pair.db
+            .execute(
+                "INSERT OR REPLACE INTO thread_sides(child,parent,parent_turn,independent,instance,model,effort,cwd,folder_id,access)
+                 VALUES (?1,?2,1,?3,'fake','example','high',?4,'folder','read-only')",
+                (&pair.target, &pair.caller, independent, pair.project.to_str().unwrap()),
+            )
+            .unwrap();
+        for call in [pair.send("queue"), pair.stop()] {
+            assert_eq!(pair.response(&call), refused);
+        }
+    }
+    pair.assert_no_delivery();
+    pair.db.execute("DELETE FROM thread_sides", []).unwrap();
+    assert_eq!(result(&pair.response(&pair.stop()))["stopped"], true);
+}
+
+#[test]
 fn granting_the_same_allowances_is_required_for_every_destination_resource() {
     let mut pair = Pair::new("full-access");
     {
