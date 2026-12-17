@@ -494,8 +494,12 @@ impl AgentController {
                 }
             }
             ThreadAction::Changes { thread, turn, file } => {
+                let opening = self.unfolded.changes.is_none();
                 if let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn, file) {
                     effects.push(AgentEffect::SendLeverCommand(command));
+                }
+                if opening && self.unfolded.changes.is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
                 }
             }
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),

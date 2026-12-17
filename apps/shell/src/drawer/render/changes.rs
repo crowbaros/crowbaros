@@ -160,9 +160,20 @@ impl AgentSurface {
         let mut arrow = |action: Option<ThreadAction>, id: &'static str, glyph, title: &'static str| {
             let Some(action) = action else {
                 return div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .aria_disabled(true)
+                    .focusable()
                     .w(px(27.))
+                    .h(px(style::CONTROL))
                     .flex()
+                    .items_center()
                     .justify_center()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .rounded(px(style::RADIUS_S))
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .opacity(0.4)
                     .child(icon(glyph, p.muted, 15.))
                     .into_any_element();
@@ -178,10 +189,10 @@ impl AgentSurface {
             previous,
             "earlier-change",
             "chevron-left",
-            if earlier.is_some() {
-                "Previous turn"
-            } else {
+            if earlier.is_none() && state.earlier_before().is_some() {
                 "Load earlier turns"
+            } else {
+                "Previous turn"
             },
         ))
         .child(number)

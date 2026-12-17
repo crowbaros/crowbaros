@@ -201,10 +201,15 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
     click_drawer_control(&view, win, "changes:2");
     click_drawer_control(&view, win, "changes:1");
     assert!(heading(win, "File changes unavailable"));
-    click_drawer_control(&view, win, "change-view");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    check_button(win, "Changes", false);
     click_drawer_control(&view, win, "acts:2");
     click_drawer_control(&view, win, "changes:2");
     assert!(heading(win, "1 file changed"));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    check_button(win, "Changes", false);
 }
 
 #[test]
