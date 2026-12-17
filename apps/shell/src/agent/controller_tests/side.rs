@@ -412,6 +412,36 @@ fn refusing_side_keeps_the_reason_and_both_drafts_after_the_receipt_check() {
 }
 
 #[test]
+fn a_thread_in_a_managed_copy_offers_no_side_and_keeps_the_draft_and_quote() {
+    const REASON: &str = "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.";
+    let copy = json!({"copy_id":"copy-a","copy_path":"/work/site","copy_source":"/work/book"});
+    let mut ctrl = connect(DraftArchive::default());
+    let mut row = json!({"thread":"source","title":"Check dates","project":"book","cwd":"/work/site","turns":2,
+        "instance":"opencode","model":"example","effort":"high"});
+    let mut record = parent();
+    for view in [&mut row, &mut record] {
+        view.as_object_mut().unwrap().extend(copy.as_object().unwrap().clone());
+    }
+    receive(&mut ctrl, json!({"event":"threads","threads":[row]}));
+    act(&mut ctrl, ThreadAction::Open("source".into()));
+    resume(&mut ctrl, record);
+    assert!(ctrl.state().side_source().is_none());
+    for command in ["/side Which day?", "/btw"] {
+        ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
+        no_turn(&ctrl.handle_intent(AgentIntent::Enter));
+        assert_eq!(ctrl.state().error(), Some(REASON), "{command}");
+        assert_eq!(ctrl.current_draft(), command);
+        assert!(!ctrl.state().in_side());
+    }
+    ctrl.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
+    no_turn(&start(&mut ctrl, Some(quote())));
+    assert_eq!(ctrl.state().error(), Some(REASON));
+    assert_eq!(ctrl.current_draft(), "Parent draft");
+    assert!(!ctrl.state().in_side());
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+}
+
+#[test]
 fn only_the_open_side_draft_can_stop_its_visible_parent() {
     let mut ctrl = with_parent(None);
     start(&mut ctrl, None);

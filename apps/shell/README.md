@@ -723,6 +723,9 @@ historical behavior evidence, not a current Fedora workflow.
   in progress. Quote more from the parent if needed. Side takes text
   only. Attachments, Shares and root allowances stay with the parent.
   Lever withholds the question if it cannot verify read-only access.
+  Side isn’t available yet in a thread that works in a managed copy.
+  The drawer leaves `/side`, `/btw` and **Ask in Side** out there, and
+  **Side** explains why without touching the draft.
 - **Back** returns to the parent. At 760 pixels the parent stays beside
   Side and **Close Side** returns to the conversation. At 1,024 pixels
   the thread list fits too. Open **Side threads** under the parent title

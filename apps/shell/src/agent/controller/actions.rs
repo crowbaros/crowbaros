@@ -855,8 +855,7 @@ impl AgentController {
             return false;
         }
         let Some(source) = self.state.side_source() else {
-            self.state
-                .show_error("Side needs an open conversation with a known folder, harness, Model and effort.");
+            self.state.show_error(self.state.side_refusal());
             effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return false;
         };

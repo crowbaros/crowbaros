@@ -129,9 +129,7 @@ impl Own {
             Own::FreeModels if state.active_free_models_instance().is_none() => {
                 Some("Free hosted Models are unavailable for this harness.".into())
             }
-            Own::Side | Own::Btw if state.side_source().is_none() => {
-                Some("Side needs an open conversation with a known folder, harness, Model and effort.".into())
-            }
+            Own::Side | Own::Btw if state.side_source().is_none() => Some(state.side_refusal().into()),
             Own::Model | Own::Effort | Own::Mode | Own::Project if state.in_side() => {
                 Some("Side keeps the parent’s harness, Model, effort and folder with read-only access.".into())
             }
