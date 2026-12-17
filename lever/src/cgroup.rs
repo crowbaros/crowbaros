@@ -14,7 +14,7 @@
 use crate::log::{Event, Log};
 use crate::sys;
 use crowbar_ipc::cgroup as ipc_cgroup;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -105,7 +105,7 @@ impl CgroupManager {
             .is_some_and(|group| !self.action_group_stopped(&group))
     }
 
-    pub(crate) fn end_abandoned_project_actions(&self) {
+    pub(crate) fn end_abandoned_project_actions(&self, known: &HashSet<String>) {
         let Some(root) = &self.root_dir else {
             return;
         };
@@ -113,6 +113,9 @@ impl CgroupManager {
             return;
         };
         for owner in owners.flatten() {
+            if !owner.file_name().to_str().is_some_and(|name| known.contains(name)) {
+                continue;
+            }
             let action = owner.path().join("project-action");
             if action.is_dir() && write_cgroup_file(&action.join("cgroup.kill"), "1\n").is_err() {
                 kill_cgroup_procs_fallback(&action, &[]);

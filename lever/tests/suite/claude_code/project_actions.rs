@@ -366,12 +366,17 @@ fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_a
         .join("project-action/cgroup.events");
     let kill = events.with_file_name("cgroup.kill");
     assert_eq!(fs::read(&kill).unwrap(), b"");
+    let harness = groups.join("threads").join(&thread).join("cgroup.kill");
+    simulated_action_group(&groups, "t-another-lever");
+    let other = groups.join("threads/t-another-lever/project-action/cgroup.kill");
     let (_lever, mut person) = configured_parent_with_args(
         &dir.0,
         json!({"version":"2.1.345"}),
         &["--cgroup-dir".into(), groups.display().to_string()],
     );
     assert_eq!(fs::read(&kill).unwrap(), b"1\n");
+    assert_eq!(fs::read(&harness).unwrap(), b"");
+    assert_eq!(fs::read(&other).unwrap(), b"");
     let work = dir.0.join("work");
     let send = json!({"op":"send","thread":thread,"text":"Read the book","cwd":work});
     for status in [Some("populated 1\n"), Some("frozen 0\n"), None] {
