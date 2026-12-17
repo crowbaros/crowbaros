@@ -239,6 +239,34 @@ fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice(
 }
 
 #[test]
+fn project_creation_respects_a_managed_directory_below_a_state_alias() {
+    let store = store_in_temp("project-state-alias");
+    let home = store.path().parent().unwrap().to_owned();
+    let state = home.join("State");
+    let copies = state.join("copies");
+    fs::create_dir_all(&copies).unwrap();
+    let alias = home.join("Alias");
+    std::os::unix::fs::symlink(&state, &alias).unwrap();
+    let destination = copies.join("Draft");
+    let path = destination.to_str().unwrap().to_owned();
+    let copies = alias.join("copies");
+    let target = ProjectTarget::Exact(path.clone());
+    assert!(target.prepare(&home, &[], ProjectMaker::Person, &copies).is_err());
+    assert!(
+        FolderJob::Create {
+            path,
+            reserved: Vec::new(),
+            copies
+        }
+        .run(&home)
+        .is_err()
+    );
+    assert!(!destination.exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     let store = store_in_temp("project-parent-alias");
     let home = store.path().parent().unwrap().to_owned();
@@ -309,6 +337,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
             for job in [
                 FolderJob::Create {
                     path: path.into(),
+                    copies: copies.clone(),
                     reserved: reserved.clone(),
                 },
                 FolderJob::Open {
@@ -533,6 +562,7 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
         assert!(job.run(&home).is_err());
     }
     let job = FolderJob::Create {
+        copies: store.copies_directory().unwrap(),
         path: format!("~/Projects/{}", "a".repeat(256)),
         reserved: vec![],
     };

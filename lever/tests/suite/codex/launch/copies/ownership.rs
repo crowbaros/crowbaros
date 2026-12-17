@@ -196,7 +196,7 @@ fn a_direct_thread_cannot_follow_a_redirected_alias_into_an_owned_copy() {
 }
 
 #[test]
-fn making_a_project_cannot_create_an_unpublished_copy_or_an_unknown_staging_folder() {
+fn project_creation_cannot_occupy_an_unpublished_copy_or_an_unknown_staging_folder() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
@@ -211,9 +211,14 @@ fn making_a_project_cannot_create_an_unpublished_copy_or_an_unknown_staging_fold
     let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
     fs::rename(path, &staged).unwrap();
     for target in [path, &alias.join(".preparing-unknown"), &staged.join("Child")] {
-        let result = call(&mut peer, json!({"op":"make-project","thread":thread,"path":target}));
-        assert_eq!(result["reply"], "error", "{result}");
-        assert!(!target.exists(), "{result}");
+        for request in [
+            json!({"op":"make-project","thread":thread,"path":target}),
+            json!({"op":"open-project","create":true,"path":target}),
+        ] {
+            let result = call(&mut peer, request);
+            assert_eq!(result["reply"], "error", "{result}");
+            assert!(!target.exists(), "{result}");
+        }
     }
     assert_eq!(prepared(&mut peer, &project), copy);
     assert!(path.is_dir());

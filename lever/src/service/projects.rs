@@ -114,7 +114,11 @@ impl Service {
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
         let job = if create {
-            FolderJob::Create { path, reserved }
+            let copies = match self.recorded().copies_directory() {
+                Ok(path) => path,
+                Err(error) => return error_outcome(error.code(), error.message()),
+            };
+            FolderJob::Create { path, reserved, copies }
         } else {
             FolderJob::Open {
                 path,

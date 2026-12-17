@@ -107,7 +107,8 @@ fn check_creation(
     copies: &Path,
 ) -> Result<Option<PathBuf>, ProjectError> {
     let (destination, overlaps) = resolve_location(path, reserved)?;
-    if destination.starts_with(copies) {
+    let (managed, _) = resolve_location(copies, &[])?;
+    if destination.starts_with(&managed) {
         return Err(ProjectError::Filesystem(
             "Choose a project folder outside the managed copy.".into(),
         ));
@@ -166,9 +167,9 @@ impl Folder {
         })
     }
 
-    fn create(raw: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
+    fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
-        check_location(&path, reserved)?;
+        check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
@@ -420,6 +421,7 @@ pub(crate) enum FolderJob {
     Create {
         path: String,
         reserved: Vec<Folder>,
+        copies: PathBuf,
     },
     Open {
         path: String,
@@ -465,7 +467,9 @@ impl FolderJob {
                 CheckedFolders::ReopenedCopy(copy)
             }
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
-            Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
+            Self::Create { path, reserved, copies } => {
+                CheckedFolders::Opened(Folder::create(&path, home, &reserved, &copies)?, None)
+            }
             Self::Open {
                 path,
                 expected_identity,

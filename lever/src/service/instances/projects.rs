@@ -1065,6 +1065,7 @@ mod tests {
                     Some(7),
                     ProjectCheck::Folders(FolderJob::Create {
                         path: "/work/Book".into(),
+                        copies: "/state/copies".into(),
                         reserved: vec![],
                     }),
                 )),
