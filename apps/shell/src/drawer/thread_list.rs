@@ -858,7 +858,7 @@ impl AgentSurface {
                         "project-activity:{}",
                         group.id.unwrap_or("none")
                     )))
-                    .role(Role::Status)
+                    .role(Role::Label)
                     .aria_label(label.clone())
                     .flex_none()
                     .text_size(px(style::META))

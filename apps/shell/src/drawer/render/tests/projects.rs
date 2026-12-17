@@ -1461,7 +1461,7 @@ fn withdrawing_the_only_request_keeps_the_keyboard_on_its_folded_project(cx: &mu
     deliver(&view, win, change);
     deliver(&view, win, request_source("child"));
     assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
-    assert!(has(win, Role::Status, "1 working"));
+    assert!(has(win, Role::Label, "1 working"));
     assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
     win.simulate_keystrokes("down enter");
     win.run_until_parked();
