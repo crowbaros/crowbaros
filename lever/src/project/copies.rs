@@ -5,11 +5,13 @@ mod stage;
 mod tests;
 
 use super::ProjectError;
+use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, ProjectCopy,
     ProjectCopyStatus,
 };
+pub(super) use git::info_exclude;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
@@ -196,14 +198,13 @@ struct Progress<'a> {
     deadline: Instant,
     entries: usize,
     path_bytes: usize,
-    ignore_bytes: usize,
     files: u64,
     bytes: u64,
     remaining: u64,
     excluded: BTreeMap<CopyExclusion, BTreeSet<PathBuf>>,
     tracked: BTreeSet<PathBuf>,
     submodules: BTreeSet<PathBuf>,
-    ignores: Vec<ignore::gitignore::Gitignore>,
+    ignores: Ignores,
 }
 
 impl<'a> Progress<'a> {
@@ -214,14 +215,13 @@ impl<'a> Progress<'a> {
             deadline,
             entries: 0,
             path_bytes: 0,
-            ignore_bytes: 0,
             files: 0,
             bytes: 0,
             remaining: MAX_BYTES,
             excluded: BTreeMap::new(),
             tracked: BTreeSet::new(),
             submodules: BTreeSet::new(),
-            ignores: Vec::new(),
+            ignores: Ignores::default(),
         }
     }
 
@@ -274,69 +274,13 @@ impl<'a> Progress<'a> {
     }
 
     fn reason(&self, path: &Path) -> Option<CopyExclusion> {
-        let name = path.file_name()?.as_encoded_bytes().to_ascii_lowercase();
-        let name = name.as_slice();
-        if name == b".git" {
-            Some(CopyExclusion::GitMetadata)
+        let exclusion = excluded_name(path);
+        if exclusion == Some(CopyExclusion::GitMetadata) {
+            exclusion
         } else if self.request.exclude.iter().any(|p| path == Path::new(p)) {
             Some(CopyExclusion::Requested)
-        } else if matches!(
-            name,
-            b".env"
-                | b".envrc"
-                | b".ssh"
-                | b".aws"
-                | b".gnupg"
-                | b".netrc"
-                | b".npmrc"
-                | b".pypirc"
-                | b".git-credentials"
-                | b"id_rsa"
-                | b"id_ed25519"
-                | b"id_dsa"
-                | b"id_ecdsa"
-                | b"credentials"
-                | b"credentials.json"
-                | b"credentials.toml"
-                | b".secret"
-                | b"secrets"
-                | b".secrets"
-                | b"secrets.json"
-                | b"secrets.toml"
-                | b"secrets.yaml"
-                | b"secrets.yml"
-                | b".kube"
-                | b".docker"
-        ) || name.starts_with(b".env.")
-            || name.ends_with(b".pem")
-            || name.ends_with(b".key")
-            || name.ends_with(b".p12")
-            || name.ends_with(b".pfx")
-            || name.ends_with(b".kdbx")
-        {
-            Some(CopyExclusion::Sensitive)
-        } else if matches!(
-            name,
-            b"target"
-                | b"node_modules"
-                | b"dist"
-                | b"build"
-                | b".cache"
-                | b"__pycache__"
-                | b".venv"
-                | b".tox"
-                | b".pytest_cache"
-                | b".next"
-                | b".gradle"
-                | b".terraform"
-                | b".lab"
-        ) || name.ends_with(b".pyc")
-        {
-            Some(CopyExclusion::Generated)
-        } else if self.submodules.contains(path) {
-            Some(CopyExclusion::Submodule)
         } else {
-            None
+            exclusion.or_else(|| self.submodules.contains(path).then_some(CopyExclusion::Submodule))
         }
     }
 

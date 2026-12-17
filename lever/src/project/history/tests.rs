@@ -1,0 +1,309 @@
+use super::*;
+use crowbar_protocol::lever::DirectoryIdentity;
+use git2::{Repository, Signature};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
+
+struct Project {
+    outer: PathBuf,
+    root: PathBuf,
+    scope: Scope,
+}
+
+fn folder(path: &Path) -> Folder {
+    Folder {
+        path: path.to_str().unwrap().to_owned(),
+        identity: DirectoryIdentity::from(&path.metadata().unwrap()).0,
+    }
+}
+
+impl Project {
+    fn new() -> Self {
+        let outer = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("lever-history-{}", crate::sys::random_hex(8)));
+        let root = outer.join("book");
+        fs::create_dir_all(&root).unwrap();
+        Self {
+            outer,
+            scope: Scope {
+                folders: vec![folder(&root)],
+                excluded: Vec::new(),
+            },
+            root,
+        }
+    }
+
+    fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+        let target = self.root.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, contents).unwrap();
+    }
+
+    fn capture(&self) -> Snapshot {
+        capture(&self.scope)
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.outer);
+    }
+}
+
+#[test]
+fn a_turn_keeps_the_net_edits_and_no_binary_contents() {
+    let p = Project::new();
+    p.write("chapters/04.txt", "keep\noriginal\n");
+    p.write("intro", "before");
+    p.write("old", "removed\n");
+    let before = p.capture();
+    p.write("chapters/04.txt", "intermediate");
+    p.write("intro", "temporary");
+    p.write("chapters/04.txt", "keep\nfinal\n");
+    p.write("intro", "before");
+    p.write("map.bin", b"\0image");
+    p.write("new", "");
+    fs::remove_file(p.root.join("old")).unwrap();
+    let after = p.capture();
+    assert!(after.files[Path::new("map.bin")].text().is_none());
+    p.write("chapters/04.txt", "from the next turn");
+    let result = compare(before, after);
+    assert!(!result.incomplete);
+    let changes: Vec<_> = result
+        .files
+        .iter()
+        .map(|(f, _)| (f.path.as_str(), f.kind, f.detail))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("chapters/04.txt", ChangeKind::Modified, ChangeDetail::Text),
+            ("map.bin", ChangeKind::Added, ChangeDetail::Binary),
+            ("new", ChangeKind::Added, ChangeDetail::Text),
+            ("old", ChangeKind::Deleted, ChangeDetail::Text),
+        ]
+    );
+    assert_eq!(
+        result.files[0].1.as_deref(),
+        Some("@@ -1,2 +1,2 @@\n keep\n-original\n+final\n")
+    );
+    assert!(result.files[1].1.is_none());
+    assert_eq!(result.files[2].1.as_deref(), Some("Empty file"));
+    assert!(result.files[3].1.as_deref().unwrap().contains("-removed"));
+}
+
+#[test]
+fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched() {
+    let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    let mut index = repo.index().unwrap();
+    p.write("chapter", "committed\n");
+    index.add_path(Path::new("chapter")).unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let author = Signature::now("Test", "test@example.org").unwrap();
+    let head = repo
+        .commit(Some("HEAD"), &author, &author, "first", &tree, &[])
+        .unwrap();
+    p.write("chapter", "staged\n");
+    index.add_path(Path::new("chapter")).unwrap();
+    index.write().unwrap();
+    p.write("chapter", "unstaged\n");
+    p.write("notes", "untracked\n");
+    p.write(".git/info/exclude", "local\n");
+    let read_index = || fs::read(repo.path().join("index")).unwrap();
+    let staged = read_index();
+    let branch = fs::read(repo.path().join("HEAD")).unwrap();
+    let before = p.capture();
+    let unchanged = compare(p.capture(), p.capture());
+    assert!(!unchanged.incomplete && unchanged.files.is_empty());
+    p.write("chapter", "rewritten\n");
+    p.write("local", "ignored");
+    let result = compare(before, p.capture());
+    assert!(!result.incomplete);
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].0.path, "chapter");
+    assert!(result.files[0].1.as_deref().unwrap().contains("-unstaged\n+rewritten"));
+    assert_eq!(repo.head().unwrap().target(), Some(head));
+    assert_eq!(fs::read(repo.path().join("HEAD")).unwrap(), branch);
+    assert_eq!(read_index(), staged);
+    assert_eq!(fs::read(p.root.join("chapter")).unwrap(), b"rewritten\n");
+    assert_eq!(fs::read(p.root.join("notes")).unwrap(), b"untracked\n");
+    let linked = p.outer.join("linked");
+    repo.worktree("draft", &linked, None).unwrap();
+    let scope = Scope {
+        folders: vec![folder(&linked)],
+        excluded: Vec::new(),
+    };
+    let before = capture(&scope);
+    fs::write(linked.join("chapter"), "linked change").unwrap();
+    fs::write(linked.join("local"), "ignored").unwrap();
+    let result = compare(before, capture(&scope));
+    assert!(!result.incomplete);
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].0.path, "chapter");
+}
+
+#[test]
+fn history_skips_sensitive_generated_ignored_linked_and_out_of_scope_files() {
+    let mut p = Project::new();
+    p.scope.excluded.push(p.root.join("another-project"));
+    p.write(".gitignore", "/private/\nlogs/*\n!logs/visible\n");
+    p.write("chapters/.gitignore", "/local\n");
+    let before = p.capture();
+    for name in [
+        ".env.local",
+        "creDentials.JSON",
+        ".ssh/config",
+        "token.key",
+        "node_modules/a",
+        "target/debug/b",
+        ".lab/runs",
+        "private/file",
+        "logs/log",
+        "chapters/local",
+        "another-project/tag",
+        "nested/.git/HEAD",
+        "nested/note",
+    ] {
+        p.write(name, "hidden");
+    }
+    let hidden = p.outer.join("other");
+    fs::write(&hidden, "outside").unwrap();
+    symlink(&hidden, p.root.join("link")).unwrap();
+    symlink(&p.outer, p.root.join("cycle")).unwrap();
+    fs::hard_link(&hidden, p.root.join("hard")).unwrap();
+    let _socket = UnixListener::bind(p.root.join("socket")).unwrap();
+    p.write("logs/visible", "allowed");
+    let after = p.capture();
+    assert_eq!(after.files.len(), 3);
+    let result = compare(before, after);
+    assert!(!result.incomplete);
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].0.path, "logs/visible");
+}
+
+#[test]
+fn a_new_ignore_rule_hides_a_path_in_both_directions() {
+    let p = Project::new();
+    p.write("folder/changed", "personal");
+    let before = p.capture();
+    p.write(".gitignore", "folder/\n");
+    let ignored = p.capture();
+    fs::remove_file(p.root.join(".gitignore")).unwrap();
+    let revealed = compare(ignored, p.capture());
+    assert!(revealed.incomplete);
+    assert_eq!(revealed.files.len(), 1);
+    assert_eq!(revealed.files[0].0.path, ".gitignore");
+    p.write(".gitignore", "folder/\n");
+    let hidden = compare(p.capture(), before);
+    assert!(hidden.incomplete);
+    assert_eq!(hidden.files.len(), 1);
+    assert_eq!(hidden.files[0].0.path, ".gitignore");
+}
+
+#[test]
+fn a_replaced_folder_and_unreadable_rules_never_turn_missing_data_into_a_deletion() {
+    let p = Project::new();
+    p.write("chapter", "original");
+    let before = p.capture();
+    let private = p.outer.join("ignore");
+    fs::write(&private, "chapter").unwrap();
+    symlink(&private, p.root.join(".gitignore")).unwrap();
+    let later = p.capture();
+    assert!(later.files.is_empty());
+    let ignored = compare(before, later);
+    assert!(ignored.incomplete && ignored.files.is_empty());
+    fs::remove_file(p.root.join(".gitignore")).unwrap();
+    let before = p.capture();
+    fs::rename(&p.root, p.outer.join("saved")).unwrap();
+    p.write("chapter", "replacement");
+    p.write("other", "new");
+    let replaced = compare(before, p.capture());
+    assert!(replaced.incomplete && replaced.files.is_empty());
+}
+
+#[test]
+fn registered_folders_share_a_path_prefix_and_nested_roots_are_checked_independently() {
+    let mut p = Project::new();
+    let nested = p.root.join("pictures");
+    let spare = p.outer.join("notes");
+    fs::create_dir(&nested).unwrap();
+    fs::create_dir(&spare).unwrap();
+    p.scope.folders.extend([folder(&nested), folder(&spare)]);
+    let before = p.capture();
+    p.write("page", "first");
+    p.write("pictures/page", "second");
+    fs::write(spare.join("page"), "third").unwrap();
+    let result = compare(before, p.capture());
+    assert!(!result.incomplete);
+    assert_eq!(
+        result.files.iter().map(|(f, _)| f.path.as_str()).collect::<Vec<_>>(),
+        ["book/page", "book/pictures/page", "notes/page"]
+    );
+    let before = p.capture();
+    fs::rename(nested, p.outer.join("old")).unwrap();
+    p.write("pictures/page", "replacement");
+    let replaced = compare(before, p.capture());
+    assert!(replaced.incomplete && replaced.files.is_empty());
+}
+
+#[test]
+fn large_files_use_a_digest_and_bounded_comparisons_report_their_limits() {
+    let p = Project::new();
+    p.write("large", vec![b'x'; MAX_TEXT_FILE + 1]);
+    let baseline = p.capture();
+    assert!(baseline.files[Path::new("large")].text().is_none());
+    let unchanged = compare(baseline, p.capture());
+    assert!(!unchanged.incomplete && unchanged.files.is_empty());
+    let before = p.capture();
+    p.write("large", vec![b'y'; MAX_TEXT_FILE + 1]);
+    let modified = compare(before, p.capture());
+    assert!(modified.incomplete);
+    assert_eq!(modified.files[0].0.detail, ChangeDetail::Unavailable);
+    let before = p.capture();
+    File::create(p.root.join("large"))
+        .unwrap()
+        .set_len((MAX_FILE + 1) as u64)
+        .unwrap();
+    let over_limit = compare(before, p.capture());
+    assert!(over_limit.incomplete && over_limit.files.is_empty());
+}
+
+#[test]
+fn change_and_diff_budgets_apply_to_utf8_and_many_small_files() {
+    let p = Project::new();
+    let before = p.capture();
+    for n in 0..MAX_CHANGES + 1 {
+        p.write(
+            &format!("page-{n:03}"),
+            if n < 5 {
+                "日".repeat(MAX_DIFF / 3 + 1)
+            } else {
+                String::new()
+            },
+        );
+    }
+    let result = compare(before, p.capture());
+    assert!(result.incomplete);
+    assert_eq!(result.files.len(), MAX_CHANGES);
+    assert!(result.files[0].1.as_ref().unwrap().ends_with("… Diff truncated\n"));
+    assert!(
+        result
+            .files
+            .iter()
+            .all(|(_, d)| d.as_ref().is_none_or(|d| d.len() <= MAX_DIFF))
+    );
+    assert!(
+        result
+            .files
+            .iter()
+            .filter_map(|(_, d)| d.as_ref())
+            .map(String::len)
+            .sum::<usize>()
+            <= MAX_DIFFS
+    );
+    assert_eq!(result.files[4].0.detail, ChangeDetail::Unavailable);
+}

@@ -1,5 +1,6 @@
 use super::super::stage::{DIRECTORY, pinned};
-use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, files, invalid, open_folder, text};
+use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, invalid, open_folder, text};
+use crate::project::entries::IGNORE_BYTES;
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use git2::{Branch, Index, Oid, Reference};
 use rustix::fs::{AtFlags, FileType, Mode, openat, statat};
@@ -99,6 +100,13 @@ fn directories(root: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
             Ok(Some((admin, common)))
         }
         _ => Err(bad_git()),
+    }
+}
+
+pub(in crate::project) fn info_exclude(root: &Path) -> Result<Option<String>> {
+    match directories(root)? {
+        Some((_, common)) => read(&common.join("info/exclude"), IGNORE_BYTES),
+        None => Ok(None),
     }
 }
 
@@ -223,8 +231,8 @@ impl GitSource {
     }
 
     pub(super) fn index(&self, progress: &mut Progress<'_>) -> Result<Option<Index>> {
-        if let Some(exclude) = read(&self.common.join("info/exclude"), files::IGNORE_BYTES)? {
-            files::add_ignores(progress, Path::new(""), &exclude)?;
+        if let Some(exclude) = read(&self.common.join("info/exclude"), IGNORE_BYTES)? {
+            progress.ignores.add(Path::new(""), &exclude)?;
         }
         let Some(file) = file_at(&self.admin.join("index"), MAX_INDEX)? else {
             if self.revision.is_some() || self.index.is_some() {
