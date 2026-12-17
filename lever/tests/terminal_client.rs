@@ -3464,8 +3464,18 @@ fn a_run_says_how_its_own_turn_ended_though_the_harness_goes_on_after_it() {
 
 #[test]
 fn a_message_sent_while_the_agent_works_is_taken_into_its_turn_and_shown_where_it_was_taken() {
+    check_steered_message(0);
+}
+
+#[test]
+fn a_delayed_steering_answer_reaches_both_terminals_before_the_prompt_continues() {
+    check_steered_message(50);
+}
+
+fn check_steered_message(delay_ms: u64) {
     let lab = Lab::with_script(json!({
         "steering": true,
+        "steer_delay_ms": delay_ms,
         "turns": [{
             "match": "Look",
             "steps": [
@@ -3478,10 +3488,11 @@ fn a_message_sent_while_the_agent_works_is_taken_into_its_turn_and_shown_where_i
     first.wait_for_out("Looking. ");
     let thread = only_thread(&lab);
 
-    let steered = lab.run(&["--resume", &thread, "Also the docs."], "");
-    assert_eq!(steered.status, 0, "{steered:?}");
-    assert_eq!(steered.out, "> Also the docs.\nTook: Also the docs.\n", "{steered:?}");
-    assert!(steered.err.contains("took your message into the turn"), "{steered:?}");
+    let mut steered = Running::start(lab.agent(&["--resume", &thread, "Also the docs."]));
+    steered.wait_for_err("took your message into the turn");
+    steered.wait_for_out("Took: Also the docs.\n");
+    assert_eq!(steered.ended(), 0);
+    assert_eq!(*steered.out.lock().unwrap(), "> Also the docs.\nTook: Also the docs.\n");
 
     first.wait_for_out("Looking. \n> Also the docs.\nTook: Also the docs.\n");
     assert_eq!(first.ended(), 0);

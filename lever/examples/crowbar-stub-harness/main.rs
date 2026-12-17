@@ -1042,33 +1042,31 @@ fn run(options: Options) -> Result<(), String> {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(1);
             }
-            let running = active_cancels.lock().unwrap().contains_key(&session);
+            let prompt = active_cancels.lock().unwrap().get(&session).cloned();
             let refused = script.steer_refused || script.steer_refused_for.as_ref().is_some_and(|t| text.contains(t));
-            let answer = |running: bool| {
-                if running && !refused {
-                    json!({ "outcome": "injected" })
+            let active_cancels = Arc::clone(&active_cancels);
+            let steers = Arc::clone(&steers);
+            let writer = Arc::clone(&writer);
+            let answer = move || {
+                let active = active_cancels.lock().unwrap();
+                if !refused
+                    && let (Some(before), Some(now)) = (prompt.as_ref(), active.get(&session))
+                    && Arc::ptr_eq(before, now)
+                {
+                    writer.send_result(id, json!({ "outcome": "injected" }));
+                    steers.lock().unwrap().entry(session).or_default().push_back(text);
                 } else {
-                    json!({ "outcome": "promptRequired", "reason": "noRunningTurn" })
+                    writer.send_result(id, json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }));
                 }
             };
-            if script.steer_delay_ms > 0 {
-                let (writer, active_cancels, delay) = (writer.clone(), active_cancels.clone(), script.steer_delay_ms);
-                let outcome = answer(true);
+            let delay = script.steer_delay_ms;
+            if delay == 0 {
+                answer();
+            } else {
                 workers.push(thread::spawn(move || {
                     thread::sleep(Duration::from_millis(delay));
-                    let running = active_cancels.lock().unwrap().contains_key(&session);
-                    let outcome = if running {
-                        outcome
-                    } else {
-                        json!({ "outcome": "promptRequired", "reason": "noRunningTurn" })
-                    };
-                    writer.send_result(id, outcome);
+                    answer();
                 }));
-            } else {
-                if running && !refused {
-                    steers.lock().unwrap().entry(session).or_default().push_back(text);
-                }
-                writer.send_result(id, answer(running));
             }
         } else if req.method.as_ref() == AGENT_METHOD_NAMES.session_prompt {
             prompted.store(true, Ordering::Relaxed);
