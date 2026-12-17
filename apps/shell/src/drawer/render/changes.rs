@@ -106,26 +106,33 @@ impl AgentSurface {
             return None;
         }
         let open = controller.changes.is_some();
-        let (glyph, title, hint) = if open {
-            ("chevron-left", "Back to thread", "Back to thread (Esc)")
+        let (title, hint) = if open {
+            ("Close changes and return to thread", "Back to thread (Esc)")
         } else {
-            ("file-diff", "Changes", "Review file changes by turn")
+            ("Changes", "Review file changes by turn")
         };
         let tone = if open { style::accent_ink(p) } else { p.text };
         Some(
             self.button("change-view", "", ThreadAction::ChangeView, true, p, cx)
                 .flex_none()
-                .px(px(6.))
+                .px(px(8.))
                 .gap(px(6.))
                 .aria_label(title)
                 .aria_expanded(open)
                 .text_color(rgb(tone))
-                .child(icon(glyph, tone, 15.))
-                .when(state.task_parent().is_none(), |button| button.child(title))
+                .focus(|s| s)
+                .focus_visible(move |s| s.border_color(rgb(p.focus)))
+                .when(!open, |b| b.child(icon("file-diff", tone, 15.)))
+                .when(state.task_parent().is_none(), |button| button.child("Changes"))
                 .when(state.task_parent().is_some(), |button| {
                     button.tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
                 })
-                .when(open, |button| button.aria_keyshortcuts("Escape")),
+                .when(open, |button| {
+                    button
+                        .aria_keyshortcuts("Escape")
+                        .bg(rgb(style::mix(p.canvas, tone, 0.12)))
+                        .child(icon("close", tone, 15.))
+                }),
         )
     }
 
@@ -134,6 +141,7 @@ impl AgentSurface {
         state: &agent::AgentState,
         view: &OpenChanges,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let earlier = state.change_turns().rev().find(|t| t.turn < view.turn);
@@ -157,46 +165,80 @@ impl AgentSurface {
         if previous.is_none() && later.is_none() {
             return row.child(number);
         }
-        let mut arrow = |action: Option<ThreadAction>, id: &'static str, glyph, title: &'static str| {
-            let Some(action) = action else {
-                return div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(title)
-                    .aria_disabled(true)
-                    .focusable()
-                    .w(px(27.))
-                    .h(px(style::CONTROL))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .border_color(transparent_black())
-                    .rounded(px(style::RADIUS_S))
-                    .focus(move |s| s.border_color(rgb(p.focus)))
-                    .opacity(0.4)
-                    .child(icon(glyph, p.muted, 15.))
-                    .into_any_element();
-            };
-            self.button(id, "", action, true, p, cx)
-                .aria_label(title)
-                .px(px(5.))
-                .child(icon(glyph, p.text, 15.))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title, p)).into())
-                .into_any_element()
+        let total = state.turns().len();
+        let number = if state.earlier_before().is_none()
+            && state.turns().last().is_some_and(|last| last.turn == total as u64)
+            && state.change_turns().count() == total
+        {
+            format!("{number} of {total}")
+        } else {
+            number
         };
-        row.child(arrow(
-            previous,
-            "earlier-change",
-            "chevron-left",
-            if earlier.is_none() && state.earlier_before().is_some() {
-                "Load earlier turns"
-            } else {
-                "Previous turn"
-            },
-        ))
-        .child(number)
-        .child(arrow(later.map(jump), "later-change", "chevron-right", "Next turn"))
+        let (back, next) = window
+            .use_keyed_state("change-arrows", cx, |_, cx| {
+                (cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true))
+            })
+            .read(cx)
+            .clone();
+        if previous.is_none() && back.is_focused(window) {
+            window.focus(&next, cx);
+        } else if later.is_none() && next.is_focused(window) {
+            window.focus(&back, cx);
+        }
+        let mut arrow =
+            |action: Option<ThreadAction>, id: &'static str, glyph, title: &'static str, focus: &FocusHandle| {
+                let Some(action) = action else {
+                    return div()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(title)
+                        .aria_disabled(true)
+                        .w(px(style::CONTROL))
+                        .h(px(style::CONTROL))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.4)
+                        .child(icon(glyph, p.muted, 15.))
+                        .into_any_element();
+                };
+                self.button(id, "", action, true, p, cx)
+                    .track_focus(focus)
+                    .focus(|s| s)
+                    .focus_visible(move |s| s.border_color(rgb(p.focus)))
+                    .aria_label(title)
+                    .w(px(style::CONTROL))
+                    .px_0()
+                    .justify_center()
+                    .child(icon(glyph, p.text, 15.))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title, p)).into())
+                    .into_any_element()
+            };
+        row.mr(px(-6.))
+            .child(arrow(
+                previous,
+                "earlier-change",
+                "chevron-left",
+                if earlier.is_none() && state.earlier_before().is_some() {
+                    "Load earlier turns"
+                } else {
+                    "Previous turn"
+                },
+                &back,
+            ))
+            .child(
+                div()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::SMALL))
+                    .child(number),
+            )
+            .child(arrow(
+                later.map(jump),
+                "later-change",
+                "chevron-right",
+                "Next turn",
+                &next,
+            ))
     }
 
     pub(super) fn change_page(
@@ -260,7 +302,7 @@ impl AgentSurface {
                                     .text_color(rgb(if summary.incomplete { p.warning() } else { p.text }))
                                     .child(heading),
                             )
-                            .child(self.change_navigation(state, view, p, cx).flex_none()),
+                            .child(self.change_navigation(state, view, p, window, cx).flex_none()),
                     )
                     .when_some(prompt, |d, text| {
                         d.child(div().text_color(rgb(p.muted)).text_ellipsis().child(text))

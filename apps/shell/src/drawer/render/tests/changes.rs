@@ -80,7 +80,7 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     assert!(shown(win));
     win.simulate_keystrokes("enter");
     win.run_until_parked();
-    check_button(win, "Back to thread", true);
+    check_button(win, "Close changes and return to thread", true);
     let path = "chapters/this-is-a-long-chapter-name-that-must-wrap-in-a-narrow-drawer.txt";
     receive(
         &view,
@@ -198,9 +198,16 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
     assert!(heading(win, "1 file changed"));
     click_drawer_control(&view, win, "changes:3");
     assert!(heading(win, "No files changed"));
+    let focused_arrow = |win: &mut VisualTestContext, label: &str| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let focused = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+        assert_eq!(focused.label(), Some(label));
+    };
+    focused_arrow(win, "Previous turn");
     click_drawer_control(&view, win, "changes:2");
     click_drawer_control(&view, win, "changes:1");
     assert!(heading(win, "File changes unavailable"));
+    focused_arrow(win, "Next turn");
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     check_button(win, "Changes", false);

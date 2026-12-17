@@ -497,7 +497,7 @@ historical behavior evidence, not a current Fedora workflow.
   turn with changed files, or the latest comparison if none has changes.
   Use the arrows to review other turns. Opening a turn’s work also
   offers its comparison. Open a text file to read its saved diff.
-  **Back to thread** or Esc returns to the conversation at the same
+  Click **Changes** again or press Esc to return to the same
   reading position with the draft intact. The comparison includes
   edits by anyone during the turn. **Partial**
   means Lever could compare only part of the project or show part of a
