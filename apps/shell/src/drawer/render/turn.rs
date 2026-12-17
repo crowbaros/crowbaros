@@ -875,6 +875,7 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
         view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let TurnView {
@@ -1058,7 +1059,7 @@ impl AgentSurface {
                     .child(status)
                     .when_some(context_toggle, gpui::ParentElement::child),
             );
-        } else if acts.is_some() || context_toggle.is_some() {
+        } else if acts.is_some() || context_toggle.is_some() || turn.changes.is_some() {
             let mut header = div()
                 .w_full()
                 .flex()
@@ -1092,10 +1093,20 @@ impl AgentSurface {
                         .child(settled_status(&turn.state, elapsed.as_deref(), None)),
                 );
             }
+            if let Some(summary) = turn.changes {
+                header = header.child(self.change_summary(controller, turn.turn, summary, p, window, cx));
+            }
             if let Some(ct) = context_toggle {
                 header = header.child(ct);
             }
             turn_col = turn_col.child(header);
+            if let Some(view) = &controller.changes
+                && view.turn == turn.turn
+                && controller.state.thread() == Some(&view.thread)
+                && turn.changes.is_some_and(|summary| summary.files > 0)
+            {
+                turn_col = turn_col.child(self.changed_files(view, sel, p, window, cx));
+            }
         }
         for (note_ix, note) in turn.notes.iter().enumerate() {
             turn_col = turn_col.child(

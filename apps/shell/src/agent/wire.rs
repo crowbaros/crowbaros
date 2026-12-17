@@ -203,6 +203,19 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             thread,
             parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
         }),
+        WireReply::Changes {
+            thread,
+            turn,
+            file,
+            files,
+            diff,
+        } => Some(AgentEvent::Changes {
+            thread,
+            turn,
+            file,
+            files,
+            diff,
+        }),
         WireReply::Turns(page) => Some(AgentEvent::EarlierTurns {
             thread: page.thread,
             turns: page.turns.into_iter().map(turn_from_wire).collect(),
@@ -360,6 +373,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             documents,
         }),
         WireEvent::TurnContext { thread, turn, context } => Some(AgentEvent::TurnContext { thread, turn, context }),
+        WireEvent::TurnChanges { thread, turn, changes } => Some(AgentEvent::TurnChanges { thread, turn, changes }),
         WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
         WireEvent::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
         WireEvent::Steered { thread, turn, steer } => Some(AgentEvent::Steered {
@@ -596,6 +610,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         tasks: t.tasks,
         mode: t.mode,
         answer: t.answer,
+        changes: t.changes,
         cut_answer,
         state,
         started: t.started,

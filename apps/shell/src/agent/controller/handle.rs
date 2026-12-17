@@ -82,7 +82,32 @@ impl AgentController {
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
+        if self
+            .unfolded
+            .changes
+            .as_ref()
+            .is_some_and(|open| open.stale(&self.state, &event))
+        {
+            self.unfolded.changes = None;
+        }
         match event {
+            AgentEvent::Changes {
+                thread,
+                turn,
+                file,
+                files,
+                diff,
+            } => {
+                if self.state.thread() == Some(&thread)
+                    && let Some(view) = self.unfolded.changes.as_mut()
+                    && view.thread == thread
+                    && view.turn == turn
+                    && view.receive(file, files, diff)
+                {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+                return effects;
+            }
             AgentEvent::CloneFinished(job, result) => {
                 self.project.finish_clone(job, result, &self.state, &mut effects);
                 effects.push(AgentEffect::NotifyDrawer);

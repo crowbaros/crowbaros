@@ -98,6 +98,10 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
+        ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
+        ThreadAction::Changes {
+            turn, file: Some(file), ..
+        } => format!("change-file:{turn}:{file}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::Subagents(turn) => format!("subagents:{turn}"),
         ThreadAction::EarlierTurns => "earlier-turns".into(),

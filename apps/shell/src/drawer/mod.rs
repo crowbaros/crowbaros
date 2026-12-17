@@ -671,6 +671,10 @@ impl AgentSurface {
         self.scroll.active.near_bottom()
     }
 
+    fn reveal_thread_button(&self, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        focus::reveal_on_focus(button, &[&self.scroll.active.handle], window, cx)
+    }
+
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {
         let composer = window.map_or(self.scroll.composer_focused, |w| {
             self.input.focus_handle(cx).is_focused(w)

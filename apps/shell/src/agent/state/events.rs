@@ -97,7 +97,7 @@ impl AgentState {
             }
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
-            AgentEvent::ReviewEvidence { .. } => false,
+            AgentEvent::ReviewEvidence { .. } | AgentEvent::Changes { .. } => false,
             AgentEvent::AnswerSlice(part) => {
                 self.thread() == Some(&part.thread)
                     && self.task_parent().is_some()
@@ -381,6 +381,7 @@ impl AgentState {
                         ended: None,
                         from_harness,
                         from_wait,
+                        changes: None,
                         cut_answer: None,
                         from_task,
                         assignment,
@@ -402,6 +403,15 @@ impl AgentState {
                 } else {
                     false
                 }
+            }
+            AgentEvent::TurnChanges { thread, turn, changes } => {
+                if self.thread() != Some(&thread) {
+                    return false;
+                }
+                self.turns
+                    .iter_mut()
+                    .find(|t| t.turn == turn)
+                    .is_some_and(|t| t.changes.replace(changes) != Some(changes))
             }
             AgentEvent::TurnShares { thread, turn, shares } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {

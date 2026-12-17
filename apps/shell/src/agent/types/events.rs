@@ -146,6 +146,18 @@ pub(crate) enum AgentEvent {
         turn: u64,
         context: DesktopContext,
     },
+    TurnChanges {
+        thread: String,
+        turn: u64,
+        changes: crowbar_protocol::lever::ChangeSummary,
+    },
+    Changes {
+        thread: String,
+        turn: u64,
+        file: Option<u32>,
+        files: Option<Vec<crowbar_protocol::lever::ChangedFile>>,
+        diff: Option<String>,
+    },
     TurnShares {
         thread: String,
         turn: u64,
@@ -337,6 +349,11 @@ pub(crate) enum AgentCommand {
     ReviewEvidence {
         thread: String,
     },
+    ReadChanges {
+        thread: String,
+        turn: u64,
+        file: Option<u32>,
+    },
     ReadAnswer {
         thread: String,
         turn: u64,
@@ -523,6 +540,7 @@ impl AgentEvent {
             | Self::Message { thread, .. }
             | Self::TurnContext { thread, .. }
             | Self::TurnShares { thread, .. }
+            | Self::TurnChanges { thread, .. }
             | Self::Text { thread, .. }
             | Self::Act { thread, .. }
             | Self::Note { thread, .. }

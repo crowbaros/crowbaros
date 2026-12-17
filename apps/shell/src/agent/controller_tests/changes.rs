@@ -1,0 +1,149 @@
+use super::*;
+use crate::agent::controller::ChangeRead;
+use crate::agent::wire::parse_agent_event;
+use serde_json::{Value, json};
+
+fn event(message: Value) -> AgentEvent {
+    parse_agent_event(&message).unwrap()
+}
+
+fn summary() -> AgentEvent {
+    event(json!({"event":"turn-changes","thread":"t-1","turn":1,"changes":{"files":3,"incomplete":false}}))
+}
+
+fn files() -> AgentEvent {
+    event(json!({"reply":"changes","thread":"t-1","turn":1,"files":[
+        {"path":"chapter.txt","kind":"modified","detail":"text"},
+        {"path":"cover.png","kind":"added","detail":"binary"},
+        {"path":"notes.txt","kind":"deleted","detail":"text"}
+    ]}))
+}
+
+fn read(file: Option<u32>) -> ThreadAction {
+    ThreadAction::Changes {
+        thread: "t-1".into(),
+        turn: 1,
+        file,
+    }
+}
+
+fn reads(effects: &[AgentEffect], expected: Option<u32>) -> bool {
+    has_command(effects, |cmd| {
+        matches!(cmd,
+            AgentCommand::ReadChanges {thread, turn:1, file} if thread == "t-1" && *file == expected
+        )
+    })
+}
+
+fn resumed() -> AgentEvent {
+    event(json!({"reply":"resumed","thread":"t-1","turns":[
+        {"turn":1,"message":"Revise chapter","state":"failed","changes":{"files":3,"incomplete":false}}
+    ]}))
+}
+
+#[test]
+fn file_changes_arrive_on_either_side_of_the_turn_ending_and_are_read_only_on_request() {
+    for early in [true, false] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(event(
+            json!({"event":"message","thread":"t-1","turn":1,"text":"Revise chapter"}),
+        ));
+        if early {
+            assert!(!reads(&ctrl.handle_event(summary()), None));
+            assert!(!reads(&act(&mut ctrl, read(None)), None));
+        }
+        ctrl.handle_event(event(json!({"event":"stopped","thread":"t-1","turn":1})));
+        ctrl.handle_event(event(
+            json!({"event":"message","thread":"t-1","turn":2,"text":"Keep going"}),
+        ));
+        if !early {
+            assert!(!reads(&ctrl.handle_event(summary()), None));
+        }
+        assert_eq!(ctrl.state().turns()[0].changes.unwrap().files, 3);
+        assert!(ctrl.state().turns()[1].changes.is_none());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep this draft".into()));
+        assert!(reads(&act(&mut ctrl, read(None)), None));
+        assert!(!reads(&act(&mut ctrl, read(Some(0))), Some(0)));
+        assert!(!reads(&ctrl.handle_event(files()), Some(0)));
+        assert!(!reads(&act(&mut ctrl, read(Some(1))), Some(1)));
+        assert!(reads(&act(&mut ctrl, read(Some(0))), Some(0)));
+        ctrl.handle_event(summary());
+        ctrl.handle_event(event(
+            json!({"reply":"changes","thread":"t-1","turn":1,"file":0,"diff":"-old\n+new"}),
+        ));
+        assert!(
+            matches!(ctrl.render_snapshot().changes.unwrap().diff, Some((0, ChangeRead::Ready(text))) if *text == "-old\n+new")
+        );
+        let diagnostic = serde_json::to_string(ctrl.state()).unwrap();
+        assert!(!diagnostic.contains("chapter.txt") && !diagnostic.contains("+new"));
+        assert_eq!(ctrl.current_draft(), "Keep this draft");
+        assert!(ctrl.state().working());
+    }
+}
+
+#[test]
+fn a_late_reply_cannot_replace_a_different_file_or_reopen_a_closed_view() {
+    let mut ctrl = controller_with_two_threads();
+    assert!(!reads(&ctrl.handle_event(resumed()), None));
+    assert!(reads(&act(&mut ctrl, read(None)), None));
+    ctrl.handle_event(files());
+    assert!(reads(&act(&mut ctrl, read(Some(0))), Some(0)));
+    assert!(reads(&act(&mut ctrl, read(Some(2))), Some(2)));
+    for (thread, turn, index) in [("t-1", 1, 0), ("t-2", 1, 2), ("t-1", 2, 2)] {
+        ctrl.handle_event(event(
+            json!({"reply":"changes","thread":thread,"turn":turn,"file":index,"diff":"stale"}),
+        ));
+    }
+    assert!(matches!(
+        ctrl.render_snapshot().changes.unwrap().diff,
+        Some((2, ChangeRead::Loading))
+    ));
+    ctrl.handle_event(event(json!({"reply":"changes","thread":"t-1","turn":1,"file":2})));
+    assert!(matches!(
+        ctrl.render_snapshot().changes.unwrap().diff,
+        Some((2, ChangeRead::Unavailable))
+    ));
+    assert!(!reads(&act(&mut ctrl, read(Some(2))), Some(2)));
+    assert!(ctrl.render_snapshot().changes.unwrap().diff.is_none());
+    act(&mut ctrl, read(None));
+    ctrl.handle_event(files());
+    assert!(ctrl.render_snapshot().changes.is_none());
+    assert!(reads(&act(&mut ctrl, read(None)), None));
+    ctrl.handle_event(event(json!({"reply":"changes","thread":"t-1","turn":1})));
+    assert!(matches!(
+        ctrl.render_snapshot().changes.unwrap().files,
+        ChangeRead::Unavailable
+    ));
+}
+
+#[test]
+fn file_changes_leave_with_the_thread_its_project_or_the_connection() {
+    for end in [
+        AgentEvent::Disconnected,
+        resumed(),
+        event(json!({"event":"threads","threads":[{"thread":"t-1","project":"other","cwd":"/home/person/Code/site"}]})),
+        event(json!({"event":"turn-changes","thread":"t-1","turn":1,"changes":{"files":0,"incomplete":true}})),
+        AgentEvent::Lifecycle {
+            thread: "t-1".into(),
+            deleted: true,
+            warning: None,
+            announced: true,
+        },
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(resumed());
+        act(&mut ctrl, read(None));
+        ctrl.handle_event(files());
+        assert!(ctrl.render_snapshot().changes.is_some());
+        ctrl.handle_event(end);
+        ctrl.handle_event(files());
+        assert!(ctrl.render_snapshot().changes.is_none());
+    }
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(resumed());
+    act(&mut ctrl, read(None));
+    act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    ctrl.handle_event(files());
+    assert!(ctrl.render_snapshot().changes.is_none());
+    assert!(!reads(&act(&mut ctrl, read(None)), None));
+}

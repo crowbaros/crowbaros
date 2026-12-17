@@ -39,6 +39,7 @@ fn disclosure_icon(expanded: bool, color: u32) -> Svg {
 
 mod asks;
 mod beside;
+mod changes;
 mod chrome;
 mod controls;
 mod evidence;
@@ -430,7 +431,7 @@ impl Render for AgentSurface {
                 body = body.child(
                     self.scroll
                         .active
-                        .track(turn.turn, self.turn(&controller, turn, &turn_view, cx)),
+                        .track(turn.turn, self.turn(&controller, turn, &turn_view, window, cx)),
                 );
             }
             if let Some(pending) = state.pending_move() {

@@ -13,6 +13,7 @@ impl AgentController {
                 | ThreadAction::ActWhole(_)
                 | ThreadAction::Context(_)
                 | ThreadAction::Acts(_)
+                | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
                 | ThreadAction::Subagents(_)
                 | ThreadAction::ReviewGroup { .. }
@@ -49,6 +50,7 @@ impl AgentController {
         }
         match action {
             ThreadAction::List => {
+                self.unfolded.changes = None;
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
@@ -473,6 +475,11 @@ impl AgentController {
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
+            ThreadAction::Changes { thread, turn, file } => {
+                if let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn, file) {
+                    effects.push(AgentEffect::SendLeverCommand(command));
+                }
+            }
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
             ThreadAction::AskPromotion(thread) => {

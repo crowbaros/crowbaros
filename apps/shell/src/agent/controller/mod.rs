@@ -49,6 +49,7 @@ pub(crate) use snapshot::AgentRenderSnapshot;
 use threads_in_hand::ThreadsInHand;
 pub(crate) use types::*;
 use unfolded::Unfolded;
+pub(crate) use unfolded::{ChangeRead, OpenChanges};
 
 use std::collections::BTreeMap;
 
