@@ -299,6 +299,34 @@ fn moving_a_thread_or_losing_its_project_choice_removes_the_old_summary_and_diff
 }
 
 #[test]
+fn a_waiting_request_in_another_project_closes_the_comparison_only_when_opened() {
+    let mut ctrl = controller_with_two_threads();
+    let key = requests::link("second");
+    ctrl.handle_event(requests::threads(&[requests::link("first"), key.clone()]));
+    ctrl.handle_event(resumed());
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep the chapter".into()));
+    assert!(reads(&act(&mut ctrl, read(None)), None));
+    ctrl.handle_event(files());
+    assert!(reads(&act(&mut ctrl, read(Some(0))), Some(0)));
+    act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+    ctrl.handle_event(requests::source(&requests::link("first")));
+    assert!(ctrl.render_snapshot().changes.is_some());
+    ctrl.handle_event(requests::source(&key));
+    assert_eq!(ctrl.state().thread(), Some("second"));
+    assert!(ctrl.render_snapshot().changes.is_none());
+    ctrl.handle_event(event(
+        json!({"reply":"changes","thread":"t-1","turn":1,"file":0,"diff":"-old\n+new"}),
+    ));
+    assert!(ctrl.render_snapshot().changes.is_none());
+    act(&mut ctrl, ThreadAction::BackFromRequest);
+    ctrl.handle_event(resumed());
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "Keep the chapter");
+    assert!(ctrl.render_snapshot().changes.is_none());
+    assert!(reads(&act(&mut ctrl, read(None)), None));
+}
+
+#[test]
 fn file_changes_leave_with_the_thread_its_project_or_the_connection() {
     for end in [
         AgentEvent::Disconnected,
