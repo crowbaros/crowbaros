@@ -186,8 +186,9 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
             credits.push(label(&text)?);
         }
     }
+    let mut source = format!("Base16 · {name}");
     if credits.len() == 1 {
-        credits.push("No credit supplied".into());
+        source.push_str(" · No credit supplied");
     }
     let mut base = [0; 16];
     for (i, color) in base.iter_mut().enumerate() {
@@ -209,7 +210,7 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
     };
     inferred.push("Elevated, Line, Accent, On accent, Focus, Hover, Pressed, Danger, Warning, Success, Punctuation and ANSI colors".into());
     Ok(Palette {
-        source: format!("Base16 · {name}"),
+        source,
         name,
         credits: credits.join(" · "),
         tone,

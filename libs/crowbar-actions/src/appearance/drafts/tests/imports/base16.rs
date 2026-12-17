@@ -107,6 +107,39 @@ fn a_nested_light_base16_scheme_shows_its_name_credits_and_skipped_metadata() {
     );
 }
 
+#[test]
+fn an_uncredited_scheme_can_use_the_full_public_label_without_adding_the_notice_to_the_credit() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let path = home.path().join("scheme.yaml");
+    let scheme = |name: &str| {
+        let colors = DARK
+            .lines()
+            .filter(|line| line.starts_with("base"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, format!("scheme: {name}\n{colors}")).unwrap();
+    };
+    let name = "é".repeat(128);
+    scheme(&name);
+    let args = json!({"name":"Bay","import":{"format":"base16","path":path}});
+    let (_, draft) = run_json("theme", "create", args, &paths).unwrap();
+    assert_eq!(
+        draft["import"]["source"],
+        format!("Base16 · {name} · No credit supplied")
+    );
+    assert_eq!(draft["import"]["credits"], name);
+    let save = json!({"id":"bay","expected_revision":1});
+    run_json("theme", "save", save, &paths).unwrap();
+    assert_eq!(
+        paths.theme_store().get_theme("bay").unwrap().credits,
+        Some(name.clone())
+    );
+    scheme(&format!("{name}x"));
+    assert!(import_palette(&base16(&path)).is_err());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}
+
 fn base16(path: &Path) -> ImportSource {
     ImportSource {
         format: ImportFormat::Base16,

@@ -334,12 +334,15 @@ anchors, aliases, lists, multiline values and other nested data stop
 the import.
 
 The scheme name and optional `author`, `credits` and `license` form a
-public credit of up to 128 characters. Use plain labels without paths,
-addresses or controls. Renaming a draft preserves that credit. Check
-permission before sharing. The report names skipped metadata without
-copying its values. Only the selected regular file is read. Links, extra
-hard links and executable files are refused. No pictures, scripts or
-neighboring settings are imported.
+public credit of up to 128 characters. When only the scheme name is
+present, **Source** says “No credit supplied” and the credit keeps just
+the name. Use plain labels without paths, addresses or controls.
+Renaming a draft preserves that credit. Check permission before sharing.
+
+The report names skipped metadata without copying its values. Only the
+selected regular file is read. Links, extra hard links and executable
+files are refused. No pictures, scripts or neighboring settings are
+imported.
 
 ### Installable packages
 
