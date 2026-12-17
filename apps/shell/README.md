@@ -924,10 +924,13 @@ historical behavior evidence, not a current Fedora workflow.
   in one menu under **More** (`thread-more`), and the amber chip stays in
   the header. Enter on More opens the menu on its first item that can be
   taken. Tab and Shift+Tab or Down and Up move among its items only, Enter
-  takes one, and Escape closes the menu and returns to More. A taken item
-  returns the keyboard to More, or to the message box when the pointer
-  opened the menu. The menu closes when the header grows wide enough to
-  show the three itself. Fulcrum's ask for a thread's act also offers
+  takes one, and Escape closes the menu and returns to More. Other plain
+  keys stay with the open menu. A taken item returns the keyboard to More,
+  or to the message box when the pointer opened the menu. The request
+  chooser, Ctrl+K and Ctrl+L to the list beside put the menu away, and it
+  puts away Share and the model picker. The menu closes when the header
+  grows wide enough to show the three itself, and the keyboard on More or
+  in the menu moves to the message box. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for
   (`thread_title`), so the ask names the thread by its title beside its ID. Fulcrum's `root` event says what is on; the shell
