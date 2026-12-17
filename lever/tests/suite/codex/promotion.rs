@@ -121,16 +121,18 @@ fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works(
             .unwrap()
             .iter()
             .find(|t| t["thread"] == child)
-            .unwrap()
-            .clone()
+            .cloned()
     };
-    let before = row(&call(&mut drawer, json!({"op":"list","watch":true})));
+    let before = row(&call(&mut drawer, json!({"op":"list","watch":true}))).expect("working child in the initial list");
+    assert_eq!(before["parent"]["task"], receipt["task"]);
     assert!(before["parent"].get("independent").is_none());
+    let rename = json!({"op":"rename","thread":parent,"title":"Review drafts"});
+    assert_eq!(call(&mut peer, rename)["reply"], "ok");
     assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
     let changed = read_until(&mut drawer, |event| {
-        event["event"] == "thread-changes" && row(event)["parent"]["independent"] == true
+        event["event"] == "thread-changes" && row(event).is_some_and(|t| t["parent"]["independent"] == true)
     });
-    let promoted = row(&changed);
+    let promoted = row(&changed).expect("promoted child in the matching update");
     assert_eq!(promoted["working"], true);
     assert_eq!(promoted["parent"]["task"], receipt["task"]);
     assert_eq!(call(&mut peer, fourth)["reply"], "review-accepted");
