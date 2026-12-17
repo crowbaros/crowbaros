@@ -3,6 +3,7 @@ use crate::drawer::selection::{BlockKind, SelectableSegmentSpec, word_bounds};
 use std::ops::Range;
 
 const MAX_ROWS: usize = 256;
+const SIGN_WIDTH: f32 = 18.;
 
 fn location(header: &str) -> Option<String> {
     fn lines(range: &str) -> Option<String> {
@@ -128,7 +129,8 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 let label = location(line);
                 body = body.child(
                     div()
-                        .px(px(6.))
+                        .pl(px(6. + SIGN_WIDTH))
+                        .pr(px(6.))
                         .py(px(7.))
                         .font(style::face())
                         .text_size(px(style::SMALL))
@@ -168,7 +170,7 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 .child(
                     div()
                         .flex_none()
-                        .w(px(18.))
+                        .w(px(SIGN_WIDTH))
                         .text_color(rgb(ink))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(segment(sel, scope, sign, "\n", [])),

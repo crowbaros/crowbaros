@@ -138,6 +138,7 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         assert_eq!(segments[2].display_text, "before");
         assert_eq!(segments[3].display_text, "+");
         let segment = segments[4];
+        assert_eq!(segments[0].layout.bounds().left(), segment.layout.bounds().left());
         assert_eq!(
             segment.display_text,
             "after [a link to a different thread](crowbar-thread://child)"
