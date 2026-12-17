@@ -5,6 +5,41 @@ use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary};
 
+pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let hidden = scroll.max_offset().y;
+            let offset = scroll.offset().y;
+            let Some((top, height)) = quotes::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
+            else {
+                return;
+            };
+            if hidden + offset > px(1.) {
+                let fade = Bounds::new(
+                    point(bounds.left(), bounds.bottom() - px(22.)),
+                    size(bounds.size.width, px(22.)),
+                );
+                window.paint_quad(fill(
+                    fade,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(p.canvas << 8), 0.),
+                        linear_color_stop(rgb(p.canvas), 1.),
+                    ),
+                ));
+            }
+            let thumb = Bounds::new(
+                point(bounds.right() - px(6.), bounds.top() + px(top)),
+                size(px(3.), px(height)),
+            );
+            window.paint_quad(fill(thumb, rgb(style::mix(p.canvas, p.muted, 0.46))).corner_radii(px(1.5)));
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub(super) fn label(summary: ChangeSummary) -> String {
     let count = match summary.files {
         0 if summary.incomplete => return "File changes unavailable".into(),
@@ -337,6 +372,14 @@ impl AgentSurface {
                 ChangeDetail::Unavailable => Some("Diff unavailable"),
                 ChangeDetail::Text => None,
             };
+            let inline = file.path.chars().count() <= 24;
+            let name = if inline {
+                let prefix = file.path.len() - name.len();
+                StyledText::new(file.path.clone())
+                    .with_highlights((prefix > 0).then(|| (0..prefix, HighlightStyle::color(rgb(p.muted).into()))))
+            } else {
+                StyledText::new(name.to_owned())
+            };
             let path = div()
                 .flex_1()
                 .min_w_0()
@@ -347,9 +390,9 @@ impl AgentSurface {
                         .text_size(px(style::UI))
                         .text_color(rgb(p.text))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(name.to_owned()),
+                        .child(name),
                 )
-                .when_some(folder, |d, path| {
+                .when_some(folder.filter(|_| !inline), |d, path| {
                     d.child(div().text_color(rgb(p.muted)).child(format!("{path}/")))
                 })
                 .when_some(extra, |d, description| {
@@ -366,7 +409,7 @@ impl AgentSurface {
                 .when(diff.is_none(), |d| {
                     d.border_t_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
                 })
-                .py(px(if diff.is_some() { 10. } else { 4. }));
+                .py(px(if diff.is_some() { 8. } else { 2. }));
             if extra.is_some() {
                 let id = if file.detail == ChangeDetail::Binary {
                     "change-binary"
@@ -381,10 +424,17 @@ impl AgentSurface {
                             .flex()
                             .items_start()
                             .py(px(6.))
-                            .pl(px(30.))
+                            .pl(px(6.))
                             .pr(px(6.))
                             .gap(px(8.))
                             .child(self.thread_control(format!("{id}:{turn}:{index}")))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(16.))
+                                    .pt(px(2.))
+                                    .child(icon("file", p.muted, 14.)),
+                            )
                             .child(path)
                             .child(status),
                     ),
@@ -399,6 +449,7 @@ impl AgentSurface {
             row = row.child(
                 self.change_button(action, format!("{kind} {}", file.path), diff.is_some(), p, window, cx)
                     .w_full()
+                    .min_h(px(36.))
                     .items_start()
                     .gap(px(8.))
                     .py(px(6.))

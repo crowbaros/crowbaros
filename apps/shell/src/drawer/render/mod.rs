@@ -721,6 +721,9 @@ impl Render for AgentSurface {
                         .size_full(),
                     )
                     .when(reading.offset().y < px(-1.), |area| area.child(top_fade(p)))
+                    .when(changes.is_some(), |area| {
+                        area.child(changes::overflow(reading.clone(), p))
+                    })
                     .when(show_newest, |area| {
                         area.child(div().absolute().bottom_0().left_0().w_full().h(px(NEWEST_HEIGHT)).bg(
                             linear_gradient(

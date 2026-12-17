@@ -169,6 +169,57 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
 }
 
 #[gpui::test]
+fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"message":"Lay out pages","state":"done","changes":{"files":24,"incomplete":false}}
+        ]}),
+    );
+    click_drawer_control(&view, win, "change-view");
+    let files = (0..24)
+        .map(|index| {
+            json!({
+                "path":format!("pages/{index:02}.txt"),"kind":"added","detail":"text"
+            })
+        })
+        .collect::<Vec<_>>();
+    receive(
+        &view,
+        win,
+        json!({"reply":"changes","thread":"parent","turn":1,"files":files}),
+    );
+    let bounds = |win: &mut VisualTestContext, file: &str| {
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let area = frame.controls.iter().find(|(id, _, _)| id == file).unwrap().1;
+            (area, v.scroll.changes.bounds())
+        })
+    };
+    let (first, viewport) = bounds(win, "change-file:1:0");
+    assert!(
+        first.size.height >= px(32.) && first.size.height <= px(42.),
+        "{first:?}"
+    );
+    assert!(bounds(win, "change-file:1:23").0.bottom() > viewport.bottom());
+    win.simulate_keystrokes("end");
+    win.run_until_parked();
+    let (last, viewport) = bounds(win, "change-file:1:23");
+    assert!(
+        last.top() >= viewport.top() && last.bottom() <= viewport.bottom(),
+        "{last:?}"
+    );
+    click_drawer_control(&view, win, "change-file:1:23");
+    check_button(win, "Added pages/23.txt", true);
+}
+
+#[gpui::test]
 fn a_large_comparison_stays_selectable_as_one_wrapped_block(cx: &mut TestAppContext) {
     let model = review_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
