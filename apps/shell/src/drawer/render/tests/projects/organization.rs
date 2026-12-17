@@ -451,3 +451,60 @@ fn heading_actions_keep_the_invoking_control_and_separate_the_project_name_from_
     );
     assert!(has(win, Role::Button, "New thread in Books"));
 }
+
+#[gpui::test]
+fn opening_a_thread_beside_the_list_keeps_project_headings_in_place_until_the_list_is_shown_afresh(
+    cx: &mut TestAppContext,
+) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 760., false, cx));
+    win.simulate_resize(size(px(760.), px(800.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, threads());
+    assert!(!model.read_with(win, |m, _| m.agent.manual_order()));
+    let top = |win: &mut VisualTestContext, id: &str| {
+        control_bounds(&view, win, &format!("project-heading:{id}"))
+            .unwrap()
+            .top()
+    };
+    click_drawer_control(&view, win, "project-heading:one");
+    click_drawer_control(&view, win, "project-heading:two");
+    let (one, two) = (top(win, "one"), top(win, "two"));
+    assert!(one < two);
+    assert!(control_bounds(&view, win, "thread:t-0").is_some());
+    click_drawer_control(&view, win, "thread:other");
+    deliver(&view, win, json!({"reply":"resumed","thread":"other","turns":[]}));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.state().thread().map(str::to_owned)),
+        Some("other".into())
+    );
+    assert_eq!((top(win, "one"), top(win, "two")), (one, two));
+    win.simulate_keystrokes("ctrl-l");
+    assert_eq!((top(win, "one"), top(win, "two")), (one, two));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let mut effects = v
+                .model
+                .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DrawerClosed));
+            effects.extend(
+                v.model
+                    .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DrawerOpened)),
+            );
+            v.apply_effects(effects, Some(w), cx);
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+    assert!(top(win, "two") < top(win, "one"));
+
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "thread:t-0");
+    deliver(&view, win, json!({"reply":"resumed","thread":"t-0","turns":[]}));
+    assert!(control_bounds(&view, win, "project-heading:one").is_none());
+    win.simulate_keystrokes("ctrl-l");
+    assert!(top(win, "one") < top(win, "two"));
+}

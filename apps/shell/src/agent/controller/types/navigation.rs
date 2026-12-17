@@ -30,6 +30,7 @@ pub(crate) struct DrawerHistory {
     pub(crate) last: HashMap<String, Selection>,
     manual: Option<Vec<String>>,
     recent: Vec<String>,
+    visits: Vec<String>,
 }
 
 impl DrawerHistory {
@@ -37,12 +38,24 @@ impl DrawerHistory {
         self.manual.is_some()
     }
 
-    pub(crate) fn visit(&mut self, id: &str, projects: &mut Arc<[ProjectSummary]>) {
-        if self.recent.first().is_some_and(|first| first == id) {
+    pub(crate) fn visit(&mut self, id: &str) {
+        if self
+            .visits
+            .first()
+            .or(self.recent.first())
+            .is_some_and(|first| first == id)
+        {
             return;
         }
-        self.recent.retain(|p| p != id);
-        self.recent.insert(0, id.into());
+        self.visits.retain(|p| p != id);
+        self.visits.insert(0, id.into());
+    }
+
+    pub(crate) fn settle(&mut self, projects: &mut Arc<[ProjectSummary]>) {
+        if self.visits.is_empty() {
+            return;
+        }
+        self.take_visits();
         if self.manual.is_none() {
             self.order(Arc::make_mut(projects));
         }
@@ -50,7 +63,14 @@ impl DrawerHistory {
 
     pub(crate) fn by_recent_use(&mut self, projects: &mut Arc<[ProjectSummary]>) {
         self.manual = None;
+        self.take_visits();
         self.order(Arc::make_mut(projects));
+    }
+
+    fn take_visits(&mut self) {
+        let visits = std::mem::take(&mut self.visits);
+        self.recent.retain(|id| !visits.contains(id));
+        self.recent.splice(0..0, visits);
     }
 
     pub(crate) fn move_project(&mut self, id: &str, up: bool, projects: &mut Arc<[ProjectSummary]>) {
@@ -84,6 +104,7 @@ impl DrawerHistory {
     pub(crate) fn refresh(&mut self, projects: &mut [ProjectSummary]) {
         let ids: HashSet<_> = projects.iter().map(|p| &p.id).collect();
         self.recent.retain(|id| ids.contains(id));
+        self.visits.retain(|id| ids.contains(id));
         if let Some(manual) = &mut self.manual {
             manual.retain(|id| ids.contains(id));
         }

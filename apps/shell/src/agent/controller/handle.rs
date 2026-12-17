@@ -161,9 +161,9 @@ impl AgentController {
                     && history.last.get(id) != Some(row)
                 {
                     history.last.insert(id.to_owned(), row.clone());
-                    history.visit(id, &mut self.project.saved);
+                    history.visit(id);
                 } else if history.selected != selection {
-                    history.visit(id, &mut self.project.saved);
+                    history.visit(id);
                 }
             }
             history.selected = selection;
@@ -373,7 +373,7 @@ impl AgentController {
             }
             AgentEvent::ProjectSaved(project) => {
                 if let Some(id) = &project {
-                    self.in_hand.history.visit(id, &mut self.project.saved);
+                    self.in_hand.history.visit(id);
                 }
                 self.project.finish_save(project, &mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
@@ -726,6 +726,7 @@ impl AgentController {
             intent,
             AgentIntent::RememberPlace { .. }
                 | AgentIntent::RememberList(_)
+                | AgentIntent::ListShown
                 | AgentIntent::TakeKeyboard
                 | AgentIntent::DesktopSnapshot { .. }
                 | AgentIntent::DisplaysChanged(_)
@@ -744,6 +745,11 @@ impl AgentController {
                 self.in_hand.history.list = place;
                 return effects;
             }
+            AgentIntent::ListShown => {
+                self.in_hand.history.settle(&mut self.project.saved);
+                effects.push(AgentEffect::NotifyDrawer);
+                return effects;
+            }
             AgentIntent::RememberPlace { thread, place } => {
                 if self.state.thread() == Some(&thread) {
                     self.in_hand.remember(thread, place);
@@ -752,6 +758,7 @@ impl AgentController {
             }
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
+                self.in_hand.history.settle(&mut self.project.saved);
                 self.reset_ephemeral_drawer_ui();
                 if !self.state.working() {
                     self.in_hand.review.check(&self.state, &mut effects);

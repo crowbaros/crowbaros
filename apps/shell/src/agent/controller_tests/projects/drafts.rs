@@ -82,12 +82,15 @@ fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_ea
     ctrl.handle_event(projects());
     assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
     act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    ctrl.handle_intent(AgentIntent::ListShown);
     assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
     ctrl.handle_intent(AgentIntent::DraftChanged("Second".into()));
     let second = active(&ctrl);
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("First".into()));
     let first = active(&ctrl);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
     let up = |id: &str| ThreadAction::MoveProject {
         project: id.into(),
@@ -124,6 +127,8 @@ fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_ea
     assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
     act(&mut ctrl, ThreadAction::FocusProject(Some("two".into())));
     assert_eq!(ctrl.render_snapshot().active_unsent.as_ref(), Some(&second));
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    ctrl.handle_intent(AgentIntent::ListShown);
     assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
     ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
     assert_eq!(ctrl.focused_project(), None);

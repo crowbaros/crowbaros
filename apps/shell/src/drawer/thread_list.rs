@@ -39,6 +39,7 @@ pub(super) struct Navigation {
     last_focus: Option<String>,
     rows: Vec<ListControl>,
     pub(super) in_thread_area: bool,
+    pub(super) list_shown: bool,
 }
 
 struct ListControl {

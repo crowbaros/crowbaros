@@ -112,7 +112,7 @@ impl AgentController {
                 self.in_hand.before_list = Some(last.as_ref().map_or(ThreadAction::List, Selection::open));
                 let history = &mut self.in_hand.history;
                 history.selected = last;
-                history.visit(&id, &mut self.project.saved);
+                history.visit(&id);
                 history.focused = Some(id);
                 return true;
             }
@@ -228,7 +228,7 @@ impl AgentController {
                         return false;
                     };
                     let project = project.clone();
-                    self.in_hand.history.visit(&id, &mut self.project.saved);
+                    self.in_hand.history.visit(&id);
                     Some(project)
                 } else {
                     None
@@ -401,7 +401,7 @@ impl AgentController {
                         ProjectPanel::Clone(CloneStep::Edit(String::new()))
                     }
                     ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => {
-                        self.in_hand.history.visit(&id, &mut self.project.saved);
+                        self.in_hand.history.visit(&id);
                         ProjectPanel::Inspect(id)
                     }
                     ThreadAction::AskMove(excerpt) => {

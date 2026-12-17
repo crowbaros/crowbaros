@@ -764,9 +764,16 @@ impl AgentSurface {
             }
             self.close_picker(false, window, cx);
         }
+        let list_hidden = !self.navigation().list_shown;
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
         self.apply_effects(effects, Some(window), cx);
+        if list_hidden && self.model.read(cx).agent.state().list_view() {
+            let effects = self
+                .model
+                .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ListShown));
+            self.apply_effects(effects, Some(window), cx);
+        }
         let (list_open, share_open) = {
             let m = self.model.read(cx);
             (m.agent.menu().is_some(), m.agent.render_snapshot().share_menu.is_some())

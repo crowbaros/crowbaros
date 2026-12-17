@@ -1005,7 +1005,9 @@ historical behavior evidence, not a current Fedora workflow.
   `Shift+F10` on the heading. **Pin project** keeps the project above unpinned
   projects. **Move up** and **Move down** set a manual order within those
   groups. **Order by recent use** puts the last project you used first in its
-  group. Background activity updates the rows without reordering projects.
+  group. A project you use while the list stays on screen moves up the next
+  time the list appears or the drawer opens. Background activity updates the
+  rows without reordering projects.
 - Choose **Rename project** or press `F2` on its heading. Enter saves a
   one-line name of up to 128 bytes. Escape cancels. Renaming leaves the
   folder in place. For matching names the drawer shows enough of each path

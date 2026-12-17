@@ -212,6 +212,7 @@ impl Render for AgentSurface {
         }
         let columns = columns::Columns::fit(viewport_width, parent.is_some(), widths);
         let split = columns.threads.is_some();
+        self.navigation_mut().list_shown = split || view == View::List;
         let parent_width = columns.parent_width;
         let main_width = columns.main_width;
         let layout = if parent.is_some() {

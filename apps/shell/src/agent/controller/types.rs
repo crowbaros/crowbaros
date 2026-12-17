@@ -804,6 +804,7 @@ pub(crate) struct ReadingPlace {
 pub(crate) enum AgentIntent {
     DrawerOpened,
     DrawerClosed,
+    ListShown,
     RememberList(ListPlace),
     RememberPlace {
         thread: String,
