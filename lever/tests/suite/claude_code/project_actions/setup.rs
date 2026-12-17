@@ -346,6 +346,9 @@ fn declining_setup_or_changing_the_reviewed_action_or_copy_prevents_execution_an
         assert_eq!(prompts(&dir.0), 0);
         assert!(!path.join("runs").exists());
         assert!(!preserved.join("runs").exists());
+        if change == "decline" {
+            assert_eq!(call(&mut person, reopen(path, &saved["id"]))["reply"], "error");
+        }
         assert!(!dir.0.join("work/runs").exists());
         assert_eq!(
             call(&mut person, json!({"op":"list"}))["threads"]
@@ -608,7 +611,7 @@ fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_e
     let dir = TempDir::new();
     let steps = json!([bridge_launch("start"),{"step":"text","text":"Done"}]);
     let command = "printf once >> runs; printf ready; exec sleep 4";
-    let (lever, mut peer, parent, _) = launch_with_actions(&dir.0, "full-access", steps, command);
+    let (mut lever, mut peer, parent, _) = launch_with_actions(&dir.0, "full-access", steps, command);
     let mut person = handshake(&lever.person);
     let mut watcher = watch(&lever);
     let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &dir.0.join("work"));
@@ -625,12 +628,14 @@ fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_e
         v["event"] == "project-script" && v["stdout"] == "ready"
     });
     assert_eq!(running["thread_id"], thread);
+    let project = project(&mut person);
+    let path = Path::new(project["copies"][0]["path"].as_str().unwrap());
+    let recover = reopen(path, &project["id"]);
+    assert_eq!(call(&mut person, recover.clone())["reply"], "error");
     let reply = call(&mut person, json!({"op":"stop","thread":parent,"turn":turn}));
     assert_eq!(reply["reply"], "ok", "{reply}");
     let stopped = script_event(&mut watcher, "stopped");
     assert_eq!(stopped["run_id"], running["run_id"]);
-    let kept = project(&mut person);
-    let path = Path::new(kept["copies"][0]["path"].as_str().unwrap());
     assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
     assert!(resume(&mut person, thread)["reply"] == "error");
     assert_eq!(
@@ -642,4 +647,18 @@ fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_e
     );
     assert_eq!(prompts(&dir.0), 0);
     assert!(!dir.0.join("work/runs").exists());
+    lever.kill_and_wait();
+    let (_lever, mut person) = restart(&dir.0);
+    let mut with_prompt = recover.clone();
+    with_prompt["message"] = json!(MESSAGE);
+    assert_eq!(call(&mut person, with_prompt)["reply"], "error");
+    let mut without_key = recover.clone();
+    without_key.as_object_mut().unwrap().remove("request_id");
+    assert_eq!(call(&mut person, without_key)["reply"], "error");
+    let opened = call(&mut person, recover.clone());
+    assert_eq!(opened["state"], "idle", "{opened}");
+    assert_eq!(opened["copy_path"], json!(path));
+    assert_eq!(call(&mut person, recover), opened);
+    assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
+    assert_eq!(prompts(&dir.0), 0);
 }

@@ -48,6 +48,7 @@ impl Store {
         if let Some((caller, request)) = launch
             && let Some(key) = &request.request_id
         {
+            self.check_copy_reservation(&copy.id, caller)?;
             let reserved = tx.execute(
                 "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(caller,request_id) DO UPDATE SET preparing_copy=excluded.preparing_copy
@@ -301,7 +302,15 @@ impl Store {
             let project = if let Some(bound) = &receipt.copy {
                 let id = receipt.project_id.as_deref().ok_or("A copy needs a project.")?;
                 let copy = self.managed_copy(id, &bound.copy_id).map_err(|error| error.message().to_owned())?;
-                self.check_copy_reservation(&copy.id, source).map_err(|error| error.message().to_owned())?;
+                let recovering = source.is_none()
+                    && launch.request.message.is_none()
+                    && launch.request.request_id.is_some()
+                    && matches!(launch.request.workspace, Some(LaunchWorkspace::ExistingCopy { .. }))
+                    && matches!(self.copy_setup(&copy).map_err(|error| error.message().to_owned())?,
+                        Some(CopySetup::Attempt { .. }));
+                if !recovering {
+                    self.check_copy_reservation(&copy.id, source).map_err(|error| error.message().to_owned())?;
+                }
                 if ThreadCopy::from(copy.as_ref()) != **bound || copy.working.path != receipt.cwd
                     || copy.working.identity != folder.identity || receipt.copy_start.as_ref() != Some(&copy.start)
                 {
@@ -379,8 +388,8 @@ impl Store {
             }
             if let Some(copy) = &receipt.copy {
                 self.conn.execute(
-                    "UPDATE launch_requests SET preparing_copy=NULL WHERE preparing_copy=?1 AND caller=?2",
-                    params![copy.copy_id, source.unwrap_or_default()],
+                    "UPDATE launch_requests SET preparing_copy=NULL WHERE preparing_copy=?1",
+                    [&copy.copy_id],
                 ).map_err(|e| format!("could not close the copy reservation: {e}"))?;
             }
             Ok(())

@@ -3621,8 +3621,10 @@ If a command fails, the launch reports the action, folder, diagnostic
 and bounded output. Lever keeps the copy and sends no message. A retry
 after an attempted command without a launch receipt cannot replay the
 command or send the prompt, even after a restart. Inspect the files.
-To recover, the person can open that `existing_copy` with a new
-`request_id` and no `message`. Review and run any remaining actions
+Once setup has stopped, the person can recover that `existing_copy`
+with a new `request_id` and no `message`, even if an Agent reserved it.
+Declining setup before any command starts keeps the original
+reservation. Review and run any remaining actions
 explicitly in that idle thread before sending the first message. Using
 the copy closes other pending launch IDs for it, even if the thread
 is later deleted.

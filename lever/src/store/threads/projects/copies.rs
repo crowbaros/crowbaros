@@ -1,4 +1,5 @@
 use super::Store;
+use crate::project::actions::CopySetup;
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy};
@@ -193,7 +194,9 @@ impl Store {
         if claimed || next_path.is_some_and(|path| path.starts_with(&below)) {
             return Ok(None);
         }
-        self.check_copy_reservation(&copy.id, caller)?;
+        if caller.is_some() || !matches!(self.copy_setup(copy)?, Some(CopySetup::Attempt { .. })) {
+            self.check_copy_reservation(&copy.id, caller)?;
+        }
         super::saved_working_folders(&self.conn).map(Some)
     }
 
