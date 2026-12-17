@@ -274,7 +274,7 @@ Open `drawer-changes-*.png` in order.
 | Click the previous turn and open the chapter | 04-diff | The departure changes from dawn to noon. Check the line markers, wrapping and keyboard focus. |
 | Press Esc | 05-returned | The same conversation and unsent draft return. |
 | Edit the chapter again outside the thread, restart Lever and reopen the diff | 06-restored | The same two lines remain. Check `results.json` for the saved comparison and that no harness started. |
-| Close Changes, send the draft, open Changes and select the first file | 07-layout | The long filename and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
+| Click Back to thread, send the draft, open Changes and select the first file | 07-layout | The long path and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
 | Press End and open the last page | 08-last | The chapter folds. The last page and its added line appear above the composer. |
 
 ### Review project history

@@ -116,36 +116,36 @@ impl AgentSurface {
             return None;
         }
         let open = controller.changes.is_some();
-        let (title, hint) = if open {
-            ("Close changes and return to thread", "Back to thread (Esc)")
+        let (title, hint, glyph) = if open {
+            ("Back to thread", "Back to thread (Esc)", "reply")
         } else {
-            ("Changes", "Review file changes by turn")
+            ("Changes", "Review file changes by turn", "file-diff")
         };
         let tone = if open { style::accent_ink(p) } else { p.text };
         Some(
             self.button("change-view", "", ThreadAction::ChangeView, true, p, cx)
                 .flex_none()
                 .px(px(8.))
-                .gap(px(6.))
+                .justify_center()
                 .aria_label(title)
                 .aria_expanded(open)
-                .aria_toggled(open.into())
                 .text_color(rgb(tone))
                 .bg(rgb(style::block_fill(p)))
                 .border_color(rgb(style::mix(p.canvas, p.line, 0.4)))
                 .focus(|s| s)
                 .focus_visible(move |s| s.border_color(rgb(p.focus)))
-                .child(icon("file-diff", tone, 15.))
-                .when(state.task_parent().is_none(), |button| button.child("Changes"))
-                .when(state.task_parent().is_some(), |button| {
-                    button.tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
-                })
-                .when(open, |button| {
+                .when(state.task_parent().is_none(), |button| {
                     button
-                        .aria_keyshortcuts("Escape")
-                        .bg(rgb(style::mix(p.canvas, tone, 0.12)))
-                        .border_color(rgb(style::mix(p.canvas, tone, 0.36)))
-                }),
+                        .w(px(112.))
+                        .when(!open, |b| b.child(icon(glyph, tone, 15.).mr(px(6.))))
+                        .child(title)
+                })
+                .when(state.task_parent().is_some(), |button| {
+                    button
+                        .child(icon(glyph, tone, 15.))
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
+                })
+                .when(open, |button| button.aria_keyshortcuts("Escape")),
         )
     }
 

@@ -82,14 +82,14 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     assert!(shown(win));
     win.simulate_keystrokes("enter");
     win.run_until_parked();
-    check_button(win, "Close changes and return to thread", true);
+    check_button(win, "Back to thread", true);
     let path = "chapters/this-is-a-long-chapter-name-that-must-wrap-in-a-narrow-drawer.txt";
     receive(
         &view,
         win,
         json!({"reply":"changes","thread":"parent","turn":1,"files":[
             {"path":path,"kind":"modified","detail":"text"},
-        {"path":"illustrations/cover.png","kind":"added","detail":"binary"},
+            {"path":"illustrations/cover.png","kind":"added","detail":"binary"},
             {"path":"notes.txt","kind":"deleted","detail":"unavailable"}
         ]}),
     );
