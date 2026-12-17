@@ -431,6 +431,106 @@ fn project_starts_check_the_folder_and_model_before_turn_one() {
 }
 
 #[test]
+fn a_move_survives_a_lost_reply_and_only_the_moved_session_receives_the_original_history() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let original = home.join("Manuscript");
+    let edition = home.join("Edition");
+    fs::create_dir_all(&original).unwrap();
+    fs::create_dir_all(&edition).unwrap();
+    let echo = json!({"steps":[{"kind":"text","text":"{cwd}\n{prompt}"}]});
+    let script = write_script(&dir.0, &json!({"turns":vec![echo; 4]}));
+    let log = dir.0.join("harness.log");
+    let start = || RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&log), None);
+    let mut lever = start();
+    let mut drawer = handshake(&lever.surface);
+    let mut watch = handshake(&lever.person);
+    let location = |project: Value, path: &Path| {
+        json!({
+            "project":project,"cwd":path,"folder_identity":DirectoryIdentity::from(&fs::metadata(path).unwrap())
+        })
+    };
+    let from = location(open(&mut drawer, &original), &original);
+    let to = location(open(&mut drawer, &edition), &edition);
+    let mut begin = |place: &Value, text: &str| {
+        let sent = ask_lever(
+            &mut drawer,
+            json!({"op":"send","project":place["project"],"cwd":place["cwd"],"text":text}),
+        );
+        let id = sent["thread"].as_str().unwrap();
+        assert_eq!(sent["turn"], 1);
+        let answer = text_of(&turn_events(&mut drawer, id, 1));
+        assert_eq!(answer.lines().next(), place["cwd"].as_str(), "{answer}");
+        assert!(
+            answer.contains(text) && !answer.contains("<thread-history>"),
+            "{answer}"
+        );
+        id.to_string()
+    };
+    let thread = begin(&from, "Private opening. Chosen line. Private ending.");
+    let fresh = begin(&to, "Chosen line. Fresh question.");
+    assert_ne!(thread, fresh);
+    let prompts = stub_prompts(&log);
+    assert_eq!(prompts.len(), 2);
+    assert!(!prompts[1].contains("Private") && !prompts[1].contains(&thread));
+    let listed = ask_lever(&mut watch, json!({"op":"list","watch":true}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 2);
+    let movement = json!({"op":"move-to-project","thread":thread,"turns":1,"from":from,"to":to});
+    write_frame(&mut drawer, &movement).unwrap();
+    let moved = read_until(&mut watch, |event| {
+        event["event"] == "threads"
+            && event["threads"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| row["project"] == to["project"]))
+    });
+    drop(drawer);
+    lever.kill_and_wait();
+
+    let restarted = start();
+    let mut drawer = handshake(&restarted.surface);
+    let destinations = |rows: &[Value]| {
+        let mut summary: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["thread"].as_str().unwrap().to_owned(),
+                    row["turns"].clone(),
+                    row["project"].clone(),
+                    row["cwd"].clone(),
+                )
+            })
+            .collect();
+        summary.sort_by(|a, b| a.0.cmp(&b.0));
+        summary
+    };
+    assert_eq!(
+        destinations(&threads(&mut drawer)),
+        destinations(moved["threads"].as_array().unwrap())
+    );
+    assert_eq!(ask_lever(&mut drawer, movement)["code"], "project-error");
+    assert_eq!(stub_prompts(&log), prompts);
+    let mut follow = |folder: &Path, turn: u64| {
+        let sent = ask_lever(&mut drawer, json!({"op":"send","thread":thread,"text":"Continue here"}));
+        assert_eq!(sent["thread"], thread);
+        assert_eq!(sent["turn"], turn);
+        let answer = text_of(&turn_events(&mut drawer, &thread, turn));
+        assert_eq!(answer.lines().next(), folder.to_str(), "{answer}");
+        assert!(
+            answer.contains("<thread-history>") && answer.contains("Private ending."),
+            "{answer}"
+        );
+        assert!(!answer.contains("Fresh question."), "{answer}");
+    };
+    follow(&edition, 2);
+    let leave = json!({"op":"move-to-project","thread":thread,"turns":2,"from":to,"to":{"project":null,"cwd":home}});
+    let saved = ask_lever(&mut handshake(&restarted.person), leave);
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    assert!(saved["project"].is_null());
+    follow(&home, 3);
+    assert_eq!(stub_prompts(&log).len(), 4);
+}
+
+#[test]
 fn three_independent_first_messages_share_a_folder_while_the_original_keeps_working() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");
