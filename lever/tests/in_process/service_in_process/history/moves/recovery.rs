@@ -288,3 +288,114 @@ fn a_change_keeps_a_separately_registered_subfolder_and_refuses_a_replaced_enclo
     assert!(session.is_some());
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn locating_a_folder_preserves_an_unopened_archived_session_only_until_history_import() {
+    let mut h = History::with_caller_in("Book");
+    let request = h.move_request();
+    h.settle();
+    let project = &request["from"]["project"];
+    let mut repair = h.repair(project, "Manual");
+    let original = h.dir.0.join("Manual");
+    let renamed = h.dir.0.join("Renamed");
+    Store::open(&h.dir.0.join("lever.db"), unix_now())
+        .unwrap()
+        .create_discovered_thread(
+            "external",
+            "Terminal",
+            original.to_str().unwrap(),
+            Some("fake"),
+            Some("Fake"),
+            "external-session",
+            "ask-first",
+            1,
+            1,
+        )
+        .unwrap();
+    h.db.execute(
+        "UPDATE threads SET project_id=?1,project_state='matched',archived=1 WHERE id='external'",
+        [project.as_str().unwrap()],
+    )
+    .unwrap();
+    fs::rename(&original, &renamed).unwrap();
+    repair["action"] = json!({"kind":"locate","path":renamed});
+    assert_eq!(&h.project(repair), project);
+    h.assert_at(&json!({"project":project,"cwd":renamed.join("Pictures")}));
+    h.svc.shutdown(&mut h.log).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&h.dir, full_capabilities(), None);
+    let pending = svc.handle_request(4, true, false, &json!({"op":"resume","thread":"external"}), &mut log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    drive_harness_start(&mut svc, &mut log, "external");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    assert!(handle.take_calls().contains(&RecordedCall::LoadSessionHistory {
+        thread_id: "external".into(),
+        session_id: "external-session".into(),
+        cwd: renamed.to_str().unwrap().into(),
+    }));
+    handle.push_event(HarnessEvent::HistoryLoaded {
+        thread_id: "external".into(),
+        history: SessionHistory {
+            turns: vec![ImportedTurn {
+                reference: None,
+                in_progress: false,
+                message: "An earlier conversation".into(),
+                answer: "Original notes".into(),
+                acts: Vec::new(),
+                notes: Vec::new(),
+                subagents: Vec::new(),
+                origin: None,
+            }],
+            ..Default::default()
+        },
+        catalog: None,
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    let resumed = &effects.replies.iter().find(|reply| reply.peer_id == 4).unwrap().message;
+    assert_eq!(resumed["turns"][0]["answer"], "Original notes");
+    let retired: bool = h.db.query_row(
+        "SELECT archived AND NOT needs_history AND needs_handoff AND handoff_kind='project'
+            AND harness_session_id IS NULL AND access_session_id IS NULL
+            AND EXISTS (SELECT 1 FROM ignored_sessions WHERE thread_id='external' AND harness_session_id='external-session')
+         FROM threads WHERE id='external'",[],|row|row.get(0)).unwrap();
+    assert!(retired);
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::DetachSession { thread_id, .. } if thread_id=="external"))
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn changing_a_folder_keeps_a_pending_harness_choice_and_retires_the_old_session() {
+    let mut h = History::with_caller_in("Book");
+    let request = h.move_request();
+    h.settle();
+    let project = &request["from"]["project"];
+    let mut repair = h.repair(project, "Manual");
+    h.db.execute(
+        "UPDATE threads SET harness_instance='other',harness_name='Other',
+        pre_move_harness_name='Fake',pre_move_mode='ask-first' WHERE id=?1",
+        [&h.target],
+    )
+    .unwrap();
+    assert_eq!(h.person(request.clone())["code"], "project-error");
+    fs::rename(h.dir.0.join("Manual"), h.dir.0.join("Unplugged")).unwrap();
+    fs::create_dir_all(h.dir.0.join("Replacement/Pictures")).unwrap();
+    repair["action"] = h.change_to("Replacement");
+    assert_eq!(&h.project(repair), project);
+    let ready: bool =
+        h.db.query_row(
+            "SELECT harness_instance='other' AND session_instance='fake' AND pre_move_harness_name='Fake'
+            AND needs_handoff AND handoff_kind='project' AND harness_session_id IS NULL AND access_session_id IS NULL
+        FROM threads WHERE id=?1",
+            [&h.target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(ready);
+    h.assert_at(&json!({"project":project,"cwd":h.dir.0.join("Replacement/Pictures")}));
+    h.svc.shutdown(&mut h.log).unwrap();
+}

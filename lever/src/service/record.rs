@@ -1315,7 +1315,7 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         history: &SessionHistory,
         fallback_title: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.store
             .import_thread_history(thread_id, history, fallback_title, unix_now())
     }

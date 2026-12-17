@@ -16,9 +16,9 @@ impl Service {
         })
     }
 
-    fn idle_for_move(&self, thread: &str, include_archived: bool, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
+    fn idle_for_move(&self, thread: &str, recovering_folder: bool, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
         let meta = self
-            .project_thread(thread, None, include_archived, log)
+            .project_thread(thread, None, recovering_folder, log)
             .map_err(|(_, text)| ProjectError::Invalid(text))?;
         if self.has_work_to_stop(thread)
             || self.waiting_on_person(thread)
@@ -35,7 +35,7 @@ impl Service {
                 "Finish the thread’s requests and queued messages before moving it.".into(),
             ));
         }
-        if meta.has_pending_move() {
+        if meta.has_pending_move() && !recovering_folder {
             return Err(ProjectError::Invalid(
                 "Finish changing the thread’s harness before moving it.".into(),
             ));

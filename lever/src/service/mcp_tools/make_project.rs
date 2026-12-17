@@ -62,7 +62,7 @@ impl Service {
         &self,
         thread: &str,
         caller: Option<&ProjectCaller>,
-        include_archived: bool,
+        recovering_folder: bool,
         log: &mut Log,
     ) -> Result<ThreadMeta, (ErrorCode, String)> {
         let record = self.recorded();
@@ -80,11 +80,11 @@ impl Service {
             })?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread}.")))?;
         if record.being_deleted(thread)
-            || (!include_archived && record.archived(thread).map_err(|err| (ErrorCode::StorageError, err))?)
+            || (!recovering_folder && record.archived(thread).map_err(|err| (ErrorCode::StorageError, err))?)
         {
             return Err((ErrorCode::Refused, "Choose a current thread to change projects.".into()));
         }
-        if meta.needs_history {
+        if meta.needs_history && !recovering_folder {
             return Err((
                 ErrorCode::Working,
                 "Open this thread first so Lever imports its history before changing projects.".into(),
