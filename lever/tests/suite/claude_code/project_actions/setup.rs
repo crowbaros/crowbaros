@@ -416,6 +416,69 @@ fn stopping_or_losing_a_launch_during_setup_keeps_the_copy_and_never_replays_aft
 }
 
 #[test]
+fn a_copy_without_a_launch_key_refuses_direct_starts_during_setup() {
+    direct_during_setup(false);
+}
+
+#[test]
+fn a_copy_without_a_launch_key_refuses_direct_starts_after_a_crash() {
+    direct_during_setup(true);
+}
+
+fn direct_during_setup(restart_first: bool) {
+    let dir = TempDir::new();
+    let command = "mkdir Part; printf once >> runs; printf ready; exec sleep 5";
+    let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
+    let mut args = launch(&action["project"]);
+    args.as_object_mut().unwrap().remove("request_id");
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    let mut start = reopen(&path, &action["project"]);
+    start.as_object_mut().unwrap().remove("request_id");
+    let mut watcher = watch(&lever);
+    write_frame(&mut peer, &start).unwrap();
+    read_until(&mut watcher, |v| {
+        v["event"] == "project-script" && v["stdout"] == "ready"
+    });
+    let events = dir
+        .0
+        .join("groups/threads")
+        .join(&thread)
+        .join("project-action/cgroup.events");
+    let mut person = if restart_first {
+        lever.kill_and_wait();
+        fs::write(&events, "populated 1\n").unwrap();
+        let restarted = restart(&dir.0);
+        lever = restarted.0;
+        restarted.1
+    } else {
+        handshake(&lever.person)
+    };
+    let alias = dir.0.join("Alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    for cwd in [&path, &alias, &alias.join("Part")] {
+        let direct = call(
+            &mut person,
+            json!({"op":"send","cwd":cwd,"instance":"claude-code",
+                "mode":"ask-first","model":"sonnet","text":MESSAGE}),
+        );
+        assert_eq!(direct["reply"], "error", "{restart_first}: {direct}");
+        assert!(direct["message"].as_str().unwrap().contains("direct start"), "{direct}");
+    }
+    let recover = reopen(&path, &action["project"]);
+    assert_eq!(call(&mut person, recover.clone())["reply"], "error");
+    if restart_first {
+        fs::write(&events, "populated 0\n").unwrap();
+        assert_eq!(call(&mut person, recover)["state"], "idle");
+    } else {
+        assert_eq!(call(&mut person, json!({"op":"stop","thread":thread}))["reply"], "ok");
+        assert_eq!(script_event(&mut watcher, "stopped")["thread_id"], thread);
+    }
+    assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
+    assert_eq!(prompts(&dir.0), 0);
+    lever.kill_and_wait();
+}
+
+#[test]
 fn an_interrupted_copy_waits_for_the_setup_group_to_empty_before_recovery() {
     let dir = TempDir::new();
     let command = "printf once >> runs; printf ready; exec sleep 4";

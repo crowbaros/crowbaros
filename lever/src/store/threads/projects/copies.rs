@@ -165,6 +165,7 @@ impl Store {
                 "SELECT EXISTS(SELECT 1 FROM project_copies c WHERE c.id=?1
                     AND json_extract(c.details,'$.working.identity')=?2
                     AND json_extract(c.details,'$.working.path')=?3
+                    AND json_extract(c.setup,'$.attempt') IS NULL
                     AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=c.id)
                     AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=c.id))",
                 params![id, folder.identity, folder.path],

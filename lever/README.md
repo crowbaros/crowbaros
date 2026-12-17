@@ -3624,7 +3624,10 @@ settings before the next command and before starting the thread.
 If a command fails, the launch reports the action, folder, diagnostic
 and bounded output. Lever keeps the copy and sends no message. A retry
 after an attempted command without a launch receipt cannot replay the
-command or send the prompt, even after a restart. Inspect the files.
+command or send the prompt, even after a restart. Until the launch
+finishes or the person recovers the copy, direct starts in the copy
+or any of its subfolders are refused, even if the launch had no
+request ID. Inspect the files.
 Once Lever confirms the setup control group is empty or gone, the
 person can recover that `existing_copy`
 with a new `request_id` and no `message`, even if an Agent reserved it.

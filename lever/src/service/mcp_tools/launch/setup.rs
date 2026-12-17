@@ -22,6 +22,7 @@ impl Setup {
         let mut lines = vec![
             format!("New thread    {}", self.thread),
             "Run these shell commands in the separate copy before the first message. They can change files outside the copy.".into(),
+            "Each command has up to 170 seconds. The Agent’s bridge allows 210 seconds for the whole launch, including review.".into(),
         ];
         for script in &self.remaining {
             lines.push(format!("Setup    {} ({})", script.name, script.id));
