@@ -136,15 +136,12 @@ fn an_uncredited_scheme_can_use_the_full_public_label_without_adding_the_notice_
         Some(name.clone())
     );
     scheme(&format!("{name}x"));
-    assert!(import_palette(&base16(&path)).is_err());
+    assert!(base16(&path).is_err());
     assert!(paths.theme_store().saved_appearance().unwrap().is_none());
 }
 
-fn base16(path: &Path) -> ImportSource {
-    ImportSource {
-        format: ImportFormat::Base16,
-        path: path.to_owned(),
-    }
+fn base16(path: &Path) -> Result<Draft, crate::ActionError> {
+    import_palette(path, Some(ImportFormat::Base16))
 }
 
 #[test]
@@ -153,7 +150,7 @@ fn order_comments_case_and_line_endings_do_not_change_the_approved_scheme() {
     let path = home.path().join("oar.yaml");
     let load = |text: &str| {
         fs::write(&path, text).unwrap();
-        let draft = import_palette(&base16(&path)).unwrap();
+        let draft = base16(&path).unwrap();
         (
             draft.name.clone(),
             draft.colors(),
@@ -261,8 +258,7 @@ fn every_color_is_required_once_and_bad_schemes_leave_the_desktop_and_drafts_alo
 fn only_the_requested_regular_file_is_read_within_the_palette_limits() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("night.yaml");
-    let source = base16(&path);
-    let read = || import_palette(&source);
+    let read = || base16(&path);
     let marker = home.path().join("ran");
     let hook = home.path().join("install.sh");
     fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
@@ -289,7 +285,7 @@ fn only_the_requested_regular_file_is_read_within_the_palette_limits() {
     fs::write(&path, DARK).unwrap();
     let link = home.path().join("link.yaml");
     symlink(&path, &link).unwrap();
-    assert!(import_palette(&base16(&link)).is_err());
+    assert!(base16(&link).is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(read().is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();

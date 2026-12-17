@@ -1386,6 +1386,8 @@ A draft recreated under the same ID can start over at revision 1.
 ```sh
 crowbar theme create "Night Ferry" --import base16 ./night.yaml --json
 crowbar theme drafts --colors night-ferry --json
+crowbar theme create "Blue Lagoon" --import base24 ./lagoon.yaml --json
+crowbar theme drafts --colors blue-lagoon --json
 crowbar theme create "Estuary" --import omarchy ./estuary/colors.toml --json
 crowbar theme drafts --colors estuary --json
 crowbar theme drafts --wallpapers estuary --json
@@ -1397,6 +1399,12 @@ Choose one local source. The JSON form takes absolute paths.
   `{"name":"Night Ferry","import":{"format":"base16","path":"/themes/night.yaml"}}`.
   Supply a single scheme with all sixteen colors. The original scheme
   name stays in the credit when you rename the draft.
+- For [Base24](../../docs/appearance/theme-spec.md#base24-import), use
+  `{"name":"Blue Lagoon","import":{"format":"base24","path":"/themes/lagoon.yaml"}}`.
+  Supply a single YAML file with all 24 colors. Check
+  `import.mapping.desktop` and `import.mapping.terminal` for the original
+  assignments. The current values appear under `colors.roles` in the
+  `--colors` reply. For example, `ansi10` starts with `base14`.
 - For [Omarchy](../../docs/appearance/theme-spec.md#omarchy-import), use
   `{"name":"Estuary","import":{"format":"omarchy","path":"/themes/estuary"}}`.
   Choose the folder or its `colors.toml`. The draft includes private
@@ -1409,7 +1417,7 @@ both detail queries keep that report. In a detail query look under
 `drafts[0].import`. Pages of draft summaries omit it. Picture names
 and paths stay private. Imported pictures have no recipe.
 
-Review the design in [Theme Studio](../../apps/theme-studio/README.md#import-an-omarchy-theme).
+Review the design in [Theme Studio](../../apps/theme-studio/README.md#start-a-draft).
 Saving to the catalog and applying to the desktop are separate choices.
 The `private-pictures` export rule keeps the public credit and omits
 imported pictures. Check permission before sharing the palette.

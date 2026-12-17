@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-mod base16;
 mod omarchy;
+mod scheme;
 
 use super::{Draft, PICTURE_LIMIT, Picture, storage};
 use crate::ActionError;
@@ -29,6 +29,7 @@ const MAX_DETAIL: usize = MAX_FIELDS * (MAX_KEY + 2) + 256;
 pub enum ImportFormat {
     Omarchy,
     Base16,
+    Base24,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,26 +37,6 @@ pub enum ImportFormat {
 pub struct ImportSource {
     pub format: ImportFormat,
     pub path: PathBuf,
-}
-
-impl ImportSource {
-    /// Select a reader for one file chosen in Theme Studio.
-    pub fn from_file(path: PathBuf) -> Result<Self, ActionError> {
-        let format = if path.ends_with(omarchy::FILE) {
-            ImportFormat::Omarchy
-        } else if path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
-        {
-            ImportFormat::Base16
-        } else {
-            return Err(ActionError::invalid_input(
-                "Choose an Omarchy colors.toml or a Base16 .yaml or .yml file.",
-            ));
-        };
-        Ok(Self { format, path })
-    }
 }
 
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
@@ -76,32 +57,50 @@ enum ExportPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Mapping {
+    desktop: String,
+    terminal: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportReport {
     source: String,
     pub(super) credits: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::settings_store::deserialize_some"
+    )]
+    mapping: Option<Mapping>,
     inferred: String,
     skipped: String,
     export: ExportPolicy,
 }
 
 impl ImportReport {
-    pub fn rows(&self) -> [(&'static str, &str); 5] {
+    pub fn rows(&self) -> Vec<(&'static str, &str)> {
+        let mut rows = vec![("Source", self.source.as_str()), ("Credits", self.credits.as_str())];
+        if let Some(mapping) = &self.mapping {
+            rows.push(("Desktop", &mapping.desktop));
+            rows.push(("Terminal", &mapping.terminal));
+        }
         let export = match self.export {
             ExportPolicy::PrivatePictures => {
                 "Imported pictures stay private. Share colors only with permission and keep the credits."
             }
         };
-        [
-            ("Source", &self.source),
-            ("Credits", &self.credits),
-            ("Inferred", &self.inferred),
-            ("Skipped", &self.skipped),
-            ("Export", export),
-        ]
+        rows.push(("Inferred", &self.inferred));
+        rows.push(("Skipped", &self.skipped));
+        rows.push(("Export", export));
+        rows
     }
 
     pub(super) fn valid(&self) -> bool {
         public_label_issue(&self.credits).is_none()
+            && self.mapping.as_ref().is_none_or(|mapping| {
+                public_label_issue(&mapping.desktop).is_none() && public_label_issue(&mapping.terminal).is_none()
+            })
             && self
                 .rows()
                 .iter()
@@ -112,6 +111,7 @@ impl ImportReport {
 struct Palette {
     name: String,
     source: String,
+    mapping: Option<Mapping>,
     credits: String,
     tone: Appearance,
     colors: ThemeColors,
@@ -120,14 +120,30 @@ struct Palette {
     pictures: Vec<Picture>,
 }
 
-/// Read a local palette and approved artwork into an unsaved draft for review.
-pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
-    let palette = match source.format {
-        ImportFormat::Omarchy => omarchy::read(&source.path)?,
-        ImportFormat::Base16 => base16::read(&source.path)?,
-    };
+/// Preview an explicit format, or recognize one file chosen in Theme Studio.
+pub fn import_palette(path: &Path, format: Option<ImportFormat>) -> Result<Draft, ActionError> {
+    match format {
+        Some(ImportFormat::Omarchy) => omarchy::read(path),
+        Some(ImportFormat::Base16) => scheme::read(path, Some(scheme::System::Base16)),
+        Some(ImportFormat::Base24) => scheme::read(path, Some(scheme::System::Base24)),
+        None if path.ends_with(omarchy::FILE) => omarchy::read(path),
+        None if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")) =>
+        {
+            scheme::read(path, None)
+        }
+        None => Err(ActionError::invalid_input(
+            "Choose an Omarchy colors.toml or a Base16 or Base24 YAML file.",
+        )),
+    }
+}
+
+fn draft(palette: Palette) -> Result<Draft, ActionError> {
     let report = ImportReport {
         source: palette.source,
+        mapping: palette.mapping,
         credits: palette.credits,
         inferred: palette.inferred.join(", "),
         skipped: if palette.skipped.is_empty() {

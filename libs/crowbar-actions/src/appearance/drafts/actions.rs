@@ -269,7 +269,7 @@ fn picture(draft: &mut Draft, path: &std::path::Path, usage: PictureUse) -> Resu
 pub fn create(paths: &AppearancePaths, args: &ThemeCreateArgs) -> Result<DraftInfo, ActionError> {
     let mut draft = match (&args.from, &args.image, &args.import) {
         (Some(id), None, None) => Draft::duplicate(paths, id)?,
-        (None, None, Some(source)) => super::import_palette(source)?,
+        (None, None, Some(source)) => super::import_palette(&source.path, Some(source.format))?,
         (None, _, None) => Draft::blank(),
         _ => return Err(ActionError::invalid_input("Choose just one theme, picture or palette.")),
     };

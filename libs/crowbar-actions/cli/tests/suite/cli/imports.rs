@@ -212,3 +212,92 @@ fn base16_is_discoverable_and_both_inputs_preserve_the_scheme_through_export() {
     );
     assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
 }
+
+#[test]
+fn base24_flags_and_json_keep_the_extended_palette_through_portable_export() {
+    let home = TempHome::new("import-base24");
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let create = catalog
+        .actions
+        .iter()
+        .find(|a| a.thing == "theme" && a.act == "create")
+        .unwrap();
+    let formats = &create.input_schema["properties"]["import"]["properties"]["format"]["enum"];
+    assert!(formats.as_array().unwrap().iter().any(|f| f == "base24"));
+    let help = String::from_utf8(home.run(&["theme", "create", "--help"], None).stdout).unwrap();
+    assert!(help.contains("base24") && help.contains("YAML"));
+    let path = home.root.join("Original palette.yaml");
+    fs::write(
+        &path,
+        include_str!("../../../../src/appearance/drafts/tests/base24/lagoon.yaml"),
+    )
+    .unwrap();
+    let before = success(&home, &["appearance", "get", "--json"]);
+    let file = path.to_str().unwrap();
+    let flags = ["theme", "create", "Reef", "--import", "base24", file, "--json"];
+    let one = success(&home, &flags);
+    let input = json!({"name":"Cay","import":{"format":"base24","path":path}});
+    let two = success(&home, &["theme", "create", "--input", &input.to_string(), "--json"]);
+    assert_eq!(one["import"], two["import"]);
+    assert_eq!(one["import"]["source"], "Base24 · Blue Lagoon");
+    assert_eq!(one["import"]["export"], "private-pictures");
+    assert_eq!(one["pictures"], 0);
+    assert!(
+        !home
+            .run(&["theme", "create", "Bay", "--import", "base16", file], None)
+            .status
+            .success()
+    );
+    fs::remove_file(&path).unwrap();
+
+    let detail = success(&home, &["theme", "drafts", "--colors", "reef", "--json"]);
+    let roles = &detail["colors"]["roles"];
+    assert_eq!(detail["drafts"][0]["import"], one["import"]);
+    assert_eq!(roles["ansi10"]["value"], "#9ce8b2");
+    assert_eq!(roles["ansi10"]["link"], "custom");
+    let target = home.root.join("Export");
+    let flags = [
+        "theme",
+        "export",
+        "--draft",
+        "reef",
+        "--expected-revision",
+        "1",
+        "--author",
+        "Reef Studio",
+        "--license",
+        "CC-BY-4.0",
+        "--to",
+        target.to_str().unwrap(),
+        "--json",
+    ];
+    let review = success(&home, &flags);
+    assert!(!target.exists());
+    success(
+        &home,
+        &[&flags[..], &["--confirm", review["review"].as_str().unwrap()]].concat(),
+    );
+    let data = fs::read_to_string(target.join("theme.json")).unwrap();
+    let manifest: Value = serde_json::from_str(&data).unwrap();
+    let colors = &manifest["variants"]["dark"]["colors"];
+    assert_eq!(colors["surface_elevated"], "#0e1b27");
+    assert_eq!(colors["on_accent"], "#061017");
+    for (i, entry) in colors["ansi"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(*entry, roles[format!("ansi{i}")]["value"]);
+    }
+    assert!(data.contains("Blue Lagoon · Reef Studio · CC-BY-4.0"));
+    for private in [
+        "Original palette",
+        "tropical",
+        "description",
+        "private-pictures",
+        "base12",
+    ] {
+        assert!(!data.contains(private));
+    }
+    assert_eq!(
+        success(&home, &["theme", "validate", target.to_str().unwrap(), "--json"])["id"],
+        "reef"
+    );
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
+}

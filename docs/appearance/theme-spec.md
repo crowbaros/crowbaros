@@ -351,6 +351,52 @@ selected regular file is read. Links, extra hard links and executable
 files are refused. No pictures, scripts or neighboring settings are
 imported.
 
+### Base24 import
+
+Open one local YAML scheme in
+[Theme Studio](../../apps/theme-studio/README.md#import-a-base24-scheme)
+or select `--import base24` with [theme create](../../libs/crowbar-actions/README.md#import-local-colors).
+Use all 24 colors from `base00` through `base17` exactly once. The
+[Base16 YAML rules](#base16-import) for layout, size, labels, skipped
+fields, credits and file access apply here too. A supplied `system`
+must be `base24`. In the picker, any entry from `base10` through
+`base17` selects Base24 when `system` is absent. A missing or malformed
+color stops the import. The reader never fills a missing bright color
+from the normal row.
+
+Canvas and Text use the scheme’s default background and foreground.
+Menus use the scheme’s extra background shade `base10` for Elevated.
+In dark schemes this is usually darker than Canvas. In light schemes
+it is usually lighter. Labels on filled controls use `base11`.
+Focus uses the extra foreground shade `base06`. The report lists
+these assignments under **Desktop**. **Inferred** covers other roles
+Studio chooses, such as Line and Accent, and Tone when `variant` is
+absent. Each source color stays editable even if the display adjusts
+contrast.
+
+| Base24 | Desktop or syntax role |
+| --- | --- |
+| `00`, `01`, `02` | Canvas, Surface, Selection |
+| `03`, `04`, `05`, `06` | Line and Comment, Muted, Text, Focus |
+| `08`, `09`, `0A`, `0B` | Danger, Number, Warning, Success. String also uses `0B` |
+| `0D`, `0E`, `0F` | Accent, Keyword, Punctuation |
+| `10`, `11` | Elevated, On accent |
+
+The terminal follows the [Base24 ANSI order](https://github.com/tinted-theming/base24/blob/main/styling.md).
+The table uses the two digits after `base`.
+
+| ANSI | Black | Red | Green | Yellow | Blue | Magenta | Cyan | White |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0–7 | `00` | `08` | `0B` | `0A` | `0D` | `0E` | `0C` | `05` |
+| 8–15 | `03` | `12` | `14` | `13` | `16` | `17` | `15` | `07` |
+
+Terminal white uses `base05` in ANSI slot 7. Bright green uses
+`base14` in slot 10 and bright yellow uses `base13` in slot 11.
+All sixteen terminal slots, Focus and On accent start as **Custom**
+in the imported tone. Editing Accent or a status color leaves those
+values alone. Check the contrast of On accent after changing the fill.
+Hover and Pressed use the [linked fills](#optional-color-details).
+
 ### Installable packages
 
 The [installer](../../libs/crowbar-actions/README.md#install-a-theme)

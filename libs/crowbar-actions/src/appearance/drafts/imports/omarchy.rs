@@ -161,7 +161,7 @@ fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appea
     Ok((tone, colors))
 }
 
-pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
+pub(super) fn read(path: &Path) -> Result<super::Draft, ActionError> {
     let path = local(path)?;
     let root = if path.is_dir() {
         path
@@ -198,6 +198,7 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
     skipped.sort();
     let mut palette = Palette {
         source: format!("Omarchy · {name} · {FILE}"),
+        mapping: None,
         name,
         credits: credit.join(" · "),
         tone,
@@ -208,5 +209,5 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
     };
     palette.skipped.push("All scripts and app settings".into());
     backgrounds(root, &mut palette)?;
-    Ok(palette)
+    super::draft(palette)
 }

@@ -16,8 +16,9 @@ You can open the same suggestions here after asking the Agent for them.
   (Ctrl+D). The copy starts with the theme's own colors and wallpapers.
   You can save the copy even if someone deletes the original theme.
   Your desktop adjustments stay separate.
-- Choose **Import colors…** (Ctrl+P) for a [Base16 scheme](#import-a-base16-scheme)
-  or an [Omarchy theme](#import-an-omarchy-theme).
+- Choose **Import colors…** (Ctrl+P) for a [Base16 scheme](#import-a-base16-scheme),
+  a [Base24 scheme](#import-a-base24-scheme) or an
+  [Omarchy theme](#import-an-omarchy-theme).
 - Use **Choose image…** (Ctrl+O), drop one picture from Files into
   the editor, or select one picture in [Files](../files/README.md) and
   choose **Create theme…** (Ctrl+Shift+P).
@@ -66,6 +67,37 @@ A [missing color](docs/assets/base16-missing.webp) or an
 [invalid value](docs/assets/base16-invalid.webp) leaves your current
 work open. Check all sixteen entries from `base00` through `base0F`.
 For example, use `base0D: "88baf3"` or `base0D: "#88baf3"`.
+
+## Import a Base24 scheme
+
+Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
+and open one local `.yaml` or `.yml` file. Try
+[Blue Lagoon](../../libs/crowbar-actions/src/appearance/drafts/tests/base24/lagoon.yaml)
+to see how the six bright terminal colors differ from the regular ones.
+
+![Blue Lagoon in an unsaved dark draft. Desktop and Terminal show the original Base24 assignments.](docs/assets/base24-preview.webp)
+
+1. Check **Source** and **Credits**. Scroll or press Shift+Page Down
+   to see [how Studio uses the extra colors](docs/assets/base24-mapping.webp),
+   which roles it inferred and which fields it skipped. The report
+   keeps the original [color mapping](../../docs/appearance/theme-spec.md#base24-import)
+   as you edit.
+2. Choose **Edit colors** (Ctrl+E). Under **Terminal**, select
+   [**10 · Bright green**](docs/assets/base24-terminal.webp). It starts
+   with `base14` (`#9ce8b2`). Set it to `#74ffaa`. The regular green in
+   slot 2 and the bright yellow in slot 11 keep their own colors.
+   **Contrast adjusted** means the display corrects readability.
+   The draft keeps the values you chose.
+3. Go **Back to draft** (Escape) and choose **Save draft** (Ctrl+S).
+   Open the copy from **Drafts** to check the
+   [saved bright green](docs/assets/base24-edited.webp). You can
+   [rename a draft](docs/assets/base24-light.webp) and keep its credits.
+   The desktop stays the same until you choose **Apply**.
+
+A [missing color](docs/assets/base24-missing.webp) or
+[invalid value](docs/assets/base24-invalid.webp) leaves your work open.
+Check each entry from `base00` through `base17` and open the file again.
+Keep the credits and check permission before sharing the colors.
 
 ## Import an Omarchy theme
 

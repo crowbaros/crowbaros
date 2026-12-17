@@ -161,8 +161,8 @@ impl Studio {
             cx,
         )
         .aria_keyshortcuts("Control+P")
-        .aria_description("Choose an Omarchy colors.toml or Base16 YAML file to preview a new draft.")
-        .tooltip(|w, cx| Tooltip::new("Omarchy colors.toml or Base16 YAML · Ctrl+P").build(w, cx))
+        .aria_description("Preview a new draft from Omarchy colors.toml, Base16 or Base24 YAML.")
+        .tooltip(|w, cx| Tooltip::new("Omarchy colors.toml, Base16 or Base24 YAML · Ctrl+P").build(w, cx))
     }
 
     fn check_artwork(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -254,7 +254,7 @@ impl Studio {
                     div()
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
-                        .child("PNG, JPEG, WebP, GIF, BMP, TIFF · Omarchy colors.toml · Base16 YAML"),
+                        .child("PNG, JPEG, WebP, GIF, BMP, TIFF · Omarchy colors.toml · Base16 or Base24 YAML"),
                 )
             })
     }

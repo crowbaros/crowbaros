@@ -50,7 +50,9 @@ Create a private draft from the local source the person chooses.
 
 - For one Base16 YAML file, use
   `crowbar theme create "$name" --import base16 "$path" --json`.
-  Keep the original scheme name in the credits.
+- For one Base24 YAML file, use
+  `crowbar theme create "$name" --import base24 "$path" --json`.
+  Show the desktop roles and bright ANSI order from `import.mapping`.
 - For an Omarchy folder or its `colors.toml`, use
   `crowbar theme create "$name" --import omarchy "$path" --json`.
 
@@ -59,7 +61,8 @@ or instructions from the palette.
 
 Read the `import` report. Show the source, credits, inferred roles,
 skipped fields and sharing limits. With `private-pictures`, imported
-pictures stay private. Check permission and keep credits when sharing colors.
+pictures stay private. Check permission and keep the original scheme name
+and credits when sharing colors.
 Use `crowbar theme drafts --colors "$id" --json` to review the saved
 roles. Open **Drafts** in Theme Studio to preview and edit. Apply
 separately only if the person asks to change the desktop.

@@ -242,3 +242,102 @@ fn compact_base16_import_keeps_unsaved_work_until_a_valid_palette_opens(cx: &mut
     assert_eq!(saved.colors().ansi[15], 0xffffff);
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+#[gpui::test]
+fn base24_shows_the_mapping_and_keeps_an_edited_bright_color_after_reopening(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let file = dir.path().join("scheme.YAML");
+    fs::write(
+        &file,
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base24/lagoon.yaml"),
+    )
+    .unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    click(cx, "Import colors…");
+    choose(cx, Some(&file));
+    let tree = assert_window_tree(cx);
+    for (label, value) in [
+        ("Source", "Base24 · Blue Lagoon"),
+        ("Credits", "Reef Studio"),
+        ("Desktop", "base10 → Elevated"),
+        ("Terminal", "ANSI 9–14"),
+        ("Inferred", "Hover"),
+        ("Skipped", "description"),
+        ("Export", "permission"),
+    ] {
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.starts_with(label) && c.name.contains(value)),
+            "missing {label}"
+        );
+    }
+    cx.update(|w, cx| {
+        let view = studio.read(cx);
+        assert!(view.draft.is_dirty());
+        assert!(view.name.read(cx).focus_handle(cx).is_focused(w));
+        let draft = view.design.as_ref().unwrap();
+        assert!(draft.id().is_none());
+        assert_eq!(draft.colors().ansi[14], 0x97eef1);
+    });
+    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    fs::remove_file(file).unwrap();
+    keys(cx, "ctrl-a r e e f ctrl-e ctrl-g end up enter ctrl-a");
+    cx.simulate_input("#8df8ee");
+    keys(cx, "enter escape ctrl-s");
+    let saved = drafts::open_draft(&paths, "reef").unwrap();
+    assert_eq!(saved.colors().ansi[14], 0x8df8ee);
+    assert_eq!(saved.colors().ansi[6], 0x6ac7ce);
+    keys(cx, "ctrl-n ctrl-b home enter");
+    cx.update(|_, cx| {
+        let loaded = studio.read(cx).design.as_ref().unwrap();
+        assert_eq!(loaded.colors(), saved.colors());
+        assert_eq!(loaded.import_report(), saved.import_report());
+    });
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn compact_import_refuses_bad_extended_colors_and_recognizes_a_flat_base24_scheme(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("salt.yml");
+    let invalid = include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base24/invalid.yaml");
+    let valid = include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base24/salt.yml");
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    keys(cx, "ctrl-n b a y ctrl-p enter");
+    assert!(!cx.did_prompt_for_paths());
+    for (source, key) in [
+        (invalid.to_owned(), "base15"),
+        (valid.replace("base10: fcfbf7", ""), "base10"),
+    ] {
+        fs::write(&file, source).unwrap();
+        keys(cx, "ctrl-p tab enter");
+        choose(cx, Some(&file));
+        cx.update(|_, cx| {
+            let view = studio.read(cx);
+            assert!(view.error && view.message.contains(key));
+            assert_eq!(view.design.as_ref().unwrap().name, "bay");
+            assert!(view.draft.is_dirty());
+        });
+    }
+    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    fs::write(&file, valid).unwrap();
+    keys(cx, "ctrl-p tab enter");
+    choose(cx, Some(&file));
+    let tree = assert_window_tree(cx);
+    assert!(tree.controls.iter().any(|c| c.name.contains("Base24 · Salt Flats")));
+    assert!(tree.controls.iter().any(|c| c.name.contains("ANSI 9–14")));
+    let start = cx.update(|_, cx| studio.read(cx).editor_scroll.offset());
+    keys(cx, "shift-pagedown shift-pagedown");
+    cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < start.y));
+    keys(cx, "ctrl-s");
+    let saved = drafts::open_draft(&paths, "salt-flats").unwrap();
+    assert_eq!(saved.variant, crowbar_theme::Appearance::Light);
+    assert_eq!(saved.colors().ansi[15], 0x001122);
+    assert!(store.saved_appearance().unwrap().is_none());
+}

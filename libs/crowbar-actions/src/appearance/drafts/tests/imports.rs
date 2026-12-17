@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 mod base16;
+mod base24;
 
 use super::*;
 use crate::appearance::{
     ThemeTrial,
-    drafts::{ImportFormat, ImportSource, import_palette, open_draft, save_draft},
+    drafts::{Draft, ImportFormat, import_palette, open_draft, save_draft},
     tests::ONE_ORANGE_PIXEL_PNG,
 };
 use std::{
@@ -150,11 +151,8 @@ fn a_numbered_omarchy_palette_without_backgrounds_has_a_deterministic_light_draf
     assert_eq!(reports[0], reports[1]);
 }
 
-fn omarchy(path: &Path) -> ImportSource {
-    ImportSource {
-        format: ImportFormat::Omarchy,
-        path: path.to_owned(),
-    }
+fn omarchy(path: &Path) -> Result<Draft, crate::ActionError> {
+    import_palette(path, Some(ImportFormat::Omarchy))
 }
 
 #[test]
@@ -162,7 +160,7 @@ fn named_omarchy_colors_take_precedence_over_numbered_fallbacks_and_accept_short
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("colors.toml");
     fs::write(&file, include_str!("omarchy/mixed.toml")).unwrap();
-    let draft = import_palette(&omarchy(&file)).unwrap();
+    let draft = omarchy(&file).unwrap();
     let colors = draft.colors();
     assert_eq!(
         (colors.canvas, colors.text, colors.accent),
@@ -235,7 +233,7 @@ fn invalid_oversized_and_nested_palettes_create_no_draft_and_echo_no_values() {
     let mut data = format!("{CURRENT}#");
     data.push_str(&"x".repeat(256 * 1024 - data.len()));
     fs::write(&file, &data).unwrap();
-    assert!(import_palette(&omarchy(&file)).is_ok());
+    assert!(omarchy(&file).is_ok());
     fs::write(&file, format!("{data}x")).unwrap();
     refused();
 }
@@ -244,7 +242,6 @@ fn invalid_oversized_and_nested_palettes_create_no_draft_and_echo_no_values() {
 fn omarchy_checks_labels_and_mapped_colors_before_trimming_spaces() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("colors.toml");
-    let source = omarchy(&file);
     for value in [
         "Estuary",
         "Harbor Studio",
@@ -257,7 +254,7 @@ fn omarchy_checks_labels_and_mapped_colors_before_trimming_spaces() {
         let check = |left: &str, right: &str| {
             let data = CURRENT.replace(&original, &format!("\"{left}{value}{right}\""));
             fs::write(&file, data).unwrap();
-            import_palette(&source)
+            omarchy(&file)
         };
         let plain = check("", "").unwrap();
         let spaced = check("  ", "  ").unwrap();
@@ -276,12 +273,11 @@ fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
     let root = home.path().join("theme");
     let folder = root.join("backgrounds");
     fs::create_dir_all(&folder).unwrap();
-    let source = omarchy(&root);
     let file = root.join("colors.toml");
     let picture = folder.join("view.png");
     fs::write(&file, CURRENT).unwrap();
     fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
-    let refused = || assert!(import_palette(&source).is_err());
+    let refused = || assert!(omarchy(&root).is_err());
     let alias = home.path().join("alias");
     symlink(&root, &alias).unwrap();
     for path in [
@@ -290,7 +286,7 @@ fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
         root.join("../theme"),
         root.join("install.sh"),
     ] {
-        assert!(import_palette(&omarchy(&path)).is_err());
+        assert!(omarchy(&path).is_err());
     }
     fs::remove_file(&alias).unwrap();
     for path in [&file, &picture] {
@@ -334,20 +330,19 @@ fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
     fs::create_dir_all(folder.join("nested")).unwrap();
     fs::write(folder.join("nested/bad.png"), "unused").unwrap();
     fs::write(root.join("colors.toml"), LEGACY).unwrap();
-    let source = omarchy(root);
     for i in 0..16 {
         fs::write(folder.join(format!("{i:02}.PNG")), ONE_BLUE_PIXEL_PNG).unwrap();
     }
     let extra = folder.join("another.png");
     fs::write(&extra, ONE_BLUE_PIXEL_PNG).unwrap();
-    assert!(import_palette(&source).is_err());
+    assert!(omarchy(root).is_err());
     fs::remove_file(&extra).unwrap();
     for i in 0..47 {
         fs::write(folder.join(format!("setting-{i}")), "unused").unwrap();
     }
-    assert_eq!(import_palette(&source).unwrap().pictures().len(), 16);
+    assert_eq!(omarchy(root).unwrap().pictures().len(), 16);
     fs::write(folder.join("one-more"), "unused").unwrap();
-    assert!(import_palette(&source).is_err());
+    assert!(omarchy(root).is_err());
 }
 
 #[test]
@@ -359,7 +354,7 @@ fn a_changed_picture_cannot_replace_the_preview_during_save() {
     fs::write(home.path().join("colors.toml"), CURRENT).unwrap();
     let file = folder.join("dawn.png");
     fs::write(&file, ONE_BLUE_PIXEL_PNG).unwrap();
-    let draft = import_palette(&omarchy(home.path())).unwrap();
+    let draft = omarchy(home.path()).unwrap();
     assert!(draft.saved().is_none());
     assert!(!paths.config_dir().exists());
     fs::write(&file, ONE_ORANGE_PIXEL_PNG).unwrap();
@@ -382,12 +377,12 @@ fn all_128_fields_fit_the_report_at_the_longest_allowed_key_length() {
         writeln!(data, "{i:032}=true").unwrap();
     }
     fs::write(&file, &data).unwrap();
-    let draft = import_palette(&omarchy(&file)).unwrap();
+    let draft = omarchy(&file).unwrap();
     let details = serde_json::to_value(draft.import_report().unwrap()).unwrap();
     let skipped = details["skipped"].as_str().unwrap();
     for i in 0..125 {
         assert!(skipped.contains(&format!("{i:032}")));
     }
     fs::write(&file, format!("{data}extra=true")).unwrap();
-    assert!(import_palette(&omarchy(&file)).is_err());
+    assert!(omarchy(&file).is_err());
 }
