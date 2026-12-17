@@ -5,7 +5,7 @@ use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary};
 
-const FADE: f32 = 28.;
+const FADE: f32 = 12.;
 
 pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
     canvas(
@@ -32,10 +32,10 @@ pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
                 ));
             }
             let thumb = Bounds::new(
-                point(bounds.right() - px(6.), bounds.top() + px(top)),
-                size(px(3.), px(height)),
+                point(bounds.right() - px(8.), bounds.top() + px(top)),
+                size(px(4.), px(height)),
             );
-            window.paint_quad(fill(thumb, rgb(style::mix(p.canvas, p.text, 0.45))).corner_radii(px(1.5)));
+            window.paint_quad(fill(thumb, rgb(style::mix(p.canvas, p.text, 0.45))).corner_radii(px(2.)));
         },
     )
     .absolute()
@@ -503,9 +503,9 @@ impl AgentSurface {
                     }
                 });
                 if preview.is_some() && preview != last {
-                    row = row
-                        .relative()
-                        .child(crate::drawer::focus::reveal_picker_row(&[self.thread_scroll()]).bottom(px(-FADE)));
+                    row = row.relative().child(
+                        crate::drawer::focus::reveal_picker_row(&[self.thread_scroll()]).bottom(px(-style::CONTROL)),
+                    );
                 }
             }
             list = list.child(row);
