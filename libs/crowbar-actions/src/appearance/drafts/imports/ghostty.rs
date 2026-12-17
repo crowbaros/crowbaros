@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ActionError, Draft, MAX_FIELDS, MAX_KEY, Mapping, Palette, label, on_accent, rgb};
+use crowbar_theme::{
+    color::Rgb,
+    editing::{Group, Role},
+    extract, hex, mix,
+    validation::public_label_issue,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
+};
+
+const COLORS: [&str; 6] = [
+    "background",
+    "foreground",
+    "cursor-color",
+    "cursor-text",
+    "selection-background",
+    "selection-foreground",
+];
+
+#[derive(Default)]
+struct Theme<'a> {
+    labels: BTreeMap<String, String>,
+    colors: BTreeMap<&'a str, &'a str>,
+    slots: BTreeMap<u8, u32>,
+    skipped: BTreeSet<&'a str>,
+}
+
+fn malformed() -> ActionError {
+    ActionError::invalid_input("Choose one Ghostty theme with background, foreground and key = value lines.")
+}
+
+fn index(text: &str) -> Result<u8, ActionError> {
+    let invalid = || ActionError::invalid_input("Use a Ghostty palette index from 0 to 255.");
+    let (digits, base) = [("0b", 2), ("0o", 8), ("0x", 16)]
+        .into_iter()
+        .find_map(|(prefix, base)| text.strip_prefix(prefix).map(|digits| (digits, base)))
+        .unwrap_or((text, 10));
+    if digits.starts_with('+') {
+        return Err(invalid());
+    }
+    u8::from_str_radix(digits, base).map_err(|_| invalid())
+}
+
+fn metadata(line: &str) -> Option<(String, &str)> {
+    let (key, value) = line.strip_prefix('#')?.split_once(':')?;
+    match key.trim_matches(' ').to_ascii_lowercase().as_str() {
+        "theme" | "name" => Some(("name".into(), value)),
+        key @ ("author" | "credits" | "license") => Some((key.to_owned(), value)),
+        _ => None,
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Theme<'_>, ActionError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| malformed())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.trim_start().starts_with("#!") {
+        return Err(malformed());
+    }
+    let mut theme = Theme::default();
+    let mut fields = 0;
+    for line in text.lines() {
+        if line.contains(|ch: char| {
+            ch.is_control() && ch != '\t' || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        }) {
+            return Err(malformed());
+        }
+        let line = line.trim_start_matches([' ', '\t']);
+        if let Some((key, value)) = metadata(line) {
+            if theme.labels.insert(key, label(value)?).is_some() {
+                return Err(ActionError::invalid_input("Give each Ghostty theme label only once."));
+            }
+            continue;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once('=').ok_or_else(malformed)?;
+        let key = key.trim_end_matches([' ', '\t']);
+        if key.is_empty()
+            || key.len() > MAX_KEY
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(malformed());
+        }
+        let value = value.trim_matches([' ', '\t']);
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        if key == "palette" {
+            let (slot, color) = value
+                .split_once('=')
+                .ok_or_else(|| ActionError::invalid_input("Use palette = index=#RRGGBB in a Ghostty theme."))?;
+            let slot = index(slot.trim_matches([' ', '\t']))?;
+            let color = rgb(&format!("palette {slot}"), color.trim_matches([' ', '\t']))?;
+            if theme.slots.insert(slot, color).is_some() {
+                return Err(ActionError::invalid_input(format!(
+                    "Give Ghostty palette index {slot} only once."
+                )));
+            }
+            continue;
+        }
+        fields += 1;
+        if fields > MAX_FIELDS {
+            return Err(ActionError::invalid_input(
+                "Use at most 128 Ghostty settings besides palette entries.",
+            ));
+        }
+        if COLORS.contains(&key) {
+            if theme.colors.insert(key, value).is_some() {
+                return Err(ActionError::invalid_input(format!("Give {key} only once.")));
+            }
+        } else {
+            theme.skipped.insert(key);
+        }
+    }
+    Ok(theme)
+}
+
+fn ranges(indices: impl Iterator<Item = u8>) -> String {
+    let mut groups = Vec::new();
+    let mut indices = indices.peekable();
+    while let Some(start) = indices.next() {
+        let mut end = start;
+        while let Some(next) = indices.next_if(|&i| end.checked_add(1) == Some(i)) {
+            end = next;
+        }
+        groups.push(if end == start {
+            start.to_string()
+        } else {
+            format!("{start}–{end}")
+        });
+    }
+    groups.join(", ")
+}
+
+impl Theme<'_> {
+    fn required(&self, key: &str) -> Result<u32, ActionError> {
+        let value = self
+            .colors
+            .get(key)
+            .ok_or_else(|| ActionError::invalid_input(format!("The Ghostty theme needs {key}.")))?;
+        rgb(key, value)
+    }
+
+    fn mapping(&self, selected_text: Option<u32>) -> Mapping {
+        let mut desktop = "Background → Canvas · Foreground → Text".to_owned();
+        if self.colors.contains_key("cursor-color") {
+            desktop.push_str(" · Cursor → Accent");
+        }
+        if self.colors.contains_key("cursor-text") {
+            desktop.push_str(" · Cursor text → On accent");
+        }
+        if self.colors.contains_key("selection-background") {
+            desktop.push_str(" · Selection → Line and Selection");
+        }
+        let mut terminal = "Palette 0–15 → ANSI 0–15. Selection text follows Text for contrast.".to_owned();
+        if let Some(value) = selected_text {
+            let _ = write!(terminal, " Original selection text {}.", hex(value));
+        }
+        Mapping { desktop, terminal }
+    }
+
+    fn skipped(&self) -> Vec<String> {
+        let mut skipped: Vec<_> = self.skipped.iter().copied().map(str::to_owned).collect();
+        let extra = ranges(self.slots.range(16..).map(|(&i, _)| i));
+        if !extra.is_empty() {
+            skipped.push(if extra.len() <= 128 {
+                format!("palette {extra}")
+            } else {
+                format!("Extended palette ({} entries)", self.slots.range(16..).count())
+            });
+        }
+        skipped
+    }
+
+    fn identity(&self, path: &Path) -> (String, String, String) {
+        let named = self.labels.get("name");
+        let name = named.cloned().unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.starts_with('.') && public_label_issue(s).is_none())
+                .map_or("Imported colors", str::trim)
+                .to_owned()
+        });
+        let mut source = format!("Ghostty · {name}");
+        let mut credits = vec![named.cloned().unwrap_or_else(|| "Ghostty".into())];
+        for key in ["author", "credits", "license"] {
+            if let Some(value) = self.labels.get(key) {
+                credits.push(value.clone());
+            }
+        }
+        if credits.len() == 1 {
+            source.push_str(" · No credit supplied");
+        }
+        (name, source, credits.join(" · "))
+    }
+
+    fn draft(mut self, path: &Path) -> Result<Draft, ActionError> {
+        let canvas = self.required("background")?;
+        let text = self.required("foreground")?;
+        let mut inferred = Vec::new();
+        let tone = super::tone(canvas, text, &mut inferred);
+        let mut cell = |key: &str| {
+            let Some(&value) = self.colors.get(key) else {
+                return Ok(None);
+            };
+            let color = match value {
+                "cell-foreground" => text,
+                "cell-background" => canvas,
+                _ => return rgb(key, value).map(Some),
+            };
+            inferred.push(format!("{key} from {value}"));
+            Ok(Some(color))
+        };
+        let cursor = cell("cursor-color")?;
+        let cursor_text = cell("cursor-text")?;
+        let selection = cell("selection-background")?;
+        let selected_text = cell("selection-foreground")?;
+        if selected_text.is_some() {
+            self.skipped.insert("selection-foreground");
+        }
+        let accent = cursor.unwrap_or_else(|| {
+            inferred.push("Accent".into());
+            self.slots.get(&4).copied().unwrap_or(text)
+        });
+        let mut colors = extract::palette_from_accent(accent, tone);
+        colors.canvas = canvas;
+        colors.text = text;
+        colors.accent = accent;
+        colors.focus = accent;
+        colors.on_accent = cursor_text.unwrap_or_else(|| {
+            inferred.push("On accent".into());
+            on_accent(accent)
+        });
+        colors.surface = mix(canvas, text, 0.06);
+        colors.surface_elevated = mix(colors.surface, text, 0.06);
+        colors.muted = self.slots.get(&8).copied().unwrap_or_else(|| mix(canvas, text, 0.68));
+        colors.line = selection.unwrap_or_else(|| {
+            inferred.push("Line and Selection".into());
+            mix(canvas, text, 0.4)
+        });
+        colors.details.selection = selection.map(Rgb::from_color);
+        for (&i, &color) in self.slots.range(..16) {
+            colors.ansi[usize::from(i)] = color;
+        }
+        colors.danger = colors.ansi[1];
+        colors.success = colors.ansi[2];
+        colors.warning = colors.ansi[3];
+        inferred
+            .push("Surface, Elevated, Muted, Focus, Danger, Warning, Success, Hover, Pressed and syntax colors".into());
+        let missing = ranges((0..16).filter(|i| !self.slots.contains_key(i)));
+        if !missing.is_empty() {
+            inferred.push(format!("ANSI {missing}"));
+        }
+        let (name, source, credits) = self.identity(path);
+        let mut draft = super::draft(Palette {
+            source,
+            name,
+            credits,
+            mapping: Some(self.mapping(selected_text)),
+            tone,
+            colors,
+            inferred,
+            skipped: self.skipped(),
+            pictures: Vec::new(),
+        })?;
+        let slots = Group::Terminal
+            .roles()
+            .filter(|role| role.ansi_index().is_some_and(|i| self.slots.contains_key(&(i as u8))));
+        super::independent(&mut draft, slots.chain(cursor_text.map(|_| Role::OnAccent)))?;
+        Ok(draft)
+    }
+}
+
+pub(super) fn read(path: &Path) -> Result<Draft, ActionError> {
+    let bytes = super::palette_bytes(path, "Ghostty")?;
+    parse(&bytes)?.draft(path)
+}
