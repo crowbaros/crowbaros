@@ -249,6 +249,40 @@ struct SendTarget {
     model_gave_way: bool,
 }
 
+impl SendTarget {
+    fn read_only(
+        thread_id: String,
+        instance: &str,
+        harness_name: String,
+        cwd: &str,
+        model: &str,
+        effort: &str,
+    ) -> Self {
+        Self {
+            thread_id,
+            instance_id: instance.into(),
+            harness_name,
+            cwd: cwd.into(),
+            existing_session_id: None,
+            desired_model: Some(model.into()),
+            desired_effort: Some(effort.into()),
+            effort_required: false,
+            mode: REVIEW_ACCESS.id(),
+            project_baseline: None,
+            new_thread: false,
+            mode_changed: false,
+            effort_changed: false,
+            needs_handoff: false,
+            handoff_kind: None,
+            handoff_from_harness: None,
+            move_commit: None,
+            pre_turn_broadcasts: Vec::new(),
+            woken: None,
+            model_gave_way: false,
+        }
+    }
+}
+
 struct PreparedTurn<'a> {
     launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
@@ -266,6 +300,36 @@ struct RecordedTurn<'a> {
     prepared: PreparedTurn<'a>,
     files: TurnFiles,
     turn: u64,
+}
+
+impl<'a> RecordedTurn<'a> {
+    fn read_only(
+        origin: SendOrigin<'a>,
+        request: &'a SendRequest,
+        target: SendTarget,
+        turn: u64,
+        started_at: i64,
+    ) -> Self {
+        Self {
+            prepared: PreparedTurn {
+                launch: None,
+                origin,
+                request,
+                access: Some(target.mode.clone()),
+                target,
+                attached: AttachedSharePayload::default(),
+                pre_resolved_cfg: None,
+                images: Vec::new(),
+                documents: Vec::new(),
+                started_at,
+            },
+            files: TurnFiles {
+                images: Vec::new(),
+                documents: Vec::new(),
+            },
+            turn,
+        }
+    }
 }
 
 struct TurnFiles {
@@ -3367,48 +3431,16 @@ impl Service {
             Ok(turn) => turn,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        let mode = REVIEW_ACCESS.id();
-        let target = SendTarget {
-            thread_id: child,
-            instance_id: source.instance.clone(),
+        let target = SendTarget::read_only(
+            child,
+            &source.instance,
             harness_name,
-            cwd: source.cwd.clone(),
-            new_thread: false,
-            existing_session_id: None,
-            desired_model: Some(source.model.clone()),
-            desired_effort: Some(source.effort.clone()),
-            mode: mode.clone(),
-            mode_changed: false,
-            effort_changed: false,
-            needs_handoff: false,
-            handoff_kind: None,
-            handoff_from_harness: None,
-            move_commit: None,
-            pre_turn_broadcasts: Vec::new(),
-            woken: None,
-            model_gave_way: false,
-        };
-        self.launch_recorded_turn(
-            RecordedTurn {
-                prepared: PreparedTurn {
-                    origin: SendOrigin::Side,
-                    request: &message,
-                    target,
-                    access: Some(mode),
-                    attached: AttachedSharePayload::default(),
-                    pre_resolved_cfg: None,
-                    images: Vec::new(),
-                    documents: Vec::new(),
-                    started_at: now,
-                },
-                files: TurnFiles {
-                    images: Vec::new(),
-                    documents: Vec::new(),
-                },
-                turn,
-            },
-            log,
-        )
+            &source.cwd,
+            &source.model,
+            &source.effort,
+        );
+        let recorded = RecordedTurn::read_only(SendOrigin::Side, &message, target, turn, now);
+        self.launch_recorded_turn(recorded, log)
     }
 
     pub(super) fn launch_review(
@@ -3433,7 +3465,6 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let mut launches = Vec::new();
-        let mode = REVIEW_ACCESS.id();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
             let (child, name, existing_session_id) = match plan {
                 ReviewPlan::Launch { child, name, .. } => (child, name, None),
@@ -3452,26 +3483,17 @@ impl Service {
             message.model = Some(choice.model.clone());
             message.catalog_folder = catalog_folder;
             let target = SendTarget {
-                thread_id: child.clone(),
-                instance_id: choice.instance.clone(),
-                harness_name: name.clone(),
-                cwd: parent.cwd.clone(),
                 new_thread: existing_session_id.is_none(),
                 existing_session_id,
-                desired_model: Some(choice.model.clone()),
-                desired_effort: Some(choice.effort.clone()),
                 effort_required: true,
-                mode: mode.clone(),
-                project_baseline: None,
-                mode_changed: false,
-                effort_changed: false,
-                needs_handoff: false,
-                handoff_kind: None,
-                handoff_from_harness: None,
-                move_commit: None,
-                pre_turn_broadcasts: Vec::new(),
-                woken: None,
-                model_gave_way: false,
+                ..SendTarget::read_only(
+                    child.clone(),
+                    &choice.instance,
+                    name.clone(),
+                    &parent.cwd,
+                    &choice.model,
+                    &choice.effort,
+                )
             };
             launches.push((target, message));
         }
@@ -3485,26 +3507,7 @@ impl Service {
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
         for ((target, message), turn) in launches.into_iter().zip(turns) {
-            let prepared = PreparedTurn {
-                launch: None,
-                origin: SendOrigin::Review(request),
-                request: &message,
-                target,
-                access: Some(mode.clone()),
-                attached: AttachedSharePayload::default(),
-                pre_resolved_cfg: None,
-                images: Vec::new(),
-                documents: Vec::new(),
-                started_at,
-            };
-            let recorded = RecordedTurn {
-                prepared,
-                files: TurnFiles {
-                    images: Vec::new(),
-                    documents: Vec::new(),
-                },
-                turn,
-            };
+            let recorded = RecordedTurn::read_only(SendOrigin::Review(request), &message, target, turn, started_at);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
