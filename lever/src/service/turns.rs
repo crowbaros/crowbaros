@@ -2221,8 +2221,8 @@ impl Service {
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         if self.turns.changes.has_turn(thread_id, turn) {
             let target = self.change_target(thread_id, turn, log);
-            if !self.turns.changes.finish(thread_id, turn, target.as_ref()) && target.is_some() {
-                broadcasts.push(changes_event(thread_id, turn, None));
+            if let Some(finished) = self.turns.changes.finish(thread_id, turn, target.as_ref()) {
+                broadcasts.extend(self.record_changes(finished, log));
             }
         }
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.

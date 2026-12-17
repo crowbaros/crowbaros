@@ -300,6 +300,36 @@ fn a_failed_turn_finishes_comparing_before_a_queued_turn_runs_and_stop_keeps_its
 }
 
 #[test]
+fn moving_a_working_thread_to_another_project_drops_the_old_comparison_without_an_event() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "old project edit").unwrap();
+    let other = TempDir::new();
+    let (auth, token) = mcp_credentials(&h.handle, &h.thread);
+    let request = json!({"op":"mcp-call","auth":auth,"session":token,"tool":"make_project",
+        "arguments":{"place":other.0,"name":"New"}});
+    let moved = h
+        .svc
+        .handle_request(2, false, true, &request, &mut h.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut h.svc, &mut h.log, 2));
+    assert_eq!(moved["ok"], true, "{moved}");
+    h.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: h.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "turn-changes"));
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["state"], "done");
+    assert!(resumed["turns"][0].get("changes").is_none());
+    assert!(h.files(1).get("files").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn archive_and_a_change_of_project_hide_the_saved_files() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);

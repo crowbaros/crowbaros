@@ -115,13 +115,11 @@ impl History {
         pending
     }
 
-    pub(super) fn finish(&mut self, thread: &str, turn: u64, current: Option<&ChangeTarget>) -> bool {
+    pub(super) fn finish(&mut self, thread: &str, turn: u64, current: Option<&ChangeTarget>) -> Option<Finished> {
         if !self.has_turn(thread, turn) {
-            return false;
+            return None;
         }
-        let Some(capture) = self.active.remove(thread) else {
-            return false;
-        };
+        let capture = self.active.remove(thread)?;
         if current == Some(&capture.target)
             && let Phase::Watching(before) = capture.phase
         {
@@ -145,10 +143,15 @@ impl History {
                         ..capture
                     },
                 );
-                return true;
+                return None;
             }
         }
-        false
+        Some(Finished {
+            thread: thread.into(),
+            turn,
+            target: capture.target,
+            result: None,
+        })
     }
 
     pub(super) fn advance(&mut self) -> Vec<Finished> {
