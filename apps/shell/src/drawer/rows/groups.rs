@@ -178,33 +178,47 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
             group.drafts.push(draft);
         }
     }
-    let owners: HashMap<_, _> = state
-        .threads()
-        .iter()
-        .filter(|t| !t.archived && t.parent.as_ref().is_none_or(|p| p.independent))
-        .map(|t| (t.thread.as_str(), t.project.as_deref()))
-        .collect();
-    let project_of = |thread: &'a ThreadSummary| {
-        thread
+    let attached_to = |thread: &'a ThreadSummary| {
+        let task = thread
             .parent
             .as_ref()
             .filter(|p| !p.independent)
-            .and_then(|p| owners.get(p.thread.as_str()).copied())
+            .map(|p| p.thread.as_str());
+        task.or_else(|| {
+            thread
+                .side
+                .as_ref()
+                .filter(|s| !s.independent)
+                .map(|s| s.thread.as_str())
+        })
+    };
+    let owners: HashMap<_, _> = state
+        .threads()
+        .iter()
+        .filter(|t| !t.archived && attached_to(t).is_none())
+        .map(|t| (t.thread.as_str(), t.project.as_deref()))
+        .collect();
+    let project_of = |thread: &'a ThreadSummary| {
+        attached_to(thread)
+            .and_then(|parent| owners.get(parent).copied())
             .unwrap_or(thread.project.as_deref())
     };
+    let beside = state.beside_parent().filter(|_| query.is_empty());
     for thread in state.threads().iter().filter(|t| !t.archived) {
         if let Some(group) = groups.get_mut(&project_of(thread)) {
             let id = thread.thread.as_str();
-            let row = thread
-                .parent
-                .as_ref()
-                .filter(|p| query.is_empty() && !p.independent && owners.contains_key(p.thread.as_str()))
-                .map_or(id, |p| p.thread.as_str());
+            let row = attached_to(thread)
+                .filter(|parent| query.is_empty() && owners.contains_key(parent))
+                .unwrap_or(id);
             if controller.selected_thread.as_deref() == Some(id) {
                 group.current = Some(row_title_or_untitled(&thread.title));
                 group.selected = Some(row);
             }
-            if thread.waiting || group.selected == Some(row) || controller.draft_threads.contains(id) {
+            if thread.waiting
+                || group.selected == Some(row)
+                || beside == Some(row)
+                || controller.draft_threads.contains(id)
+            {
                 group.keep.insert(row);
             }
             group
