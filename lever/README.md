@@ -2433,8 +2433,10 @@ used a Codex parent with Opus, Neon and Astra. A Full access parent cannot
 lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
 When a project is registered, Lever checks the parent’s working folder
 before listing reviewers or using their saved Models and efforts. A new
-folder at the same path needs its own offers. A catalog entry alone
-cannot start a review. Lever verifies the session on each launch.
+folder at the same path needs its own offers. A reviewer's session
+updates the choices for the folder checked at assignment. Before
+sending the brief, Lever checks the folder, session and current offers
+again. A catalog entry alone cannot start a review.
 
 #### `list_harnesses`
 

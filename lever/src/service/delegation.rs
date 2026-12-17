@@ -5,6 +5,7 @@ use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
 use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
+use crate::project::FolderFingerprint;
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
@@ -467,7 +468,7 @@ impl Service {
         folders: &ReviewFolders,
         result: &ProjectResult,
         folder: &ReviewFolder,
-    ) -> Result<Vec<ReviewPlan>, RequestOutcome> {
+    ) -> Result<(Vec<ReviewPlan>, Option<FolderFingerprint>), RequestOutcome> {
         let limits = self.review_limits(&request.thread, parent, &parent.cwd, false, folders, result.matches())?;
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let mut plans = Vec::new();
@@ -501,7 +502,7 @@ impl Service {
             return Err(refused(&refusals.join("\n")));
         }
         self.review_capacity(&request.thread)?.require(count)?;
-        Ok(plans)
+        Ok((plans, directory.folders.map(FolderFingerprint::checked)))
     }
 
     pub(super) fn review_prompt_allowed(

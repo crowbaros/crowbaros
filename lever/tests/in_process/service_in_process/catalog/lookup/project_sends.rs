@@ -1,4 +1,5 @@
 mod history;
+mod reviews;
 
 use super::*;
 

@@ -2610,7 +2610,7 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let plans = match self.plan_reviews(request, &parent, folders, result, folder) {
+        let (plans, catalog_folder) = match self.plan_reviews(request, &parent, folders, result, folder) {
             Ok(plans) => plans,
             Err(outcome) => return outcome,
         };
@@ -2632,6 +2632,7 @@ impl Service {
                 Err(outcome) => return outcome,
             };
             message.model = Some(choice.model.clone());
+            message.catalog_folder = catalog_folder;
             let target = SendTarget {
                 thread_id: child.clone(),
                 instance_id: choice.instance.clone(),
