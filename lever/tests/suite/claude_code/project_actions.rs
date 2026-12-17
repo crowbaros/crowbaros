@@ -349,6 +349,50 @@ fn stopping_an_idle_thread_stops_the_persons_attached_project_action() {
 }
 
 #[test]
+fn after_a_crash_the_first_message_waits_until_the_persons_action_group_is_empty() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, thread, request) =
+        launch_with_actions(&dir.0, "ask-first", json!([]), "printf ready; exec sleep 4");
+    let mut drawer = watch(&lever);
+    write_frame(&mut peer, &request).unwrap();
+    read_until(&mut drawer, |v| {
+        v["event"] == "project-script" && v["stdout"] == "ready"
+    });
+    lever.kill_and_wait();
+    let groups = dir.0.join("groups");
+    let events = groups
+        .join("threads")
+        .join(&thread)
+        .join("project-action/cgroup.events");
+    let (_lever, mut person) = configured_parent_with_args(
+        &dir.0,
+        json!({"version":"2.1.345"}),
+        &["--cgroup-dir".into(), groups.display().to_string()],
+    );
+    let work = dir.0.join("work");
+    let send = json!({"op":"send","thread":thread,"text":"Read the book","cwd":work});
+    for status in [Some("populated 1\n"), Some("frozen 0\n"), None] {
+        match status {
+            Some(status) => fs::write(&events, status).unwrap(),
+            None => fs::remove_file(&events).unwrap(),
+        }
+        let refused = call(&mut person, send.clone());
+        assert_eq!(refused["reply"], "error", "{status:?} {refused}");
+        assert_eq!(refused["code"], "working", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("project action has stopped"),
+            "{refused}"
+        );
+    }
+    fs::write(&events, "populated 0\n").unwrap();
+    let (sent, turn) = send_to(&mut person, Some(&thread), None, "Read the book", &work);
+    assert_eq!((sent.as_str(), turn), (thread.as_str(), 1));
+}
+
+#[test]
 fn a_clean_lever_shutdown_stops_an_action_before_the_first_turn_and_its_children() {
     let dir = TempDir::new();
     let command = "trap '' TERM; sleep 4 & echo $! > child; printf ready; wait";

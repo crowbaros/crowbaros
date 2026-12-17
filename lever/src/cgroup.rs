@@ -96,9 +96,16 @@ impl CgroupManager {
     }
 
     pub(crate) fn project_action_idle(&self, owner: &str) -> bool {
-        let Some(group) = self.project_action_dir(owner) else {
-            return false;
-        };
+        self.project_action_dir(owner)
+            .is_some_and(|group| self.action_group_stopped(&group))
+    }
+
+    pub(crate) fn project_action_running(&self, owner: &str) -> bool {
+        self.thread_dir(owner)
+            .is_some_and(|group| !self.action_group_stopped(&group))
+    }
+
+    fn action_group_stopped(&self, group: &Path) -> bool {
         let action = group.join("project-action");
         match fs::read_to_string(action.join("cgroup.events")) {
             Ok(events) => events.lines().any(|line| line == "populated 0"),
