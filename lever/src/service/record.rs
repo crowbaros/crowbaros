@@ -726,6 +726,10 @@ impl<'a> Recorded<'a> {
         self.store.side_origin(child)
     }
 
+    pub(super) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+        self.store.in_managed_copy(thread, cwd)
+    }
+
     pub(super) fn side_source_matches(&self, source: &crowbar_protocol::lever::SideSource) -> Result<bool, String> {
         self.store.side_source_matches(source)
     }

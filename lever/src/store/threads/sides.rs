@@ -4,6 +4,7 @@ use crate::harness::{ForkTurn, NativeFork, REVIEW_ACCESS};
 use crate::store::{ReviewFolder, SideStart};
 use crowbar_protocol::lever::{SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
+use std::path::Path;
 
 pub(super) fn origin(row: &Row<'_>) -> rusqlite::Result<Option<SideOrigin>> {
     let Some(thread) = row.get("side_parent")? else {
@@ -44,6 +45,24 @@ impl Store {
             .and_then(|mut q| q.query_row([child], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
             .optional()
             .map_err(failed)
+    }
+
+    pub(crate) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+        let copies = self.copies_directory().map_err(|e| e.message().to_owned())?;
+        let (owner, recorded) = self
+            .conn
+            .query_row(
+                "SELECT copy_id IS NOT NULL,cwd FROM threads WHERE id=?1",
+                [thread],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(failed)?
+            .unwrap_or_default();
+        Ok(owner
+            || [cwd, recorded.as_str()]
+                .iter()
+                .any(|path| Path::new(path).starts_with(&copies)))
     }
 
     pub(crate) fn side_source_matches(&self, source: &SideSource) -> Result<bool, String> {

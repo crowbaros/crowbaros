@@ -292,6 +292,11 @@ impl Service {
         if record.draft_settled(&request.draft_key).map_err(storage)? {
             return Err(refused("This Side draft is already settled."));
         }
+        if record.in_managed_copy(&source.thread, &source.cwd).map_err(storage)? {
+            return Err(refused(
+                "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.",
+            ));
+        }
         if !record.side_source_matches(source).map_err(storage)?
             || record.being_deleted(&source.thread)
             || record.stop_pending(Some(&source.thread))

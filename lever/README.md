@@ -1914,7 +1914,10 @@ in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 `project` (or null), `instance`, `model` and `effort`. Lever checks these
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
-confirmation of access prevents the start. Each Side gets its own session.
+confirmation of access prevents the start. Side isn’t offered yet for a
+thread in a managed copy: Lever refuses `ask-side` when the parent owns a
+copy or its folder is inside one, before recording anything. Each Side
+gets its own session.
 It creates no assignment and delivers no result to the parent.
 
 Lever saves the first turn, draft receipt and relationship together.
