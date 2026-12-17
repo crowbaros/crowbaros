@@ -245,7 +245,7 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
     let (expanded, viewport) = bounds(win, "change-diff:1:23");
     assert!(bounds(win, "change-file:1:23").0.top() >= viewport.top());
     assert!(
-        expanded.bottom() <= viewport.bottom() - px(16.),
+        expanded.bottom() <= viewport.bottom() - px(28.),
         "The open comparison should clear the fade above the composer, {expanded:?} {viewport:?}"
     );
     win.simulate_keystrokes("home");

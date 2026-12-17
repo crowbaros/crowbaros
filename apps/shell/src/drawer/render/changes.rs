@@ -5,6 +5,8 @@ use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary};
 
+const FADE: f32 = 28.;
+
 pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -17,8 +19,8 @@ pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
             };
             if hidden + offset > px(1.) {
                 let fade = Bounds::new(
-                    point(bounds.left(), bounds.bottom() - px(22.)),
-                    size(bounds.size.width, px(22.)),
+                    point(bounds.left(), bounds.bottom() - px(FADE)),
+                    size(bounds.size.width, px(FADE)),
                 );
                 window.paint_quad(fill(
                     fade,
@@ -33,7 +35,7 @@ pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
                 point(bounds.right() - px(6.), bounds.top() + px(top)),
                 size(px(3.), px(height)),
             );
-            window.paint_quad(fill(thumb, rgb(style::mix(p.canvas, p.muted, 0.46))).corner_radii(px(1.5)));
+            window.paint_quad(fill(thumb, rgb(style::mix(p.canvas, p.text, 0.45))).corner_radii(px(1.5)));
         },
     )
     .absolute()
@@ -214,9 +216,10 @@ impl AgentSurface {
                         .items_center()
                         .justify_center()
                         .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(rgb(style::mix(p.canvas, p.line, 0.35)))
                         .bg(rgb(style::block_fill(p)))
-                        .opacity(0.5)
-                        .child(icon(glyph, p.muted, 16.))
+                        .child(icon(glyph, p.muted, 16.).opacity(0.5))
                         .into_any_element();
                 };
                 self.button(id, "", action, true, p, cx)
@@ -507,7 +510,7 @@ impl AgentSurface {
                 if preview.is_some() && preview != last {
                     row = row
                         .relative()
-                        .child(crate::drawer::focus::reveal_picker_row(&[self.thread_scroll()]).bottom(px(-16.)));
+                        .child(crate::drawer::focus::reveal_picker_row(&[self.thread_scroll()]).bottom(px(-FADE)));
                 }
             }
             list = list.child(row);
