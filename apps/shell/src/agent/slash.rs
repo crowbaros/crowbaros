@@ -27,11 +27,13 @@ pub(crate) enum Own {
     Stop,
     Archive,
     Delete,
+    Side,
+    Btw,
 }
 
 impl Own {
     /// Every command of the drawer's, in the order the list has them.
-    pub(crate) const ALL: [Own; 13] = [
+    pub(crate) const ALL: [Own; 15] = [
         Own::Model,
         Own::Effort,
         Own::Mode,
@@ -45,6 +47,8 @@ impl Own {
         Own::Stop,
         Own::Archive,
         Own::Delete,
+        Own::Side,
+        Own::Btw,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -62,6 +66,8 @@ impl Own {
             Own::Stop => "stop",
             Own::Archive => "archive",
             Own::Delete => "delete",
+            Own::Side => "side",
+            Own::Btw => "btw",
         }
     }
 
@@ -80,6 +86,7 @@ impl Own {
             Own::Stop => "Stop the turn the Agent is working on",
             Own::Archive => "Put this thread away, and keep it",
             Own::Delete => "Delete this thread for good",
+            Own::Side | Own::Btw => "Ask a read-only question alongside this conversation",
         }
     }
 
@@ -102,6 +109,7 @@ impl Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
+            Own::Side | Own::Btw => state.side_source().is_some(),
             Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
         }
@@ -120,6 +128,12 @@ impl Own {
             Own::SignIn if state.sign_in_instance().is_none() => Some("Check the harness in Lever Settings.".into()),
             Own::FreeModels if state.active_free_models_instance().is_none() => {
                 Some("Free hosted Models are unavailable for this harness.".into())
+            }
+            Own::Side | Own::Btw if state.side_source().is_none() => {
+                Some("Side needs an open conversation with a known folder, harness, Model and effort.".into())
+            }
+            Own::Model | Own::Effort | Own::Mode | Own::Project if state.in_side() => {
+                Some("Side keeps the parent’s harness, Model, effort and folder with read-only access.".into())
             }
             Own::Model | Own::Effort | Own::Mode | Own::Project if state.task_parent().is_some() => {
                 Some("The assignment sets this thread’s Model, effort, access and project.".into())
@@ -220,6 +234,7 @@ pub(crate) enum Run {
     Stop,
     Archive,
     Delete,
+    Side(String),
 }
 
 /// One row of a list.
@@ -426,6 +441,7 @@ fn commands(query: &str, state: &AgentState) -> Menu {
                 Own::SignIn => Run::SignIn,
                 Own::Settings => Run::Settings,
                 Own::New => Run::New,
+                Own::Side | Own::Btw => Run::Side(String::new()),
                 Own::Threads => Run::Threads,
                 Own::Project => Run::MakeProject,
                 Own::Stop => Run::Stop,
@@ -951,6 +967,9 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     };
     if let Some(why) = own.refusal(state) {
         return Resolve::Refuse(why);
+    }
+    if matches!(own, Own::Side | Own::Btw) {
+        return Resolve::Run(Run::Side(arg.trim().into()));
     }
     if !own.takes_choice() {
         if !arg.is_empty() {

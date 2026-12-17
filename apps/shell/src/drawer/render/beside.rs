@@ -152,6 +152,7 @@ impl AgentSurface {
         let stop = controller
             .state
             .thread()
+            .or(controller.active_unsent.as_deref())
             .filter(|_| controller.state.can_stop_parent(parent))
             .map(|child| {
                 self.stop_button(

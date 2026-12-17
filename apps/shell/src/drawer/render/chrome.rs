@@ -237,6 +237,7 @@ impl AgentSurface {
         let (label, action, description) = match back {
             ThreadAction::List => ("Threads", "threads", "Threads"),
             ThreadAction::Open(_) => ("Back", "review-back", "Back to parent thread"),
+            ThreadAction::BackFromSide => ("Back", "side-back", "Back to parent thread"),
             ThreadAction::BackFromRequest => ("Back", "request-back", "Back to previous work"),
             _ => ("Back", "back", "Back"),
         };
@@ -351,9 +352,9 @@ impl AgentSurface {
         let state = &controller.state;
         let free = !state.is_busy() && !controller.project.saving;
         let back_to = state
-            .attached_parent()
+            .beside_parent()
             .filter(|_| view == View::Thread)
-            .map(|link| link.thread.clone());
+            .map(str::to_owned);
         let split = layout == Layout::Split && back_to.is_none();
         let titled = matches!(view, View::Thread | View::Form);
         let popped = self.popped;
@@ -386,7 +387,9 @@ impl AgentSurface {
                 bar = bar.child(self.thread_back_button(ThreadAction::BackFromRequest, true, p, cx));
             } else if !split && !beside {
                 let back_to_parent = back_to.is_some();
-                let back = if let Some(parent) = back_to {
+                let back = if back_to_parent && state.in_side() {
+                    ThreadAction::BackFromSide
+                } else if let Some(parent) = back_to {
                     ThreadAction::Open(parent)
                 } else if view != View::Form {
                     ThreadAction::List
@@ -411,7 +414,16 @@ impl AgentSurface {
             let (title, cwd) = match asked {
                 Some(thread) => (rows::row_title_or_untitled(&thread.title), Some(thread.cwd.as_str())),
                 None => (
-                    state.title().map_or_else(|| "New thread".into(), str::to_string),
+                    state.title().map_or_else(
+                        || {
+                            if state.in_side() {
+                                "Side".into()
+                            } else {
+                                "New thread".into()
+                            }
+                        },
+                        str::to_string,
+                    ),
                     state.cwd(),
                 ),
             };
@@ -480,8 +492,26 @@ impl AgentSurface {
             let name = if view == View::List { "Threads" } else { "Agent" };
             bar = bar.child(self.brand(name, state, mark, p));
         }
-        if !beside && (view != View::Thread || state.attached_parent().is_none()) && bar_offers_new_thread(view, layout)
+        if view == View::Thread
+            && state.thread_options_available()
+            && let Some(thread) = state.thread()
         {
+            bar = bar.child(
+                self.evidence_action(
+                    ThreadAction::Side {
+                        thread: thread.to_owned(),
+                        quote: None,
+                    },
+                    "Side".into(),
+                    state.connected() && free,
+                    p,
+                    cx,
+                )
+                .flex_none()
+                .aria_description("Ask a read-only question alongside this conversation"),
+            );
+        }
+        if !beside && (view != View::Thread || state.beside_parent().is_none()) && bar_offers_new_thread(view, layout) {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
         let workspace_thread = state
@@ -1363,7 +1393,7 @@ impl AgentSurface {
                         ),
                 )
                 .child(send)
-        } else if review {
+        } else if review || state.in_side() {
             toolbar
                 .items_center()
                 .justify_between()
@@ -1602,6 +1632,9 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
+        if state.in_side() {
+            return None;
+        }
         let show_attach =
             state.configured() && !state.no_harness() && state.connected() && state.instance_unusable().is_none();
         let shares = self.share_trigger_buttons(controller, p, cx);
@@ -1883,6 +1916,7 @@ impl AgentSurface {
                 match state.task_parent().map(|parent| &parent.kind) {
                     Some(TaskKind::Review) => "Parent width beside review",
                     Some(TaskKind::Research) => "Parent width beside research",
+                    _ if state.in_side() => "Parent width beside Side",
                     _ => "Parent width beside task",
                 },
                 parent_width,

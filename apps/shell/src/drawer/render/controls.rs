@@ -44,6 +44,13 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
 /// socket.
 pub(super) fn control_id(action: &ThreadAction) -> String {
     match action {
+        ThreadAction::BackFromSide => "side-back".into(),
+        ThreadAction::SideChoices(page) => {
+            page.map_or_else(|| "hide-side-threads".into(), |page| format!("side-threads:{page}"))
+        }
+        ThreadAction::Side { quote: None, .. } => "side".into(),
+        ThreadAction::Side { quote: Some(_), .. } => "ask-in-side".into(),
+        ThreadAction::AddToConversation { .. } => "add-to-conversation".into(),
         ThreadAction::New => "new-thread".to_string(),
         ThreadAction::NewInProject(id) => format!("new-thread-in:{id}"),
         ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),

@@ -50,6 +50,37 @@ impl AgentController {
             return false;
         }
         match action {
+            ThreadAction::BackFromSide => {
+                let Some(parent) = self.state.side_parent().map(str::to_owned) else {
+                    return false;
+                };
+                return self.apply_action(ThreadAction::Open(parent), effects);
+            }
+            ThreadAction::SideChoices(page) => {
+                self.unfolded.side_choices = page;
+            }
+            ThreadAction::Side { thread, quote } => {
+                if self.state.thread() != Some(&thread) {
+                    return false;
+                }
+                return self.open_side(None, quote.map(|q| *q), effects);
+            }
+            ThreadAction::AddToConversation { thread, quote } => {
+                if self.state.thread() != Some(&thread) || !self.state.connected() || self.state.list_view() {
+                    return false;
+                }
+                let Some(parent) = self.state.side_parent().map(str::to_owned).filter(|id| {
+                    self.state
+                        .threads()
+                        .iter()
+                        .any(|row| !row.archived && row.thread == *id)
+                }) else {
+                    return false;
+                };
+                self.open_thread(parent.clone(), None, effects);
+                self.stage_side_quote(*quote, effects);
+                self.composer.keep_followup(&parent);
+            }
             ThreadAction::List => {
                 let previous = self.current_destination();
                 self.unfolded.changes = None;
@@ -151,6 +182,7 @@ impl AgentController {
                 if self.state.thread().is_none()
                     && !self.state.list_view()
                     && !self.composer.has_current_content(&self.state)
+                    && !self.state.in_side()
                     && same
                     && !self.state.needs_first_run_card()
                 {
@@ -267,6 +299,9 @@ impl AgentController {
                     }
                 }
                 self.composer.restore_selection(&mut self.state, &saved);
+                if let Some(side) = &saved.side {
+                    self.in_hand.review.open_side(&side.thread, effects);
+                }
                 let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);
@@ -574,23 +609,28 @@ impl AgentController {
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
             ThreadAction::AskPromotion(thread) => {
-                if !self.open_assignment(&thread) || !self.state.connected() {
+                if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
                     return false;
                 }
-                let Some(source) = self.state.task_parent().filter(|source| !source.independent) else {
+                let Some(source) = self.state.promotion_source() else {
                     return false;
                 };
-                self.in_hand.review.promotion = Some(source.task.clone());
+                self.in_hand.review.promotion = Some(source.to_owned());
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::ConfirmPromotion(thread) => {
-                if !self.open_assignment(&thread) || !self.confirm_promotion() {
+                if self.state.thread() != Some(&thread) || !self.confirm_promotion() {
                     return false;
                 }
-                let Some(task) = self.in_hand.review.promotion.take() else {
+                let Some(source) = self.in_hand.review.promotion.take() else {
                     return false;
                 };
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Promote { thread, task }));
+                let command = if self.state.side().is_some() {
+                    AgentCommand::PromoteSide { thread, parent: source }
+                } else {
+                    AgentCommand::Promote { thread, task: source }
+                };
+                effects.push(AgentEffect::SendLeverCommand(command));
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::CancelPromotion => {
@@ -803,6 +843,57 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    pub(super) fn open_side(
+        &mut self,
+        text: Option<String>,
+        quote: Option<SideQuote>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        if self.project.saving || self.confirm_delete() || self.confirm_promotion() || self.state.is_busy() {
+            return false;
+        }
+        let Some(source) = self.state.side_source() else {
+            self.state
+                .show_error("Side needs an open conversation with a known folder, harness, Model and effort.");
+            effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+            return false;
+        };
+        if text.is_some() {
+            self.set_composer_text("", effects);
+        }
+        self.composer.keep_followup(&source.thread);
+        let id = self.composer.allocate_unsent();
+        self.composer.unsent_threads.insert(
+            0,
+            UnsentThreadDraft {
+                id: id.clone(),
+                side: Some(Box::new(source)),
+                text: text.unwrap_or_default(),
+                ..Default::default()
+            },
+        );
+        if !self.apply_action(ThreadAction::OpenDraft(id), effects) {
+            return false;
+        }
+        if let Some(quote) = quote {
+            self.stage_side_quote(quote, effects);
+        }
+        true
+    }
+
+    fn stage_side_quote(&mut self, quote: SideQuote, effects: &mut Vec<AgentEffect>) {
+        self.composer.add_quote(
+            &self.state,
+            quote.preview,
+            quote.markdown,
+            quote.is_code,
+            quote.code_language,
+            String::new(),
+        );
+        self.asks.sync_composer_placeholder(&self.state, true, effects);
+        effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
 
     pub(super) fn show_thread(&mut self, thread: String, resumed: bool, effects: &mut Vec<AgentEffect>) {

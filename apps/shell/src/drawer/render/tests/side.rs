@@ -1,0 +1,198 @@
+use super::{click_drawer_control, review_drawer};
+use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+use crate::drawer::AgentSurface;
+use gpui::{Entity, Focusable, MouseButton, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+fn parent() -> Value {
+    json!({"thread":"parent","title":"Plan","cwd":"/work","working":true,
+        "instance":"work","model":"example","effort":"high",
+        "turns":[{"turn":1,"message":"Check dates","answer":"Our meeting is on Monday afternoon.","state":"working"}]})
+}
+
+fn setup(cx: &mut TestAppContext, side: bool) -> Entity<crate::model::Model> {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let mut source = parent();
+        source["reply"] = json!("resumed");
+        let mut rows = vec![
+            json!({"thread":"parent","title":"Plan","working":true,"turns":1,"cwd":"/work",
+                                "instance":"work","model":"example","effort":"high"}),
+        ];
+        for thread in ["one", "two"] {
+            rows.push(
+                json!({"thread":thread,"title":format!("Question {thread}"),"working":true,
+                "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"}}),
+            );
+        }
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"threads","threads":rows})).unwrap());
+        m.agent.handle_event(parse_agent_event(&source).unwrap());
+        m.agent.handle_intent(AgentIntent::DraftChanged("Keep my draft".into()));
+        if side {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("one".into())));
+            for frame in [
+                json!({"reply":"resumed","thread":"one","cwd":"/work","working":true,
+                    "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"},
+                    "instance":"work","model":"example","effort":"high","mode":"read-only+never",
+                    "turns":[{"turn":1,"message":"Which week?","answer":"The first week of May.","state":"working"}]}),
+                json!({"reply":"review-parent","thread":"parent","parent":parent()}),
+            ] {
+                m.agent.handle_event(parse_agent_event(&frame).unwrap());
+            }
+            m.agent
+                .handle_intent(AgentIntent::DraftChanged("Keep my Side draft".into()));
+        }
+    });
+    model
+}
+
+fn visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> bool {
+    view.read_with(win, |v, _| {
+        v.frame.borrow().controls.iter().any(|(key, _, _)| key == id)
+    })
+}
+
+fn select(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    let (start, end) = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.scope_segments("md-1")[0];
+        let bounds = crate::drawer::selection::selection_rects(&segment.layout, 0..segment.display_text.len())[0];
+        (bounds.center(), gpui::point(bounds.right(), bounds.center().y))
+    });
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.has_non_empty_selection()));
+}
+
+#[gpui::test]
+fn live_side_has_back_parent_and_list_at_the_drawers_existing_breakpoints(cx: &mut TestAppContext) {
+    let model = setup(cx, true);
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 1400., false, cx));
+    for (width, beside, list) in [
+        (360., false, false),
+        (759., false, false),
+        (760., true, false),
+        (1023., true, false),
+        (1024., true, true),
+        (1400., true, true),
+        (360., false, false),
+    ] {
+        win.simulate_resize(size(px(width), px(860.)));
+        win.run_until_parked();
+        for id in ["side-back", "ask-promotion", "side-threads:0", "stop"] {
+            assert!(visible(&view, win, id), "Missing {id} at {width}");
+        }
+        for id in ["side", "root-allowance", "make-project", "share"] {
+            assert!(!visible(&view, win, id), "Unexpected {id} at {width}");
+        }
+        for (id, expected) in [
+            ("resize-review", beside),
+            ("stop-parent", beside),
+            ("resize-threads", list),
+            ("thread:parent", list),
+        ] {
+            assert_eq!(visible(&view, win, id), expected, "{id} at {width}");
+        }
+        assert!(!visible(&view, win, "thread:one"));
+        assert!(!visible(&view, win, "thread:two"));
+        model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my Side draft"));
+    }
+    click_drawer_control(&view, win, "side-threads:0");
+    assert!(visible(&view, win, "side-open:two"));
+    click_drawer_control(&view, win, "side-back");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+        assert_eq!(m.agent.current_draft(), "Keep my draft");
+        assert_eq!(m.agent.draft_for("one"), Some("Keep my Side draft"));
+    });
+}
+
+#[gpui::test]
+fn pressing_side_and_back_without_typing_discards_the_empty_draft(cx: &mut TestAppContext) {
+    let model = setup(cx, false);
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    click_drawer_control(&view, win, "side");
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().side_parent(), Some("parent")));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    click_drawer_control(&view, win, "side-back");
+    model.read_with(win, |m, _| {
+        assert!(m.agent.render_snapshot().unsent_threads.is_empty());
+        assert_eq!(m.agent.current_draft(), "Keep my draft");
+    });
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn selected_text_moves_only_into_the_chosen_composer(cx: &mut TestAppContext) {
+    for from_side in [false, true] {
+        let model = setup(cx, from_side);
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(800.)));
+        win.run_until_parked();
+        select(&view, win);
+        let id = if from_side {
+            "add-to-conversation"
+        } else {
+            "ask-in-side"
+        };
+        click_drawer_control(&view, win, id);
+        model.read_with(win, |m, _| {
+            let snapshot = m.agent.render_snapshot();
+            assert_eq!(snapshot.staged_quotes.len(), 1, "{id}");
+            assert!(!snapshot.staged_quotes[0].preview.is_empty());
+            assert!(!m.agent.state().sending());
+            assert_eq!(m.agent.draft_for("parent"), Some("Keep my draft"));
+            if from_side {
+                assert_eq!(m.agent.state().thread(), Some("parent"));
+                assert_eq!(m.agent.current_draft(), "Keep my draft");
+            } else {
+                assert_eq!(m.agent.state().side_parent(), Some("parent"));
+                assert_eq!(m.agent.current_draft(), "");
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn parent_details_and_person_search_keep_the_same_attached_threads(cx: &mut TestAppContext) {
+    let model = setup(cx, false);
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "side-threads:0");
+    for id in ["side-open:one", "side-open:two"] {
+        assert!(visible(&view, win, id));
+    }
+    model.read_with(win, |m, _| {
+        let snapshot = m.agent.render_snapshot();
+        let ids = |query| {
+            crate::drawer::rows::groups(&snapshot, query)
+                .into_iter()
+                .flat_map(|group| group.threads)
+                .map(|t| t.thread.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(""), ["parent"]);
+        assert_eq!(ids("question"), ["one", "two"]);
+        assert_eq!(ids("question two"), ["two"]);
+    });
+    click_drawer_control(&view, win, "side-open:two");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("two"));
+        assert_eq!(m.agent.draft_for("parent"), Some("Keep my draft"));
+    });
+}

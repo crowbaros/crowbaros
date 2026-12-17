@@ -234,7 +234,12 @@ impl AgentSurface {
         let id = controls::control_id(&action);
         let in_thread = !matches!(
             action,
-            ThreadAction::ClearRecheck(_)
+            ThreadAction::BackFromSide
+                | ThreadAction::Side { .. }
+                | ThreadAction::SideChoices(_)
+                | ThreadAction::Open(_)
+                | ThreadAction::OpenDraft(_)
+                | ThreadAction::ClearRecheck(_)
                 | ThreadAction::AskPromotion(_)
                 | ThreadAction::ConfirmPromotion(_)
                 | ThreadAction::CancelPromotion

@@ -1,0 +1,250 @@
+use super::*;
+use crowbar_protocol::lever::SideContext;
+
+const PAGE: usize = 3;
+
+struct Choice {
+    id: String,
+    name: String,
+    draft: bool,
+    status: &'static str,
+}
+
+fn choices(controller: &AgentRenderSnapshot, parent: &str) -> Vec<Choice> {
+    let drafts = controller
+        .unsent_threads
+        .iter()
+        .filter(|d| {
+            d.side.as_ref().is_some_and(|s| s.thread == parent) && controller.active_unsent.as_ref() != Some(&d.id)
+        })
+        .map(|draft| Choice {
+            id: draft.id.clone(),
+            name: draft.title(),
+            draft: true,
+            status: "Draft",
+        });
+    let state = &controller.state;
+    let saved = state
+        .threads()
+        .iter()
+        .filter(|t| {
+            !t.archived
+                && state.thread() != Some(t.thread.as_str())
+                && t.side.as_ref().is_some_and(|s| !s.independent && s.thread == parent)
+        })
+        .map(|t| Choice {
+            id: t.thread.clone(),
+            name: rows::row_title_or_untitled(&t.title),
+            draft: false,
+            status: if t.waiting {
+                "Waiting"
+            } else if t.working {
+                "Working"
+            } else if controller.draft_threads.contains(&t.thread) {
+                "Draft"
+            } else if t.unread {
+                "Unread"
+            } else {
+                ""
+            },
+        });
+    drafts.chain(saved).collect()
+}
+
+fn line(text: impl Into<SharedString>, p: Palette) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .text_color(rgb(p.muted))
+        .child(text.into())
+}
+
+impl AgentSurface {
+    pub(super) fn side_details(
+        &self,
+        controller: &AgentRenderSnapshot,
+        beside: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let attached = state.side().is_none_or(|s| !s.independent);
+        let parent = state.side_parent().or_else(|| state.thread())?;
+        let choices = if attached {
+            choices(controller, parent)
+        } else {
+            Vec::new()
+        };
+        if !state.in_side() && choices.is_empty() {
+            return None;
+        }
+        let enabled = state.connected() && !state.is_busy() && !controller.project.saving;
+        let mut panel = div()
+            .w_full()
+            .max_w(px(style::COLUMN_MAX))
+            .mx_auto()
+            .flex_none()
+            .px(px(style::GUTTER))
+            .pb(px(5.))
+            .flex()
+            .flex_col();
+        let mut actions = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(10.));
+        if controller.confirm_promotion {
+            let thread = state.thread()?;
+            let message = "Make this Side independent? It will appear in Threads and keep working when the parent stops. It stays read-only. The Agent can find it where history access allows.";
+            let cancel = self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx);
+            let confirm = self.evidence_action(
+                ThreadAction::ConfirmPromotion(thread.into()),
+                "Make independent".into(),
+                enabled,
+                p,
+                cx,
+            );
+            return Some(
+                panel
+                    .child(line(message, p))
+                    .child(actions.child(cancel).child(confirm)),
+            );
+        }
+        if state.in_side() {
+            let origin = state.threads().iter().find(|t| t.thread == parent && !t.archived);
+            if !beside && let Some(origin) = origin {
+                let name = rows::row_title_or_untitled(&origin.title);
+                panel = panel.child(line(format!("Side · {name}"), p).text_ellipsis());
+            }
+            let context = match state.side() {
+                None => "Uses parent text where available. Nothing returns automatically.".to_owned(),
+                Some(side) => match side.context {
+                    SideContext::Checking => "Read-only access and parent context unconfirmed.".into(),
+                    SideContext::Native => format!("Native copy through parent turn {}.", side.turn),
+                    SideContext::Handoff => format!(
+                        "Recent text through parent turn {}. Files, shares and tools omitted.",
+                        side.turn
+                    ),
+                },
+            };
+            panel = panel.child(line(context, p));
+            if origin.is_none() {
+                panel = panel.child(line("The parent is unavailable.", p));
+            } else if beside || !attached {
+                actions = actions.child(self.evidence_action(
+                    ThreadAction::BackFromSide,
+                    if attached { "Close Side" } else { "Open parent" }.into(),
+                    enabled,
+                    p,
+                    cx,
+                ));
+            }
+            if let Some(thread) = state.thread().filter(|_| attached) {
+                actions = actions.child(self.evidence_action(
+                    ThreadAction::AskPromotion(thread.into()),
+                    "Make independent".into(),
+                    enabled,
+                    p,
+                    cx,
+                ));
+            } else if !attached {
+                actions = actions.child(
+                    div()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child("Independent"),
+                );
+            }
+        }
+        if choices.is_empty() {
+            return Some(panel.child(actions));
+        }
+        let open = controller.side_choices.is_some();
+        let count = choices.len();
+        let label = if open {
+            "Hide Side threads".into()
+        } else if state.in_side() {
+            format!("Switch Side ({count})")
+        } else if count == 1 {
+            "1 Side thread".into()
+        } else {
+            format!("{count} Side threads")
+        };
+        actions = actions.child(
+            self.evidence_action(ThreadAction::SideChoices((!open).then_some(0)), label, enabled, p, cx)
+                .child(disclosure_icon(open, p.muted)),
+        );
+        if let Some(first) = controller.side_choices {
+            let start = first.min((count - 1) / PAGE * PAGE);
+            if start > 0 {
+                actions = actions.child(self.evidence_action(
+                    ThreadAction::SideChoices(Some(start.saturating_sub(PAGE))),
+                    "Previous".into(),
+                    enabled,
+                    p,
+                    cx,
+                ));
+            }
+            if start + PAGE < count {
+                actions = actions.child(self.evidence_action(
+                    ThreadAction::SideChoices(Some(start + PAGE)),
+                    "Next".into(),
+                    enabled,
+                    p,
+                    cx,
+                ));
+            }
+            panel = panel.child(actions);
+            for choice in choices.into_iter().skip(start).take(PAGE) {
+                let id = format!("side-open:{}", choice.id);
+                let click = if choice.draft {
+                    ThreadAction::OpenDraft(choice.id.clone())
+                } else {
+                    ThreadAction::Open(choice.id.clone())
+                };
+                let enter = click.clone();
+                let mut row = div()
+                    .id(SharedString::from(id.clone()))
+                    .relative()
+                    .role(Role::Button)
+                    .aria_label(format!("Open Side · {} {}", choice.name, choice.status))
+                    .aria_disabled(!enabled)
+                    .w_full()
+                    .min_w_0()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .px(px(4.))
+                    .gap(px(8.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .rounded(px(style::RADIUS_S))
+                    .text_size(px(style::SMALL))
+                    .child(div().min_w_0().flex_1().text_ellipsis().child(choice.name))
+                    .child(div().flex_none().text_color(rgb(p.muted)).child(choice.status))
+                    .child(self.control(id, false));
+                if enabled {
+                    row = row
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.action(enter.clone(), w, cx);
+                        }));
+                }
+                panel = panel.child(row);
+            }
+            Some(panel)
+        } else {
+            Some(panel.child(actions))
+        }
+    }
+}

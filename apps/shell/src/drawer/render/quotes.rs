@@ -186,8 +186,15 @@ fn tray_fill(p: Palette, strength: f32) -> u32 {
 impl AgentSurface {
     /// Floating pill anchored above an active non-empty thread text selection:
     /// Copy, Copy Markdown (when formatting is present), and Quote (`Super+Q`).
-    pub(super) fn selection_pill(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
+    pub(super) fn selection_pill(
+        &self,
+        state: &agent::AgentState,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Deferred> {
         let super::super::selection::SelectionPillSnapshot {
+            in_parent,
             extracted,
             anchor,
             thread_area,
@@ -207,14 +214,61 @@ impl AgentSurface {
                 point(px(within.0), px(within.1)),
             )
         });
-        let est_width = if extracted.has_markdown { 296. } else { 196. };
-        let (left, top) = place_in_rect(anchor, (est_width, PILL_HEIGHT), area);
         let has_md = extracted.has_markdown;
+        let side_action = state
+            .thread()
+            .filter(|_| state.connected() && !state.is_busy() && !state.list_view())
+            .and_then(|thread| {
+                let quote = Box::new(crate::agent::controller::SideQuote {
+                    preview: extracted.plain,
+                    markdown: extracted.markdown,
+                    is_code: extracted.is_code,
+                    code_language: extracted.code_language,
+                });
+                if state.side().is_some()
+                    && !in_parent
+                    && state
+                        .side_parent()
+                        .is_some_and(|id| state.threads().iter().any(|t| t.thread == id && !t.archived))
+                {
+                    Some((
+                        "Add to conversation",
+                        ThreadAction::AddToConversation {
+                            thread: thread.to_owned(),
+                            quote,
+                        },
+                    ))
+                } else if state.side_source().is_some() {
+                    Some((
+                        "Ask in Side",
+                        ThreadAction::Side {
+                            thread: thread.to_owned(),
+                            quote: Some(quote),
+                        },
+                    ))
+                } else {
+                    None
+                }
+            });
+        let available = f32::from(area.size.width) - 2. * PILL_MARGIN;
+        let base = if has_md { 310. } else { 202. };
+        let width = base
+            + side_action.as_ref().map_or(0., |(_, action)| {
+                if matches!(action, ThreadAction::AddToConversation { .. }) {
+                    150.
+                } else {
+                    94.
+                }
+            });
+        let wrap = width > available;
+        let height = if wrap { PILL_HEIGHT + 29. } else { PILL_HEIGHT };
+        let (left, top) = place_in_rect(anchor, (width.min(available), height), area);
 
         let pill_btn =
             |id: &'static str, icon_name: Option<&'static str>, label: &'static str, badge: Option<&'static str>| {
                 div()
                     .id(id)
+                    .flex_none()
                     .h(px(26.))
                     .px(px(8.))
                     .rounded(px(style::RADIUS_S))
@@ -250,7 +304,8 @@ impl AgentSurface {
             .absolute()
             .left(px(left))
             .top(px(top))
-            .h(px(PILL_HEIGHT))
+            .h(px(height))
+            .when(wrap, |d| d.w(px(available)).flex_wrap().justify_center())
             .px(px(4.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(p.elevated()))
@@ -290,6 +345,36 @@ impl AgentSurface {
             })),
         );
 
+        if let Some((label, action)) = side_action {
+            let id = controls::control_id(&action);
+            let enter = action.clone();
+            pill = pill.child(
+                pill_btn(
+                    if state.in_side() {
+                        "add-to-conversation"
+                    } else {
+                        "ask-in-side"
+                    },
+                    None,
+                    label,
+                    None,
+                )
+                .relative()
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(label)
+                .text_color(rgb(evidence::link_ink(p)))
+                .focus(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(self.control(id, false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.action(action.clone(), w, cx);
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.action(enter.clone(), w, cx);
+                })),
+            );
+        }
         Some(deferred(pill).with_priority(1))
     }
 

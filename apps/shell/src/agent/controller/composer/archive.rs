@@ -71,6 +71,11 @@ impl Composer {
         let Some(archive) = &mut self.archive else {
             return;
         };
+        if state.side().is_some()
+            && let Some(thread) = state.thread()
+        {
+            archive.followups.insert(thread.to_owned());
+        }
         let last = &archive.latest;
         let active = self
             .active_unsent
@@ -135,6 +140,10 @@ impl Composer {
         draft: &UnsentThreadDraft,
     ) {
         self.active_unsent = Some(draft.id.clone());
+        if let Some(side) = &draft.side {
+            state.begin_side(side);
+            return;
+        }
         state.choose_destination(draft.project.clone());
         state.restore_new_thread_pick(
             draft.instance.as_deref(),

@@ -48,6 +48,7 @@ mod picker;
 mod quotes;
 mod reviews;
 mod shares;
+mod side;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -204,7 +205,7 @@ impl Render for AgentSurface {
         let parent = controller
             .review_parent
             .as_ref()
-            .filter(|_| in_thread && state.attached_parent().is_some() && viewport_width >= style::WIDE_FROM);
+            .filter(|_| in_thread && state.beside_parent().is_some() && viewport_width >= style::WIDE_FROM);
         if let Some(grab) = self.resize_grab {
             grab.preview(&mut widths);
         }
@@ -511,6 +512,11 @@ impl Render for AgentSurface {
                     "Agent is not reachable",
                     "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
                 )
+            } else if state.in_side() {
+                (
+                    "Ask in Side",
+                    "The parent keeps working. Send text or a quote here. To bring an answer back, select the part you want and choose Add to conversation.".into(),
+                )
             } else if state.no_harness() {
                 (
                     "No harness is on",
@@ -524,9 +530,10 @@ impl Render for AgentSurface {
                     "The Agent sees which windows are open when a thread starts or your desktop changes. It only reads your clipboard or captures a window or display when you share them.".into(),
                 )
             };
-            let hints = state.connected() && !state.no_harness() && state.missing_model().is_none();
+            let hints = !state.in_side() && state.connected() && !state.no_harness() && state.missing_model().is_none();
 
-            let show_model_actions = state.connected()
+            let show_model_actions = !state.in_side()
+                && state.connected()
                 && !state.no_harness()
                 && (state.missing_model().is_some() || state.no_models_available());
             let hint = |key: &'static str, says: &'static str| {
@@ -636,7 +643,7 @@ impl Render for AgentSurface {
                                 )),
                         )
                     })
-                    .when(state.connected() && state.no_harness(), |d| {
+                    .when(!state.in_side() && state.connected() && state.no_harness(), |d| {
                         d.child(div().pt(px(6.)).flex().child(self.primary_button(
                             "empty-open-settings",
                             "Open Lever Settings",
@@ -732,12 +739,21 @@ impl Render for AgentSurface {
                 .children(self.activity_strip(&controller, p, window, cx))
             })
             .when(
-                view != View::Form && state.task_parent().is_none() && !self.picker_open,
+                view != View::Form
+                    && state.task_parent().is_none()
+                    && (!state.in_side() || !in_thread)
+                    && !self.picker_open,
                 |main| main.child(self.project_bar(&controller, column, p, cx)),
             )
-            .when(in_thread && state.task_parent().is_some(), |main| {
-                main.child(self.review_identity(&controller, column, p, cx))
-                    .children(self.review_ownership(&controller, column, p, cx))
+            .when(
+                in_thread && (state.task_parent().is_some() || state.in_side()),
+                |main| {
+                    main.child(self.related_identity(&controller, column, p, cx))
+                        .children(self.review_ownership(&controller, column, p, cx))
+                },
+            )
+            .when(in_thread && !self.picker_open, |main| {
+                main.children(self.side_details(&controller, parent.is_some(), p, cx))
             })
             .when(in_thread, |main| {
                 main.children(self.waiting_reviews(state, state.thread(), main_width, p, cx))
@@ -1356,7 +1372,7 @@ impl Render for AgentSurface {
                     .flatten()
                     .map(|divider| self.column_handle(divider, parent_width, state, p, cx)),
             )
-            .children(self.selection_pill(p, window, cx))
+            .children(self.selection_pill(state, p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
             .children(self.header_menu_layer(&controller, p, cx))
             .children(self.lightbox_layer(p, cx))

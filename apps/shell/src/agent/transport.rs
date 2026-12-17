@@ -301,6 +301,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RememberThread(_) => continue,
                 AgentCommand::OpenRequest(_) => "open-request",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
+                AgentCommand::SideParent { .. } => "side-parent",
+                AgentCommand::PromoteSide { .. } => "promote-side",
                 AgentCommand::ReviewParent { .. } => "review-parent",
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
@@ -318,7 +320,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ChooseProject { .. } => "choose-project",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
-                AgentCommand::Send { .. } | AgentCommand::Recheck { .. } => "send",
+                AgentCommand::Send { .. } | AgentCommand::AskSide(_) | AgentCommand::Recheck { .. } => "send",
                 AgentCommand::ReadAttachment { .. } => "read-attachment",
                 AgentCommand::SetModel { .. } => "set-model",
                 AgentCommand::SetEffort { .. } => "set-effort",
@@ -341,6 +343,9 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
+                AgentCommand::SideParent { thread } => ClientRequest::SideParent { thread },
+                AgentCommand::AskSide(request) => ClientRequest::AskSide(*request),
+                AgentCommand::PromoteSide { thread, parent } => ClientRequest::PromoteSide { thread, parent },
                 AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },

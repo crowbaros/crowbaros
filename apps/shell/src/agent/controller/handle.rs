@@ -881,7 +881,7 @@ impl AgentController {
                 self.stop_turn(&mut effects);
             }
             AgentIntent::StopParent { child, parent } => {
-                if self.state.thread() == Some(child.as_str())
+                if self.composer.active_key(&self.state) == child
                     && let Some(record) = self.in_hand.review.parent(&self.state)
                     && record.thread() == Some(parent.as_str())
                     && self.state.can_stop_parent(&record)

@@ -243,6 +243,10 @@ impl AgentController {
                     return;
                 }
             }
+            Run::Side(text) => {
+                self.open_side(Some(text), None, effects);
+                return;
+            }
             Run::New => {
                 if typed {
                     self.set_composer_text("", effects);
@@ -380,6 +384,69 @@ impl AgentController {
             return;
         }
         if self.state.needs_first_run_card() {
+            return;
+        }
+        if self.state.in_side() {
+            if !staged_images.is_empty()
+                || !staged_documents.is_empty()
+                || staged_quotes.iter().any(|q| !q.images.is_empty())
+            {
+                return self.refuse("Send text and text quotes only to Side.".into(), effects);
+            }
+            if !self.state.can_send() || !self.state.configured() {
+                return;
+            }
+            if is_slash_command && self.state.side_draft().is_some() {
+                self.composer.save_unsent_text(&self.state, &query);
+            }
+            let owner = self.composer.active_key(&self.state);
+            let key = self.composer.next_key(&owner);
+            let text = compose_message_with_quotes(&staged_quotes, trimmed);
+            let command = if let Some(source) = self.state.side_draft() {
+                let Some(draft_key) = key.clone() else {
+                    return self.refuse(
+                        "Side could not save this question. Check local storage and try again.".into(),
+                        effects,
+                    );
+                };
+                AgentCommand::AskSide(Box::new(crowbar_protocol::lever::AskSide {
+                    source: source.clone(),
+                    draft_key,
+                    text,
+                }))
+            } else {
+                AgentCommand::Send {
+                    draft_key: None,
+                    project: None,
+                    thread: self.state.thread().map(str::to_owned),
+                    instance: None,
+                    text,
+                    mode: None,
+                    model: None,
+                    effort: None,
+                    shares: Vec::new(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                }
+            };
+            self.state.begin_sending();
+            self.shares.close_share_menu();
+            self.composer.forget_removed_quotes();
+            self.composer.attachment_notice = None;
+            self.composer.submit(
+                Submission {
+                    key,
+                    owner,
+                    text: query,
+                    quotes: staged_quotes.iter().map(|q| q.id).collect(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                },
+                AgentEffect::SendLeverCommand(command),
+                effects,
+            );
+            self.reconcile_ui(effects);
+            effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
         }
         if self.state.draft_project().is_some() && (self.project().browse_loading || self.project().saving) {

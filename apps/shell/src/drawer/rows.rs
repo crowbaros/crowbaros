@@ -320,10 +320,16 @@ pub(crate) fn thread_row(
         n => Some(format!("{n} subagents")),
     };
     let independent = thread
-        .parent
+        .side
         .as_ref()
-        .filter(|p| p.independent)
-        .map(|_| "Independent".to_owned());
+        .map(|s| if s.independent { "Independent" } else { "Side" }.to_owned())
+        .or_else(|| {
+            thread
+                .parent
+                .as_ref()
+                .filter(|p| p.independent)
+                .map(|_| "Independent".to_owned())
+        });
     let queued = (thread.queued && thread.waiting).then(|| "Queued".to_owned());
     let notes: Vec<String> = [independent, subagents, waits, queued].into_iter().flatten().collect();
     ThreadRow {
@@ -380,7 +386,7 @@ pub(crate) fn draft_row(
         title: draft.title(),
         stand: Stand::Draft,
         model,
-        notes: None,
+        notes: draft.side.is_some().then(|| "Side".to_owned()),
         reviews: Vec::new(),
         harness,
         unread: false,
@@ -391,6 +397,7 @@ pub(crate) fn draft_row(
 #[derive(Default)]
 pub(crate) struct ReviewActivity {
     has_other_tasks: bool,
+    has_side: bool,
     updated: i64,
     waiting: usize,
     working: usize,
@@ -404,13 +411,17 @@ pub(crate) fn review_activity<'a>(
 ) -> std::collections::HashMap<&'a str, ReviewActivity> {
     let mut activity = std::collections::HashMap::new();
     for child in threads.iter().filter(|t| !t.archived) {
-        let Some(parent) = child.parent.as_deref().filter(|p| !p.independent) else {
+        let task = child.parent.as_deref().filter(|p| !p.independent);
+        let side = child.side.as_deref().filter(|p| !p.independent);
+        let Some(parent) = task
+            .map(|t| t.thread.as_str())
+            .or_else(|| side.map(|s| s.thread.as_str()))
+        else {
             continue;
         };
-        let entry = activity
-            .entry(parent.thread.as_str())
-            .or_insert_with(ReviewActivity::default);
-        entry.has_other_tasks |= !parent.kind.is_review();
+        let entry = activity.entry(parent).or_insert_with(ReviewActivity::default);
+        entry.has_other_tasks |= task.is_some_and(|parent| !parent.kind.is_review());
+        entry.has_side |= side.is_some();
         entry.updated = entry.updated.max(child.updated);
         if child.waiting {
             entry.waiting += 1;
@@ -441,7 +452,13 @@ impl ThreadRow {
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Ago(super::style::ago(now, a.updated));
         }
-        let noun = if a.has_other_tasks { "task" } else { "review" };
+        let noun = if a.has_side {
+            "thread"
+        } else if a.has_other_tasks {
+            "task"
+        } else {
+            "review"
+        };
         let mut notes = Vec::new();
         for (count, stand, label) in [
             (a.waiting, Stand::Waiting, "waiting"),
@@ -638,6 +655,7 @@ mod tests {
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
             copy: None,
+            side: None,
             order: None,
             project: None,
             project_choices: Vec::new(),
@@ -1196,6 +1214,7 @@ mod tests {
         assert!(row.name().contains("Draft"));
 
         let unsent = UnsentThreadDraft {
+            side: None,
             project: None,
             mode: None,
             effort: None,

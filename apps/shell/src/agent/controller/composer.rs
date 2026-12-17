@@ -512,6 +512,7 @@ impl Composer {
             ..Default::default()
         };
         if active {
+            draft.side = state.side_draft().cloned().map(Box::new);
             Self::save_picks(&mut draft, state);
         }
         draft
@@ -544,6 +545,12 @@ impl Composer {
     }
 
     pub(super) fn put_away_blank(&mut self, state: &AgentState) {
+        if state.in_side() {
+            if let Some(thread) = state.thread() {
+                self.keep_followup(thread);
+            }
+            return;
+        }
         if let Some(id) = &self.active_unsent
             && state.thread().is_none()
             && !self.unsent_threads.iter().any(|draft| &draft.id == id)

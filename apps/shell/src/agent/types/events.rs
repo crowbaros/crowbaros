@@ -37,6 +37,7 @@ pub(crate) struct StatusInfo {
 pub(crate) struct ResumedThread {
     pub(crate) suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     pub(crate) parent: Option<Box<TaskParent>>,
+    pub(crate) side: Option<Box<crowbar_protocol::lever::SideOrigin>>,
     pub(crate) earlier_tasks: Vec<TaskSummary>,
     pub(crate) thread: String,
     pub(crate) title: String,
@@ -355,6 +356,14 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
+    AskSide(Box<crowbar_protocol::lever::AskSide>),
+    SideParent {
+        thread: String,
+    },
+    PromoteSide {
+        thread: String,
+        parent: String,
+    },
     Promote {
         thread: String,
         task: String,

@@ -147,6 +147,7 @@ fn parses_every_lever_surface_message() {
         Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
                 copy: None,
+                side: None,
                 order: None,
                 project: None,
                 project_choices: Vec::new(),
@@ -659,6 +660,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             effort: None,
             thread: "t-2".into(),
@@ -1688,6 +1690,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
             resumed: Some(Box::new(ResumedThread {
                 suggestion: None,
                 parent: None,
+                side: None,
                 earlier_tasks: Vec::new(),
                 effort: None,
                 thread: "t-bg".into(),
@@ -1881,6 +1884,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
             resumed: Some(Box::new(ResumedThread {
                 suggestion: None,
                 parent: None,
+                side: None,
                 earlier_tasks: Vec::new(),
                 effort: None,
                 thread: "t-1".into(),
@@ -2421,6 +2425,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
             resumed: Some(Box::new(ResumedThread {
                 suggestion: None,
                 parent: None,
+                side: None,
                 earlier_tasks: Vec::new(),
                 effort: None,
                 thread: "t-1".into(),
@@ -2711,6 +2716,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             effort: None,
             thread: "t-2".into(),
@@ -3011,6 +3017,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
         copy: None,
+        side: None,
         order: None,
         project: None,
         project_choices: Vec::new(),
@@ -4412,6 +4419,7 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Test".into(),
@@ -4497,6 +4505,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             resumed: Some(Box::new(ResumedThread {
                 suggestion: None,
                 parent: None,
+                side: None,
                 earlier_tasks: Vec::new(),
                 thread: "t-a".into(),
                 title: "Thread A".into(),
@@ -4576,6 +4585,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-b".into(),
             title: "Thread B".into(),
@@ -4616,6 +4626,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
                 copy: None,
+                side: None,
                 order: None,
                 project: None,
                 project_choices: Vec::new(),
@@ -4866,6 +4877,7 @@ fn queued_recovery_keeps_the_new_composer_selected() {
         AgentEvent::Recovered(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "old".into(),
             title: "Old".into(),
@@ -6740,6 +6752,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Alpha".into(),
@@ -6872,6 +6885,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Move".into(),
@@ -7208,6 +7222,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Mode check".into(),

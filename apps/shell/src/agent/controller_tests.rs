@@ -7,6 +7,7 @@
 mod changes;
 mod projects;
 mod requests;
+mod side;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{
@@ -531,6 +532,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         threads: vec![
             ThreadSummary {
                 copy: None,
+                side: None,
                 order: None,
                 project: None,
                 project_choices: Vec::new(),
@@ -558,6 +560,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             },
             ThreadSummary {
                 copy: None,
+                side: None,
                 order: None,
                 project: None,
                 project_choices: Vec::new(),
@@ -595,6 +598,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -619,6 +623,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
         title: "Second".into(),
@@ -704,6 +709,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -844,6 +850,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -880,6 +887,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -1060,6 +1068,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
         resumed: Some(Box::new(crate::agent::types::ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: "t-b".into(),
             title: "Thread B".into(),
@@ -1391,6 +1400,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-clip".into(),
         title: "Clipboard".into(),
@@ -1995,6 +2005,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-cap".into(),
         title: "Capture".into(),
@@ -2152,6 +2163,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-calc".into(),
         title: "Calc".into(),
@@ -2448,6 +2460,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-busy".into(),
         title: "Busy".into(),
@@ -3385,6 +3398,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "Work in terminal".into(),
@@ -3617,6 +3631,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "Edit notes".into(),
@@ -3860,6 +3875,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "Install the tools".into(),
@@ -5022,6 +5038,7 @@ fn answering_structured_question_emits_answer_question_command() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-q".into(),
         title: "Question".into(),
@@ -5131,6 +5148,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-qa".into(),
         title: "Q&A flow".into(),
@@ -5341,6 +5359,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-asks".into(),
         title: "Asks".into(),
@@ -5574,6 +5593,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
         let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: tid.into(),
             title: "Q&A empty draft".into(),
@@ -5768,6 +5788,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
     let resumed_thread = ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-prog".into(),
         title: "Progress".into(),
@@ -5862,6 +5883,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
 fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
         copy: None,
+        side: None,
         order: None,
         project: None,
         project_choices: Vec::new(),
@@ -5905,6 +5927,7 @@ fn controller_with_two_threads() -> AgentController {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -6067,6 +6090,7 @@ fn controller_with_a_draft_behind() -> AgentController {
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
         title: "Second".into(),
@@ -6247,6 +6271,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
         title: "Second".into(),
@@ -6303,6 +6328,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
     let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -6410,6 +6436,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
         title: "Second".into(),
@@ -6493,6 +6520,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
         AgentEvent::Resumed(super::types::ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: id.into(),
             title: title.into(),
@@ -6572,6 +6600,7 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -6815,6 +6844,7 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -6976,6 +7006,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
         title: "Second".into(),
@@ -7249,6 +7280,7 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "First".into(),
@@ -7609,6 +7641,7 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-off".into(),
         title: "Work".into(),
@@ -8014,6 +8047,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         suggestion: None,
         parent: None,
+        side: None,
         earlier_tasks: Vec::new(),
         thread: "t-cmd".into(),
         title: "Commands".into(),
@@ -8234,6 +8268,7 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
         AgentEvent::Resumed(ResumedThread {
             suggestion: None,
             parent: None,
+            side: None,
             earlier_tasks: Vec::new(),
             thread: thread.into(),
             title: thread.into(),

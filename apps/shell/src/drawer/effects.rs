@@ -286,6 +286,7 @@ const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was
 /// stops waiting and the person can send it again.
 fn not_sent(tx: &crate::events::Sender, command: &agent::types::AgentCommand, message: &str) {
     let draft_key = match command {
+        agent::types::AgentCommand::AskSide(request) => Some(request.draft_key.clone()),
         agent::types::AgentCommand::Send { draft_key, .. } => draft_key.clone(),
         _ => None,
     };
