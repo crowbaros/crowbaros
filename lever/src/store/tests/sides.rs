@@ -52,31 +52,40 @@ fn a_v36_project_with_a_copy_and_actions_gains_side() {
     check_side_upgrade(36);
 }
 
+#[test]
+fn a_v37_project_with_a_moved_thread_gains_side() {
+    check_side_upgrade(37);
+}
+
 const SCRIPTS: &str = r#"[{"name":"Build","command":"make"}]"#;
 const GRANTS: &str = r#"[{"command":"make setup"}]"#;
 
+const MOVED_FROM: [u8; 32] = [7; 32];
+
 fn save_copy_and_actions(store: &Store) {
+    begin_thread(store, "worker", "Copy work");
     store
         .conn
         .execute_batch(
-            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
-             VALUES ('copy-1','p-book','first','{}','folder','chapter','{\"source\":{\"path\":\"/work/Book\"}}');
-             UPDATE threads SET copy_id='copy-1' WHERE id='parent';",
+            "INSERT INTO projects(id,name) VALUES ('p-notes','Notes');
+             INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
+             VALUES ('copy-1','p-notes','first','{}','folder','chapter','{\"source\":{\"path\":\"/work/Notes\"}}');
+             UPDATE threads SET project_id='p-notes',project_state='chosen',copy_id='copy-1' WHERE id='worker';",
         )
         .unwrap();
     store
         .conn
         .execute(
-            "UPDATE projects SET scripts=?1,trusted_setup=?2 WHERE id='p-book'",
+            "UPDATE projects SET scripts=?1,trusted_setup=?2 WHERE id='p-notes'",
             [SCRIPTS, GRANTS],
         )
         .unwrap();
 }
 
 fn check_copy_and_actions(store: &Store) {
-    let copy = store.get_thread("parent").unwrap().unwrap().copy.unwrap();
+    let copy = store.get_thread("worker").unwrap().unwrap().copy.unwrap();
     assert_eq!(copy.copy_id, "copy-1");
-    assert_eq!(copy.copy_source, "/work/Book");
+    assert_eq!(copy.copy_source, "/work/Notes");
     assert_eq!(copy.copy_branch.as_deref(), Some("chapter"));
     let (setup, scripts, grants): (Option<String>, String, String) = store
         .conn
@@ -92,6 +101,18 @@ fn check_copy_and_actions(store: &Store) {
     assert_eq!(grants, GRANTS);
 }
 
+fn check_moved_from(store: &Store) {
+    let moved: (String, [u8; 32]) = store
+        .conn
+        .query_row(
+            "SELECT moved_from_cwd,moved_from_folder FROM threads WHERE id='parent'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(moved, ("/work/Old".to_owned(), MOVED_FROM));
+}
+
 fn check_side_upgrade(version: u32) {
     let store = store_in_temp(&format!("side-migration-{version}"));
     project(&store);
@@ -99,6 +120,15 @@ fn check_side_upgrade(version: u32) {
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
     if version >= 36 {
         save_copy_and_actions(&store);
+    }
+    if version >= 37 {
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET moved_from_cwd='/work/Old',moved_from_folder=?1 WHERE id='parent'",
+                [MOVED_FROM],
+            )
+            .unwrap();
     }
     store.conn.execute_batch("DROP TABLE thread_sides;").unwrap();
     store
@@ -119,13 +149,16 @@ fn check_side_upgrade(version: u32) {
     if version >= 36 {
         check_copy_and_actions(&store);
     }
+    if version >= 37 {
+        check_moved_from(&store);
+    }
     assert!(store.get_thread("parent").unwrap().unwrap().side.is_none());
     open_side(&store, 1);
     assert_eq!(store.attached_children("parent", None).unwrap(), ["aside"]);
     assert_eq!(store.attached_children("parent", Some(1)).unwrap(), ["aside"]);
     assert!(store.attached_children("parent", Some(2)).unwrap().is_empty());
     let listed = store.list_threads().unwrap();
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 2 + usize::from(version >= 36));
     let side = listed.iter().find(|t| t.id == "aside").unwrap();
     assert_eq!(side.project.as_deref(), Some("p-book"));
     assert_eq!(side.side.as_ref().unwrap().context, SideContext::Checking);
@@ -148,6 +181,9 @@ fn check_side_upgrade(version: u32) {
     assert_eq!(origin.thread, "parent");
     if version >= 36 {
         check_copy_and_actions(&store);
+    }
+    if version >= 37 {
+        check_moved_from(&store);
     }
     store.delete_thread("parent", 21).unwrap();
     assert!(store.side_origin("aside").unwrap().is_some());
