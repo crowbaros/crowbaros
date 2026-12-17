@@ -6,7 +6,7 @@ use super::dispatch::PeerState;
 use super::share_ledger::ShareLedger;
 use super::shares::WaitingShare;
 use super::turns::TurnTracker;
-use super::wire::{Broadcast, PeerReply, ReplyFrame, mcp_result};
+use super::wire::{Broadcast, PeerReply, ReplyFrame, ThreadChange, mcp_result, thread_updated};
 use std::ops::{Deref, DerefMut};
 
 /// The shares part's ledger, with the turns it is kept beside and the
@@ -33,6 +33,11 @@ impl DerefMut for ShareCards<'_> {
 impl<'a> ShareCards<'a> {
     pub(super) fn new(turns: &'a mut TurnTracker, peers: &'a mut PeerState) -> Self {
         Self { turns, peers }
+    }
+
+    pub(super) fn restore_answer(&mut self, request_id: &str) -> Option<Broadcast> {
+        let thread = self.answer_fell_through(request_id)?;
+        Some(thread_updated(thread, ThreadChange::default()))
     }
 
     /// The event for a card the person answered while it waited, whatever

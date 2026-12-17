@@ -7039,22 +7039,43 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     );
     let req_id = share_req.message["request"].as_str().unwrap().to_string();
 
+    let watch = svc.handle_request(3, false, false, &json!({"op":"list","watch":true}), &mut log);
+    assert!(watch.subscribe.is_some());
+    let waiting = &watch.reply.unwrap()["threads"][0];
+    assert_eq!(waiting["waiting"], true);
+    let link = &waiting["pending"][0]["link"];
+    assert_eq!(link["request"], req_id);
+    assert_eq!(link["share"], true);
+
+    let answer = json!({"op":"answer-share", "thread":tid, "request":req_id, "answer":"allowance"});
+    let started = svc.handle_request(1, false, false, &answer, &mut log);
+    assert!(started.reply.is_none());
+    let resolving = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    assert_eq!(resolving["waiting"], false);
+    assert!(resolving.get("pending").is_none());
+    let rejected = wait_capture(&mut svc, &mut log);
+    assert_eq!(rejected.replies.len(), 1);
+    assert_eq!(rejected.replies[0].peer_id, 1);
+    assert_eq!(rejected.replies[0].message["code"], "not-shared");
+    let restored = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    assert_eq!(restored["waiting"], true);
+    assert_eq!(&restored["pending"][0]["link"], link);
+    for broadcasts in [started.broadcasts, rejected.broadcasts] {
+        assert!(
+            broadcasts
+                .iter()
+                .any(|b| b.thread_id == tid && b.message["event"] == "thread-updated")
+        );
+    }
+
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
-    let (ans_reply, _, mut other_replies) = request_with_capture(
-        &mut svc,
-        1,
-        false,
-        false,
-        &json!({
-            "op": "answer-share",
-            "thread": tid,
-            "request": req_id,
-            "answer": "allowance"
-        }),
-        &mut log,
-    );
+    let (ans_reply, _, mut other_replies) = request_with_capture(&mut svc, 1, false, false, &answer, &mut log);
     assert_eq!(ans_reply.unwrap()["reply"], "ok");
+    let answered = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    assert_eq!(answered["waiting"], false);
+    assert!(answered.get("pending").is_none());
     other_replies.extend(svc.on_wake(&mut log).replies);
+    assert_eq!(other_replies.iter().filter(|r| r.peer_id == 70).count(), 1);
     let mcp_reply = other_replies
         .iter()
         .find(|r| r.peer_id == 70)

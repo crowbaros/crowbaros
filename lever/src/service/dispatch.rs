@@ -303,17 +303,25 @@ impl Service {
                 thread,
                 request,
                 answer,
-            } => match self.handle_answer_share(peer_id, &thread, &request, &answer) {
-                ShareAnswer::Given(outcome) => outcome,
-                ShareAnswer::DrawWait(wait) => self.start_draw_wait(
-                    wait.peer_id,
-                    &thread,
-                    wait.turn,
-                    wait.subagent_id,
-                    wait.op,
-                    Some(wait.answer),
-                ),
-            },
+            } => {
+                let mut outcome = match self.handle_answer_share(peer_id, &thread, &request, &answer) {
+                    ShareAnswer::Given(outcome) => outcome,
+                    ShareAnswer::DrawWait(wait) => self.start_draw_wait(
+                        wait.peer_id,
+                        &thread,
+                        wait.turn,
+                        wait.subagent_id,
+                        wait.op,
+                        Some(wait.answer),
+                    ),
+                };
+                if outcome.reply.is_none() {
+                    outcome
+                        .broadcasts
+                        .push(wire::thread_updated(&thread, wire::ThreadChange::default()));
+                }
+                outcome
+            }
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
