@@ -16,7 +16,7 @@ impl History {
         let identity = path
             .ancestors()
             .find_map(|folder| owner["folder_identities"].get(folder.to_str().unwrap()))
-            .unwrap();
+            .unwrap_or(&owner["folder_identities"]);
         json!({"project":project, "cwd":path, "folder_identity":identity})
     }
 }

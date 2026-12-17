@@ -110,14 +110,26 @@ fn changing_a_replacement_rechecks_the_reviewed_identity_and_every_affected_thre
 
 #[test]
 fn undo_cannot_return_to_a_replacement_in_an_additional_folder() {
-    let mut h = History::with_caller_in("Book");
+    undo_after_replacement("Manual/Pictures");
+}
+
+#[test]
+fn undo_through_a_link_rechecks_the_additional_folder_before_returning() {
+    undo_after_replacement("Current");
+}
+
+fn undo_after_replacement(cwd: &str) {
+    let mut h = History::in_folders("Book", cwd);
     let mut request = h.move_request();
     h.settle();
     let project = request["from"]["project"].clone();
     let original = h.dir.0.join("Manual/Pictures");
     h.project(json!({"op":"add-project-folder","project":project,"path":original}));
     h.matched("project_id IS NOT NULL");
-    request["from"] = h.place(&project, "Manual/Pictures");
+    request["from"] = h.place(&project, cwd);
+    h.project(request.clone());
+    h.project(reversed(&request));
+    h.assert_at(&request["from"]);
     h.project(request.clone());
     let mut repair = h.repair(&project, "Manual/Pictures");
     fs::rename(&original, h.dir.0.join("Original pictures")).unwrap();

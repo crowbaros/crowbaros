@@ -170,12 +170,23 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkingFolderIdentity {
+    Registered(DirectoryIdentity),
+    Alias(BTreeMap<String, DirectoryIdentity>),
+}
+
 impl ProjectSummary {
-    pub fn folder_identity(&self, cwd: &str) -> Option<&DirectoryIdentity> {
-        std::path::Path::new(cwd)
+    pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {
+        if let Some(identity) = std::path::Path::new(cwd)
             .ancestors()
             .find_map(|path| self.folder_identities.get(path.to_str()?))
-            .or_else(|| self.folder_identities.get(&self.primary))
+        {
+            return Some(WorkingFolderIdentity::Registered(identity.clone()));
+        }
+        self.folder_identities.get(&self.primary)?;
+        Some(WorkingFolderIdentity::Alias(self.folder_identities.clone()))
     }
 }
 

@@ -9,10 +9,7 @@ impl ProjectFormState {
         let (primary, folder_identity) = match project {
             Some(id) => {
                 let p = self.get(id)?;
-                (
-                    p.primary.as_str(),
-                    Some(p.folder_identity(cwd.unwrap_or(&p.primary))?.clone()),
-                )
+                (p.primary.as_str(), Some(p.folder_identity(cwd.unwrap_or(&p.primary))?))
             }
             None => (self.browse_home.as_deref()?, None),
         };

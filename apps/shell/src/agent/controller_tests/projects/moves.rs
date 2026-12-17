@@ -296,6 +296,41 @@ fn a_background_move_or_replacement_clears_unsent_shares_when_only_the_lists_arr
 }
 
 #[test]
+fn a_link_keeps_every_possible_folder_in_the_review_until_it_changes() {
+    use crate::agent::controller::ClipboardShareMode;
+    use crowbar_protocol::lever::WorkingFolderIdentity;
+    let mut ctrl = conversation();
+    let mut row = ctrl.state().threads()[0].clone();
+    row.cwd = "/home/person/Current".into();
+    ctrl.handle_event(AgentEvent::Threads {
+        threads: vec![row],
+        finished: false,
+    });
+    let mut projects = destinations();
+    projects[0].folders.push("/work/Images".into());
+    projects[0]
+        .folder_identities
+        .insert("/work/Images".into(), DirectoryIdentity("1:5".into()));
+    ctrl.handle_event(AgentEvent::Projects(projects.clone(), None));
+    act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+    compare(&mut ctrl, Some("two"), None);
+    let ProjectPanel::ReviewMove { request, .. } = &ctrl.project().panel else {
+        unreachable!()
+    };
+    assert_eq!(
+        request.from.folder_identity,
+        Some(WorkingFolderIdentity::Alias(projects[0].folder_identities.clone()))
+    );
+    projects[0]
+        .folder_identities
+        .insert("/work/Images".into(), DirectoryIdentity("1:6".into()));
+    ctrl.handle_event(AgentEvent::Projects(projects, None));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+    assert!(ctrl.project().error.is_some());
+}
+
+#[test]
 fn a_working_thread_stays_put_and_stop_remains_available_during_review() {
     let mut ctrl = conversation();
     compare(&mut ctrl, Some("two"), Some("Chosen"));

@@ -12,7 +12,7 @@ fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
         (Some(project), Some(identity)) => projects
             .iter()
             .find(|p| p.id == *project)
-            .is_some_and(|p| p.folder_identity(&location.cwd) == Some(identity)),
+            .is_some_and(|p| p.folder_identity(&location.cwd).as_ref() == Some(identity)),
         _ => false,
     }
 }

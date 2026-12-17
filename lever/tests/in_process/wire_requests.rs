@@ -312,7 +312,9 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             to: crowbar_protocol::lever::ThreadLocation {
                 project: Some("p-book".into()),
                 cwd: "/work/book".into(),
-                folder_identity: Some(crowbar_protocol::lever::DirectoryIdentity("1:2".into())),
+                folder_identity: Some(crowbar_protocol::lever::WorkingFolderIdentity::Registered(
+                    crowbar_protocol::lever::DirectoryIdentity("1:2".into()),
+                )),
             },
         })),
         ClientRequest::MakeProject {

@@ -17,7 +17,7 @@ use super::thread::{
     ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire,
     PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument,
     SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
-    TurnText, TurnsWire, WaitWire,
+    TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -124,7 +124,7 @@ pub struct ThreadLocation {
     pub project: Option<String>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder_identity: Option<DirectoryIdentity>,
+    pub folder_identity: Option<WorkingFolderIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
