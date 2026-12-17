@@ -60,12 +60,7 @@ impl PendingLaunch {
             Some(CopySetup::Attempt {
                 thread, action, result, ..
             }) => {
-                let active = service.pending_actions.has_initial_script(thread)
-                    || service
-                        .mcp
-                        .launches
-                        .values()
-                        .any(|launch| launch.setup.as_ref().is_some_and(|setup| setup.thread == *thread));
+                let active = service.pending_actions.has_initial_script(thread) || service.setup_pending(thread);
                 if !active
                     && existing
                     && self.source.is_none()
@@ -142,6 +137,13 @@ impl PendingLaunch {
 }
 
 impl Service {
+    pub(in crate::service) fn setup_pending(&self, thread: &str) -> bool {
+        self.mcp
+            .launches
+            .values()
+            .any(|launch| launch.setup.as_ref().is_some_and(|setup| setup.thread == thread))
+    }
+
     pub(super) fn start_launch_setup(
         &mut self,
         peer: u64,
