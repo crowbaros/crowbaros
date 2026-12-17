@@ -1,4 +1,5 @@
 mod automatic;
+mod captures;
 mod history;
 mod reviews;
 

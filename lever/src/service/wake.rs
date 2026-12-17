@@ -150,6 +150,10 @@ impl Service {
                     starts.push((start, result.destination.and_then(Result::ok)));
                     continue;
                 }
+                ProjectCheck::Capture { id, cwd, .. } => {
+                    self.checked_capture(id, &cwd, result.destination, &mut effects, log);
+                    continue;
+                }
                 ProjectCheck::Catalog { .. } => {
                     if let Some(peer) = peer_id {
                         self.checked_catalog_folder(peer, result.destination.and_then(Result::ok));

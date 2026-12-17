@@ -91,6 +91,11 @@ pub(in super::super) enum ProjectCheck {
         start: AutomaticStart,
         reserved: Vec<Folder>,
     },
+    Capture {
+        id: u64,
+        cwd: String,
+        reserved: Vec<Folder>,
+    },
     Catalog {
         cwd: String,
         reserved: Vec<Folder>,
@@ -155,6 +160,7 @@ impl ProjectCheck {
         match self {
             Self::Destination { .. }
             | Self::Automatic { .. }
+            | Self::Capture { .. }
             | Self::Catalog { .. }
             | Self::Probe { .. }
             | Self::Folders(_)
@@ -509,6 +515,7 @@ impl Service {
         let destination = match &mut check {
             ProjectCheck::Automatic { start, reserved } => Some((start.cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::Destination { cwd, reserved, .. }
+            | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::Review { cwd, .. }

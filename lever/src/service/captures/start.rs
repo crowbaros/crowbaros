@@ -2,6 +2,7 @@ use super::super::SendClient;
 use super::super::Service;
 use super::super::coords::map_capture_rect;
 use super::super::decode::SendRequest;
+use super::super::ops::CapturedSend;
 use super::super::shares::{
     AnswerShareCtx, AttachedSharePayload, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion,
     act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,
@@ -564,7 +565,7 @@ impl Service {
     pub(in super::super) fn start_send_visual_captures(
         &mut self,
         client: SendClient,
-        request: SendRequest,
+        mut request: SendRequest,
         thread_id: String,
         pre_attached: AttachedSharePayload,
         visual_shares: Vec<SendShare>,
@@ -647,13 +648,19 @@ impl Service {
                 thread: Some(fulcrum_key.to_string()),
             });
         }
+        request.catalog_folder = request
+            .catalog_folder
+            .or_else(|| self.session_catalog_folder(&thread_id));
         if let Err(err) = self.submit_capture_job(
             specs,
             PendingCaptureKind::SendAttach {
-                client,
-                request: Box::new(request),
-                thread_id,
-                pre_attached,
+                send: Box::new(CapturedSend {
+                    client,
+                    request,
+                    thread_id,
+                    attached: pre_attached,
+                    refused: None,
+                }),
                 visual_shares,
             },
             ephemeral,

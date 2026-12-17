@@ -2526,6 +2526,11 @@ per-folder Models, Lever checks the working folder again. While the
 check runs, the message stays in the queue, the wait keeps its event
 and the result stays with the task. Stop still applies.
 
+For a visual Share on a project send, Lever checks the folder again
+when the capture finishes. The image stays in memory and the same
+capture goes with the message. If the folder changed, Lever refuses
+the send and discards the capture.
+
 If a probe waits for a harness to start, Lever checks the folder again
 before asking for Models or efforts. It also checks before saving or
 returning the answer. A folder change stops the probe and leaves the

@@ -914,7 +914,96 @@ impl Service {
     /// Finishes what waited on the captures that came: tool calls, inline
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
-        self.finish_captures(|service, send, effects| service.send_captured(send, effects, log))
+        self.finish_captures(|service, id, mut send, effects| {
+            if send.refused.is_none() {
+                match service.check_capture_folder(id, &send.request) {
+                    Ok(true) => {
+                        service.hold_captured_send(id, send);
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(outcome) => send.refused = Some(outcome),
+                }
+            }
+            service.send_captured(*send, effects, log);
+        })
+    }
+
+    fn check_capture_folder(&mut self, id: u64, request: &SendRequest) -> Result<bool, RequestOutcome> {
+        let cwd = if let Some(thread) = &request.thread {
+            let meta = self
+                .recorded()
+                .meta(thread)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+                .ok_or_else(|| error_outcome(ErrorCode::NoThread, "The thread is no longer available."))?;
+            let instance = request.instance.clone().or_else(|| self.resolve_thread_instance(&meta));
+            if instance.is_some_and(|instance| self.models_dir(&instance, Some(&meta.cwd)) == default_cwd()) {
+                return Ok(false);
+            }
+            meta.cwd
+        } else {
+            request.cwd.clone().unwrap_or_else(default_cwd)
+        };
+        if cwd == default_cwd() {
+            return Ok(false);
+        }
+        let reserved = self
+            .recorded()
+            .reserved_project_folders()
+            .map_err(|error| error_outcome(error.code(), error.message()))?;
+        if reserved.is_empty() {
+            return Ok(false);
+        }
+        if request.catalog_folder.is_none() {
+            return Err(error_outcome(
+                ErrorCode::ProjectError,
+                "Check the project folder and send the Share again.",
+            ));
+        }
+        let outcome = self.start_project_check(None, ProjectCheck::Capture { id, cwd, reserved });
+        if outcome.reply.is_some() {
+            return Err(outcome);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn checked_capture(
+        &mut self,
+        id: u64,
+        cwd: &str,
+        destination: Option<Result<Vec<Folder>, ProjectError>>,
+        effects: &mut Effects,
+        log: &mut Log,
+    ) {
+        let Some(mut send) = self.take_captured_send(id, effects) else {
+            return;
+        };
+        let request = &mut send.request;
+        send.refused = match destination {
+            Some(Ok(folders)) if request.catalog_folder == Some(FolderFingerprint::checked(&folders)) => {
+                if let Some(thread) = &request.thread {
+                    self.checked_thread_folder(thread, cwd, &folders).err()
+                } else {
+                    let chosen = match &request.project {
+                        Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
+                        _ => None,
+                    };
+                    match self.recorded().starting_project(chosen, &folders) {
+                        Ok(project) => {
+                            request.project = Some(project);
+                            None
+                        }
+                        Err(error) => Some(error_outcome(error.code(), error.message())),
+                    }
+                }
+            }
+            Some(Err(error)) => Some(error_outcome(error.code(), error.message())),
+            _ => Some(error_outcome(
+                ErrorCode::ProjectError,
+                "Check the project folder and send the Share again.",
+            )),
+        };
+        self.send_captured(send, effects, log);
     }
 
     /// Sends a message whose captures came, or answers that one of them did
@@ -1010,6 +1099,21 @@ impl Service {
         self.send_or_query(client, request, None, log)
     }
 
+    fn checked_thread_folder(&self, thread: &str, cwd: &str, folders: &[Folder]) -> Result<ThreadMeta, RequestOutcome> {
+        let meta = self
+            .recorded()
+            .meta(thread)
+            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+            .ok_or_else(|| error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}.")))?;
+        if meta.cwd != cwd || !self.recorded().catalog_folder_matches(thread, folders) {
+            return Err(error_outcome(
+                ErrorCode::ProjectError,
+                "The working folder changed. Check its location and try again.",
+            ));
+        }
+        Ok(meta)
+    }
+
     pub(super) fn checked_destination(
         &mut self,
         client: SendClient,
@@ -1039,19 +1143,10 @@ impl Service {
                     }
                 };
                 if let Some(thread) = target {
-                    let meta = match self.recorded().meta(thread) {
-                        Ok(Some(meta)) => meta,
-                        Ok(None) => {
-                            return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}."));
-                        }
-                        Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                    let meta = match self.checked_thread_folder(thread, cwd, &folders) {
+                        Ok(meta) => meta,
+                        Err(outcome) => return outcome,
                     };
-                    if meta.cwd != cwd || !self.recorded().catalog_folder_matches(thread, &folders) {
-                        return error_outcome(
-                            ErrorCode::ProjectError,
-                            "The working folder changed. Check its location and try again.",
-                        );
-                    }
                     if let Some((_, instance, _)) = selected
                         && let Some(instance) = instance
                             .map(str::to_owned)
