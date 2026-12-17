@@ -1,7 +1,7 @@
 pub(crate) mod copies;
 mod entries;
-pub(crate) mod history;
 mod folders;
+pub(crate) mod history;
 
 pub(crate) use folders::{CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectTarget};
 

@@ -190,8 +190,9 @@ mod tests {
         let mut gates = Vec::new();
         for _ in 0..MAX_CAPTURES {
             let (gate, wait) = mpsc::channel::<()>();
+            let started = Instant::now();
             let worker = Worker::start(&slots, move || wait.recv().ok()).unwrap();
-            assert!(worker.poll(worker.until - TIMEOUT).is_pending());
+            assert!(worker.poll(started).is_pending());
             assert_eq!(worker.poll(worker.until), Poll::Ready(None));
             gates.push(gate);
         }
@@ -200,7 +201,7 @@ mod tests {
         let until = Instant::now() + TIMEOUT;
         while Arc::strong_count(&slots) != 1 {
             assert!(Instant::now() < until);
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
         }
         assert!(Worker::start(&slots, || ()).is_some());
     }
