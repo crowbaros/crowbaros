@@ -334,3 +334,45 @@ fn a_restart_keeps_a_selected_fork_and_the_message_its_origin_link_opened() {
     let place = restored.render_snapshot().place.unwrap();
     assert_eq!((place.turn, place.message), (1, Some(ForkMessage::Message)));
 }
+
+#[test]
+fn a_fork_in_its_own_copy_still_knows_the_folder_it_was_copied_from() {
+    let mut ctrl = with_source();
+    let fork = request(&mut ctrl, ForkMessage::Reply);
+    receive(&mut ctrl, receipt(&fork));
+    receive(
+        &mut ctrl,
+        json!({"reply":"projects","projects":[{"id":"one","name":"Site","primary":"/work/site"}]}),
+    );
+    receive(
+        &mut ctrl,
+        json!({"event":"threads","threads":[
+            {"thread":"source","title":"Check dates","turns":2,"last_reply":1,"working":true,"cwd":"/work/site","project":"one"},
+            {"thread":"child","title":"Fork","turns":1,"last_reply":1,"cwd":"/work/copies/a","project":"one",
+             "copy_id":"copy-a","copy_path":"/work/copies/a","copy_source":"/work/site",
+             "fork":{"thread":"source","point":fork.point,"copy":"copy-a"}}
+        ]}),
+    );
+    receive(
+        &mut ctrl,
+        json!({"reply":"resumed","thread":"child","cwd":"/work/copies/a","turns":[
+            {"turn":1,"message":"Which day?","state":"done","answer":"Monday"}
+        ]}),
+    );
+    act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    receive(
+        &mut ctrl,
+        json!({"reply":"project-copies","before":"earlier","copies":[{"copy":{
+            "project":"one","id":"copy-b","key":"b","created_at":2,"start":"current","files":1,"bytes":1,"exclusions":[],
+            "source":{"path":"/work/site","identity":"source"},"working":{"path":"/work/copies/b","identity":"b"}
+        },"source_available":true,"working_available":true}]}),
+    );
+    let folders = ctrl.render_snapshot().fork_folders.unwrap();
+    assert_eq!(folders.source.as_deref(), Some("/work/site"));
+    assert_eq!(folders.selected.as_deref(), Some("copy-a"));
+    let make = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Create));
+    assert!(has_command(&make, |cmd| matches!(
+        cmd,
+        AgentCommand::CreateProjectCopy(c) if c.folder.as_deref() == Some("/work/site")
+    )));
+}

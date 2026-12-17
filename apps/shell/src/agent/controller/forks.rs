@@ -26,13 +26,17 @@ impl ForkFolders {
     fn new(row: &ThreadSummary, projects: &[ProjectSummary]) -> Option<Self> {
         let origin = row.fork.as_ref()?;
         let project = row.project.as_ref()?;
-        let source = projects.iter().find(|p| p.id == *project).and_then(|saved| {
-            std::iter::once(&saved.primary)
-                .chain(&saved.folders)
-                .filter(|path| Path::new(&row.cwd).starts_with(path))
-                .max_by_key(|path| path.len())
-                .cloned()
-        });
+        let source = projects
+            .iter()
+            .find(|p| p.id == *project)
+            .and_then(|saved| {
+                std::iter::once(&saved.primary)
+                    .chain(&saved.folders)
+                    .filter(|path| Path::new(&row.cwd).starts_with(path))
+                    .max_by_key(|path| path.len())
+                    .cloned()
+            })
+            .or_else(|| row.copy.as_ref().map(|copy| copy.copy_source.clone()));
         Some(Self {
             thread: row.thread.clone(),
             project: project.clone(),
