@@ -275,12 +275,15 @@ impl Protocol {
                 target,
                 result: Err(message),
             },
-            Some(Work::Open { turn, .. } | Work::CheckPrompt(turn)) => Event::SessionFailed {
-                thread_id,
-                turn,
-                message,
-                no_models: false,
-            },
+            Some(Work::Open { turn, .. } | Work::CheckPrompt(turn)) => {
+                self.launch = None;
+                Event::SessionFailed {
+                    thread_id,
+                    turn,
+                    message,
+                    no_models: false,
+                }
+            }
             Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
             Some(Work::Send { .. }) | None => {
                 self.finish(TurnOutcome::Failed(message));
@@ -525,6 +528,7 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
+        self.protocol.launch = None;
         self.protocol.checked_prompt = None;
         self.protocol.loading = None;
         self.protocol.extras = Extras::default();
