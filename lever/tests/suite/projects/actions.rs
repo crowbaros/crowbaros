@@ -126,6 +126,31 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
 }
 
 #[test]
+fn the_persons_label_edits_sent_together_all_apply() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let id = open(&mut peer, &book);
+    for change in [
+        json!({"op":"update-project","project":id,"name":"Manuscript"}),
+        json!({"op":"update-project","project":id,"pinned":true}),
+        json!({"op":"update-project","project":id,"icon":"pencil"}),
+    ] {
+        write_frame(&mut peer, &change).unwrap();
+    }
+    for _ in 0..3 {
+        let reply = read_until(&mut peer, |f| f.get("reply").is_some());
+        assert_eq!(reply["reply"], "project-updated", "{reply}");
+    }
+    let shown = ask_lever(&mut peer, json!({"op":"projects"}));
+    assert_eq!(shown["projects"][0]["name"], "Manuscript");
+    assert_eq!(shown["projects"][0]["pinned"], true);
+    assert_eq!(shown["projects"][0]["icon"], "pencil");
+}
+
+#[test]
 fn migration_and_independent_preference_saves_preserve_each_other_and_reject_stale_edits() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

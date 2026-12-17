@@ -311,14 +311,6 @@ impl Service {
         peer: u64,
         pending: PendingProjectAction,
     ) -> Result<RequestOutcome, RequestOutcome> {
-        if self.mcp.project_actions.contains_key(&peer)
-            || self.mcp.confirmations.contains_key(&peer)
-            || self.mcp.project_runs.contains_key(&peer)
-            || self.mcp.launches.contains_key(&peer)
-            || self.mcp.actions.contains_key(&peer)
-        {
-            return Err(refused("A project request is already pending on this connection."));
-        }
         let source = if let Some((thread, cwd)) = pending.caller.thread() {
             Some(LaunchCallerFolder {
                 thread: thread.to_owned(),
@@ -337,6 +329,21 @@ impl Service {
             ..Default::default()
         };
         pending.prepare_folders(self, &mut job)?;
+        if job.source.is_none()
+            && job.rules.is_none()
+            && job.targets.is_empty()
+            && matches!(pending.plan, Plan::Edit { .. })
+        {
+            return pending.apply(peer, self, &CheckedActions::default());
+        }
+        if self.mcp.project_actions.contains_key(&peer)
+            || self.mcp.confirmations.contains_key(&peer)
+            || self.mcp.project_runs.contains_key(&peer)
+            || self.mcp.launches.contains_key(&peer)
+            || self.mcp.actions.contains_key(&peer)
+        {
+            return Err(refused("A project request is already pending on this connection."));
+        }
         let outcome = self.check_project_folders(peer, ProjectCheck::Actions(Box::new(job)));
         if outcome.reply.is_none() {
             self.mcp.project_actions.insert(peer, pending);

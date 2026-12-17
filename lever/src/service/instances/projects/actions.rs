@@ -16,6 +16,7 @@ pub(in crate::service) struct ActionFolders {
     pub(in crate::service) rows: Vec<ProjectRow>,
 }
 
+#[derive(Default)]
 pub(in crate::service) struct CheckedActions {
     pub(in crate::service) source: Vec<Folder>,
     pub(in crate::service) primary: Vec<Folder>,
