@@ -392,7 +392,7 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
     click_drawer_control(&view, win, "change-view");
     assert!(heading(win, "1 file changed"));
     click_drawer_control(&view, win, "changes:3");
-    assert!(heading(win, "No files changed"));
+    assert!(heading(win, "No changes found"));
     let focused_arrow = |win: &mut VisualTestContext, label: &str| {
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let focused = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
@@ -438,7 +438,7 @@ fn unavailable_and_partial_histories_are_distinct_from_complete_counts() {
     use crowbar_protocol::lever::ChangeSummary;
     let label = |files, incomplete| super::super::changes::label(ChangeSummary { files, incomplete });
     assert_eq!(label(0, true), "File changes unavailable");
-    assert_eq!(label(0, false), "No files changed");
+    assert_eq!(label(0, false), "No changes found");
     assert_eq!(label(1, true), "1 file changed · partial");
     assert_eq!(label(2, false), "2 files changed");
 }

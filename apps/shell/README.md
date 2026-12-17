@@ -504,7 +504,8 @@ historical behavior evidence, not a current Fedora workflow.
   includes edits by anyone during the turn. **Partial** means Lever could
   compare only part of the project or show part of a diff.
   **File changes unavailable** means there is no reliable result.
-  Only a complete comparison can say **No files changed**.
+  Only a complete comparison can say **No changes found**. It covers
+  the [files Lever checks](../../lever/README.md#read-changes).
 - The composer also includes quiet **Clipboard**, **Window/Display**, and
   **Use** (`share-use`) Share icon buttons in its bottom toolbar on new and
   open threads outside a review.

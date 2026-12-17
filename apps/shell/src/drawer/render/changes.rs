@@ -45,7 +45,7 @@ pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
 pub(super) fn label(summary: ChangeSummary) -> String {
     let count = match summary.files {
         0 if summary.incomplete => return "File changes unavailable".into(),
-        0 => return "No files changed".into(),
+        0 => return "No changes found".into(),
         1 => "1 file changed".to_string(),
         n => format!("{n} files changed"),
     };
@@ -389,7 +389,7 @@ impl AgentSurface {
                 "The saved list couldn’t be opened. Return to the thread and try again."
             }),
             ChangeRead::Ready(files) if files.is_empty() => {
-                note("The project files were the same at the start and end of this turn.")
+                note("The files Lever checked were the same at the start and end of this turn.")
             }
             ChangeRead::Ready(files) => div()
                 .w_full()
