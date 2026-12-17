@@ -47,6 +47,112 @@ fn replace_parent(book: &TempDir) {
     std::fs::rename(original.join("Book"), &book.0).unwrap();
 }
 
+fn assert_send_matches_launch(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    sent: &Value,
+    launch: &Value,
+) {
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let list = svc
+        .handle_request(5, true, false, &json!({"op":"list"}), log)
+        .reply
+        .unwrap();
+    let row = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["thread"] == thread)
+        .unwrap();
+    assert_eq!(row["project"], launch["project_id"]);
+    for field in ["cwd", "instance", "effort", "mode"] {
+        assert_eq!(row[field], launch[field], "{field} in {row} and {launch}");
+    }
+    drive_init_and_session(svc, handle, log, thread, "notes", "ask-first");
+    let chosen = handle.take_calls().into_iter().find_map(|call| match call {
+        RecordedCall::SetSessionModel { thread_id, model, .. } if thread_id == thread => Some(model),
+        _ => None,
+    });
+    assert_eq!(chosen.as_deref(), launch["model"].as_str());
+}
+
+#[test]
+fn a_first_launch_and_send_agree_on_effort_in_an_additional_project_folder() {
+    for (preferred, explicit, expected) in [
+        (None, None, Ok(None)),
+        (Some("high"), None, Err("invalid-effort")),
+        (None, Some("high"), Err("invalid-effort")),
+        (Some("high"), Some("low"), Ok(Some("low"))),
+    ] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let notes = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let project = register(&mut svc, &mut log, &book);
+        let add = json!({"op":"add-project-folder","project":project,"path":notes.0});
+        assert!(svc.handle_request(1, true, false, &add, &mut log).reply.is_none());
+        assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "project-saved");
+        let root = book.0.to_str().unwrap();
+        read_catalog(&mut svc, &handle, &mut log, root, "org/neon-8", "high");
+        handle.take_calls();
+        let settings = json!({"instance":"fake","model":"org/neon-8","effort":"high","mode":"full-access"});
+        let update = json!({"op":"set-new-thread","new_thread":settings});
+        let result = svc.handle_request(1, true, false, &update, &mut log).reply.unwrap();
+        assert_eq!(result["reply"], "new-thread", "{result}");
+        let start = json!({"instance":"fake","model":"org/neon-8","effort":preferred,"mode":"ask-first"});
+        let save = json!({"op":"set-project-start","project":project,"expected":{},"start":start});
+        assert!(svc.handle_request(1, true, false, &save, &mut log).reply.is_none());
+        let saved = project_reply(&mut svc, &mut log, 1);
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        let idle = svc.wait_poll_fds().len();
+        let mut launch = json!({"op":"launch-thread","cwd":notes.0});
+        if let Some(level) = explicit {
+            launch["effort"] = json!(level);
+        }
+        assert!(svc.handle_request(2, true, false, &launch, &mut log).reply.is_none());
+        finish_checks(&mut svc, &mut log, idle);
+        let probes = project_probes(&handle);
+        assert!(
+            matches!(probes.as_slice(), [RecordedCall::ProbeModels { cwd }] if cwd == notes.0.to_str().unwrap()),
+            "{probes:?}"
+        );
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: notes.0.to_str().unwrap().into(),
+            result: Ok(neon()),
+        });
+        assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+        wait_for_effort(&mut svc, &handle, &mut log, &notes);
+        handle.push_event(project_result_event(&notes, true, "low"));
+        let result = &project_replies(&mut svc, &mut log, 1)[0].message;
+        let send = json!({"op":"send","cwd":notes.0,"expected_start":start,
+            "text":"Check the notes","effort":explicit});
+        assert!(svc.handle_request(4, true, false, &send, &mut log).reply.is_none());
+        let sent = project_reply(&mut svc, &mut log, 4);
+        match expected {
+            Ok(effort) => {
+                assert_eq!(result["reply"], "thread-launched", "{result}");
+                assert_eq!(result["project_id"], project);
+                assert_eq!(result["cwd"], json!(notes.0));
+                assert_eq!(result["model"], "org/neon-8");
+                assert_eq!(result["mode"], "ask-first");
+                assert_eq!(result["effort"], json!(effort));
+                assert_send_matches_launch(&mut svc, &handle, &mut log, &sent, result);
+            }
+            Err(code) => {
+                assert_eq!(result["code"], code, "{result}");
+                assert_eq!(sent["code"], code, "{sent}");
+            }
+        }
+        let launch = json!({"op":"launch-thread","project":project});
+        assert!(svc.handle_request(3, true, false, &launch, &mut log).reply.is_none());
+        let primary = project_reply(&mut svc, &mut log, 3);
+        assert_eq!(primary["cwd"], json!(book.0), "{primary}");
+        assert_eq!(primary["effort"], "high");
+    }
+}
+
 #[test]
 fn a_launch_reuses_saved_models_and_efforts_only_with_the_same_folder_and_ancestors() {
     let dir = TempDir::new();

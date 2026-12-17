@@ -159,7 +159,7 @@ impl LaunchSelection {
             name: inst.name,
             model,
             effort: choices.effort,
-            effort_required: args.effort.is_some() || defaults.effort.is_some() && defaults.applies_to(instance),
+            effort_required: choices.effort_required,
             mode,
             configured_access,
             project_baseline: choices.project_baseline,

@@ -3211,7 +3211,8 @@ message arrives, even after a restart. A cached offer cannot override
 tighter live access. Changing project preferences leaves the choices
 of an already launched thread intact.
 Project defaults without a harness apply to the default harness.
-Lever skips a saved Model or effort from Lever Settings or the last
+Lever checks effort in the chosen folder, including additional project
+folders. It skips a saved Model or effort from Lever Settings or the last
 pick when the destination does not offer it. The harness default can
 supply a missing Model. An unavailable explicit or project choice,
 or a harness that cannot confirm access, stops the launch.
