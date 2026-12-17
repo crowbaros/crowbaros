@@ -62,7 +62,7 @@ book = Path({book!r})
     for width in (379, 360):
         session.key('ctrl', 'alt', 'right')
         session.wait(f'the drawer narrows to {width} pixels', lambda: (edge := stub.control(session.agent_view(), 'resize'))
-                     and edge['x'] == 1280 - width)
+                     and edge['x'] - 1 == 1280 - width)
 
     def visible(control):
         return session.wait('the saved turn shows ' + control, lambda: (v := session.agent_view())

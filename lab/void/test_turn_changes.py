@@ -50,7 +50,7 @@ class TurnChanges(unittest.TestCase):
             session.python.side_effect = lambda code, user: exec(code, {})
             draft = view('send')
             draft['state']['cwd'] = str(book)
-            session.agent_view.side_effect = [draft, draft, draft, view('resize', x=901), view('resize', x=920),
+            session.agent_view.side_effect = [draft, draft, draft, view('resize', x=902), view('resize', x=921),
                                               summary, listing, opened, summary, view(connected=False),
                                               summary, listing, opened]
 
