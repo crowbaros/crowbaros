@@ -2169,6 +2169,9 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
         &[],
     );
     let mut person = handshake(&lever.person);
+    person
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
     crate::claude_code::wait_for_instance_state(&mut person, "fixture", "signed-in");
     lever
 }
