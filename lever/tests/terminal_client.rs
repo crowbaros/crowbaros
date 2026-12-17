@@ -1870,6 +1870,28 @@ fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitl
     let result = Ran::of(run(command, "Read again\n"));
     assert_eq!(result.status, 0, "{result:?}");
     assert_eq!(result.out, format!("{} writer high\n", chapter.display()));
+    let mut command = lab.agent(&["--model", "reader"]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, "Read explicitly\n"));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert!(
+        result.out.starts_with(&format!("{} reader ", chapter.display())),
+        "{result:?}"
+    );
+    assert!(!result.out.contains("high"), "{result:?}");
+    let mut command = lab.agent(&["models"]);
+    command.current_dir(&chapter);
+    let listed = Ran::of(run(command, ""));
+    assert_eq!(listed.status, 0, "{listed:?}");
+    assert!(listed.out.is_empty(), "{listed:?}");
+    assert!(listed.err.contains("hidden"), "{listed:?}");
+    assert!(!listed.err.contains("No Models are available"), "{listed:?}");
+    let mut command = lab.agent(&["--model", "missing"]);
+    command.current_dir(&chapter);
+    let failed = Ran::of(run(command, "Do not send\n"));
+    assert_eq!(failed.status, 1, "{failed:?}");
+    assert!(failed.err.contains("missing"), "{failed:?}");
+    assert!(!lab.rpc_messages().contains("Do not send"));
 }
 
 #[test]

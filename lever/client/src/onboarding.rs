@@ -275,6 +275,26 @@ pub(crate) fn show_access(id: &str) {
     }
 }
 
+pub(crate) fn complete_offer(lever: &mut Connection, visible: &Offer, project: &ProjectStart) -> Result<Option<Offer>> {
+    let reply = lever.request(&ClientRequest::Models {
+        instance: visible.instance.clone(),
+        cwd: Some(crate::connection::current_cwd()?),
+        refresh: false,
+        include_hidden: true,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(None);
+    }
+    if let Reply::Models { offer, project_start } = reply
+        && offer.instance == visible.instance
+        && &project_start == project
+    {
+        return Ok(Some(offer));
+    }
+    eprintln!("crowbar-agent: The project or harness changed. Check the folder and try again.");
+    Ok(None)
+}
+
 pub(crate) fn empty_catalog_target(
     lever: &mut Connection,
     instance: Option<&str>,
@@ -407,24 +427,20 @@ pub(crate) fn ensure_model_choice(
         return Ok(None);
     }
     if let Some(project) = selection.project.as_deref()
-        && project.instance == offer.instance
-        && let Some(model) = project.model.as_deref()
-        && selection.model.is_none_or(|requested| requested == model)
+        && let Some(model) = selection
+            .model
+            .or_else(|| project.model.as_deref().filter(|_| project.instance == offer.instance))
     {
-        let complete = lever.request(&ClientRequest::Models {
-            instance: offer.instance.clone(),
-            cwd: Some(crate::connection::current_cwd()?),
-            refresh: false,
-            include_hidden: true,
-        })?;
-        if matches!(complete, Reply::Models { offer: checked, project_start }
-            if checked.instance == offer.instance
-                && &project_start == project
-                && checked.models.iter().any(|m| m.id == model))
-        {
+        let Some(checked) = complete_offer(lever, &offer, project)? else {
+            return Ok(Some(Ended::Failed));
+        };
+        if checked.models.iter().any(|m| m.id == model) {
             return Ok(None);
         }
-        eprintln!("crowbar-agent: Check the project’s Model and folder in Lever Settings before sending.");
+        eprintln!(
+            "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
+            crate::connection::plain(model)
+        );
         return Ok(Some(Ended::Failed));
     }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;

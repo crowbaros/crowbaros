@@ -350,6 +350,17 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
     }
     if offer.models.is_empty() {
         let target = crate::onboarding::empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
+        if target.as_ref().is_some_and(|i| !i.models.hidden.is_empty()) {
+            let Some(complete) = crate::onboarding::complete_offer(lever, &offer, &project_start)? else {
+                return Ok(Ended::Failed);
+            };
+            if !complete.models.is_empty() {
+                eprintln!(
+                    "All Models for this folder are hidden. Use --model with a Model ID or show Models in Lever Settings."
+                );
+                return Ok(Ended::Done);
+            }
+        }
         let hint = crowbar_protocol::lever::model_setup_hint(target.as_ref());
         eprintln!("No Models are available. {hint}");
         return Ok(if target.is_some_and(|i| i.kind.configured_access()) {

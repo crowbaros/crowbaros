@@ -105,7 +105,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   to re-check instances and refresh Models. Lever holds no credential and relays
   none.
 - **Listing and selecting Models.** `crowbar-agent models` lists the Models the
-  harness offers in the current folder, marking the default.
+  harness offers in the current folder, marking the default. Hidden Models
+  stay out of the list. A saved project Model or an explicit `--model`
+  choice can still use one if the folder offers it. An explicit choice
+  takes priority even when every Model is hidden.
   `models` and `modes` label a project default **This project**.
   A project mode that would widen access in this folder gets a warning
   and no default marker.
