@@ -324,10 +324,17 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn advance_project_scripts(&mut self, effects: &mut Effects) {
+    pub(in crate::service) fn advance_project_scripts(
+        &mut self,
+        effects: &mut Effects,
+    ) -> Vec<(u64, ProjectScriptRun)> {
+        let mut setup = Vec::new();
         for (peer_id, run) in self.pending_actions.script_updates() {
             effects.broadcasts.push(progress(&run));
             let Some(active) = self.mcp.project_runs.get(&peer_id) else {
+                if run.setup {
+                    setup.push((peer_id, run));
+                }
                 continue;
             };
             let bridge = active.caller.thread().is_some();
@@ -360,5 +367,6 @@ impl Service {
                 subscribe: None,
             });
         }
+        setup
     }
 }

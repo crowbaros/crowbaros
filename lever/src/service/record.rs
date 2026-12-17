@@ -12,7 +12,7 @@ use super::wire::{
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
-use crate::project::actions::ActionProject;
+use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::store::{
@@ -130,6 +130,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
         self.store.thread_copy(thread)
+    }
+
+    pub(super) fn copy_setup(&self, copy: &ProjectCopy) -> Result<Option<CopySetup>, ProjectError> {
+        self.store.copy_setup(copy)
     }
 
     pub(super) fn saved_workspace(
@@ -964,6 +968,16 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn begin_launch(&self, launch: crate::store::LaunchRecord<'_>) -> Result<(), String> {
         self.store.begin_launch(launch, unix_now())
+    }
+
+    pub(super) fn save_copy_setup(
+        &self,
+        copy: &ProjectCopy,
+        expected: Option<&CopySetup>,
+        next: &CopySetup,
+        launch: Option<(Option<&str>, &LaunchThread)>,
+    ) -> Result<(), ProjectError> {
+        self.store.save_copy_setup(copy, expected, next, launch)
     }
 
     pub(super) fn save_action_project(

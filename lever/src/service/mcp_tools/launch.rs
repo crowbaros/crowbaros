@@ -1,4 +1,5 @@
 mod request;
+mod setup;
 mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
@@ -58,6 +59,7 @@ enum Stage {
     Selecting(Instant),
     Ready,
     Approved,
+    SettingUp,
 }
 
 pub(super) struct PendingLaunch {
@@ -67,6 +69,7 @@ pub(super) struct PendingLaunch {
     workspace: Workspace,
     revision: u64,
     selection: Option<LaunchSelection>,
+    setup: Option<setup::Setup>,
     stage: Stage,
 }
 
@@ -101,7 +104,8 @@ impl PendingLaunch {
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
         if self.revision != folders.revision
-            || !service.review_settings_current(self.revision)
+            || self.revision != service.project_revision()
+            || !result.launch_settings_current
             || folders.rules != service.project_delegation()
             || self.workspace.destination(
                 service,
@@ -204,6 +208,7 @@ impl Service {
                 workspace,
                 revision,
                 selection: None,
+                setup: None,
                 stage: Stage::Opening,
             };
             Ok(self.check_launch(peer, launch))
@@ -216,6 +221,8 @@ impl Service {
             || self.mcp.launches.contains_key(&peer)
             || self.pending_thread_calls().any(|other| other == peer)
             || self.mcp.confirmations.contains_key(&peer)
+            || self.mcp.project_actions.contains_key(&peer)
+            || self.mcp.project_runs.contains_key(&peer)
         {
             return refused("Other launches are still being checked. Try again shortly.");
         }
@@ -377,17 +384,30 @@ impl Service {
         if allowed.is_some_and(|ids| !ids.contains(&choice.instance)) {
             return Err(refused("This folder no longer allows the selected harness."));
         }
-        if approval && !matches!(launch.stage, Stage::Approved) {
-            let detail = destination.detail(args, &choice, copy)?;
+        launch.check_setup(self, &choice)?;
+        if (approval || launch.setup.as_ref().is_some_and(|s| !s.trusted)) && !matches!(launch.stage, Stage::Approved) {
+            let mut detail = launch
+                .destination
+                .detail(&launch.args, &choice, launch.workspace.copy())?;
+            if let Some(setup) = &launch.setup {
+                detail = request::detail_text(format!("{detail}\n\n{}", setup.detail()))?;
+            }
             return self.ask_launch(peer, launch, detail, log);
         }
+        if let Some(step) = launch.setup.as_ref().and_then(setup::Setup::next) {
+            return self.start_launch_setup(peer, launch, step);
+        }
+        let source = launch.source.as_ref().map(|s| (s.thread.as_str(), s.caller.turn));
         let configured_access = choice.configured_access;
         let project_baseline = choice.project_baseline.clone();
-        let receipt = destination.receipt(args, choice, copy)?;
+        let thread = launch.setup.map(|s| s.thread);
+        let receipt = launch
+            .destination
+            .receipt(&launch.args, choice, launch.workspace.copy(), thread)?;
         let record = LaunchRecord {
             configured_access,
             project_baseline: project_baseline.as_deref(),
-            request: args,
+            request: &launch.args,
             source,
             folders: checked,
             receipt: &receipt,
@@ -452,6 +472,8 @@ impl Service {
         let source = launch.source.as_ref().ok_or_else(|| refused(STALE))?;
         let (title, accept) = if matches!(launch.workspace, Workspace::Create(_)) {
             (crate::mcp::COPY_APPROVAL_TITLE, "Prepare once")
+        } else if launch.setup.is_some() {
+            (crate::mcp::LAUNCH_APPROVAL_TITLE, "Trust setup and start once")
         } else {
             (crate::mcp::LAUNCH_APPROVAL_TITLE, "Start once")
         };
@@ -498,7 +520,7 @@ impl Service {
             .and_then(|source| source.needs_approval(self).err())
         {
             Poll::Ready(Err(err))
-        } else if !self.review_settings_current(launch.revision) {
+        } else if self.project_revision() != launch.revision {
             Poll::Ready(Err(refused(CHANGED)))
         } else {
             selection.advance(
@@ -565,18 +587,20 @@ impl Service {
                         .source
                         .as_ref()
                         .is_some_and(|s| s.thread == id && turn.is_none_or(|turn| turn == s.caller.turn))
+                        || (turn.is_none() && launch.setup.as_ref().is_some_and(|s| s.thread == id))
                 })
             })
             .collect();
         for (peer_id, launch) in cancelled {
             self.cancel_catalog_lookup(peer_id);
             self.cancel_launch_copy(peer_id);
-            if let Some(message) = respond(
-                refused("The launch was stopped before it began."),
-                launch.source.is_some(),
-            )
-            .reply
-            {
+            let reason = if let Some(setup) = launch.setup {
+                setup.stop(self);
+                "The launch was stopped. The copy is kept. Check its contents before continuing."
+            } else {
+                "The launch was stopped before it began."
+            };
+            if let Some(message) = respond(refused(reason), launch.source.is_some()).reply {
                 self.reply_later(PeerReply {
                     peer_id,
                     message,

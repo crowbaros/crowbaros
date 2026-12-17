@@ -1,4 +1,5 @@
 use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin};
+use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{
     CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch,
@@ -18,6 +19,67 @@ impl LaunchRecord<'_> {
 }
 
 impl Store {
+    pub(crate) fn copy_setup(&self, copy: &ProjectCopy) -> Result<Option<CopySetup>, ProjectError> {
+        let saved: Option<String> = self.conn.query_row(
+            "SELECT setup FROM project_copies WHERE project=?1 AND id=?2",
+            params![copy.project, copy.id],
+            |row| row.get(0),
+        )?;
+        saved
+            .map(|text| {
+                serde_json::from_str(&text)
+                    .map_err(|_| ProjectError::Storage("Could not read the copy setup record.".into()))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn save_copy_setup(
+        &self,
+        copy: &ProjectCopy,
+        expected: Option<&CopySetup>,
+        next: &CopySetup,
+        launch: Option<(Option<&str>, &LaunchThread)>,
+    ) -> Result<(), ProjectError> {
+        let encode = |state: &CopySetup| {
+            serde_json::to_string(state)
+                .map_err(|_| ProjectError::Storage("Could not save the copy setup record.".into()))
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some((caller, request)) = launch
+            && let Some(key) = &request.request_id
+        {
+            let reserved = tx.execute(
+                "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(caller,request_id) DO UPDATE SET preparing_copy=excluded.preparing_copy
+                 WHERE launch_requests.thread IS NULL AND launch_requests.preparing_copy=excluded.preparing_copy
+                 AND launch_requests.digest=excluded.digest",
+                params![
+                    caller.unwrap_or_default(),
+                    key,
+                    digest(request).map_err(ProjectError::Storage)?,
+                    copy.id
+                ],
+            )?;
+            if reserved != 1 {
+                return Err(ProjectError::Invalid(
+                    "This request ID is already in use. Retry the original launch.".into(),
+                ));
+            }
+        }
+        let saved = tx.execute(
+            "UPDATE project_copies SET setup=?1 WHERE project=?2 AND id=?3 AND setup IS ?4
+             AND NOT EXISTS (SELECT 1 FROM threads WHERE copy_id=?3)",
+            params![encode(next)?, copy.project, copy.id, expected.map(encode).transpose()?],
+        )?;
+        if saved != 1 {
+            return Err(ProjectError::Invalid(
+                "This copy or its setup changed. Check the copy before continuing.".into(),
+            ));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn save_launch_copy(
         &self,
         request: &CreateProjectCopy,
@@ -245,6 +307,10 @@ impl Store {
                 {
                     return Err("The selected copy no longer matches the launch.".into());
                 }
+                self.conn.execute(
+                    "UPDATE project_copies SET setup='\"used\"' WHERE project=?1 AND id=?2",
+                    params![id, copy.id],
+                ).map_err(|e| format!("could not record the copy's first use: {e}"))?;
                 ThreadProject::Chosen(id.to_owned())
             } else {
                 self.check_direct_folder(launch.folders).map_err(|error| error.message().to_owned())?;

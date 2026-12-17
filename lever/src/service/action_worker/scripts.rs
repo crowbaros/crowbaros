@@ -130,6 +130,10 @@ impl PendingActions {
                         );
                     }
                 }
+                if entry.cancel.load(Ordering::Acquire) && entry.current.status == ProjectScriptStatus::Succeeded {
+                    entry.current.status = ProjectScriptStatus::Stopped;
+                    entry.current.diagnostic = Some("The action was stopped. Check any files it wrote.".into());
+                }
                 updates.push((peer, entry.current.clone()));
                 if entry.current.status.finished() {
                     return false;

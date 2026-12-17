@@ -1006,8 +1006,20 @@ today from the deliveries that establish these guarantees.
   no new OS authority. Bounded pipe reads and control group cleanup run
   on the worker. The service relays progress to person project watchers,
   rechecks the bridge caller and handles cancellation by run, peer or
-  turn. For setup, require the exact local grant and keep the copy on
-  every failure.
+  turn.
+- **Setup belongs to the copy launch.** Both launch operations reserve
+  the new thread ID before running setup. Require the person's saved
+  grant for each exact command and destination or a one-time decision
+  on the complete launch request. Run the matching actions in order in
+  the reserved thread's group. Recheck the caller, project, catalog,
+  access, source, copy and branch before each step and before starting
+  the thread. Schema 35 records the review, attempted run and first use
+  on the copy. Reserve the request and record each attempt before
+  starting its worker. Mark the copy used in the transaction that saves
+  the receipt, thread and optional first message. A retry returns that
+  receipt or reports unfinished setup. Keep the files and require a
+  deliberate [idle recovery](../lever/README.md#setup-during-launch)
+  when an attempt has no receipt. Keep command output out of the store.
 - **The local record serves navigation.** The shell writes independent
   drafts and staged material atomically in its private state directory.
   Save explicit choices separately from inherited defaults. Keep live

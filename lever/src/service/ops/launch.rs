@@ -202,7 +202,8 @@ impl Service {
             && record
                 .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
                 .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
-            && self.review_settings_current(chosen.revision)
+            && chosen.revision == self.project_revision()
+            && result.launch_settings_current
             && folders.rules == self.project_delegation()
             && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
             && result

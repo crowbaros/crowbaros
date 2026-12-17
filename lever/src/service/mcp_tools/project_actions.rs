@@ -1,7 +1,7 @@
 mod choices;
 mod execution;
 
-pub(super) use execution::ActiveRun;
+pub(super) use execution::{ActiveRun, progress, supported};
 
 use super::caller::{STALE, Source};
 use super::{Confirmation, ErrorCode, Log, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp_result};
@@ -310,6 +310,8 @@ impl Service {
         if self.mcp.project_actions.contains_key(&peer)
             || self.mcp.confirmations.contains_key(&peer)
             || self.mcp.project_runs.contains_key(&peer)
+            || self.mcp.launches.contains_key(&peer)
+            || self.mcp.actions.contains_key(&peer)
         {
             return Err(refused("A project request is already pending on this connection."));
         }

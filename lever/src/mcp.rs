@@ -317,7 +317,7 @@ pub(crate) fn launch_tool_definition() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let workspace = json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root for the project folder. copy prepares current work, including edits. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
+        "description":"Use root for the project folder. copy prepares current work, including edits. Saved setup runs before the first turn only with the person's trust for these commands and this copy. A failure keeps the copy. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
         "properties":{
             "type":{"type":"string","enum":["root","copy","existing_copy"]},
             "folder":{"type":"string","description":"Registered source folder if project names a project with several folders."},

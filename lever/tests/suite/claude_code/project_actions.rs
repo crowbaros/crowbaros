@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
 
+mod setup;
+
 fn action(id: &str, tool: &str, arguments: Value) -> Value {
     json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments})
 }

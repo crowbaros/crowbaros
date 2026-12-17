@@ -324,7 +324,7 @@ stops all Agent work.
   Require explicit trust before automatic execution of supplied code.
   Show progress, output, failure and Stop in the drawer. The
   [Lever operations](../../lever/README.md#list-projects-and-update-project)
-  cover definitions, local setup trust and the
+  cover definitions, [setup during a copy launch](../../lever/README.md#setup-during-launch) and the
   [run and Stop contract](../../lever/README.md#run-project-script-and-cancel-project-script).
 - **P45. Everyday language.** Present **Open manuscript**, **Build PDF**
   or **Review changes** where useful to a writer. Offer **Run tests** or

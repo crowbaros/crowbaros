@@ -608,6 +608,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not prepare independent launches: {e}"))?;
     ensure_column(&migration, "thread_launches", "project_baseline", "TEXT")?;
     ensure_column(&migration, "threads", "copy_id", "TEXT REFERENCES project_copies(id)")?;
+    ensure_column(&migration, "project_copies", "setup", "TEXT")?;
+    if prev_schema_version.is_some_and(|v| v < 35) {
+        migration
+            .execute(
+                "UPDATE project_copies SET setup='\"used\"' WHERE id IN (SELECT copy_id FROM threads WHERE copy_id IS NOT NULL)",
+                [],
+            )
+            .map_err(|e| format!("could not identify copies already in use: {e}"))?;
+    }
     ensure_column(
         &migration,
         "launch_requests",

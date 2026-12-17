@@ -1,0 +1,502 @@
+use super::*;
+
+const MESSAGE: &str = "Read the prepared book";
+
+fn launch(project: &Value) -> Value {
+    json!({"op":"launch-thread","project":project,"instance":"claude-code","model":"sonnet",
+        "mode":"ask-first","workspace":{"type":"copy"},"request_id":"new-book","message":MESSAGE})
+}
+
+fn prompts(dir: &Path) -> usize {
+    let sessions = dir.join("account/stub-sessions");
+    if !sessions.exists() {
+        return 0;
+    }
+    fs::read_dir(sessions)
+        .unwrap()
+        .map(|entry| {
+            let content = fs::read(entry.unwrap().path()).unwrap();
+            let session: Value = serde_json::from_slice(&content).unwrap();
+            session["prompts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| **p == MESSAGE)
+                .count()
+        })
+        .sum()
+}
+
+fn review(dir: &Path, peer: &mut UnixStream, args: &Value) -> (String, std::path::PathBuf) {
+    let response = call(peer, args.clone());
+    assert_eq!(response["reply"], "error", "{response}");
+    let detail = response["message"].as_str().unwrap();
+    let saved = project(peer);
+    let copies = saved["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 1);
+    let path = Path::new(copies[0]["path"].as_str().unwrap());
+    assert!(detail.contains(path.to_str().unwrap()), "{detail}");
+    assert!(detail.contains("trust"), "{detail}");
+    let thread = detail
+        .lines()
+        .find_map(|line| line.strip_prefix("New thread    "))
+        .unwrap_or_else(|| panic!("{detail}"));
+    simulated_action_group(&dir.join("groups"), thread);
+    let grants = saved["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|script| {
+            script["run_on_copy_create"] == true
+                && script["folder"].as_str().is_none_or(|folder| folder == saved["path"])
+        })
+        .map(|script| {
+            assert!(detail.contains(script["command"].as_str().unwrap()), "{detail}");
+            json!({"script_id":script["id"],"command":script["command"],"copy_path":path})
+        })
+        .collect::<Vec<_>>();
+    let approved = call(
+        peer,
+        json!({"op":"update-project","project":saved["id"],
+        "expected_revision":saved["revision"],"trusted_setup":grants}),
+    );
+    assert_eq!(approved["reply"], "project-updated", "{approved}");
+    assert_eq!(prompts(dir), 0);
+    (thread.to_owned(), path.to_path_buf())
+}
+
+fn restart(dir: &Path) -> (RunningLever, UnixStream) {
+    configured_parent_with_args(
+        dir,
+        json!({"version":"2.1.345"}),
+        &["--cgroup-dir".into(), dir.join("groups").display().to_string()],
+    )
+}
+
+fn wait_for_done(peer: &mut UnixStream, thread: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let record = resume(peer, thread);
+        let turns = record["turns"].as_array().unwrap();
+        if turns.first().is_some_and(|turn| turn["state"] == "done") {
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0]["message"], MESSAGE);
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{record}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn a_new_copy_requires_exact_trust_then_runs_once_in_the_reserved_group_before_turn_one() {
+    let dir = TempDir::new();
+    let command =
+        r#"pwd; printf '%s' "$CROWBAR_THREAD_ID" >> runs; printf ready; while [ ! -f go ]; do sleep 0.02; done"#;
+    let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
+    let args = launch(&action["project"]);
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    assert!(!path.join("runs").exists());
+    let mut watcher = watch(&lever);
+    write_frame(&mut peer, &args).unwrap();
+    let event = script_event(&mut watcher, "starting");
+    assert_eq!(event["thread_id"], thread);
+    assert_eq!(event["setup"], true);
+    assert_eq!(event["cwd"], json!(path));
+    let progress = read_until(&mut watcher, |v| {
+        v["event"] == "project-script" && v["stdout"].as_str().is_some_and(|s| s.contains("ready"))
+    });
+    assert_eq!(progress["status"], "running");
+    assert_eq!(prompts(&dir.0), 0);
+    assert_eq!(fs::read_to_string(path.join("runs")).unwrap(), thread);
+    let mut another = handshake(&lever.person);
+    assert_eq!(call(&mut another, args.clone())["reply"], "error");
+    assert_eq!(prompts(&dir.0), 0);
+    fs::write(path.join("go"), "").unwrap();
+    let success = script_event(&mut watcher, "succeeded");
+    assert_eq!(success["stdout"], format!("{}\nready", path.display()));
+    let launched = read_until(&mut peer, |v| v.get("reply").is_some());
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    assert_eq!(launched["turn"], 1);
+    assert_eq!(launched["thread_id"], thread);
+    assert_eq!(launched["copy_path"], json!(path));
+    wait_for_done(&mut peer, &thread);
+    assert_eq!(prompts(&dir.0), 1);
+    assert_eq!(call(&mut another, args.clone())["thread_id"], thread);
+    lever.kill_and_wait();
+    let (_lever, mut peer) = restart(&dir.0);
+    assert_eq!(call(&mut peer, args)["thread_id"], thread);
+    assert_eq!(project(&mut peer)["copies"].as_array().unwrap().len(), 1);
+    assert_eq!(prompts(&dir.0), 1);
+    assert_eq!(fs::read_to_string(path.join("runs")).unwrap(), thread);
+    assert!(!dir.0.join("work/runs").exists());
+}
+
+fn idle(mut args: Value) -> Value {
+    args.as_object_mut().unwrap().remove("message");
+    args
+}
+
+fn reopen(copy: &Path, project: &Value) -> Value {
+    let mut args = idle(launch(project));
+    args["workspace"] = json!({"type":"existing_copy","path":copy});
+    args["request_id"] = json!("inspect");
+    args
+}
+
+#[test]
+fn an_idle_copy_runs_all_reviewed_steps_in_order_and_stays_idle_on_reuse() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), "printf first >> order");
+    let original = project(&mut peer);
+    let updated = call(
+        &mut peer,
+        json!({
+            "op":"update-project","project":action["project"],"expected_revision":original["revision"],
+            "scripts":[original["scripts"][0],
+                {"id":"skip","name":"Manual only","command":"printf skipped >> order"},
+                {"id":"build","name":"Build","command":"printf second >> order","run_on_copy_create":true}]
+        }),
+    );
+    assert_eq!(updated["reply"], "project-updated", "{updated}");
+    let args = idle(launch(&action["project"]));
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    let existing = reopen(&path, &action["project"]);
+    let launched = call(&mut peer, existing.clone());
+    assert_eq!(launched["thread_id"], thread, "{launched}");
+    assert_eq!(launched["state"], "idle");
+    assert!(launched.get("turn").is_none());
+    assert_eq!(resume(&mut peer, &thread)["turns"], json!([]));
+    assert_eq!(fs::read(path.join("order")).unwrap(), b"firstsecond");
+    assert_eq!(call(&mut peer, existing.clone())["thread_id"], thread);
+    assert_eq!(call(&mut peer, args)["reply"], "error");
+    lever.kill_and_wait();
+    let (_lever, mut peer) = restart(&dir.0);
+    assert_eq!(call(&mut peer, existing)["thread_id"], thread);
+    assert_eq!(fs::read(path.join("order")).unwrap(), b"firstsecond");
+    assert_eq!(resume(&mut peer, &thread)["turns"], json!([]));
+    assert!(!dir.0.join("work/order").exists());
+}
+
+#[test]
+fn failed_launch_setup_keeps_unique_work_reports_both_streams_and_requires_deliberate_recovery() {
+    let dir = TempDir::new();
+    let command = "printf draft >> work; printf report; printf problem >&2; exit 7";
+    let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
+    let args = launch(&action["project"]);
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    let mut watcher = watch(&lever);
+    let failed = call(&mut peer, args.clone());
+    assert_eq!(failed["reply"], "error", "{failed}");
+    for expected in ["Run tests", "report", "problem", "7", path.to_str().unwrap(), "kept"] {
+        assert!(failed["message"].as_str().unwrap().contains(expected), "{failed}");
+    }
+    let event = script_event(&mut watcher, "failed");
+    assert_eq!(event["thread_id"], thread);
+    assert_eq!(event["exit_code"], 7);
+    assert_eq!(event["stderr"], "problem");
+    assert_eq!(event["stdout"], "report");
+    assert_eq!(call(&mut peer, args.clone())["reply"], "error");
+    assert_eq!(
+        call(&mut peer, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    lever.kill_and_wait();
+    let (_lever, mut peer) = restart(&dir.0);
+    let retry = call(&mut peer, args.clone());
+    assert_eq!(retry["reply"], "error", "{retry}");
+    assert!(retry["message"].as_str().unwrap().contains("7"), "{retry}");
+    let recover = reopen(&path, &action["project"]);
+    let mut unsafe_retry = recover.clone();
+    unsafe_retry["message"] = json!(MESSAGE);
+    assert_eq!(call(&mut peer, unsafe_retry)["reply"], "error");
+    let launched = call(&mut peer, recover);
+    assert_eq!(launched["state"], "idle", "{launched}");
+    assert_eq!(launched["copy_path"], json!(path));
+    let removed = call(&mut peer, json!({"op":"delete","thread":launched["thread_id"]}));
+    assert_eq!(removed["reply"], "deleted", "{removed}");
+    let closed = call(&mut peer, args);
+    assert_eq!(closed["reply"], "error", "{closed}");
+    assert_eq!(prompts(&dir.0), 0);
+    assert_eq!(fs::read(path.join("work")).unwrap(), b"draft");
+    assert!(!dir.0.join("work/work").exists());
+}
+
+fn answer(person: &mut UnixStream, thread: &str, card: &Value, choice: &str) {
+    let reply = call(
+        person,
+        json!({"op":"answer","thread":thread,"request":card["request"],"answer":choice}),
+    );
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
+fn next_card(peer: &mut UnixStream) -> Value {
+    let card = read_until(peer, |v| {
+        (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("done" | "failed"))
+    });
+    assert_eq!(card["event"], "request", "{card}");
+    card
+}
+
+fn bridge_launch(id: &str) -> Value {
+    let mut args = launch(&json!("work"));
+    args.as_object_mut().unwrap().remove("op");
+    action(id, "launch_thread", args)
+}
+
+#[test]
+fn launch_thread_needs_person_review_even_in_full_access_and_never_reuses_one_time_trust() {
+    for mode in ["ask-first", "full-access"] {
+        let dir = TempDir::new();
+        let command = r#"printf '%s' "$CROWBAR_THREAD_ID" >> runs"#;
+        let steps = json!([bridge_launch("launch"),bridge_launch("retry"),{"step":"text","text":"Done"}]);
+        let (lever, mut peer, parent, _) = launch_with_actions(&dir.0, mode, steps, command);
+        let mut person = handshake(&lever.person);
+        let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &dir.0.join("work"));
+        if mode == "ask-first" {
+            let prepare = next_card(&mut peer);
+            assert_eq!(prepare["title"], "Prepare a separate project copy?");
+            assert!(!prepare["detail"].as_str().unwrap().contains(command));
+            assert_eq!(project(&mut person)["copies"], json!([]));
+            answer(&mut person, &parent, &prepare, "once");
+        }
+        let card = next_card(&mut peer);
+        assert_eq!(card["title"], "Start an independent thread?", "{card}");
+        assert!(
+            card["answers"].to_string().contains("Trust setup and start once"),
+            "{card}"
+        );
+        let saved = project(&mut person);
+        let path = Path::new(saved["copies"][0]["path"].as_str().unwrap());
+        let detail = card["detail"].as_str().unwrap();
+        for value in [
+            command,
+            path.to_str().unwrap(),
+            MESSAGE,
+            "Run tests",
+            "outside the copy",
+        ] {
+            assert!(detail.contains(value), "{detail}");
+        }
+        let thread = detail
+            .lines()
+            .find_map(|line| line.strip_prefix("New thread    "))
+            .unwrap();
+        simulated_action_group(&dir.0.join("groups"), thread);
+        assert_eq!(prompts(&dir.0), 0);
+        assert!(!path.join("runs").exists());
+        answer(&mut person, &parent, &card, "once");
+        let events = turn_events(&mut peer, &parent, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(calls(&dir.0), json!([["launch", true], ["retry", true]]), "{events:?}");
+        wait_for_done(&mut person, thread);
+        assert_eq!(prompts(&dir.0), 1);
+        assert_eq!(fs::read_to_string(path.join("runs")).unwrap(), thread);
+        assert!(!dir.0.join("work/runs").exists());
+        assert_eq!(project(&mut person)["trusted_setup"], json!([]));
+        assert_eq!(project(&mut person)["copies"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn declining_setup_or_changing_the_reviewed_action_or_copy_prevents_execution_and_turn_one() {
+    for change in ["decline", "command", "copy"] {
+        let dir = TempDir::new();
+        let steps = json!([bridge_launch("launch"),{"step":"text","text":"Done"}]);
+        let (lever, mut peer, parent, _) = launch_with_actions(&dir.0, "full-access", steps, "printf old > runs");
+        let mut person = handshake(&lever.person);
+        let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &dir.0.join("work"));
+        let card = next_card(&mut peer);
+        let saved = project(&mut person);
+        let path = Path::new(saved["copies"][0]["path"].as_str().unwrap());
+        let detail = card["detail"].as_str().unwrap();
+        let thread = detail
+            .lines()
+            .find_map(|line| line.strip_prefix("New thread    "))
+            .unwrap();
+        simulated_action_group(&dir.0.join("groups"), thread);
+        let preserved = dir.0.join("kept");
+        if change == "command" {
+            let updated = call(
+                &mut person,
+                json!({"op":"update-project","project":saved["id"],"expected_revision":saved["revision"],
+                "scripts":[{"id":"tests","name":"Run tests","command":"printf changed > runs","run_on_copy_create":true}]}),
+            );
+            assert_eq!(updated["reply"], "project-updated", "{updated}");
+        } else if change == "copy" {
+            fs::rename(path, &preserved).unwrap();
+            fs::create_dir(path).unwrap();
+        }
+        answer(
+            &mut person,
+            &parent,
+            &card,
+            if change == "decline" { "no" } else { "once" },
+        );
+        let events = turn_events(&mut peer, &parent, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(calls(&dir.0), json!([["launch", false]]), "{events:?}");
+        assert_eq!(prompts(&dir.0), 0);
+        assert!(!path.join("runs").exists());
+        assert!(!preserved.join("runs").exists());
+        assert!(!dir.0.join("work/runs").exists());
+        assert_eq!(
+            call(&mut person, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn stopping_or_losing_a_launch_during_setup_keeps_the_copy_and_never_replays_after_restart() {
+    for stop in ["run", "thread", "all", "disconnect", "restart"] {
+        let dir = TempDir::new();
+        let command = "printf once >> runs; printf ready; exec sleep 4";
+        let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
+        let args = launch(&action["project"]);
+        let (thread, path) = review(&dir.0, &mut peer, &args);
+        let mut person = handshake(&lever.person);
+        let mut watcher = watch(&lever);
+        write_frame(&mut peer, &args).unwrap();
+        let progress = read_until(&mut watcher, |v| {
+            v["event"] == "project-script" && v["stdout"] == "ready"
+        });
+        let id = &progress["run_id"];
+        let request = match stop {
+            "run" => Some(json!({"op":"cancel-project-script","run_id":id})),
+            "thread" => Some(json!({"op":"stop","thread":thread})),
+            "all" => Some(json!({"op":"stop-all"})),
+            "disconnect" => {
+                peer.shutdown(std::net::Shutdown::Both).unwrap();
+                None
+            }
+            _ => None,
+        };
+        if let Some(request) = request {
+            let reply = call(&mut person, request);
+            assert_eq!(reply["reply"], "ok", "{stop}: {reply}");
+            let refused = read_until(&mut peer, |v| v.get("reply").is_some());
+            assert_eq!(refused["reply"], "error", "{stop}: {refused}");
+            assert!(refused["message"].as_str().unwrap().contains("kept"), "{refused}");
+        }
+        if stop != "restart" {
+            assert_eq!(script_event(&mut watcher, "stopped")["run_id"], *id);
+            assert_eq!(call(&mut person, args.clone())["reply"], "error");
+        }
+        lever.kill_and_wait();
+        let (_lever, mut peer) = restart(&dir.0);
+        let retry = call(&mut peer, args);
+        assert_eq!(retry["reply"], "error", "{stop}: {retry}");
+        assert!(retry["message"].as_str().unwrap().contains("kept"), "{retry}");
+        assert_eq!(prompts(&dir.0), 0);
+        assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
+        assert_eq!(project(&mut peer)["copies"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            call(&mut peer, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(!dir.0.join("work/runs").exists());
+    }
+}
+
+#[test]
+fn setup_honors_the_target_mode_and_limits_on_both_the_source_and_the_copy() {
+    for restriction in ["plan", "source", "copy"] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), "printf run > report");
+        let args = launch(&action["project"]);
+        let (_, path) = review(&dir.0, &mut peer, &args);
+        let mut restricted = reopen(&path, &action["project"]);
+        if restriction == "plan" {
+            restricted["mode"] = json!("plan");
+        } else {
+            let folder = if restriction == "copy" {
+                path.parent().unwrap().to_path_buf()
+            } else {
+                dir.0.join("work")
+            };
+            let result = call(
+                &mut peer,
+                json!({"op":"set-project-delegation","expected":[],
+                "projects":[{"folder":folder,"allowed":[]}]}),
+            );
+            assert_eq!(result["reply"], "ok", "{result}");
+        }
+        let denied = call(&mut peer, restricted);
+        assert_eq!(denied["reply"], "error", "{restriction}: {denied}");
+        assert!(!path.join("report").exists());
+        assert!(!dir.0.join("work/report").exists());
+        assert_eq!(prompts(&dir.0), 0);
+    }
+}
+
+#[test]
+fn a_change_to_the_approved_project_or_access_during_setup_stops_before_the_next_step_or_message() {
+    for change in ["trust", "settings", "destination"] {
+        let dir = TempDir::new();
+        let wait = "printf ready; while [ ! -f go ]; do sleep 0.02; done";
+        let (lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), wait);
+        let original = project(&mut peer);
+        let updated = call(
+            &mut peer,
+            json!({
+                "op":"update-project","project":action["project"],"expected_revision":original["revision"],
+                "scripts":[original["scripts"][0],{"id":"build","name":"Build","command":"printf ran > report","run_on_copy_create":true}]
+            }),
+        );
+        assert_eq!(updated["reply"], "project-updated", "{updated}");
+        let args = launch(&action["project"]);
+        let (_, path) = review(&dir.0, &mut peer, &args);
+        let mut person = handshake(&lever.person);
+        let mut watcher = watch(&lever);
+        write_frame(&mut peer, &args).unwrap();
+        read_until(&mut watcher, |v| {
+            v["event"] == "project-script" && v["stdout"] == "ready"
+        });
+        let preserved = dir.0.join("kept");
+        let cwd = match change {
+            "trust" => {
+                let saved = project(&mut person);
+                let cleared = call(
+                    &mut person,
+                    json!({"op":"update-project","project":saved["id"],
+                    "expected_revision":saved["revision"],"trusted_setup":[]}),
+                );
+                assert_eq!(cleared["reply"], "project-updated", "{cleared}");
+                &path
+            }
+            "settings" => {
+                fs::write(dir.0.join("lever-settings.json"), b"{").unwrap();
+                &path
+            }
+            _ => {
+                fs::rename(&path, &preserved).unwrap();
+                fs::create_dir(&path).unwrap();
+                &preserved
+            }
+        };
+        fs::write(cwd.join("go"), "").unwrap();
+        let denied = read_until(&mut peer, |v| v.get("reply").is_some());
+        assert_eq!(denied["reply"], "error", "{change}: {denied}");
+        assert!(!path.join("report").exists());
+        assert!(!preserved.join("report").exists());
+        assert!(!dir.0.join("work/report").exists());
+        assert_eq!(prompts(&dir.0), 0);
+        assert_eq!(
+            call(&mut person, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}

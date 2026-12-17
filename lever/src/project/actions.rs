@@ -9,6 +9,19 @@ use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CopySetup {
+    Review(String),
+    Attempt {
+        thread: String,
+        run: String,
+        action: String,
+        result: Option<String>,
+    },
+    Used,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct SetupGrant {
     script: String,
     command: String,

@@ -139,6 +139,7 @@ fn migration_and_independent_preference_saves_preserve_each_other_and_reject_sta
         "ALTER TABLE projects DROP COLUMN pinned;
                       ALTER TABLE projects DROP COLUMN scripts;
                       ALTER TABLE projects DROP COLUMN trusted_setup;
+                      ALTER TABLE project_copies DROP COLUMN setup;
                       UPDATE meta SET value='34' WHERE key='schema_version';",
     )
     .unwrap();

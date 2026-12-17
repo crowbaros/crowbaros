@@ -149,7 +149,10 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
-        self.advance_project_scripts(&mut effects);
+        for (peer, run) in self.advance_project_scripts(&mut effects) {
+            let outcome = self.launch_setup_update(peer, run);
+            effects.push_outcome(Some(peer), outcome);
+        }
         for completion in self.advance_copies(log) {
             use super::instances::CopyCompletion;
             match completion {

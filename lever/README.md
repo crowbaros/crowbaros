@@ -3174,7 +3174,7 @@ copies. Use `copies_before` as `before` with [`project-copies`](#create-project-
 for earlier pages. Only the person sees `trusted_setup`.
 
 ```json
-{"op":"update-project","project":"p-book","name":"Book","pinned":true,"scripts":[{"id":"pdf","name":"Build PDF","command":"make pdf","run_on_copy_create":false}]}
+{"op":"update-project","project":"p-book","name":"Book","pinned":true,"scripts":[{"id":"pdf","name":"Build PDF","command":"make pdf","run_on_copy_create":true}]}
 ```
 
 Use the ID or an exact, unique name. Only the fields supplied change.
@@ -3218,7 +3218,8 @@ complete set of trusted pairs separately from definitions. An empty
 list revokes them all. You can revoke all setup trust and reset starting
 choices even if the folder is missing. Editing an action revokes its
 trust, even if the edit is later reversed. Another copy or a replacement
-at the same path needs its own review.
+at the same path needs its own review. Saving trust runs nothing. See
+[setup during launch](#setup-during-launch) for the review and retry steps.
 
 #### `run-project-script` and `cancel-project-script`
 
@@ -3280,14 +3281,13 @@ Lever runs up to four commands concurrently and one at a time per
 thread. Each command has a 170-second execution limit. A stopped or
 failed action can leave files behind. Inspect them before retrying.
 
-For trusted setup, the person supplies `"setup":true`, the exact
+For an explicit setup run, the person supplies `"setup":true`, the exact
 `copy_path` and the new `thread_id` in addition to the reviewed action
 and revision. The thread must be in that copy and have no turns. Each
 destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
-alone never invokes this operation. Launching a thread directly in a
-new managed copy and the action controls in the drawer and Settings
-remain separate work.
+alone never invokes this operation. The action controls in the drawer
+and Settings remain separate work.
 
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 
@@ -3454,8 +3454,8 @@ starts a clean copy of a local branch on a new branch named `proof`.
 For a clean Git start, `base_ref` also accepts `HEAD`, a full local SHA-1
 or a local branch name. `"start_from_origin":true` selects the last
 locally fetched default branch of `origin`. Choose only one of `start`,
-`base_ref` and `start_from_origin`. Lever never fetches or runs setup
-scripts. Only one thread can own a copy at a time. Before claiming an
+`base_ref` and `start_from_origin`. Lever never fetches. Only one
+thread can own a copy at a time. Before claiming an
 existing copy, Lever also checks for threads started directly in its
 folder or a subfolder, including through a symbolic link. While a copy
 is reserved or owned, a new `send`, a direct launch or `make-project`
@@ -3474,8 +3474,8 @@ the running session's folder, try the launch again on the next turn.
 Native helpers, read-only children, Plan and read-only sessions cannot
 launch. Ask first, Accept edits, Auto and workspace access require the
 person to approve the destination, harness, Model, effort, mode and
-complete message. Full access can launch directly. A harness may also
-ask permission to call the tool.
+complete message. Full access can launch directly when any setup already
+has the person's trust. A harness may also ask permission to call the tool.
 
 When approval is required, Lever asks before preparing a copy. Declining
 leaves the project untouched and creates no copy. The launch request
@@ -3576,6 +3576,45 @@ Once that launch succeeds, the original request ID is retired.
 Deleting the calling thread also retires its pending launch keys and
 releases its reservations. A published copy keeps its branch and files
 and can be selected with a fresh request.
+
+##### Setup during launch
+
+When a launch prepares a copy, Lever selects the saved
+`run_on_copy_create` actions for its source folder. The commands run
+in list order in the new thread's control group, in the verified copy,
+before turn 1. An idle launch runs setup and stays idle. Opening the
+project or launching in the original folder never runs setup.
+
+* On the person socket, include a `request_id`. If any grant is missing,
+  Lever keeps the new copy and returns a refusal with its path, the
+  reserved thread ID and the exact commands. Review them, save the
+  [grants](#list-projects-and-update-project) and repeat the same launch.
+  Without a key, select that `existing_copy` explicitly.
+* For `launch_thread`, the launch request shows the commands and actual
+  copy. **Trust setup and start once** authorizes only this launch. Even
+  Full access requires this decision for untrusted setup. Declining
+  keeps the copy. The Agent cannot save trust.
+* A copy prepared separately with `create-project-copy` can receive
+  grants before its first launch. Without a grant or pending review,
+  choosing an existing copy leaves setup to the person. A copy that has
+  already belonged to a thread never runs automatic setup again.
+
+Watch [project script events](#run-project-script-and-cancel-project-script)
+for the reserved thread ID, output and status. Stop by run ID, by
+thread or with Stop All. Lever also stops pending setup when the
+caller disconnects. Setup requires a mode whose limits the command
+worker can honor. Lever rechecks access, folders, branch and reviewed
+settings before the next command and before starting the thread.
+
+If a command fails, the launch reports the action, folder, diagnostic
+and bounded output. Lever keeps the copy and sends no message. A retry
+after an attempted command without a launch receipt cannot replay the
+command or send the prompt, even after a restart. Inspect the files.
+To recover, the person can open that `existing_copy` with a new
+`request_id` and no `message`. Review and run any remaining actions
+explicitly in that idle thread before sending the first message. Using
+the copy closes other pending launch IDs for it, even if the thread
+is later deleted.
 
 #### `make-project`
 

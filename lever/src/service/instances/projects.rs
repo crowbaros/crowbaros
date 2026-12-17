@@ -457,6 +457,7 @@ fn resolve(
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
     pub(in super::super) actions: Option<CheckedActions>,
+    pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
@@ -783,6 +784,8 @@ impl Service {
             ProjectCheck::Actions(job) => Some((std::mem::take(job), self.instances.settings.check_on_worker())),
             _ => None,
         };
+        let launch_settings = matches!(check, ProjectCheck::Launch { .. } | ProjectCheck::LaunchPrompt { .. })
+            .then(|| self.instances.settings.check_on_worker());
         let target = match &check {
             ProjectCheck::Make(request) => {
                 let maker = if request.caller.is_some() {
@@ -889,6 +892,7 @@ impl Service {
                     .unwrap_or_default();
                 let _ = tx.send(ProjectResult {
                     actions,
+                    launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,
                     prepared,
                     source,
