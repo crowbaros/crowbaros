@@ -71,7 +71,7 @@ fn retry_checks_the_original_and_locate_follows_a_rename_without_losing_the_subf
 
 #[test]
 fn changing_a_replacement_rechecks_the_reviewed_identity_and_every_affected_thread() {
-    let mut h = History::in_folders("Manual", "Manual/Pictures");
+    let mut h = History::start();
     let request = h.move_request();
     h.settle();
     let project = &request["from"]["project"];
@@ -183,6 +183,64 @@ fn a_shared_rename_requires_every_owner_and_preserves_their_distinct_histories()
         h.repair(second, "Renamed")["identity"]
     );
     assert_eq!(h.place(second, "Book"), request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_renamed_folder_recovers_a_thread_opened_through_a_broken_alias() {
+    let mut h = History::start();
+    let request = h.move_request();
+    let first = &request["from"]["project"];
+    let mut repair = h.repair(first, "Manual");
+    h.settle();
+    let renamed = h.dir.0.join("Renamed");
+    fs::rename(h.dir.0.join("Manual"), &renamed).unwrap();
+    repair["action"] = json!({"kind":"locate","path":renamed});
+    let busy = h.person(repair.clone());
+    assert_eq!(busy["code"], "project-error", "{busy}");
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    h.project(repair);
+    let list = h.person(json!({"op":"list"}));
+    for row in list["threads"].as_array().unwrap() {
+        assert_eq!(row["cwd"], json!(renamed.join("Pictures")), "{row}");
+        assert_eq!(&row["project"], first);
+    }
+    assert_eq!(
+        fs::read_link(h.dir.0.join("Current")).unwrap(),
+        h.dir.0.join("Manual/Pictures")
+    );
+    let sent = h.person(json!({"op":"send","thread":h.caller,"text":"Continue"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert!(h.handle.take_calls().iter().any(|call| matches!(call,
+        RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if std::path::Path::new(cwd) == renamed.join("Pictures")
+    )));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn recovery_rechecks_working_paths_that_changed_while_locating_a_folder() {
+    let mut h = History::with_caller_in("Book");
+    let request = h.move_request();
+    let first = &request["from"]["project"];
+    let mut repair = h.repair(first, "Manual");
+    h.settle();
+    let renamed = h.dir.0.join("Renamed");
+    fs::rename(h.dir.0.join("Manual"), &renamed).unwrap();
+    repair["action"] = json!({"kind":"locate","path":renamed});
+    let pending = h.svc.handle_request(4, true, false, &repair, &mut h.log);
+    assert!(pending.reply.is_none());
+    let current = h.dir.0.join("Current");
+    h.db.execute(
+        "UPDATE threads SET cwd=?1 WHERE id=?2",
+        [current.to_str().unwrap(), &h.target],
+    )
+    .unwrap();
+    let refused = project_reply(&mut h.svc, &mut h.log, 4);
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(h.repair(first, "Manual")["identity"], repair["identity"]);
+    h.assert_at(&json!({"project":first,"cwd":current}));
+    h.project(repair);
+    h.assert_at(&json!({"project":first,"cwd":renamed.join("Pictures")}));
     h.svc.shutdown(&mut h.log).unwrap();
 }
 

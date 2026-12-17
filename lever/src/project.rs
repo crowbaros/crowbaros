@@ -4,7 +4,9 @@ mod entries;
 mod folders;
 pub(crate) mod history;
 
-pub(crate) use folders::{CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectTarget};
+pub(crate) use folders::{
+    CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectTarget, RecoveredFolder,
+};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::collections::BTreeSet;

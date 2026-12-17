@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
     RecoverProjectFolder,
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct Folder {
     pub(crate) path: String,
     pub(crate) identity: String,
+}
+
+pub(crate) struct RecoveredFolder {
+    pub(crate) folder: Folder,
+    pub(crate) working: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -168,6 +173,10 @@ impl Folder {
             path: name.to_string(),
             identity: DirectoryIdentity::from(&metadata).0,
         })
+    }
+
+    pub(crate) fn matches_saved(&self, request: &RecoverProjectFolder) -> bool {
+        self.path == request.path && self.identity == request.identity.0
     }
 
     fn recover(request: &RecoverProjectFolder, home: &Path, mut reserved: Vec<Folder>) -> Result<Self, ProjectError> {
@@ -443,7 +452,7 @@ impl MatchBatch {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
-    Recover(Box<RecoverProjectFolder>, Vec<Folder>),
+    Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
     Move(Box<MoveToProject>, Vec<Folder>),
     InspectCopies(CopyPage),
     ReopenCopy(Box<ProjectCopy>),
@@ -471,7 +480,7 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
-    Recovered(Box<RecoverProjectFolder>, Folder),
+    Recovered(Box<RecoverProjectFolder>, RecoveredFolder),
     Move(Box<MoveToProject>, Vec<Folder>),
     Copies {
         copies: Vec<ProjectCopyStatus>,
@@ -492,9 +501,24 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
-            Self::Recover(request, reserved) => {
+            Self::Recover(request, reserved, paths) => {
                 let folder = Folder::recover(&request, home, reserved)?;
-                CheckedFolders::Recovered(request, folder)
+                let mut working = BTreeMap::new();
+                if !folder.matches_saved(&request) {
+                    for cwd in paths {
+                        let path = Path::new(&cwd);
+                        let resolved = if path.starts_with(&request.path)
+                            && !path.components().any(|part| part == Component::ParentDir)
+                        {
+                            path.to_owned()
+                        } else {
+                            resolve_location(path, &[])?.0
+                        };
+                        checked_text(&resolved)?;
+                        working.insert(cwd, resolved);
+                    }
+                }
+                CheckedFolders::Recovered(request, RecoveredFolder { folder, working })
             }
             Self::Move(request, reserved) => {
                 let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;

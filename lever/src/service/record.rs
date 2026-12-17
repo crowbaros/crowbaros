@@ -261,12 +261,19 @@ impl<'a> Recorded<'a> {
         self.store.catalog_folder_matches(thread, folders)
     }
 
+    pub(super) fn recovery_paths(
+        &self,
+        request: &crowbar_protocol::lever::RecoverProjectFolder,
+    ) -> Result<BTreeSet<String>, ProjectError> {
+        self.store.recovery_paths(request)
+    }
+
     pub(super) fn recovery_threads(
         &self,
         request: &crowbar_protocol::lever::RecoverProjectFolder,
-        folder: &Folder,
+        recovered: &crate::project::RecoveredFolder,
     ) -> Result<Vec<crate::store::RecoveredThread>, ProjectError> {
-        self.store.recovery_threads(request, folder)
+        self.store.recovery_threads(request, recovered)
     }
 
     pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {

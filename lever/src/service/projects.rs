@@ -193,7 +193,9 @@ impl Service {
 
     fn apply_folders(&mut self, checked: CheckedFolders, log: &mut Log) -> Result<RequestOutcome, ProjectError> {
         let project = match checked {
-            CheckedFolders::Recovered(request, folder) => return self.apply_project_recovery(*request, &folder, log),
+            CheckedFolders::Recovered(request, recovered) => {
+                return self.apply_project_recovery(*request, &recovered, log);
+            }
             CheckedFolders::Move(request, folders) => return self.apply_project_move(*request, &folders, log),
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
             CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),

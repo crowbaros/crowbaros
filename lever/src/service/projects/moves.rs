@@ -1,7 +1,7 @@
 use super::super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, thread_updated};
 use super::{Service, answer};
 use crate::log::Log;
-use crate::project::{Folder, FolderJob, ProjectError};
+use crate::project::{Folder, FolderJob, ProjectError, RecoveredFolder};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{ErrorCode, MoveToProject, RecoverProjectFolder, Reply};
 use std::path::Path;
@@ -48,8 +48,12 @@ impl Service {
         request: Box<RecoverProjectFolder>,
     ) -> RequestOutcome {
         self.record().save_endings();
+        let paths = match self.recorded().recovery_paths(&request) {
+            Ok(paths) => paths,
+            Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
+        };
         match self.recorded().reserved_project_folders() {
-            Ok(roots) => self.check_folders(peer, FolderJob::Recover(request, roots)),
+            Ok(roots) => self.check_folders(peer, FolderJob::Recover(request, roots, paths)),
             Err(error) => error_outcome(ErrorCode::ProjectError, error.message()),
         }
     }
@@ -57,16 +61,18 @@ impl Service {
     pub(super) fn apply_project_recovery(
         &mut self,
         request: RecoverProjectFolder,
-        folder: &Folder,
+        recovered: &RecoveredFolder,
         log: &mut Log,
     ) -> Result<RequestOutcome, ProjectError> {
-        let mut threads = self.recorded().recovery_threads(&request, folder)?;
+        let mut threads = self.recorded().recovery_threads(&request, recovered)?;
         for thread in &mut threads {
             let meta = self.idle_for_move(&thread.id, true, log)?;
             thread.session = self.project_session(&thread.id, &meta);
             thread.turn = meta.latest_turn;
         }
-        let held = self.record().recover_project_folder(&request, folder, &threads)?;
+        let held = self
+            .record()
+            .recover_project_folder(&request, &recovered.folder, &threads)?;
         let mut broadcasts = self.moved_waits(&held);
         for thread in threads {
             broadcasts.extend(self.moved_thread(&thread.id, thread.turn, thread.cwd));

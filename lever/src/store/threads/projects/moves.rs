@@ -1,7 +1,9 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
+use crate::project::RecoveredFolder;
 use crate::store::{RecoveredThread, WaitRecord};
-use crowbar_protocol::lever::{MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
+use crowbar_protocol::lever::{FolderRecovery, MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
 use rusqlite::params;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
@@ -86,35 +88,54 @@ impl Store {
     }
 }
 
+const RECOVERY_THREADS: &str = "SELECT id,cwd,project_id FROM threads WHERE project_id IN
+    (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)
+    AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=threads.id)
+    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=threads.id)";
+
 impl Store {
+    pub(crate) fn recovery_paths(&self, request: &RecoverProjectFolder) -> Result<BTreeSet<String>, ProjectError> {
+        if matches!(request.action, FolderRecovery::TryAgain) {
+            return Ok(BTreeSet::new());
+        }
+        let mut query = self.conn.prepare_cached(RECOVERY_THREADS)?;
+        let paths = query.query_map(params![request.path, request.identity.0], |row| row.get::<_, String>(1))?;
+        Ok(paths.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn recovery_threads(
         &self,
         request: &RecoverProjectFolder,
-        folder: &Folder,
+        recovered: &RecoveredFolder,
     ) -> Result<Vec<RecoveredThread>, ProjectError> {
-        if request.path == folder.path && request.identity.0 == folder.identity {
+        let folder = &recovered.folder;
+        if folder.matches_saved(request) {
             return Ok(Vec::new());
         }
         let projects = self.projects()?;
-        let mut query = self.conn.prepare(
-            "SELECT id,cwd,project_id FROM threads WHERE project_id IN
-                (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)
-             AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=threads.id)
-             AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=threads.id)",
-        )?;
+        let mut query = self.conn.prepare_cached(RECOVERY_THREADS)?;
         let mut rows = query.query(params![request.path, request.identity.0])?;
         let mut threads = Vec::new();
         let old = Path::new(&request.path);
         while let Some(row) = rows.next()? {
             let cwd = row.get::<_, String>(1)?;
-            let Ok(subfolder) = Path::new(&cwd).strip_prefix(old) else {
+            let working = recovered
+                .working
+                .get(&cwd)
+                .ok_or_else(|| ProjectError::Invalid("A working folder changed. Check the project again.".into()))?;
+            let base = if working.starts_with(old) {
+                old
+            } else {
+                Path::new(&folder.path)
+            };
+            let Ok(subfolder) = working.strip_prefix(base) else {
                 continue;
             };
             let project = row.get::<_, String>(2)?;
             if projects.iter().filter(|p| p.id == project).any(|p| {
                 std::iter::once(&p.primary).chain(&p.folders).any(|other| {
                     let path = Path::new(other);
-                    path != old && path.starts_with(old) && Path::new(&cwd).starts_with(path)
+                    path != old && path.starts_with(base) && working.starts_with(path)
                 })
             }) {
                 continue;
@@ -152,7 +173,7 @@ impl Store {
             ));
         }
         let mut held = Vec::new();
-        if request.path != folder.path || request.identity.0 != folder.identity {
+        if !folder.matches_saved(request) {
             let mut reviewed = request.shared.clone();
             reviewed.push(request.project.clone());
             reviewed.sort();
