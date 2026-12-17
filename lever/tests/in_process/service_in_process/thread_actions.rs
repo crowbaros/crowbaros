@@ -884,7 +884,7 @@ fn a_model_effort_and_tighter_mode_take_effect_before_the_prompt() {
 
 #[test]
 fn a_queued_send_cannot_outlive_the_caller_allowances_or_approved_live_choices() {
-    for changed in ["caller", "root", "model", "effort"] {
+    for changed in ["caller", "root", "model", "effort", "default"] {
         let mut pair = Pair::new("ask-first");
         let effort = |level: &str| EffortSelector {
             options: ["high", "low"]
@@ -897,12 +897,17 @@ fn a_queued_send_cannot_outlive_the_caller_allowances_or_approved_live_choices()
             current: level.into(),
         };
         pair.harness.set_session_model("chapter", "alpha");
-        pair.harness.set_session_effort("chapter", effort("low"));
+        let (level, shown) = if changed == "default" {
+            ("", "Harness default")
+        } else {
+            ("low", "low")
+        };
+        pair.harness.set_session_effort("chapter", effort(level));
         pair.service.on_harness_readable(&mut pair.log);
         let card = pair.request(&pair.send("queue"));
         let detail = card["detail"].as_str().unwrap();
         assert!(
-            detail.contains("Model  alpha") && detail.contains("Effort  low"),
+            detail.contains("Model  alpha") && detail.contains(&format!("Effort  {shown}")),
             "{detail}"
         );
         assert_eq!(pair.answer(&card, "once")["reply"], "ok");
@@ -918,7 +923,7 @@ fn a_queued_send_cannot_outlive_the_caller_allowances_or_approved_live_choices()
                     .insert(pair.target.clone());
             }
             "model" => pair.harness.set_session_model("chapter", "beta"),
-            "effort" => pair.harness.set_session_effort("chapter", effort("high")),
+            "effort" | "default" => pair.harness.set_session_effort("chapter", effort("high")),
             _ => unreachable!(),
         }
         pair.finish();

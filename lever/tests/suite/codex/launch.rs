@@ -1543,6 +1543,79 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
 }
 
 #[test]
+fn queued_work_rechecks_the_live_claude_folder_for_sessions_opened_before_registration() {
+    for replace in [false, true] {
+        let dir = TempDir::new();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let book = dir.0.join("Book");
+        let draft = book.join("Draft");
+        fs::create_dir_all(&draft).unwrap();
+        let script = crate::common::write_script(
+            &dir.0,
+            &json!({"rules":[
+                {"contains":"First draft","steps":[
+                    {"step":"tool_call","id":"hold","tool":"Bash","input":{"command":"echo draft"}}
+                ]},
+                {"contains":"Read the ending","steps":[{"step":"text","text":"Read it."}]}
+            ]}),
+        );
+        let claude =
+            crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, None);
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+        let mut target = handshake(&lever.person);
+        let sent = call(
+            &mut target,
+            json!({"op":"send","instance":"claude","mode":"ask-first","cwd":draft,"text":"First draft"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let chapter = sent["thread"].as_str().unwrap();
+        let card = read_until(&mut target, |f| {
+            matches!(f["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(card["event"], "request", "{card}");
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+        let mut person = handshake(&lever.person);
+        let waiting = call(
+            &mut person,
+            json!({"op":"send","instance":"fixture","cwd":book,"text":"wait"}),
+        );
+        let other = waiting["thread"].as_str().unwrap();
+        read_until(&mut person, |f| f["event"] == "text");
+        for thread in [chapter, &parent, other] {
+            wait_for_project(&mut person, thread, &project);
+        }
+        let send = json!({"name":"send_thread","arguments":{"thread_id":chapter,"message":"Read the ending","delivery":"queue"}});
+        let wait = json!({"name":"wait_thread","arguments":{"thread_id":other,"timeout_ms":10000}});
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([send, wait]));
+        let queued = read_until(&mut target, |f| f["event"] == "queued");
+        assert_eq!(queued["state"], "queued", "{queued}");
+        if replace {
+            fs::rename(&draft, book.join("Original")).unwrap();
+            fs::create_dir(&draft).unwrap();
+        }
+        let answer = call(
+            &mut person,
+            json!({"op":"answer","thread":chapter,"request":card["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let delivery = read_until(&mut target, |f| f["event"] == "queued" && f["state"] != "queued");
+        assert_eq!(delivery["queued"], queued["queued"]);
+        if replace {
+            assert_eq!(delivery["state"], "dropped", "{delivery}");
+            assert_eq!(resume(&mut target, chapter)["turns"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(delivery["state"], "sent", "{delivery}");
+            assert_eq!(text_of(&turn_events(&mut target, chapter, 2)), "Read it.");
+        }
+        assert_eq!(call(&mut person, json!({"op":"stop","thread":other}))["reply"], "ok");
+        let replies = tool_results(&mut peer, &parent, n);
+        assert_eq!(replies["replies"][0]["queued_id"], queued["queued"], "{replies}");
+    }
+}
+
+#[test]
 fn a_live_main_session_can_send_wait_and_stop_after_an_independent_idle_launch() {
     let dir = TempDir::new();
     let fulcrum = manager_with_allowances(&dir.0);

@@ -173,7 +173,8 @@ impl ThreadPermit {
         };
         let folder = FolderFingerprint::checked(&scope.destination);
         service.recorded().queued_folder(&queued.id) == Ok(Some(QueuedFolder::Checked(folder)))
-            && service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder))
+            && (!crate::factory::describe(self.instance.kind).models_follow_cwd
+                || service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder)))
             && self.accepts_target(service, meta)
             && self.session == meta.harness_session_id
             && self.model == meta.model
@@ -221,9 +222,9 @@ impl ThreadPermit {
                     self.expected_model()
                         .is_none_or(|model| harness.session_current_model(session) == Some(model))
                         && self.expected_effort().is_none_or(|effort| {
-                            harness
-                                .session_effort(session)
-                                .is_some_and(|selector| selector.current == effort && selector.offers(effort))
+                            harness.session_effort(session).is_some_and(|selector| {
+                                selector.current == effort && (effort.is_empty() || selector.offers(effort))
+                            })
                         })
                 })
             })

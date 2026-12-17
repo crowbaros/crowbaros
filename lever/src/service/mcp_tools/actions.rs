@@ -308,7 +308,10 @@ impl Action {
         let count = |n: usize, name: &str| format!("{n} {name}{}", if n == 1 { "" } else { "s" });
         let harness = &permit.instance;
         let model = permit.expected_model().unwrap_or("Harness default");
-        let effort = permit.expected_effort().unwrap_or("Harness default");
+        let effort = permit
+            .expected_effort()
+            .filter(|effort| !effort.is_empty())
+            .unwrap_or("Harness default");
         let mode = &permit.target_mode;
         let title = if permit.send {
             SEND_APPROVAL_TITLE
