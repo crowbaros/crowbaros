@@ -737,3 +737,22 @@ fn ctrl_k_starts_on_the_first_command_it_can_take(cx: &mut TestAppContext) {
     win.run_until_parked();
     assert_eq!(row(win), None);
 }
+
+#[gpui::test]
+fn ctrl_k_leaves_letters_typed_with_ctrl_or_alt_out_of_its_query(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    win.simulate_keystrokes("ctrl-k ctrl-a alt-a ctrl-k");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.thread_menu.is_some()));
+    check_action(win, "Fork · Through reply 2", true);
+    win.simulate_keystrokes("a");
+    win.run_until_parked();
+    check_action(win, "New thread", true);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Fork · Through reply 2"))
+    );
+}

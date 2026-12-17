@@ -1058,7 +1058,8 @@ impl Render for AgentSurface {
                     return;
                 }
                 if this.thread_menu.is_some() {
-                    if this.thread_menu_key(key, w, cx) {
+                    let chord = (modifiers.control || modifiers.alt || modifiers.platform) && key.chars().count() == 1;
+                    if !chord && this.thread_menu_key(key, w, cx) {
                         cx.stop_propagation();
                     }
                     return;
