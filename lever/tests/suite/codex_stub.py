@@ -402,6 +402,8 @@ for line in sys.stdin:
             done(run_council(bridge))
         elif text.startswith("Review results for turn ") and (home / "council").exists():
             done(council_summary(text))
+        elif forks and (home / "side-answer").exists():
+            done((home / "side-answer").read_text())
         elif review and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)

@@ -20,6 +20,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
+| [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
@@ -322,6 +323,28 @@ heading, the row and the first choice. The driver repeats those steps
 in a 360-pixel drawer, a 760-pixel drawer and a 1,024 × 760 separate
 window, first in Dark and then in Light. Use the [drawer check](#review-a-drawer-change)
 for actual answers, withdrawal and return.
+
+### Review Side
+
+Run `lab/void/desktop_check.py --only side` on its own. The
+[scenario](scenarios/side.py) runs the shell and Lever against the
+[scripted Codex app server](../../lever/tests/suite/codex_stub.py) in
+the disposable guest. It restores the guest’s Lever settings on exit.
+The script supplies the account, Models, access reports, answers and
+native history. It needs no sign-in or live Model.
+
+Open `drawer-side-*.png` in order. Check the selected text, the first
+keystroke after each switch and the space around Back and Stop.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| `/side`, `/btw Why`, clear and go Back, then drag across a link and choose **Ask in Side** | 01 | The empty questions left no thread. Only the selected passage is staged in Side. |
+| Type a question, send it, then select part of the answer and choose **Add to conversation** | 02–03 | Side identifies a native copy. The parent’s draft and the new quote are together, still unsent. |
+| Start work on the parent, ask two more questions with **Side**, go Back and switch between them | 04 | The narrow drawer has Back. Each Side reports a handoff of recent parent text. |
+| Widen with Ctrl+Alt+Left | 05–06 | Parent and Side have separate Stop controls. When the list fits too, attached questions stay under the parent. |
+| Choose **Make independent**, confirm, stop the parent, then stop the independent thread separately | 07 | The confirmation explains which work continues. Check the saved states in `results.json`. |
+| Restart the shell, reopen parent details and search for `wait` | 08–09 | Both attached questions survive. The person can also find the promoted thread in search. |
+| Ask in Side when the adapter reports write access | 10 | The failed start is visible. The script verifies that the adapter received neither the question nor its handoff. |
 
 ### Review a thread link
 

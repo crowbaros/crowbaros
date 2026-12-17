@@ -1,0 +1,72 @@
+import unittest
+from contextlib import contextmanager
+from unittest.mock import Mock, call, patch
+
+import desktop_check
+from scenarios import side
+
+
+def drawer(thread=None, *, text='', controls=(), source=None, turns=()):
+    return {'drawer_up': True, 'controls': [{'id': c} for c in controls], 'draft': text,
+            'state': {'list_view': False, 'loading': False, 'thread': thread, 'side': source,
+                      'turns': [{'state': {'kind': kind}} for kind in turns], 'sending': False}}
+
+
+class Side(unittest.TestCase):
+    def test_the_standalone_scenario_checks_the_same_build_as_the_drawer(self):
+        with patch.object(desktop_check, 'run_drawer') as run:
+            desktop_check.ONLY['side']('desktop', 'built')
+            run.assert_called_once_with('desktop', 'built', side)
+
+    def test_the_guest_has_one_scripted_adapter_and_restores_settings_on_failure(self):
+        session = Mock()
+        folder = '/tmp/scripted'
+        session.person.return_value = ('person', '/home/person')
+
+        @contextmanager
+        def backup(paths, prefix):
+            self.assertEqual(paths, ['crowbaros/lever.json'])
+            self.assertEqual(prefix, 'crowbar-side-')
+            yield folder
+
+        session.backup_config = backup
+        with self.assertRaisesRegex(RuntimeError, 'capture failed'):
+            with side.scripted_codex(session) as stub:
+                self.assertEqual(stub.tmp, folder)
+                raise RuntimeError('capture failed')
+        config = side.settings(folder)
+        instance, = config['instances']
+        self.assertEqual((instance['kind'], instance['program'], instance['args'], instance['config_dir']),
+                         ('codex', '/usr/bin/python3', ['/tmp/scripted/codex_stub.py'], folder))
+        self.assertEqual(session.guest.ssh.call_args.kwargs['input'], side.SCRIPT.read_text())
+        self.assertEqual(session.run.call_args_list, [call('sv stop crowbar-lever'), call('sv start crowbar-lever')] * 2)
+
+    def test_an_empty_side_is_a_different_state_from_a_quoted_draft_or_a_send(self):
+        draft = drawer(controls=['side-back', 'send'])
+        self.assertTrue(side.open_draft(draft, ''))
+        self.assertFalse(side.open_draft(drawer(), ''))
+        selected = drawer(controls=['side-back', 'send', 'staged-quote:11'])
+        self.assertFalse(side.open_draft(selected, ''))
+        self.assertTrue(side.open_draft(selected, '', 1))
+        selected['state']['sending'] = True
+        self.assertFalse(side.open_draft(selected, '', 1))
+
+    def test_only_the_matching_attached_turn_can_satisfy_a_capture(self):
+        origin = {'thread': 'p', 'turn': 2, 'context': 'handoff', 'independent': False}
+        live = drawer('child', source=origin, turns=['working'])
+        self.assertEqual(side.attached(live, 'p', 2, 'handoff', 'working'), 'child')
+        for field, wrong in [('thread', 'another'), ('turn', 1), ('context', 'native'), ('independent', True)]:
+            live['state']['side'] = {**origin, field: wrong}
+            self.assertIsNone(side.attached(live, 'p', 2, 'handoff', 'working'))
+        live['state']['side'] = origin
+        self.assertIsNone(side.attached(live, 'p', 2, 'handoff', 'done'))
+        live['state']['loading'] = True
+        self.assertIsNone(side.attached(live, 'p', 2, 'handoff', 'working'))
+
+    def test_access_and_destination_come_from_the_record(self):
+        saved = {'mode': 'read-only+never', 'side': {'thread': 'p'}, 'instance': 'fixture',
+                 'model': 'fixture', 'effort': 'high', 'cwd': '/tmp'}
+        self.assertTrue(side.restricted(saved, 'p'))
+        self.assertFalse(side.restricted(saved, 'another'))
+        for field in ('mode', 'model', 'effort', 'cwd', 'instance'):
+            self.assertFalse(side.restricted({**saved, field: 'changed'}, 'p'))

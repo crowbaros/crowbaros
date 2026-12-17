@@ -1,0 +1,302 @@
+from contextlib import contextmanager
+import json
+import shlex
+import time
+
+import guest
+from scenarios import drafts, drawer
+from scenarios.agent_threads import StubModelSession
+
+
+SCRIPT = guest.ROOT / 'lever/tests/suite/codex_stub.py'
+SETTINGS = 'crowbaros/lever.json'
+PERSON = f'/run/user/{guest.void_base.PERSON_UID}/crowbar-lever/person'
+NOTES = 'Keep these notes'
+
+
+def settings(folder):
+    instance = {'kind': 'codex', 'id': 'fixture', 'name': 'Fixture', 'enabled': True,
+                'program': '/usr/bin/python3', 'args': [folder + '/codex_stub.py'], 'config_dir': folder}
+    return {'version': 1, 'instances': [instance], 'new_thread': {}}
+
+
+@contextmanager
+def scripted_codex(session):
+    session.run('sv stop crowbar-lever')
+    try:
+        with session.backup_config([SETTINGS], prefix='crowbar-side-') as folder:
+            stub = StubModelSession(session, tmp=folder, seed_clipboard=False)
+            script = shlex.quote(folder + '/codex_stub.py')
+            session.guest.ssh(f'cat > {script} && chmod 644 {script}', input=SCRIPT.read_text())
+            session.python(f"""
+from pathlib import Path
+root = Path({folder!r})
+(root / 'with-forks').touch()
+(root / 'full').touch()
+(root / 'workspace').write_text('example')
+cfg = Path({stub.home!r}) / '.config' / {SETTINGS!r}
+cfg.parent.mkdir(parents=True, exist_ok=True)
+temp = root / 'settings.json'
+temp.write_text({json.dumps(settings(folder))!r})
+temp.chmod(0o600)
+temp.replace(cfg)
+""", stub.person)
+            try:
+                session.run('sv start crowbar-lever')
+                session.wait('the drawer sees only the scripted harness',
+                             lambda: (v := session.agent_view()) and v['state']['connected']
+                             and v['state']['harnesses'] == ['Fixture'])
+                yield stub
+            finally:
+                session.run('sv stop crowbar-lever')
+    finally:
+        session.run('sv start crowbar-lever')
+
+
+def person(stub, **request):
+    return stub.session.ask_framed(PERSON, request, user=stub.person, timeout=60)
+
+
+def fixture_file(stub, name, text=None):
+    path = f'{stub.tmp}/{name}'
+    change = '.unlink(missing_ok=True)' if text is None else f'.write_text({text!r})'
+    stub.session.python(f'from pathlib import Path; Path({path!r}){change}', stub.person)
+
+
+def read(stub, name):
+    return stub.session.run('cat ' + shlex.quote(stub.tmp + '/' + name))
+
+
+def controls(view):
+    return {c['id'] for c in view['controls']}
+
+
+def visible(view, thread):
+    state = view['state']
+    return not state['list_view'] and not state['loading'] and state['thread'] == thread
+
+
+def attached(view, parent, turn, context, *endings):
+    state = view['state']
+    source = {'thread': parent, 'turn': turn, 'context': context, 'independent': False}
+    if (state['thread'] and visible(view, state['thread']) and state.get('side') == source
+            and state['turns'] and state['turns'][-1]['state']['kind'] in endings):
+        return state['thread']
+    return None
+
+
+def quote_count(view):
+    return sum(c.startswith('staged-quote:') for c in controls(view))
+
+
+def open_draft(view, text, quotes=0):
+    return (visible(view, None) and 'side-back' in controls(view) and view['draft'] == text
+            and quote_count(view) == quotes and not view['state']['turns'] and not view['state']['sending'])
+
+
+def select_link(stub, target, action):
+    session = stub.session
+    link = session.wait('the answer has a selectable thread link',
+                        lambda: stub.control(session.agent_view(), 'thread-link:' + target))
+    y = (link['y'] + link['h'] / 2) / 960
+    session.qmp.pointer((link['x'] + 1) / 1280, y)
+    session.button(True)
+    try:
+        session.qmp.pointer((link['x'] + link['w'] - 1) / 1280, y)
+        time.sleep(0.2)
+    finally:
+        session.button(False)
+    stub.click_control(action, click=session.click)
+
+
+def widen(stub, control):
+    session = stub.session
+    for _ in range(18):
+        before = session.agent_view()
+        if control in controls(before):
+            return
+        x = stub.control(before, 'resize')['x']
+        session.key('ctrl', 'alt', 'left')
+        session.wait('the drawer grows to the left',
+                     lambda: (edge := stub.control(session.agent_view(), 'resize')) and edge['x'] < x)
+    raise AssertionError(f'Drawer never reached {control}')
+
+
+def picture(session, stage):
+    drawer.frame(session, 'side-' + stage, min_canvas=0.20)
+
+
+def send(stub, text, thread=None):
+    sent = person(stub, op='send', text=text, cwd='/tmp', instance='fixture', thread=thread)
+    session = stub.session
+    session.check('Lever accepts the scripted parent message', sent['reply'] == 'sent')
+    tid = sent['thread']
+    expected = 'working' if text == 'wait' else 'done'
+    session.wait('the scripted turn reaches the expected state',
+                 lambda: any(t['thread'] == tid and t['state'] == expected
+                             for t in session.agent_view()['state']['threads']))
+    return tid
+
+
+def record(stub, thread):
+    return stub.lever_surface({'op': 'resume', 'thread': thread})
+
+
+def restricted(saved, parent):
+    return (saved['mode'] == 'read-only+never' and saved['side']['thread'] == parent
+            and saved['instance'] == 'fixture' and saved['model'] == 'fixture'
+            and saved['effort'] == 'high' and saved['cwd'] == '/tmp')
+
+
+def run(session):
+    with scripted_codex(session) as stub:
+        drafts.open_drawer(session)
+        reference = send(stub, 'Published dates')
+        fixture_file(stub, 'side-answer', f'Check [the dates](crowbar-thread://{reference}).')
+        parent = send(stub, 'Check the days')
+        person(stub, op='instances')
+        person(stub, op='models', instance='fixture', cwd='/tmp')
+        if not session.agent_view()['state']['list_view']:
+            session.key('ctrl', 'l')
+        stub.click_control('thread:' + parent, click=session.click)
+        session.wait('the parent opens without a project',
+                     lambda: (v := session.agent_view()) and visible(v, parent) and 'side' in controls(v)
+                     and any(t['thread'] == parent and not t.get('project') for t in v['state']['threads']))
+        exercise(stub, parent, reference)
+
+
+def exercise(stub, parent, reference):
+    session = stub.session
+
+    def click(control):
+        stub.click_control(control, click=session.click)
+
+    def home(text=NOTES, quotes=1):
+        session.wait('Back restores the original draft and selection',
+                     lambda: (v := session.agent_view()) and visible(v, parent) and v['draft'] == text
+                     and quote_count(v) == quotes and 'side' in controls(v))
+
+    def question(text, turn, context, *endings):
+        session.type(text)
+        session.wait('typing goes to the Side message box', lambda: session.agent_view()['draft'] == text)
+        session.key('ret')
+        child = session.wait('the new Side reports its context and turn state',
+                             lambda: attached(session.agent_view(), parent, turn, context, *endings), timeout=60)
+        session.check('the Side keeps the parent folder, harness, Model and effort with read-only access',
+                      restricted(record(stub, child), parent))
+        return child
+
+    for command, staged in [('/side', ''), ('/btw Why', 'Why')]:
+        session.type(command)
+        session.key('ret')
+        session.wait('the shortcut opens an unsent Side', lambda: open_draft(session.agent_view(), staged))
+        stub.empty_the_box()
+        click('side-back')
+        home('', 0)
+    session.check('closing empty Side drafts creates no thread',
+                  len(stub.lever_surface({'op': 'list'})['threads']) == 2)
+    session.type(NOTES)
+    home(NOTES, 0)
+    select_link(stub, reference, 'ask-in-side')
+    session.wait('Ask in Side stages the selection without sending', lambda: open_draft(session.agent_view(), '', 1))
+    picture(session, '01-quote')
+    fixture_file(stub, 'side-answer', f'Friday. See [the dates](crowbar-thread://{reference}).')
+    native = question('Which day', 1, 'native', 'done')
+    source = json.loads(read(stub, f'native-{parent}.json'))
+    copy = json.loads(read(stub, f'native-{native}.json'))
+    session.check('a separate read-only session copied only the completed parent turn',
+                  len(source) == 1 and len(copy) == 2 and copy[:-1] == source
+                  and read(stub, 'access') == 'readOnly/never' and NOTES not in read(stub, 'reviews'))
+    picture(session, '02-native')
+    select_link(stub, reference, 'add-to-conversation')
+    home()
+    fixture_file(stub, 'side-answer')
+    session.check('Add to conversation stages text without another parent turn', len(record(stub, parent)['turns']) == 1)
+    picture(session, '03-parent')
+    send(stub, 'wait', parent)
+    session.wait('the parent is answering', lambda: record(stub, parent)['turns'][-1]['answer'] == 'waiting')
+    live = []
+    for index in range(2):
+        click('side')
+        session.wait('Side opens while the parent works', lambda: open_draft(session.agent_view(), ''))
+        child = question('wait', 2, 'handoff', 'working')
+        session.wait('the Side is answering independently',
+                     lambda: record(stub, child)['turns'][-1]['answer'] == 'waiting')
+        live.append(child)
+        if index == 0:
+            picture(session, '04-back')
+            click('side-back')
+            home()
+    first, second = live
+    prompts = read(stub, 'reviews')
+    session.check('both fresh sessions received bounded parent text and no draft',
+                  first != second and prompts.count('Turn 2 (working)') == 2 and prompts.count('Agent: waiting') == 2
+                  and prompts.count('</thread-history>\n\nwait\n') == 2 and NOTES not in prompts)
+    click('side-threads:0')
+    click('side-open:' + first)
+    session.wait('switching restores the first live Side', lambda: visible(session.agent_view(), first))
+    widen(stub, 'resize-review')
+    session.check('the parent and Side have their own Stop controls',
+                  {'stop', 'stop-parent'} <= controls(session.agent_view())
+                  and 'resize-threads' not in controls(session.agent_view()))
+    picture(session, '05-beside')
+    widen(stub, 'resize-threads')
+    session.wait('the list shows the parent and keeps attached Sides in its details',
+                 lambda: 'thread:' + parent in (ids := controls(session.agent_view()))
+                 and all('thread:' + tid not in ids for tid in (native, first, second)))
+    picture(session, '06-three-columns')
+    click('side-threads:0')
+    click('side-open:' + second)
+    session.wait('the second Side is in front', lambda: visible(session.agent_view(), second))
+    click('ask-promotion')
+    session.wait('independence requires confirmation', lambda: 'confirm-promotion' in controls(session.agent_view()))
+    picture(session, '07-confirm')
+    click('confirm-promotion')
+    session.wait('the independent Side joins the list',
+                 lambda: (v := session.agent_view()) and v['state'].get('side', {}).get('independent')
+                 and 'thread:' + second in controls(v))
+    click('side-back')
+    home()
+    click('stop')
+    session.wait('parent Stop reaches the attached Side',
+                 lambda: all(record(stub, tid)['turns'][-1]['state'] == 'stopped' for tid in (parent, first)))
+    separate = record(stub, second)
+    session.check('independence preserves read-only access and work with no automatic delivery',
+                  restricted(separate, parent) and separate['turns'][-1]['state'] == 'working'
+                  and len(record(stub, parent)['turns']) == 2)
+    click('thread:' + second)
+    session.wait('the independent thread can stop separately', lambda: visible(session.agent_view(), second))
+    click('stop')
+    session.wait('its turn stops', lambda: record(stub, second)['turns'][-1]['state'] == 'stopped')
+    click('thread:' + parent)
+    home()
+    drafts.restart_shell(session)
+    front = session.wait('the restored drawer has its thread list',
+                         lambda: (v := session.agent_view()) and not v['state']['loading']
+                         and any(t['thread'] == parent for t in v['state']['threads']) and v)
+    if not visible(front, parent):
+        if 'thread:' + parent not in controls(front) and not front['state']['list_view']:
+            session.key('ctrl', 'l')
+        click('thread:' + parent)
+    home()
+    click('side-threads:0')
+    session.wait('the parent keeps both attached records after a shell restart',
+                 lambda: {'side-open:' + first, 'side-open:' + native} <= (ids := controls(session.agent_view()))
+                 and 'side-open:' + second not in ids)
+    picture(session, '08-restored')
+    click('filter')
+    session.type('wait')
+    session.wait('the person can find the attached and independent threads',
+                 lambda: {'thread:' + first, 'thread:' + second} <= controls(session.agent_view()))
+    picture(session, '09-search')
+    click('thread:' + first)
+    session.wait('search opens the saved Side',
+                 lambda: attached(session.agent_view(), parent, 2, 'handoff', 'stopped') == first)
+    click('side-back')
+    home()
+    fixture_file(stub, 'writable', '')
+    click('side')
+    session.wait('another question starts in Side', lambda: open_draft(session.agent_view(), ''))
+    question('Withhold this', 2, 'checking', 'failed', 'interrupted')
+    session.check('a writable session never receives the question or its handoff', read(stub, 'reviews') == prompts)
+    picture(session, '10-refused')
