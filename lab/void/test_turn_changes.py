@@ -46,6 +46,7 @@ class TurnChanges(unittest.TestCase):
         listing = view(chapter, 'change-binary:1:1', 'changes:2')
         opened = view('change-diff:1:0', x=1200 if outside else 925)
         layout = view('change-diff:3:0', 'change-file:3:1')
+        last = view('change-file:3:10', 'change-diff:3:10')
         layout['state']['turns'].append(dict(changes=dict(files=11, incomplete=False)))
         with tempfile.TemporaryDirectory() as tmp:
             stub.tmp = tmp
@@ -57,6 +58,7 @@ class TurnChanges(unittest.TestCase):
                 draft, draft, draft, view(draft=changes.QUESTION), summary, view('resize', x=902),
                 view('resize', x=921), summary, summary, listing, view('changes:1'), listing, opened,
                 summary, view(connected=False), summary, listing, opened, summary, layout, layout, layout, layout,
+                view('change-file:3:10'), last,
             ]
 
             def run_command(*args, **kwargs):
@@ -86,12 +88,13 @@ class TurnChanges(unittest.TestCase):
             self.assertEqual((book / changes.CHAPTER).read_text(), 'Later edit')
         self.assertEqual([c.args[1] for c in frame.call_args_list],
                          ['changes-01-thread', 'changes-02-files', 'changes-03-empty', 'changes-04-diff',
-                          'changes-05-returned', 'changes-06-restored', 'changes-07-layout'])
+                          'changes-05-returned', 'changes-06-restored', 'changes-07-layout', 'changes-08-last'])
         self.assertIn(call('esc'), session.key.call_args_list)
+        self.assertIn(call('end'), session.key.call_args_list)
         self.assertEqual(session.key.call_args_list.count(call('ctrl', 'alt', 'right')), 2)
         self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
                          ['new-thread-in:book', 'change-view', 'changes:2', 'changes:1', chapter,
-                          'change-view', chapter, 'change-view', 'change-view', 'change-file:3:0'])
+                          'change-view', chapter, 'change-view', 'change-view', 'change-file:3:0', 'change-file:3:10'])
         self.assertEqual(session.run.call_args_list,
                          [call('sv stop /var/service/crowbar-lever'), call('sv start /var/service/crowbar-lever')])
 
