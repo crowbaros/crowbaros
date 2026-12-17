@@ -11,6 +11,7 @@ pub(in super::super) enum StartRequest<'a> {
 pub(in super::super) struct FirstChoices {
     pub(in super::super) model: Option<String>,
     pub(in super::super) effort: Option<String>,
+    pub(in super::super) effort_required: bool,
     pub(in super::super) mode: String,
     pub(in super::super) project_baseline: Option<String>,
     pub(in super::super) model_gave_way: bool,
@@ -62,8 +63,8 @@ impl Service {
         let selected = model
             .as_deref()
             .or_else(|| catalog.and_then(|c| c.default_model.as_deref()));
-        let effort = match (requested_effort, defaults.effort(instance, selected)) {
-            (Some(id), _) => Some(id.to_string()),
+        let (effort, effort_required) = match (requested_effort, defaults.effort(instance, selected)) {
+            (Some(id), _) => (Some(id.to_string()), true),
             (None, Some((id, StartSource::Project))) => {
                 if !probing {
                     if selected.and_then(|m| self.effort_levels(instance, &dir, m)).is_none() {
@@ -74,12 +75,12 @@ impl Service {
                     }
                     self.check_effort(Some(instance), cwd, selected, id)?;
                 }
-                Some(id.to_string())
+                (Some(id.to_string()), true)
             }
             (None, Some((id, _))) if self.check_effort(Some(instance), cwd, selected, id).is_ok() => {
-                Some(id.to_string())
+                (Some(id.to_string()), false)
             }
-            _ => None,
+            _ => (None, false),
         };
         let project_mode = project.mode_for(instance).filter(|_| requested_mode.is_none());
         let selected_mode = requested_mode.or(project_mode);
@@ -102,6 +103,7 @@ impl Service {
         Ok(FirstChoices {
             model,
             effort,
+            effort_required,
             mode: selected_mode.map_or_else(|| self.start_access(instance), str::to_string),
             project_baseline: baseline
                 .filter(|_| project_mode.is_some() && self.configured_access(instance))

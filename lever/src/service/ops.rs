@@ -223,6 +223,7 @@ struct SendTarget {
     existing_session_id: Option<String>,
     desired_model: Option<String>,
     desired_effort: Option<String>,
+    effort_required: bool,
     mode: String,
     project_baseline: Option<String>,
     new_thread: bool,
@@ -1248,7 +1249,9 @@ impl Service {
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
         let (requested, destination) = match &request {
-            ClientRequest::Send { thread: None, project, .. } => (project.as_deref(), folders),
+            ClientRequest::Send {
+                thread: None, project, ..
+            } => (project.as_deref(), folders),
             ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => (None, folders),
             _ => (None, None),
         };
@@ -1945,6 +1948,7 @@ impl Service {
             let FirstChoices {
                 model: desired_model,
                 effort: desired_effort,
+                effort_required,
                 mode,
                 project_baseline,
                 model_gave_way,
@@ -1963,6 +1967,7 @@ impl Service {
                 existing_session_id: None,
                 desired_model,
                 desired_effort,
+                effort_required,
                 mode,
                 project_baseline,
                 new_thread: true,
@@ -2517,6 +2522,7 @@ impl Service {
             existing_session_id,
             desired_model: model,
             desired_effort: effort,
+            effort_required: false,
             mode,
             project_baseline: None,
             new_thread: false,
@@ -3070,6 +3076,7 @@ impl Service {
                 existing_session_id,
                 desired_model: Some(choice.model.clone()),
                 desired_effort: Some(choice.effort.clone()),
+                effort_required: true,
                 mode: mode.clone(),
                 project_baseline: None,
                 mode_changed: false,
@@ -3293,6 +3300,7 @@ impl Service {
                 desired_model: target.desired_model,
                 model_before_switch: None,
                 desired_effort: target.desired_effort,
+                effort_required: target.effort_required,
                 mode: target.mode,
                 access,
                 dispatch: TurnDispatch::WaitingForInit,

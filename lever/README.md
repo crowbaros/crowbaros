@@ -3358,8 +3358,10 @@ Request:
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model. Lever refuses a first turn when
   it knows an explicit or project Model or effort is unavailable in
-  the working folder. An unavailable effort from global defaults gives
-  way to the harness default.
+  the working folder. If the live session no longer offers an explicit
+  or project effort, Lever marks the first turn failed and withholds the
+  message. An unavailable effort from global defaults gives way to the
+  harness default.
 - `mode`: optional mode for the thread from this turn on (`ask-first`,
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a

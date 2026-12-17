@@ -151,6 +151,7 @@ pub(super) struct WorkingTurn {
     /// The thread's effort, which the session is set to before the prompt
     /// when its Model offers it.
     pub(super) desired_effort: Option<String>,
+    pub(super) effort_required: bool,
     /// The thread's mode, which the session is set to before the prompt.
     pub(super) mode: String,
     pub(super) access: Option<String>,
@@ -187,6 +188,7 @@ impl WorkingTurn {
             model_inherited: false,
             model_before_switch: None,
             desired_effort: None,
+            effort_required: false,
             mode: meta.mode,
             access: None,
             dispatch,
@@ -1834,19 +1836,30 @@ impl Service {
         let turn = active.turn;
         let desired_effort = active.desired_effort.clone();
         let mode = active.mode.clone();
-        let effort = desired_effort.as_deref().filter(|wanted| {
-            self.thread_harness(thread_id)
+        if let Some(effort) = desired_effort.as_deref() {
+            let offered = self
+                .thread_harness(thread_id)
                 .and_then(|h| h.session_effort(&session_id))
-                .is_some_and(|selector| selector.offers(wanted) && selector.current != *wanted)
-        });
-        if let Some(effort) = effort {
-            if let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.set_session_effort(thread_id, turn, &session_id, effort);
+                .filter(|selector| selector.offers(effort));
+            if active.effort_required && offered.is_none() {
+                return self.fail_turn(
+                    thread_id,
+                    turn,
+                    &format!(
+                        "This Model no longer offers {effort} effort in this folder. The first message was withheld."
+                    ),
+                    log,
+                );
             }
-            if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                active.dispatch = TurnDispatch::WaitingForEffort;
+            if offered.is_some_and(|selector| selector.current != effort) {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
+                    harness.set_session_effort(thread_id, turn, &session_id, effort);
+                }
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.dispatch = TurnDispatch::WaitingForEffort;
+                }
+                return Vec::new();
             }
-            return Vec::new();
         }
         let needs_mode = self.thread_harness(thread_id).is_some_and(|h| {
             h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())

@@ -1332,6 +1332,49 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
 }
 
 #[test]
+fn a_first_send_withholds_the_prompt_if_the_live_session_lacks_the_project_or_explicit_effort() {
+    for (preferred, explicit, expected) in [
+        (Some("ultra"), None, "failed"),
+        (Some("high"), Some("ultra"), "failed"),
+        (None, None, "done"),
+    ] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        for flag in ["record-parent", "extra-effort", "no-launch-effort"] {
+            fs::write(dir.0.join(flag), "").unwrap();
+        }
+        let lever = start(&dir.0);
+        let mut person = handshake(&lever.person);
+        let project = open(&mut person, &book);
+        let catalog = call(&mut person, json!({"op":"models","instance":"fixture","cwd":book}));
+        assert_eq!(catalog["reply"], "models", "{catalog}");
+        let defaults = json!({"instance":"fixture","model":"fixture","effort":"ultra"});
+        let settings = call(&mut person, json!({"op":"set-new-thread","new_thread":defaults}));
+        assert_eq!(settings["reply"], "new-thread", "{settings}");
+        let start = json!({"instance":"fixture","model":"fixture","effort":preferred});
+        let saved = call(
+            &mut person,
+            json!({"op":"set-project-start","project":project,"expected":{},"start":start}),
+        );
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        let mut drawer = handshake(&lever.surface);
+        let send = json!({"op":"send","project":project,"cwd":book,"text":"Check the ending",
+            "expected_start":start,"effort":explicit});
+        let sent = call(&mut drawer, send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let id = sent["thread"].as_str().unwrap();
+        let events = turn_events(&mut drawer, id, 1);
+        let last = events.last().unwrap();
+        assert_eq!(last["event"], expected, "{preferred:?} {explicit:?}: {events:?}");
+        if expected == "failed" {
+            assert!(last["message"].as_str().unwrap().contains("ultra"), "{last}");
+        }
+        assert_eq!(dir.0.join("parent-prompts").exists(), expected == "done");
+    }
+}
+
+#[test]
 fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt() {
     for reuse in [true, false] {
         let dir = TempDir::new();
