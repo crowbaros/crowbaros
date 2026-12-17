@@ -129,10 +129,13 @@ impl AgentSurface {
                 .gap(px(6.))
                 .aria_label(title)
                 .aria_expanded(open)
+                .aria_toggled(open.into())
                 .text_color(rgb(tone))
+                .bg(rgb(style::block_fill(p)))
+                .border_color(rgb(style::mix(p.canvas, p.line, 0.4)))
                 .focus(|s| s)
                 .focus_visible(move |s| s.border_color(rgb(p.focus)))
-                .when(!open, |b| b.child(icon("file-diff", tone, 15.)))
+                .child(icon("file-diff", tone, 15.))
                 .when(state.task_parent().is_none(), |button| button.child("Changes"))
                 .when(state.task_parent().is_some(), |button| {
                     button.tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
@@ -141,7 +144,7 @@ impl AgentSurface {
                     button
                         .aria_keyshortcuts("Escape")
                         .bg(rgb(style::mix(p.canvas, tone, 0.12)))
-                        .child(icon("close", tone, 15.))
+                        .border_color(rgb(style::mix(p.canvas, tone, 0.36)))
                 }),
         )
     }
@@ -168,13 +171,15 @@ impl AgentSurface {
         let row = div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(8.))
             .text_size(px(style::UI))
             .text_color(rgb(p.muted));
         let number = format!("Turn {turn}");
         if previous.is_none() && later.is_none() {
             return row.child(number);
         }
+        let mut face = style::face();
+        std::sync::Arc::make_mut(&mut face.features.0).push(("tnum".into(), 1));
         let total = state.turns().len();
         let number = if state.earlier_before().is_none()
             && state.turns().last().is_some_and(|last| last.turn == total as u64)
@@ -208,8 +213,10 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .opacity(0.4)
-                        .child(icon(glyph, p.muted, 15.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::block_fill(p)))
+                        .opacity(0.5)
+                        .child(icon(glyph, p.muted, 16.))
                         .into_any_element();
                 };
                 self.button(id, "", action, true, p, cx)
@@ -220,35 +227,31 @@ impl AgentSurface {
                     .w(px(style::CONTROL))
                     .px_0()
                     .justify_center()
-                    .child(icon(glyph, p.text, 15.))
+                    .bg(rgb(style::block_fill(p)))
+                    .border_color(rgb(style::mix(p.canvas, p.line, 0.5)))
+                    .child(icon(glyph, p.text, 16.))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title, p)).into())
                     .into_any_element()
             };
-        row.mr(px(-6.))
-            .child(arrow(
-                previous,
-                "earlier-change",
-                "chevron-left",
-                if earlier.is_none() && state.earlier_before().is_some() {
-                    "Load earlier turns"
-                } else {
-                    "Previous turn"
-                },
-                &back,
-            ))
-            .child(
-                div()
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::SMALL))
-                    .child(number),
-            )
-            .child(arrow(
-                later.map(jump),
-                "later-change",
-                "chevron-right",
-                "Next turn",
-                &next,
-            ))
+        row.child(arrow(
+            previous,
+            "earlier-change",
+            "chevron-left",
+            if earlier.is_none() && state.earlier_before().is_some() {
+                "Load earlier turns"
+            } else {
+                "Previous turn"
+            },
+            &back,
+        ))
+        .child(div().font(face).text_size(px(style::UI)).child(number))
+        .child(arrow(
+            later.map(jump),
+            "later-change",
+            "chevron-right",
+            "Next turn",
+            &next,
+        ))
     }
 
     pub(super) fn change_page(
@@ -272,8 +275,8 @@ impl AgentSurface {
             div()
                 .border_t_1()
                 .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
-                .pt(px(20.))
-                .text_color(rgb(p.muted))
+                .pt(px(24.))
+                .text_color(rgb(p.text))
                 .child(text)
         };
         let content = match &view.files {
@@ -359,7 +362,7 @@ impl AgentSurface {
         for (index, file) in files.iter().enumerate() {
             let index = index as u32;
             let (kind, color) = match file.kind {
-                ChangeKind::Modified => ("Modified", style::mix(p.text, style::accent_ink(p), 0.44)),
+                ChangeKind::Modified => ("Modified", style::mix(p.text, style::accent_ink(p), 0.18)),
                 ChangeKind::Added => ("Added", p.success()),
                 ChangeKind::Deleted => ("Deleted", p.danger()),
             };
@@ -406,9 +409,14 @@ impl AgentSurface {
             let mut row = div()
                 .w_full()
                 .min_w_0()
-                .when(diff.is_none(), |d| {
-                    d.border_t_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
-                })
+                .when(
+                    diff.is_none()
+                        && view
+                            .diff
+                            .as_ref()
+                            .is_none_or(|(open, _)| open.checked_add(1) != Some(index)),
+                    |d| d.border_t_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40))),
+                )
                 .py(px(if diff.is_some() { 8. } else { 2. }));
             if extra.is_some() {
                 let id = if file.detail == ChangeDetail::Binary {
