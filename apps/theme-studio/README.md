@@ -16,8 +16,8 @@ You can open the same suggestions here after asking the Agent for them.
   (Ctrl+D). The copy starts with the theme's own colors and wallpapers.
   You can save the copy even if someone deletes the original theme.
   Your desktop adjustments stay separate.
-- [Import an Omarchy theme](#import-an-omarchy-theme) from a local
-  folder with **Import Omarchy…** (Ctrl+P).
+- Choose **Import colors…** (Ctrl+P) for a [Base16 scheme](#import-a-base16-scheme)
+  or an [Omarchy theme](#import-an-omarchy-theme).
 - Use **Choose image…** (Ctrl+O), drop one picture from Files into
   the editor, or select one picture in [Files](../files/README.md) and
   choose **Create theme…** (Ctrl+Shift+P).
@@ -37,9 +37,37 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
 
+## Import a Base16 scheme
+
+Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
+on the start screen or in the draft editor. Select one local `.yaml`
+or `.yml` file. Studio reads the palette and opens an unsaved draft.
+The original scheme and desktop stay as they are.
+
+![Night Ferry in Theme Studio with its dark preview, credits, inferred roles and sharing limits.](docs/assets/base16-preview.webp)
+
+1. Type a new name while **Draft name** is selected, or keep the scheme
+   name. A [renamed draft](docs/assets/base16-light.webp) keeps the
+   original name and author in its credit.
+2. Check the preview and the [import details](docs/assets/base16-credits.webp).
+   Use Shift+Page Down and Shift+Page Up to read the report. If the name
+   scrolls out of view, return to **Draft name** before typing.
+3. Choose [**Edit colors**](docs/assets/base16-roles.webp) (Ctrl+E) to
+   inspect the [color mapping](../../docs/appearance/theme-spec.md#base16-import),
+   syntax sample, terminal colors and contrast warnings. **Contrast adjusted**
+   means the display improves readability. The original values stay editable.
+4. Choose **Save draft** (Ctrl+S). You can reopen the copy without the
+   YAML file, add a picture or save a personal theme. **Apply** stays
+   separate. Keep the credits and check permission before sharing.
+
+A [missing color](docs/assets/base16-missing.webp) or an
+[invalid value](docs/assets/base16-invalid.webp) leaves your current
+work open. Check all sixteen entries from `base00` through `base0F`.
+For example, use `base0D: "88baf3"` or `base0D: "#88baf3"`.
+
 ## Import an Omarchy theme
 
-Choose [**Import Omarchy…**](docs/assets/omarchy-start.webp) (Ctrl+P)
+Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
 and open the theme’s `colors.toml` in Files. You can start here or
 from the draft editor. If you have unsaved edits,
 [**Keep editing**](docs/assets/omarchy-guard.webp) has focus first.

@@ -637,17 +637,21 @@ removing anything. Canceling keeps the library and desktop intact.
 
 ### Local color imports
 
-[Theme Studio](../../apps/theme-studio/README.md#import-an-omarchy-theme)
+[Theme Studio](../../apps/theme-studio/README.md#import-a-base16-scheme)
 runs the [palette reader](../../libs/crowbar-actions/src/appearance/drafts/imports/)
-on a worker. It returns an unsaved design. The `theme create` action
-uses the same reader, assigns the requested name and saves revision 1.
-The [format rules](theme-spec.md#omarchy-import) determine which data
-the reader can use. No process, network request or package installation
-is part of conversion.
+on a worker. The file picker sends `colors.toml` to the
+[Omarchy reader](theme-spec.md#omarchy-import) and `.yaml` or `.yml` to the
+[Base16 reader](theme-spec.md#base16-import). The result is an unsaved
+design. The `theme create` action takes the format explicitly, runs the
+same reader, assigns the requested name and saves revision 1. Both
+readers share file limits, public label and RGB validation, tone
+inference and the choice of ink on an accent. No process, network
+request or package installation is part of conversion.
 
-The reader opens regular files without following links. It budgets the
-picture bytes before decoding and keeps a read-only handle, a thumbnail
-and a digest per picture. The first save checks those bytes against
+The readers open regular files without following links. Base16 reads
+one scheme file. The Omarchy reader budgets the picture bytes before
+decoding and keeps a read-only handle, a thumbnail and a digest per
+picture. The first save checks those bytes against
 the preview. A replacement at the same path cannot change the picture
 held by the editor. A write to the opened picture invalidates the save.
 

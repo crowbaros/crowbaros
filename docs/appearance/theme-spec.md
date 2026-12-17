@@ -292,6 +292,55 @@ executable bits, symbolic links or extra hard links. Leave scripts,
 application files and subdirectories alone. Omit imported pictures
 from portable exports.
 
+### Base16 import
+
+Open one local `.yaml` or `.yml` file in
+[Theme Studio](../../apps/theme-studio/README.md#import-a-base16-scheme).
+The reader accepts two layouts. Use `scheme` with the sixteen colors at
+the top level, or `name` with the colors under `palette`. Either label
+works in either layout. Supply exactly one. An optional `system` must be
+`base16`. Set `variant` to `dark` or `light`. When omitted, the reader
+chooses Dark if Text has higher relative luminance than Canvas and
+Light otherwise.
+
+Use all sixteen keys from `base00` through `base0F` once each. The hex
+letters in the keys can be lowercase. Write six RGB hex digits per
+color. Quote a leading `#`, as in `base0D: "#88baf3"`. An unquoted
+`#` after a space starts a comment.
+
+| Base16 | Draft roles |
+| --- | --- |
+| `00`, `01`, `02` | Canvas, Surface, Elevated. Selection also uses `02` |
+| `03`, `04`, `05` | Line and Comment, Muted, Text |
+| `06`, `07` | Terminal white and bright white |
+| `08`, `09`, `0A`, `0B` | Danger, Number, Warning, Success. String also uses `0B` |
+| `0C`, `0D`, `0E`, `0F` | Focus, Accent, Keyword, Punctuation |
+
+ANSI 0 through 7 use `00 08 0B 0A 0D 0E 0C 06`. Slots 8 through 15
+use `03 08 0B 0A 0D 0E 0C 07`. The six chromatic slots repeat because
+Base16 supplies one set of hues. For On accent, use whichever of black
+and white gives better contrast. Hover and Pressed follow the
+[linked fills](#optional-color-details).
+The draft keeps the source values even when the display corrects contrast.
+
+The reader accepts a limited subset of UTF-8 YAML up to 256 KiB.
+Use a single document with one field per line, up to 128 fields counting
+`palette` and its entries. Keys use up to 32 ASCII letters, digits,
+hyphens or underscores. Indent all entries under `palette` equally with
+spaces. Write plain text, single quotes with doubled apostrophes or
+double quotes with JSON escapes. Blank lines, comments and optional
+`---` and `...` markers are fine. Duplicate keys, mixed layouts, tags,
+anchors, aliases, lists, multiline values and other nested data stop
+the import.
+
+The scheme name and optional `author`, `credits` and `license` form a
+public credit of up to 128 characters. Use plain labels without paths,
+addresses or controls. Renaming a draft preserves that credit. Check
+permission before sharing. The report names skipped metadata without
+copying its values. Only the selected regular file is read. Links, extra
+hard links and executable files are refused. No pictures, scripts or
+neighboring settings are imported.
+
 ### Installable packages
 
 The [installer](../../libs/crowbar-actions/README.md#install-a-theme)

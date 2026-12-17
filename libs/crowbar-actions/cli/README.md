@@ -40,11 +40,12 @@ Check the comparison and repeat the same command with `--accept CODE`
 using its `review` value. With only the family ID, the command reports
 the current and previous versions. Apply remains a separate step.
 
-[Import local colors](../README.md#import-local-colors) with
+[Import local colors](../README.md#import-local-colors) from Base16 YAML
+with `crowbar theme create "Night Ferry" --import base16 ./night.yaml --json`
+or from an Omarchy folder or its `colors.toml` with
 `crowbar theme create "Estuary" --import omarchy ./estuary --json`.
-Choose the folder or its `colors.toml`. Review `import` for credits,
-inferred roles, skipped fields and export limits. The private draft
-includes compatible wallpapers. Scripts stay untouched.
+Review `import` for credits, inferred roles, skipped fields and export
+limits. Omarchy drafts include compatible wallpapers. Scripts stay untouched.
 
 [Draft commands](../README.md#editable-theme-drafts) share private designs
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and
