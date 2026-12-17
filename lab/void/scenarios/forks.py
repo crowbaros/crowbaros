@@ -107,6 +107,7 @@ def exercise(stub, repo, project):
     def open_row(thread):
         if not session.agent_view()['state']['list_view']:
             session.key('ctrl', 'l')
+        drawer.expand_project(stub, project)
         click('thread:' + thread)
         return opened(thread)
 
