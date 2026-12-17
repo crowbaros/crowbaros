@@ -72,7 +72,11 @@ impl AgentController {
                     effects,
                 );
             }
-            self.fetches.catalog_changed(&self.state);
+            if self.drawer_up {
+                self.reconcile_ui(effects);
+            } else {
+                self.fetches.catalog_changed(&self.state);
+            }
         }
     }
 

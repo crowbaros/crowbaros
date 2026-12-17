@@ -1275,6 +1275,38 @@ fn project_with_settings() -> AgentController {
 }
 
 #[test]
+fn an_open_picker_rechecks_a_changed_hidden_project_model_before_accepting_results() {
+    let mut ctrl = project_with_settings();
+    let AgentEvent::Instances(mut settings) = settings_event() else {
+        unreachable!()
+    };
+    settings.instances[1].config.models.hidden = vec!["acme/large".into(), "beta/pro".into()];
+    ctrl.handle_event(AgentEvent::Instances(settings));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let before = ctrl.state().catalog_scope();
+    let opened = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert!(has_command(&opened, |cmd| matches!(cmd,
+        AgentCommand::FetchModes { instance: Some(id), scope, .. } if id == "opencode" && *scope == before)));
+    let mut changed = with_start();
+    changed.start.model = Some("beta/pro".into());
+    changed.start.effort = None;
+    let refresh = ctrl.handle_event(AgentEvent::Projects(vec![changed], None));
+    let after = ctrl.state().catalog_scope();
+    assert_ne!(before, after);
+    assert_eq!(after.hidden_project_model, Some(("opencode".into(), "beta/pro".into())));
+    assert!(has_command(&refresh, |cmd| matches!(cmd,
+        AgentCommand::FetchModes { instance: Some(id), scope, .. } if id == "opencode" && *scope == after)));
+    let mut offer = sample_offer();
+    offer.instance = Some("opencode".into());
+    no_start(&ctrl.handle_event(catalog(before, AgentEvent::Offer(offer.clone()))));
+    assert!(!ctrl.state().offer_known());
+    no_start(&ctrl.handle_event(catalog(after, AgentEvent::Offer(offer))));
+    assert!(ctrl.state().offer_known());
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+    assert_eq!(ctrl.state().offer_models("opencode").unwrap().len(), 1);
+}
+
+#[test]
 fn a_hidden_project_model_must_be_available_in_this_folder_but_stays_out_of_the_picker() {
     for (offered, only_model) in [(false, false), (true, false), (true, true)] {
         let mut ctrl = project_with_settings();
