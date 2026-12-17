@@ -477,12 +477,21 @@ fn a_move_survives_a_lost_reply_and_only_the_moved_session_receives_the_original
     assert_eq!(listed["threads"].as_array().unwrap().len(), 2);
     let movement = json!({"op":"move-to-project","thread":thread,"turns":1,"from":from,"to":to});
     write_frame(&mut drawer, &movement).unwrap();
-    let moved = read_until(&mut watch, |event| {
-        event["event"] == "threads"
-            && event["threads"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| row["project"] == to["project"]))
+    let change = read_until(&mut watch, |event| {
+        event["event"] == "thread-changes"
+            && event["threads"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["thread"] == thread && row["project"] == to["project"] && row["cwd"] == to["cwd"])
+            })
     });
+    let updated = change["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["thread"] == thread)
+        .unwrap();
+    let mut moved = listed["threads"].as_array().unwrap().clone();
+    *moved.iter_mut().find(|row| row["thread"] == thread).unwrap() = updated.clone();
     drop(drawer);
     lever.kill_and_wait();
 
@@ -503,10 +512,7 @@ fn a_move_survives_a_lost_reply_and_only_the_moved_session_receives_the_original
         summary.sort_by(|a, b| a.0.cmp(&b.0));
         summary
     };
-    assert_eq!(
-        destinations(&threads(&mut drawer)),
-        destinations(moved["threads"].as_array().unwrap())
-    );
+    assert_eq!(destinations(&threads(&mut drawer)), destinations(&moved));
     assert_eq!(ask_lever(&mut drawer, movement)["code"], "project-error");
     assert_eq!(stub_prompts(&log), prompts);
     let mut follow = |folder: &Path, turn: u64| {

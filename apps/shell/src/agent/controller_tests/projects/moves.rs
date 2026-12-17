@@ -262,7 +262,7 @@ fn relocation_at_the_same_path_invalidates_the_old_offer_and_one_time_clipboard_
 #[test]
 fn a_background_move_or_replacement_clears_unsent_shares_when_only_the_lists_arrive() {
     use crate::agent::controller::ClipboardShareMode;
-    for replacement in [false, true] {
+    for (replacement, delta) in [(false, false), (false, true), (true, false)] {
         let mut ctrl = conversation();
         let mut projects = destinations();
         let path = "/home/person/Code/site";
@@ -284,9 +284,17 @@ fn a_background_move_or_replacement_clears_unsent_shares_when_only_the_lists_arr
             let mut thread = ctrl.state().threads()[0].clone();
             thread.project = Some("two".into());
             thread.cwd = "/other/Books".into();
-            AgentEvent::Threads {
-                threads: vec![thread],
-                finished: false,
+            if delta {
+                AgentEvent::ThreadChanges {
+                    threads: vec![thread],
+                    removed: vec![],
+                    finished: false,
+                }
+            } else {
+                AgentEvent::Threads {
+                    threads: vec![thread],
+                    finished: false,
+                }
             }
         };
         ctrl.handle_event(event);

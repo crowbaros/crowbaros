@@ -69,7 +69,10 @@ impl Shares {
         event: &AgentEvent,
         effects: &mut Vec<AgentEffect>,
     ) {
-        if !matches!(event, AgentEvent::Threads { .. } | AgentEvent::Projects(..)) {
+        if !matches!(
+            event,
+            AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. } | AgentEvent::Projects(..)
+        ) {
             return;
         }
         let staged: HashSet<String> = self
@@ -87,7 +90,7 @@ impl Shares {
                 continue;
             };
             let moved = match event {
-                AgentEvent::Threads { threads, .. } => threads
+                AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => threads
                     .iter()
                     .find(|t| t.thread == thread)
                     .is_some_and(|updated| updated.cwd != row.cwd || updated.project != row.project),
