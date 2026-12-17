@@ -577,6 +577,8 @@ fn a_project_probe_fails_every_reader_when_a_folder_check_cannot_start() {
         caller.begin(&mut svc, &mut log, 5, json!({}));
         let query = json!({"op":"models","cwd":book.0});
         assert!(svc.handle_request(6, true, false, &query, &mut log).reply.is_none());
+        let launch = json!({"op":"launch-thread","cwd":book.0,"instance":"fake","request_id":"once"});
+        assert!(svc.handle_request(8, true, false, &launch, &mut log).reply.is_none());
         finish_checks(&mut svc, &mut log, idle);
         if answering {
             initialize_probe(&mut svc, &handle, &mut log, idle);
@@ -596,14 +598,23 @@ fn a_project_probe_fails_every_reader_when_a_folder_check_cannot_start() {
         for peer in 10..18 {
             svc.on_peer_gone(peer);
         }
-        let refused = received(&mut svc, &mut log, 5);
+        let replies = project_replies(&mut svc, &mut log, 2);
+        assert_eq!(replies[0].peer_id, 5);
+        assert_eq!(replies[1].peer_id, 8);
+        assert_eq!(replies[1].message["code"], "project-error");
+        let refused = &replies[0].message;
         assert_eq!(refused["ok"], false, "{refused}");
         assert!(refused["text"].as_str().unwrap().contains("folder"));
         finish_checks(&mut svc, &mut log, idle);
         assert!(project_probes(&handle).is_empty());
         caller.begin(&mut svc, &mut log, 7, json!({}));
+        assert!(svc.handle_request(8, true, false, &launch, &mut log).reply.is_none());
         finish_checks(&mut svc, &mut log, idle);
         assert_eq!(project_probes(&handle).len(), 1);
+        handle.push_event(project_result_event(&book, false, "current"));
+        let replies = project_replies(&mut svc, &mut log, 2);
+        assert_eq!(replies[0].message["ok"], true);
+        assert_eq!(replies[1].message["model"], "current");
     }
 }
 
