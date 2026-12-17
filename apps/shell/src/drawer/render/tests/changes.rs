@@ -26,6 +26,22 @@ fn check_button(win: &mut VisualTestContext, label: &str, open: bool) {
     );
 }
 
+fn tab_to(win: &mut VisualTestContext, key: &str, label: &str) {
+    for _ in 0..16 {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some(label))
+        {
+            return;
+        }
+    }
+    panic!("Keyboard focus never reached {label}");
+}
+
 #[gpui::test]
 fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
@@ -62,21 +78,7 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     assert!(shown(win));
     let place = view.read_with(win, |v, _| v.scroll.active.handle.offset());
     assert_eq!(place.y, px(-120.));
-    for _ in 0..16 {
-        win.simulate_keystrokes("shift-tab");
-        win.run_until_parked();
-        let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        if tree
-            .nodes
-            .iter()
-            .any(|(id, n)| *id == tree.focus && n.label() == Some(title))
-        {
-            break;
-        }
-    }
-    let tree = crowbar_ui::capture_window_tree(win).unwrap();
-    let focused = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
-    assert_eq!(focused.label(), Some(title), "{:?}", focused.role());
+    tab_to(win, "shift-tab", title);
     assert!(shown(win));
     win.simulate_keystrokes("enter");
     win.run_until_parked();
@@ -104,7 +106,9 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         }
         assert!(!frame.controls.iter().any(|(id, _, _)| id.starts_with("change-diff:")));
     });
-    click_drawer_control(&view, win, "change-file:1:0");
+    tab_to(win, "tab", &file);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
     let diff = format!(
         "@@ -1 +1 @@\n-before\n+after [a link to a different thread](crowbar-thread://child)\n{}",
         " context\n".repeat(100)
@@ -115,6 +119,10 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         json!({"reply":"changes","thread":"parent","turn":1,"file":0,"diff":diff}),
     );
     check_button(win, &file, true);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focused = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+    assert_eq!(focused.label(), Some(file.as_str()));
+    win.update(|w, _| assert!(w.last_input_was_keyboard()));
     assert!(
         !crowbar_ui::capture_window_tree(win)
             .unwrap()
