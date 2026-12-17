@@ -42,12 +42,10 @@ impl Service {
         .into())
     }
 
-    pub(crate) fn thread_list_for_drawer(&self, frame: &EventFrame) -> EventFrame {
-        let mut drawer = frame.clone();
-        if let EventFrame::Event(Event::ThreadChanges { threads, .. } | Event::Threads { threads, .. }) = &mut drawer {
-            self.add_pending_requests(threads);
+    pub(crate) fn add_pending_requests(&self, threads: &mut [crowbar_protocol::lever::ThreadSummary]) {
+        for thread in threads.iter_mut().filter(|t| t.waiting) {
+            thread.pending = self.recorded().pending_requests(&thread.thread);
         }
-        drawer
     }
 
     pub(crate) fn thread_list_changes(

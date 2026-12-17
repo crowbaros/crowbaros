@@ -1543,12 +1543,6 @@ impl Service {
             .collect())
     }
 
-    pub(super) fn add_pending_requests(&self, threads: &mut [ThreadSummary]) {
-        for thread in threads.iter_mut().filter(|t| t.waiting) {
-            thread.pending = self.recorded().pending_requests(&thread.thread);
-        }
-    }
-
     fn handle_resume(
         &mut self,
         peer_id: u64,

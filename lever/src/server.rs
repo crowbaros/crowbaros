@@ -244,6 +244,43 @@ fn finishes_work(message: &EventFrame) -> bool {
     }
 }
 
+struct ListUpdates {
+    changes: Result<Option<EventFrame>, String>,
+    snapshot: Result<Option<EventFrame>, String>,
+    drawer_changes: Option<EventFrame>,
+    drawer_snapshot: Option<EventFrame>,
+}
+
+impl ListUpdates {
+    fn for_watcher(
+        &mut self,
+        missed: Option<MissedList>,
+        drawer: bool,
+        add_pending: impl FnOnce(&mut [crowbar_protocol::lever::ThreadSummary]),
+    ) -> Result<Option<&mut EventFrame>, &str> {
+        let (plain, enriched) = if missed.is_some() {
+            (&mut self.snapshot, &mut self.drawer_snapshot)
+        } else {
+            (&mut self.changes, &mut self.drawer_changes)
+        };
+        let Some(event) = plain.as_mut().map_err(|e| e.as_str())? else {
+            return Ok(None);
+        };
+        if !drawer {
+            return Ok(Some(event));
+        }
+        Ok(Some(enriched.get_or_insert_with(|| {
+            let mut copy = event.clone();
+            if let EventFrame::Event(WireEvent::Threads { threads, .. } | WireEvent::ThreadChanges { threads, .. }) =
+                &mut copy
+            {
+                add_pending(threads);
+            }
+            copy
+        })))
+    }
+}
+
 fn deliver_broadcasts(
     broadcasts: &[Broadcast],
     peers: &mut [Peer],
@@ -261,12 +298,12 @@ fn deliver_broadcasts(
     let finished = changes.iter().any(|b| finishes_work(&b.message));
     let mut watchers = peers.iter().zip(keep).filter(|(peer, kept)| **kept && watches(peer));
     let watching = watchers.clone().any(|(peer, _)| peer.missed_list.is_none());
-    let mut update = if changes.is_empty() {
+    let update = if changes.is_empty() {
         Ok(None)
     } else {
         service.thread_list_changes(&changes, finished, watching)
     };
-    let mut catch_up = if !changes.is_empty() && watchers.any(|(peer, _)| peer.missed_list.is_some()) {
+    let catch_up = if !changes.is_empty() && watchers.any(|(peer, _)| peer.missed_list.is_some()) {
         service.thread_list_snapshot(false).map(Some)
     } else {
         Ok(None)
@@ -274,13 +311,17 @@ fn deliver_broadcasts(
     if watching && let Err(error) = &update {
         let _ = log.write(Event::Error, error);
     }
-    let mut drawer_update = None;
-    let mut drawer_catch_up = None;
     let seqs: Vec<u64> = broadcasts.iter().map(|_| service.next_event_seq()).collect();
     let list_seq = if matches!(update, Ok(Some(_))) || matches!(catch_up, Ok(Some(_))) {
         service.next_event_seq()
     } else {
         0
+    };
+    let mut lists = ListUpdates {
+        changes: update,
+        snapshot: catch_up,
+        drawer_changes: None,
+        drawer_snapshot: None,
     };
     for (idx, peer) in peers.iter_mut().enumerate() {
         if !keep[idx] {
@@ -301,17 +342,12 @@ fn deliver_broadcasts(
             }
         }
         if watches(peer) {
-            let (event, drawer, finished) = match peer.missed_list {
-                Some(missed) => (&mut catch_up, &mut drawer_catch_up, finished || missed.finished),
-                None => (&mut update, &mut drawer_update, finished),
-            };
-            match event {
+            let finished = finished || peer.missed_list.is_some_and(|missed| missed.finished);
+            let drawer = peer.is_subscribed(service::DRAWER_LIST_SUBSCRIPTION);
+            match lists.for_watcher(peer.missed_list, drawer, |threads| {
+                service.add_pending_requests(threads)
+            }) {
                 Ok(Some(event)) => {
-                    let event = if peer.is_subscribed(service::DRAWER_LIST_SUBSCRIPTION) {
-                        drawer.get_or_insert_with(|| service.thread_list_for_drawer(event))
-                    } else {
-                        event
-                    };
                     if let EventFrame::Event(WireEvent::Threads { finished: flag, .. }) = event {
                         *flag = finished;
                     }
@@ -1130,6 +1166,49 @@ mod tests {
             assert!(!service::names_a_thread(other), "{other}");
         }
         assert!(service::names_a_thread("t-01a2b3c4d5e6"));
+    }
+
+    #[test]
+    fn only_the_drawer_gets_request_links_when_watchers_catch_up() {
+        let event = |kind, id| {
+            let event: WireEvent = serde_json::from_value(json!({
+                "event":kind, "threads":[{"thread":id,"waiting":true}]
+            }))
+            .unwrap();
+            Ok(Some(event.into()))
+        };
+        let mut lists = ListUpdates {
+            changes: event("thread-changes", "changed"),
+            snapshot: event("threads", "all"),
+            drawer_changes: None,
+            drawer_snapshot: None,
+        };
+        let mut decorated = 0;
+        for drawer in [false, true, false, true] {
+            for (missed, id) in [(Some(MissedList { finished: true }), "all"), (None, "changed")] {
+                let event = lists
+                    .for_watcher(missed, drawer, |threads| {
+                        decorated += 1;
+                        threads[0].pending.push(
+                            serde_json::from_value(json!({
+                                "link":{"thread":id,"turn":1,"request":"ask"},"title":"Continue?"
+                            }))
+                            .unwrap(),
+                        );
+                    })
+                    .unwrap()
+                    .unwrap();
+                let frame = json!(event);
+                let row = &frame["threads"][0];
+                assert_eq!(row["thread"], id);
+                if drawer {
+                    assert_eq!(row["pending"][0]["link"]["thread"], id);
+                } else {
+                    assert!(row.get("pending").is_none());
+                }
+            }
+        }
+        assert_eq!(decorated, 2);
     }
 
     #[test]
