@@ -497,7 +497,10 @@ fn an_interrupted_copy_waits_for_the_setup_group_to_empty_before_recovery() {
         .join(&thread)
         .join("project-action/cgroup.events");
     fs::write(&events, "populated 1\n").unwrap();
+    let kill = events.with_file_name("cgroup.kill");
+    assert_eq!(fs::read(&kill).unwrap(), b"");
     let (_lever, mut person) = restart(&dir.0);
+    assert_eq!(fs::read(&kill).unwrap(), b"1\n");
     let recover = reopen(&path, &action["project"]);
     for status in ["populated 1\n", "frozen 0\n"] {
         fs::write(&events, status).unwrap();

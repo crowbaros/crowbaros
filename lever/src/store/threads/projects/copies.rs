@@ -24,7 +24,7 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
 impl Store {
     /// The threads, including those reserved for copy setup, whose project
     /// actions this Lever may have started.
-    pub fn project_action_owners(&self) -> Result<HashSet<String>, String> {
+    pub(crate) fn project_action_owners(&self) -> Result<HashSet<String>, String> {
         let mut stmt = self
             .conn
             .prepare(
