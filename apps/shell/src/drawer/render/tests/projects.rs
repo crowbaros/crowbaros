@@ -1076,6 +1076,17 @@ fn opening_the_chooser_cancels_a_project_request_still_on_its_way(cx: &mut TestA
     assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
     assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
     win.simulate_keystrokes("enter");
+    let position = control_bounds(&view, win, "waiting:child:1:request:same")
+        .unwrap()
+        .center();
+    win.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Ended,
+        source: gpui::ScrollSource::Pointer,
+    });
+    win.run_until_parked();
     deliver(&view, win, request_source("child"));
     assert_eq!(
         model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
