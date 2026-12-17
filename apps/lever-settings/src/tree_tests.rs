@@ -2275,6 +2275,8 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
                     folders: vec![],
                     folder_identities: Default::default(),
                     start: ProjectStart::default(),
+                    pinned: false,
+                    icon: Default::default(),
                 })
                 .collect()));
             cx.notify();

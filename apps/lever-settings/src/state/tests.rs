@@ -2779,6 +2779,8 @@ fn book(id: &str) -> crowbar_protocol::lever::ProjectSummary {
         folders: Vec::new(),
         folder_identities: Default::default(),
         start: Default::default(),
+        pinned: false,
+        icon: Default::default(),
     }
 }
 

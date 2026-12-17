@@ -1231,7 +1231,7 @@ impl AgentState {
     }
 
     pub(crate) fn refresh_project_label(&mut self, projects: &[ProjectSummary]) {
-        if let Some(project) = &mut self.cwd.project {
+        if let Some(project) = &mut self.new_thread.project {
             project.refresh_label(projects);
         }
     }

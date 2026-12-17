@@ -645,13 +645,13 @@ pub(crate) fn project_menu(
             ),
             entry(MenuItem::RenameProject, "Rename project", connected),
             entry(MenuItem::ProjectIcon, "Change icon", connected),
-            entry(MenuItem::ProjectSettings, "Project settings", true),
         ],
         vec![
             entry(MenuItem::MoveUp, "Move up", can_move(-1)),
             entry(MenuItem::MoveDown, "Move down", can_move(1)),
             entry(MenuItem::RecentUse, "Order by recent use", manual),
         ],
+        vec![entry(MenuItem::ProjectSettings, "Project settings", true)],
     ])
 }
 
