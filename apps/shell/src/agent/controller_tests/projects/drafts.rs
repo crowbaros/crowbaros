@@ -307,11 +307,15 @@ fn a_delayed_grant_failure_leaves_the_new_draft_and_its_pending_share_alone() {
         AgentEffect::GrantShare(grant) if grant.thread == "earlier")));
     let drafts = start(&mut ctrl, true);
     let pending = submitted_share(&mut ctrl, &drafts);
+    ctrl.handle_event(AgentEvent::Threads {
+        threads: vec![listed_thread("earlier", "Which chapter?", "/work/Books")],
+        finished: false,
+    });
     for failure in [delayed_grant("earlier", None), delayed_grant("earlier", Some("ask"))] {
         let effects = ctrl.handle_intent(failure);
         assert_eq!(
             ctrl.state().error(),
-            Some("Share failed in another thread. Clipboard unavailable")
+            Some("Share failed in “Which chapter?” — Clipboard unavailable")
         );
         assert!(!has_command(&effects, |cmd| matches!(
             cmd,
@@ -335,6 +339,33 @@ fn a_delayed_grant_failure_leaves_the_new_draft_and_its_pending_share_alone() {
         if from == &pending && thread == "later"))
     );
     assert!(archive(&effects).pending.is_none());
+}
+
+#[test]
+fn a_share_failure_after_reconnecting_does_not_blame_a_different_thread() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, true);
+    let pending = submitted_share(&mut ctrl, &drafts);
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let connected = ctrl.handle_event(connected(true));
+    assert!(has_command(&connected, |cmd| matches!(cmd,
+        AgentCommand::ResolveDraft { key } if Some(key.as_str()) == drafts.key())));
+    let effects = ctrl.handle_intent(delayed_grant(&pending, None));
+    assert_eq!(
+        ctrl.state().error(),
+        Some("An earlier Share failed. Clipboard unavailable")
+    );
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::ResolveDraft { .. }
+    )));
+    let done = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: None,
+    });
+    assert!(archive(&done).pending.is_none());
+    assert_eq!(ctrl.current_draft(), "Original");
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
 }
 
 #[test]

@@ -873,8 +873,11 @@ impl AgentController {
                     self.request_receipt(&mut effects);
                 } else if let Some(thread) = thread.as_deref().filter(|id| Some(*id) != self.state.thread()) {
                     let title = self.thread_title(thread);
-                    let origin = if title.is_empty() { "another thread" } else { &title };
-                    self.state.show_error(format!("Share failed in {origin}. {message}"));
+                    self.state.show_error(if title.is_empty() {
+                        format!("An earlier Share failed. {message}")
+                    } else {
+                        format!("Share failed in “{title}” — {message}")
+                    });
                 } else if request.is_none() && self.composer.pending_key().is_some() {
                     self.state.show_error(message);
                 } else {
