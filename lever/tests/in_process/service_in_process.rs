@@ -9832,6 +9832,41 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         "expected refusal against live 400x300 bounds, got {oob_reply}"
     );
 
+    fulcrum.state.lock().unwrap().visual_grants.clear();
+    let (reply, cards, _) = request_with_capture(
+        &mut svc,
+        64,
+        false,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session_tok,"tool":"zoom",
+            "arguments":{"id":"0x1","x":150,"y":150,"width":300,"height":150}}),
+        &mut log,
+    );
+    assert!(reply.is_none());
+    let card = &cards
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .unwrap()
+        .message;
+    let answer = json!({"op":"answer-share","thread":tid,"request":card["request"],"answer":"allowance"});
+    let started = svc.handle_request(1, false, false, &answer, &mut log);
+    assert!(started.reply.is_none());
+    assert_eq!(json!(svc.thread_list_event().unwrap())["threads"][0]["waiting"], false);
+    let rejected = wait_capture(&mut svc, &mut log);
+    assert_eq!(rejected.replies[0].message["code"], "not-shared");
+    assert!(
+        rejected
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == tid && b.message["event"] == "thread-updated")
+    );
+    let waiting = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    assert_eq!(waiting["pending"][0]["link"]["request"], card["request"]);
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    let (reply, _, others) = request_with_capture(&mut svc, 1, false, false, &answer, &mut log);
+    assert_eq!(reply.unwrap()["reply"], "ok");
+    assert!(others.iter().any(|r| r.peer_id == 64 && r.message["ok"] == true));
+
     let (ok_zoom, _, _) = request_with_capture(
         &mut svc,
         62,
@@ -12214,15 +12249,33 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
         })
         .expect("share-request card for wait 1");
 
+    let answer = json!({"op":"answer-share","thread":tid,"request":req_id_1,"answer":"once"});
+    let rejected = svc.handle_request(shell_peer_1, false, false, &answer, &mut log);
+    let (reply, updates) = if let Some(reply) = rejected.reply {
+        (reply, rejected.broadcasts)
+    } else {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let effects = svc.on_wake(&mut log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == shell_peer_1) {
+                break (reply.message, effects.broadcasts);
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    assert_eq!(reply["code"], "not-shared");
+    assert!(
+        updates
+            .iter()
+            .any(|b| b.thread_id == tid && b.message["event"] == "thread-updated")
+    );
+    let waiting = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    assert_eq!(waiting["pending"][0]["link"]["request"], req_id_1);
+
     fulcrum.grant_use(&tid, "0x1", "once");
     fulcrum.state.lock().unwrap().stall_granted_wait = true;
-    let ans1 = svc.handle_request(
-        shell_peer_1,
-        false,
-        false,
-        &json!({ "op": "answer-share", "thread": tid, "request": req_id_1, "answer": "once" }),
-        &mut log,
-    );
+    let ans1 = svc.handle_request(shell_peer_1, false, false, &answer, &mut log);
     assert!(ans1.reply.is_none(), "approved stalled draw wait must park");
 
     svc.on_peer_gone(mcp_peer_1);
