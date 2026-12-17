@@ -106,6 +106,15 @@ class DraftRelay(unittest.TestCase):
 
 
 class DraftJourney(unittest.TestCase):
+    def test_a_model_search_releases_each_letter_before_waiting_for_the_guest(self):
+        stub = Mock()
+        session = stub.session
+        session.wait.side_effect = InterruptedError
+        with self.assertRaises(InterruptedError):
+            drafts.pick(stub, 'spare', 'spare/spare-1', effort='high')
+        self.assertEqual([tap.args for tap in session.tap.call_args_list],
+                         [(key,) for key in ('slash', 'm', 'o', 'd', 'e', 'l', 'spc', 's', 'p', 'a', 'r', 'e')])
+
     def test_returning_from_the_window_waits_until_the_compositor_shows_the_drawer(self):
         session = Mock()
         session.agent_view.return_value = {'drawer_up': True, 'popped_out': False, 'drawer_output': 'Virtual-1'}

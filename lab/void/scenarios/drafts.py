@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import time
 
-from desktop_session import drawer_reached_lever_idle
+from desktop_session import drawer_reached_lever_idle, qmp_keys_for_text
 from guest import void_base
 from scenarios import draft_relay, drawer, portal
 from scenarios.agent_threads import StubModelSession
@@ -85,9 +85,17 @@ def open_row(stub, draft, text, folder=None):
     return composer(stub.session, text, folder)
 
 
+def type_choice(session, text):
+    for keys in qmp_keys_for_text(text):
+        if len(keys) == 1:
+            session.tap(keys[0])
+        else:
+            session.key(*keys)
+
+
 def pick(stub, query, model, *, effort):
     session = stub.session
-    session.type('/model ' + query)
+    type_choice(session, '/model ' + query)
     session.wait('the requested Model is the only choice',
                  lambda: stub.listed(session.agent_view()).get('items') == ['choice:' + model], timeout=60)
     session.key('ret')
@@ -97,7 +105,7 @@ def pick(stub, query, model, *, effort):
     session.wait('the Model offers the chosen Effort',
                  lambda: (v := session.agent_view()) and v['draft'] == '/effort '
                  and ('choice:' + effort) in stub.listed(v).get('items', []))
-    session.type(effort)
+    type_choice(session, effort)
     session.wait('the Effort is singled out',
                  lambda: stub.listed(session.agent_view()).get('items') == ['choice:' + effort])
     session.key('ret')
