@@ -431,6 +431,7 @@ impl Service {
             .filter_map(|(tid, delay)| {
                 if self.turns.is_drain_stuck(tid)
                     || self.checking_automatic_start(tid)
+                    || self.turns.capturing_changes(tid)
                     || self.turns.has_working_turn(tid)
                     || self.turns.has_pending_steer(tid)
                     || self.turns.has_waiting_subagent_request(tid)
@@ -594,7 +595,8 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         }
-        if self.session_change_pending(thread_id)
+        if self.turns.capturing_changes(thread_id)
+            || self.session_change_pending(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_subagent_request(thread_id)
         {
@@ -1650,6 +1652,29 @@ impl Service {
         Ok(Some(snapshot))
     }
 
+    pub(super) fn handle_read_changes(&self, thread: String, turn: u64, file: Option<u32>) -> RequestOutcome {
+        let (files, diff) = match self.recorded().read_changes(&thread, turn, file) {
+            Ok(Some(crate::store::ChangeData::Files(files))) => (Some(files), None),
+            Ok(Some(crate::store::ChangeData::Diff(diff))) => (None, Some(diff)),
+            Ok(None) => (None, None),
+            Err(error) => return error_outcome(error.code(), error.message()),
+        };
+        RequestOutcome {
+            reply: Some(
+                WireReply::Changes {
+                    thread,
+                    turn,
+                    file,
+                    files,
+                    diff,
+                }
+                .into(),
+            ),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
     /// The turns of a thread older than `before` that the next part of its
     /// record holds.
     pub(super) fn handle_read_turns(&self, thread_id: &str, before: u64) -> RequestOutcome {
@@ -1760,6 +1785,12 @@ impl Service {
         let Some(mut record) = self.recorded().thread_turns(thread_id, first, last)? else {
             return Ok(None);
         };
+        let deleting = self.recorded().being_deleted(thread_id);
+        for turn in &mut record.turns {
+            if deleting || self.turns.comparing_turn(thread_id, turn.turn) {
+                turn.changes = None;
+            }
+        }
         record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
             || record
                 .turns

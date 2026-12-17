@@ -312,6 +312,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::TitleFailed { thread, .. }
         | Event::Message { thread, .. }
         | Event::TurnContext { thread, .. }
+        | Event::TurnChanges { thread, .. }
         | Event::TurnShares { thread, .. }
         | Event::ShareRequest { thread, .. }
         | Event::Text { thread, .. }
@@ -1288,6 +1289,7 @@ mod tests {
     fn stub_turn(number: u64, state: TurnState) -> TurnWire {
         TurnWire {
             turn: number,
+            changes: None,
             message: format!("turn {number}"),
             answer: format!("answer {number}"),
             state,

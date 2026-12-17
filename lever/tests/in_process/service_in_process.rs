@@ -3,6 +3,7 @@
 
 mod bridge_reviews;
 mod catalog;
+mod changes;
 mod copies;
 mod history;
 mod review_returns;

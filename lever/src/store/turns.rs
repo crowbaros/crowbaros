@@ -1,5 +1,7 @@
 //! Turn records, streaming answers, acts, steers, queued messages, notes, and requests.
 
+mod changes;
+
 use super::Store;
 use super::records::*;
 use crate::project::FolderFingerprint;

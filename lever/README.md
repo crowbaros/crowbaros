@@ -3413,6 +3413,45 @@ Reply:
 Each turn is as `resume` gives it. Errors: `no-thread`, `invalid-request`,
 `storage-error`.
 
+#### `read-changes`
+
+Lever compares files in a thread's project before sending a prompt and
+when its turn ends, even on Stop or failure. The comparison includes edits
+by anyone during that time. A file restored to its original contents drops
+out. Existing staged and unstaged edits form part of the starting contents.
+Lever reads the working files without changing them or the Git index.
+
+A `turn-changes` event carries `thread`, `turn` and a summary such as
+`"changes":{"files":2,"incomplete":false}`. The same summary travels with
+the turn in `resume` and `read-turns`. Zero files means no changes only
+when the comparison is complete. With `incomplete` set, zero means
+unavailable and a positive count means a partial comparison. Turns
+without a comparison, including imported turns, omit the summary.
+
+Ask first for the saved list, then for one text diff by its zero-based
+position. Neither request opens the project or starts a harness.
+
+```json
+{"op":"read-changes","thread":"t-01a2b3c4d5e6","turn":40}
+{"reply":"changes","thread":"t-01a2b3c4d5e6","turn":40,"files":[{"path":"chapter.txt","kind":"modified","detail":"text"},{"path":"map.png","kind":"added","detail":"binary"}]}
+{"op":"read-changes","thread":"t-01a2b3c4d5e6","turn":40,"file":0}
+{"reply":"changes","thread":"t-01a2b3c4d5e6","turn":40,"file":0,"diff":"@@ -1 +1 @@\n-Draft\n+Final\n"}
+```
+
+A file's `kind` is `added`, `modified` or `deleted`. Its `detail` is
+`text`, `binary` or `unavailable`. Only `text` has a diff. An unavailable
+list or diff leaves the corresponding field out. Only the person can read
+these records, while the thread is in its original project and outside
+the archive. Deleting the turn removes its comparison.
+
+Lever skips links, Git metadata, ignored, sensitive and generated files,
+its own state and other projects nested inside the folder. Local ignore
+rules also apply to tracked files because capture never reads the index.
+Workers have
+time and size limits. A turn can keep up to 128 changed paths and 256 KiB
+of diffs, up to 64 KiB per file. A cut diff ends with “Diff truncated”.
+Only the comparison survives the turn.
+
 #### `read-text`
 
 Reads a slice of one text of a turn, whole as the record holds it, from

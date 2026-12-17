@@ -540,6 +540,24 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS copies_by_project ON project_copies(project,sequence);",
         )
         .map_err(|e| format!("could not prepare project copies: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS turn_changes (
+                 turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 file_count INTEGER NOT NULL DEFAULT 0,
+                 incomplete INTEGER NOT NULL DEFAULT 1,
+                 files TEXT
+             );
+             CREATE TABLE IF NOT EXISTS turn_diffs (
+                 turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
+                 file INTEGER NOT NULL,
+                 diff TEXT NOT NULL,
+                 PRIMARY KEY(turn_id,file)
+             );
+             CREATE INDEX IF NOT EXISTS folders_by_path ON project_folders(path);",
+        )
+        .map_err(|e| format!("could not prepare turn changes: {e}"))?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(

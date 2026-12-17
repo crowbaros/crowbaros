@@ -1,0 +1,239 @@
+use super::*;
+use rusqlite::Connection;
+use serde_json::Value;
+use std::fs;
+use std::time::Instant;
+
+struct ProjectTurn {
+    svc: Service,
+    handle: FakeHarnessHandle,
+    log: Log,
+    thread: String,
+    state: TempDir,
+    root: TempDir,
+}
+
+impl ProjectTurn {
+    fn start() -> Self {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        fs::write(root.0.join("chapter"), "first draft\n").unwrap();
+        let mut caps = full_capabilities();
+        caps.supports_steering = false;
+        let (svc, handle, log, _) = build_service(&state, caps, None);
+        let mut h = Self {
+            svc,
+            handle,
+            log,
+            thread: String::new(),
+            state,
+            root,
+        };
+        let opened = h.person(json!({"op":"open-project","path":h.root.0}));
+        let sent = h.person(json!({"op":"send","project":opened["project"],"cwd":h.root.0,"text":"Revise"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        h.thread = sent["thread"].as_str().unwrap().into();
+        drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &h.thread, "book", "ask-first");
+        h
+    }
+
+    fn person(&mut self, request: Value) -> Value {
+        self.svc
+            .handle_request(1, false, false, &request, &mut self.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 1))
+    }
+
+    fn wait_for_prompt(&mut self, expected: u64) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            for call in self.handle.take_calls() {
+                if let RecordedCall::SendPrompt { thread_id, turn, .. } = call {
+                    assert_eq!(thread_id, self.thread);
+                    assert_eq!(turn, expected);
+                    return;
+                }
+            }
+            assert!(Instant::now() < deadline, "missing prompt {expected}");
+            self.svc.on_wake(&mut self.log);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn finish(&mut self, turn: u64, outcome: TurnOutcome) -> Value {
+        self.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: self.thread.clone(),
+            turn,
+            outcome,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut effects = self.svc.on_harness_readable(&mut self.log);
+        loop {
+            for broadcast in effects.broadcasts {
+                if broadcast.message["event"] == "turn-changes" {
+                    assert_eq!(broadcast.thread_id, self.thread);
+                    assert_eq!(broadcast.message["turn"], turn);
+                    return broadcast.message["changes"].clone();
+                }
+            }
+            assert!(
+                !self
+                    .handle
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+            );
+            assert!(Instant::now() < deadline, "missing changes for turn {turn}");
+            std::thread::sleep(Duration::from_millis(1));
+            effects = self.svc.on_wake(&mut self.log);
+        }
+    }
+
+    fn files(&mut self, turn: u64) -> Value {
+        self.person(json!({"op":"read-changes","thread":self.thread,"turn":turn}))
+    }
+
+    fn patch(&mut self, turn: u64, file: u32) -> Value {
+        self.person(json!({"op":"read-changes","thread":self.thread,"turn":turn,"file":file}))
+    }
+
+    fn restart(mut self) -> Self {
+        self.svc.shutdown(&mut self.log).unwrap();
+        (self.svc, self.handle, self.log, _) = build_service(&self.state, full_capabilities(), None);
+        self
+    }
+}
+
+#[test]
+fn the_summary_list_and_diff_survive_a_restart_without_reopening_the_project_or_starting_a_harness() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let chapter = h.root.0.join("chapter");
+    fs::write(&chapter, "intermediate").unwrap();
+    fs::write(&chapter, "final draft\n").unwrap();
+    fs::write(h.root.0.join("map"), b"\0map").unwrap();
+    let summary = h.finish(1, TurnOutcome::Done);
+    assert_eq!(summary, json!({"files":2,"incomplete":false}));
+    let list = h.files(1);
+    assert_eq!(
+        list["files"],
+        json!([
+            {"path":"chapter","kind":"modified","detail":"text"},
+            {"path":"map","kind":"added","detail":"binary"},
+        ])
+    );
+    assert!(list.get("diff").is_none());
+    let patch = h.patch(1, 0);
+    assert_eq!(patch["diff"], "@@ -1 +1 @@\n-first draft\n+final draft\n");
+    assert!(patch.get("files").is_none());
+    assert!(h.patch(1, 1).get("diff").is_none());
+    assert!(h.patch(1, u32::MAX).get("diff").is_none());
+    fs::write(&chapter, "next revision").unwrap();
+    let mut h = h.restart();
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["changes"], summary);
+    assert!(!resumed.to_string().contains("chapter"));
+    let older = h.person(json!({"op":"read-turns","thread":h.thread,"before":2}));
+    assert_eq!(older["turns"][0]["changes"], summary);
+    assert_eq!(h.files(1), list);
+    assert_eq!(h.patch(1, 0), patch);
+    assert_eq!(h.handle.spawns(), 0);
+    assert!(h.handle.take_calls().is_empty());
+    assert_eq!(fs::read(&chapter).unwrap(), b"next revision");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_failed_turn_finishes_comparing_before_a_queued_turn_runs_and_stop_keeps_its_writes() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let queued = h.person(json!({"op":"send","thread":h.thread,"text":"Next"}));
+    assert_eq!(queued["reply"], "queued");
+    let chapter = h.root.0.join("chapter");
+    fs::write(&chapter, "before failure\n").unwrap();
+    let one = json!({"files":1,"incomplete":false});
+    assert_eq!(h.finish(1, TurnOutcome::Failed("interrupted".into())), one);
+    h.wait_for_prompt(2);
+    fs::write(&chapter, "before stop\n").unwrap();
+    let stopped = h.person(json!({"op":"stop","thread":h.thread,"turn":2}));
+    assert_eq!(stopped["reply"], "ok");
+    assert_eq!(h.finish(2, TurnOutcome::Stopped), one);
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+before failure\n");
+    assert_eq!(h.patch(2, 0)["diff"], "@@ -1 +1 @@\n-before failure\n+before stop\n");
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read only"}));
+    assert_eq!(sent["turn"], 3);
+    h.wait_for_prompt(3);
+    assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":0,"incomplete":false}));
+    assert_eq!(h.files(3)["files"], json!([]));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn archive_and_a_change_of_project_hide_the_saved_files() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "second draft").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    let patch = h.patch(1, 0);
+    assert!(patch["diff"].is_string());
+    assert_eq!(h.person(json!({"op":"archive","thread":h.thread}))["reply"], "archived");
+    assert!(h.files(1).get("files").is_none());
+    assert!(h.patch(1, 0).get("diff").is_none());
+    h.person(json!({"op":"archive","thread":h.thread,"archived":false}));
+    assert_eq!(h.patch(1, 0), patch);
+    let other = TempDir::new();
+    let moved = h.person(json!({"op":"make-project","thread":h.thread,"path":other.0.join("New")}));
+    assert_eq!(moved["reply"], "project-made", "{moved}");
+    assert!(h.files(1).get("files").is_none());
+    assert!(h.patch(1, 0).get("diff").is_none());
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert!(resumed["turns"][0].get("changes").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn pending_deletion_hides_changes_and_deletion_removes_them() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "second draft").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    assert!(h.patch(1, 0)["diff"].is_string());
+    let delete = json!({"op":"delete","thread":h.thread});
+    assert!(
+        h.svc
+            .handle_request(1, true, false, &delete, &mut h.log)
+            .reply
+            .is_none()
+    );
+    assert!(h.files(1).get("files").is_none());
+    assert!(h.patch(1, 0).get("diff").is_none());
+    h.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: h.thread.clone(),
+        result: Ok(()),
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    for table in ["turn_changes", "turn_diffs"] {
+        let count: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_interrupted_capture_is_unavailable_after_restart() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let working = h.person(json!({"op":"resume","thread":h.thread}));
+    assert!(working["turns"][0].get("changes").is_none());
+    fs::write(h.root.0.join("chapter"), "unfinished").unwrap();
+    let mut h = h.restart();
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["changes"], json!({"files":0,"incomplete":true}));
+    assert!(h.files(1).get("files").is_none());
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}

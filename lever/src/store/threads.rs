@@ -2551,8 +2551,12 @@ impl Store {
         let mut turn_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents \
-                 FROM turns WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
+                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents,
+                        c.file_count, c.incomplete
+                 FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
+                     SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
+                     AND project_state IN ('matched','chosen')
+                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
             )
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
         let turn_rows = turn_stmt
@@ -2573,6 +2577,13 @@ impl Store {
                     .unwrap_or_default();
                 Ok(TurnRecord {
                     turn: r.get::<_, i64>(0)? as u64,
+                    changes: match r.get(13)? {
+                        Some(files) => Some(crowbar_protocol::lever::ChangeSummary {
+                            files,
+                            incomplete: r.get(14)?,
+                        }),
+                        None => None,
+                    },
                     message: r.get(1)?,
                     context,
                     shares,

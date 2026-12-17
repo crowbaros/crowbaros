@@ -1,0 +1,167 @@
+use crate::project::history::{self, Comparison, Snapshot};
+use crate::store::ChangeTarget;
+use std::collections::HashMap;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+const MAX_CAPTURES: usize = 6;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+struct Worker<T> {
+    wake: UnixStream,
+    until: Instant,
+    answer: Receiver<T>,
+}
+
+impl<T: Send + 'static> Worker<T> {
+    fn start(limit: &Arc<()>, task: impl FnOnce() -> T + Send + 'static) -> Option<Self> {
+        if Arc::strong_count(limit) > MAX_CAPTURES {
+            return None;
+        }
+        let slot = limit.clone();
+        let (wake, signal) = UnixStream::pair().ok()?;
+        let (send, answer) = mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let result = task();
+                drop(slot);
+                let _ = send.send(result);
+                drop(signal);
+            })
+            .ok()?;
+        Some(Self {
+            wake,
+            until: Instant::now() + TIMEOUT,
+            answer,
+        })
+    }
+
+    fn poll(&self, now: Instant) -> Poll<Option<T>> {
+        match self.answer.try_recv() {
+            Ok(result) => Poll::Ready(Some(result)),
+            Err(TryRecvError::Empty) if now < self.until => Poll::Pending,
+            Err(_) => Poll::Ready(None),
+        }
+    }
+}
+
+enum Phase {
+    Starting(Worker<Snapshot>),
+    Watching(Snapshot),
+    Finishing(Worker<Comparison>),
+    Unavailable,
+}
+
+impl Phase {
+    fn wait(&self) -> Option<(RawFd, Instant)> {
+        match self {
+            Self::Starting(worker) => Some((worker.wake.as_raw_fd(), worker.until)),
+            Self::Finishing(worker) => Some((worker.wake.as_raw_fd(), worker.until)),
+            _ => None,
+        }
+    }
+}
+
+struct Capture {
+    turn: u64,
+    target: ChangeTarget,
+    phase: Phase,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    active: HashMap<String, Capture>,
+    workers: Arc<()>,
+}
+
+pub(super) struct Finished {
+    pub(super) thread: String,
+    pub(super) turn: u64,
+    pub(super) target: ChangeTarget,
+    pub(super) result: Option<Comparison>,
+}
+
+impl History {
+    pub(super) fn waits(&self) -> impl Iterator<Item = (RawFd, Instant)> {
+        self.active.values().filter_map(|entry| entry.phase.wait())
+    }
+
+    pub(super) fn pending(&self, thread: &str) -> bool {
+        self.active.get(thread).is_some_and(|c| c.phase.wait().is_some())
+    }
+
+    pub(super) fn has_turn(&self, thread: &str, turn: u64) -> bool {
+        self.active.get(thread).is_some_and(|entry| entry.turn == turn)
+    }
+
+    pub(super) fn start(&mut self, thread: &str, turn: u64, target: ChangeTarget) -> bool {
+        let phase = if target.scope.folders.is_empty() || self.active.len() >= MAX_CAPTURES {
+            Phase::Unavailable
+        } else {
+            let scope = target.scope.clone();
+            Worker::start(&self.workers, move || history::capture(&scope)).map_or(Phase::Unavailable, Phase::Starting)
+        };
+        let pending = phase.wait().is_some();
+        self.active.insert(thread.into(), Capture { turn, target, phase });
+        pending
+    }
+
+    pub(super) fn finish(&mut self, thread: &str, turn: u64, current: Option<&ChangeTarget>) -> bool {
+        if !self.has_turn(thread, turn) {
+            return false;
+        }
+        let Some(capture) = self.active.remove(thread) else {
+            return false;
+        };
+        if current == Some(&capture.target)
+            && let Phase::Watching(before) = capture.phase
+        {
+            let scope = capture.target.scope.clone();
+            if let Some(worker) = Worker::start(&self.workers, move || {
+                history::compare(before, history::capture(&scope))
+            }) {
+                self.active.insert(
+                    thread.into(),
+                    Capture {
+                        phase: Phase::Finishing(worker),
+                        ..capture
+                    },
+                );
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn advance(&mut self) -> Vec<Finished> {
+        let now = Instant::now();
+        let mut finished = Vec::new();
+        self.active.retain(|thread, capture| {
+            match &capture.phase {
+                Phase::Starting(worker) => {
+                    if let Poll::Ready(result) = worker.poll(now) {
+                        capture.phase = result.map_or(Phase::Unavailable, Phase::Watching);
+                    }
+                }
+                Phase::Finishing(worker) => {
+                    if let Poll::Ready(result) = worker.poll(now) {
+                        finished.push(Finished {
+                            thread: thread.clone(),
+                            turn: capture.turn,
+                            target: capture.target.clone(),
+                            result,
+                        });
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+        finished
+    }
+}
