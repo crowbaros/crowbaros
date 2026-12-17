@@ -825,6 +825,8 @@ fn a_resumed_copy_rechecks_its_branch_before_delivering_a_follow_up() {
     fs::remove_file(hold).unwrap();
     let events = turn_events(&mut peer, id, 2);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let held = resume(&mut peer, id);
+    assert_eq!(held["mode"], receipt["mode"], "{events:?}");
     let prompts = dir.0.join("parent-prompts");
     assert_eq!(fs::read_to_string(&prompts).unwrap(), "[\"Read the chapter\"]\n");
     assert_eq!(call(&mut peer, work.clone())["reply"], "error");

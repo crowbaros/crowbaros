@@ -21,7 +21,10 @@ fn a_failed_start_drops_the_launch_choices_before_the_session_is_used_again() {
             servers: Vec::new(),
             recovered: false,
         },
-        Work::CheckPrompt(1),
+        Work::CheckPrompt(PromptCheck {
+            turn: 1,
+            require_review_access: false,
+        }),
         Work::Send {
             message: "Read this".into(),
             input: json!([]),
