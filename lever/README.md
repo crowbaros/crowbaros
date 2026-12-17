@@ -3143,7 +3143,8 @@ Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
 path or thread link grants no access. Lever verifies the calling session
 and active turn as for [reviews](#reviews-through-the-crowbar-bridge).
-If the project was registered during the turn and Lever cannot verify
+Lever checks the caller's project even for **No project** launches.
+If that project was registered during the turn and Lever cannot verify
 the running session's folder, try the launch again on the next turn.
 Native helpers, read-only children, Plan and read-only sessions cannot
 launch. Ask first, Accept edits, Auto and workspace access require the

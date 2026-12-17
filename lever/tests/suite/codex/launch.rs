@@ -608,11 +608,16 @@ fn a_running_session_cannot_adopt_a_replaced_folder_when_the_first_project_is_re
     let book = dir.0.join("Book");
     let chapter = book.join("Chapter");
     fs::create_dir_all(&chapter).unwrap();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
     let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
     let mut person = handshake(&lever.person);
-    let calls = json!([launch(
-        json!({"project":"Book","instance":"fixture","request_id":"first"})
-    )]);
+    let plain = |id| launch(json!({"plain_talk":true,"instance":"fixture","request_id":id}));
+    let initial = send_calls(&dir.0, &mut peer, &parent, json!([plain("initial")]));
+    assert!(tool_results(&mut peer, &parent, initial)["replies"][0]["thread_id"].is_string());
+    let calls = json!([
+        launch(json!({"project":"Book","instance":"fixture","request_id":"first"})),
+        plain("second")
+    ]);
     let hold = dir.0.join("hold-check");
     fs::write(&hold, "").unwrap();
     let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
@@ -623,17 +628,20 @@ fn a_running_session_cannot_adopt_a_replaced_folder_when_the_first_project_is_re
     wait_for_project(&mut person, &parent, &project);
     fs::remove_file(hold).unwrap();
     let refused = tool_results(&mut peer, &parent, turn);
-    assert!(
-        refused["replies"][0]["error"]
-            .as_str()
-            .is_some_and(|message| message.contains("project folder")),
-        "{refused}"
-    );
-    assert_eq!(list(&mut person).len(), 1);
+    for index in [0, 1] {
+        assert!(
+            refused["replies"][index]["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("project folder")),
+            "{refused}"
+        );
+    }
+    assert_eq!(list(&mut person).len(), 2);
     let turn = send_calls(&dir.0, &mut peer, &parent, calls);
     let started = tool_results(&mut peer, &parent, turn);
     assert_eq!(started["replies"][0]["project_id"], project, "{started}");
-    assert_eq!(list(&mut person).len(), 2);
+    assert!(started["replies"][1]["thread_id"].is_string(), "{started}");
+    assert_eq!(list(&mut person).len(), 4);
 }
 
 #[test]

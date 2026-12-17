@@ -87,6 +87,18 @@ impl Source {
         {
             return Err(stale());
         }
+        if self.identity.is_none()
+            && harness.review_process_cwd().is_none()
+            && service
+                .recorded()
+                .stored_project(thread, &self.cwd)
+                .map_err(request::project_error)?
+                .is_some()
+        {
+            return Err(refused(
+                "The calling session started before its project folder was checked. Try again in the next turn.",
+            ));
+        }
         let access = AccessMode::parse(&self.mode);
         if self.mode == "plan" || harness.is_planning() || access.is_some_and(|m| m.writes == WriteScope::ReadOnly) {
             return Err(error_outcome(
@@ -246,19 +258,12 @@ impl Service {
             return refused("Other launches are still being checked. Try again shortly.");
         }
         let folders = self.review_folders(launch.destination.cwd.clone());
-        let source = if let Some(source) = &launch.source {
+        let source = launch.source.as_ref().map(|s| {
             let process = self
-                .thread_harness(&source.thread)
+                .thread_harness(&s.thread)
                 .and_then(crate::harness::Harness::review_process_cwd);
-            if launch.destination.project.is_some() && source.identity.is_none() && process.is_none() {
-                return refused(
-                    "The calling session started before its project folder was checked. Try again in the next turn.",
-                );
-            }
-            Some((source.cwd.clone().into(), process))
-        } else {
-            None
-        };
+            (s.cwd.clone().into(), process)
+        });
         let result = self.check_project_folders(peer, ProjectCheck::Launch { source, folders });
         if result.reply.is_none() {
             self.mcp.launches.insert(peer, launch);
