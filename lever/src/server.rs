@@ -345,7 +345,7 @@ fn deliver_broadcasts(
             let finished = finished || peer.missed_list.is_some_and(|missed| missed.finished);
             let drawer = peer.is_subscribed(service::DRAWER_LIST_SUBSCRIPTION);
             match lists.for_watcher(peer.missed_list, drawer, |threads| {
-                service.add_pending_requests(threads)
+                service.add_pending_requests(threads);
             }) {
                 Ok(Some(event)) => {
                     if let EventFrame::Event(WireEvent::Threads { finished: flag, .. }) = event {
