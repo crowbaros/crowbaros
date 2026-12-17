@@ -51,6 +51,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::SetDestination(id) => format!("destination:{}", id.as_deref().unwrap_or("none")),
         ThreadAction::List => "threads".into(),
         ThreadAction::Open(thread) => format!("thread:{thread}"),
+        ThreadAction::OpenRequest(link) => thread_list::request_control(link),
+        ThreadAction::BackFromRequest => "request-back".into(),
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AddProject => "add-project".into(),

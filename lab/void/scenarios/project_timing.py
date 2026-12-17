@@ -111,7 +111,12 @@ def read_drawer(qmp, path):
 def visible_rows(view):
     if not view['state']['list_view']:
         return {}
-    return {c['id']: c['y'] for c in view['controls'] if c['id'].startswith(('thread:timing-', 'project-heading:'))}
+    rows = {c['id']: c['y'] for c in view['controls'] if c['id'].startswith(('thread:timing-', 'project-heading:'))}
+    if view.get('projects'):
+        headings = {'project-heading:' + p['id'] for p in view['projects']}
+        return rows if rows.keys() <= headings else {}
+    rows.pop('project-heading:none', None)
+    return rows
 
 
 def displacement(before, after):
@@ -181,9 +186,11 @@ def run(session, size, baseline, runs, scroll):
     with StubModelSession(session, tmp=ROOT, seed_clipboard=False) as stub:
         stub.write_opencode_cfg(include_spare=False)
         projects, threads = seed(stub, size, baseline)
+        expected = {t['project'] for t in threads if t.get('project')}
         session.key('meta_l', 'spc')
         session.wait('the drawer has the verified Lever list', lambda: (v := session.agent_view()) and v['drawer_up']
-                     and v['state']['connected'] and v['state']['threads'] == threads)
+                     and v['state']['connected'] and v['state']['threads'] == threads
+                     and {p['id'] for p in v.get('projects', [])} == expected)
         stub.refresh_lever_models()
         session.wait('only the scripted Model is available',
                      lambda: (state := session.agent_view()['state']) and state['models_chosen']

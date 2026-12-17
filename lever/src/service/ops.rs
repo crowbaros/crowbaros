@@ -10,9 +10,9 @@ use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slic
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingMoveCommit, TaskContext, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame, RequestOutcome,
-    THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
-    resumed_thread, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
+    ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
+    RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title,
+    queued_event, resumed_thread, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
@@ -29,8 +29,9 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, ResumedWire,
-    SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink,
+    ResumedWire, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire,
+    WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -1501,13 +1502,23 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_list(&self, watch: bool, archived: bool) -> RequestOutcome {
+    pub(super) fn handle_list(&self, watch: bool, archived: bool, drawer: bool) -> RequestOutcome {
+        let subscription = if drawer {
+            DRAWER_LIST_SUBSCRIPTION
+        } else {
+            THREAD_LIST_SUBSCRIPTION
+        };
         match self.thread_summaries(watch || archived, None) {
-            Ok(threads) => RequestOutcome {
-                reply: Some(WireReply::List { threads }.into()),
-                subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
-                broadcasts: Vec::new(),
-            },
+            Ok(mut threads) => {
+                if drawer {
+                    self.recorded().add_pending_requests(&mut threads);
+                }
+                RequestOutcome {
+                    reply: Some(WireReply::List { threads }.into()),
+                    subscribe: watch.then(|| subscription.into()),
+                    broadcasts: Vec::new(),
+                }
+            }
             Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
@@ -1584,6 +1595,33 @@ impl Service {
             },
             Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => error_outcome(ErrorCode::StorageError, &err),
+        }
+    }
+
+    pub(super) fn handle_open_request(&self, link: RequestLink, log: &mut Log) -> RequestOutcome {
+        let live = self
+            .recorded()
+            .pending_requests(&link.thread)
+            .iter()
+            .any(|r| r.link == link);
+        let source = if live {
+            self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
+                store_failed(log, &err);
+                None
+            })
+        } else {
+            None
+        };
+        RequestOutcome {
+            subscribe: source.as_ref().map(|record| record.thread.clone()),
+            reply: Some(
+                WireReply::RequestSource {
+                    link,
+                    source: source.map(Box::new),
+                }
+                .into(),
+            ),
+            broadcasts: Vec::new(),
         }
     }
 

@@ -53,7 +53,7 @@ def summarize(report):
             if action == 'scroll':
                 distance = sample['distance_px']
                 if type(distance) not in (int, float) or not math.isfinite(distance) or distance <= 0:
-                    raise ValueError('expected visible upward movement of a thread row')
+                    raise ValueError('expected visible upward movement of a project heading or thread row')
         metrics[action + '_ms'] = distribution(sample['polls_ms'][-1] for sample in samples)
     metrics['sample_interval_ms'] = distribution(gaps)
     return metrics

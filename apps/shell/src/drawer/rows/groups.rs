@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Stand, project_name, row_title_or_untitled};
+use crate::agent::{AgentRenderSnapshot, UnsentThreadDraft, display_folder_path};
+use crate::drawer::style::thread_matches;
+use crowbar_protocol::lever::{ProjectSummary, RequestLink, ThreadState, ThreadSummary};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(crate) struct Activity {
+    pub(crate) waiting: usize,
+    pub(crate) working: usize,
+    pub(crate) links: Vec<RequestLink>,
+    failed: usize,
+    unread: usize,
+    drafts: usize,
+    queued: usize,
+}
+
+impl Activity {
+    fn include(&mut self, thread: &ThreadSummary, shown: bool) {
+        if thread.waiting {
+            self.waiting += thread.pending.len().max(1);
+            self.links
+                .extend(thread.pending.iter().map(|request| request.link.clone()));
+        } else if thread.working {
+            self.working += 1;
+        } else if thread.state == ThreadState::Failed {
+            self.failed += 1;
+        } else if thread.unread && !shown {
+            self.unread += 1;
+        }
+        if thread.queued {
+            self.queued += 1;
+        }
+    }
+
+    pub(crate) fn all(threads: &[ThreadSummary]) -> Self {
+        let mut activity = Self::default();
+        for thread in threads.iter().filter(|thread| !thread.archived) {
+            activity.include(thread, false);
+        }
+        activity
+    }
+
+    pub(crate) fn urgent(&self) -> Option<(Stand, String)> {
+        [
+            (self.waiting, Stand::Waiting, "waiting"),
+            (self.failed, Stand::Failed, "failed"),
+            (self.working, Stand::Working, "working"),
+            (self.queued, Stand::Queued, "queued"),
+            (self.unread, Stand::Done, "unread"),
+            (
+                self.drafts,
+                Stand::Draft,
+                if self.drafts == 1 { "draft" } else { "drafts" },
+            ),
+        ]
+        .into_iter()
+        .find(|(count, _, _)| *count > 0)
+        .map(|(count, stand, label)| (stand, format!("{count} {label}")))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Group<'a> {
+    pub(crate) id: Option<&'a str>,
+    pub(crate) project: Option<&'a ProjectSummary>,
+    pub(crate) drafts: Vec<&'a UnsentThreadDraft>,
+    pub(crate) threads: Vec<&'a ThreadSummary>,
+    pub(crate) activity: Activity,
+    pub(crate) current: Option<String>,
+}
+
+impl Group<'_> {
+    pub(crate) fn name(&self, projects: &[ProjectSummary]) -> String {
+        match self.project {
+            Some(project) => project_name(project, projects),
+            None if self.id.is_some() => "Project unavailable".into(),
+            None => "No project".into(),
+        }
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        self.id.unwrap_or_default()
+    }
+}
+
+pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Vec<Group<'a>> {
+    let state = &controller.state;
+    let mut groups: HashMap<_, Group<'a>> = HashMap::new();
+    let mut order = Vec::new();
+    for project in controller.project.saved.iter() {
+        let id = Some(project.id.as_str());
+        order.push(id);
+        groups.insert(
+            id,
+            Group {
+                id,
+                project: Some(project),
+                ..Group::default()
+            },
+        );
+    }
+    let mut group = |key: Option<&'a str>| {
+        if !groups.contains_key(&key) && key.is_some() {
+            order.push(key);
+        }
+        groups.entry(key).or_insert_with(|| Group {
+            id: key,
+            ..Group::default()
+        });
+    };
+    for draft in &controller.unsent_threads {
+        group(draft.project.as_ref().map(|p| p.id.as_str()));
+    }
+    for thread in state.threads().iter().filter(|t| !t.archived) {
+        group(thread.project.as_deref());
+    }
+    order.push(None);
+    for draft in &controller.unsent_threads {
+        if let Some(group) = groups.get_mut(&draft.project.as_ref().map(|p| p.id.as_str())) {
+            if controller.active_unsent.as_ref() == Some(&draft.id) {
+                group.current = Some(draft.title());
+            }
+            group.activity.drafts += 1;
+            group.drafts.push(draft);
+        }
+    }
+    let owners: HashMap<_, _> = state
+        .threads()
+        .iter()
+        .filter(|t| !t.archived && t.parent.as_ref().is_none_or(|p| p.independent))
+        .map(|t| (t.thread.as_str(), t.project.as_deref()))
+        .collect();
+    let project_of = |thread: &'a ThreadSummary| {
+        thread
+            .parent
+            .as_ref()
+            .filter(|p| !p.independent)
+            .and_then(|p| owners.get(p.thread.as_str()).copied())
+            .unwrap_or(thread.project.as_deref())
+    };
+    for thread in state.threads().iter().filter(|t| !t.archived) {
+        if let Some(group) = groups.get_mut(&project_of(thread)) {
+            if state.thread() == Some(thread.thread.as_str()) {
+                group.current = Some(row_title_or_untitled(&thread.title));
+            }
+            group
+                .activity
+                .include(thread, controller.looked_at.as_deref() == Some(thread.thread.as_str()));
+            group.activity.drafts += usize::from(controller.draft_threads.contains(&thread.thread));
+        }
+    }
+    for thread in state.listed(!query.is_empty()) {
+        if let Some(group) = groups.get_mut(&project_of(thread)) {
+            group.threads.push(thread);
+        }
+    }
+    let home = controller.project.browse_home.as_deref();
+    order
+        .into_iter()
+        .filter_map(|key| {
+            let mut group = groups.remove(&key)?;
+            let name_matches = query.is_empty()
+                || thread_matches(
+                    &group.name(&controller.project.saved),
+                    group.project.map_or("", |p| &p.primary),
+                    query,
+                );
+            if !name_matches {
+                group
+                    .drafts
+                    .retain(|d| thread_matches(&d.title(), d.project.as_ref().map_or("", |p| &p.primary), query));
+                group
+                    .threads
+                    .retain(|t| thread_matches(&t.title, &display_folder_path(&t.cwd, home), query));
+            }
+            (group.project.is_some() && name_matches || !group.drafts.is_empty() || !group.threads.is_empty())
+                .then_some(group)
+        })
+        .collect()
+}

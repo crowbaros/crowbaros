@@ -162,6 +162,8 @@ pub(crate) enum ThreadAction {
     },
     SetDestination(Option<String>),
     Open(String),
+    OpenRequest(crowbar_protocol::lever::RequestLink),
+    BackFromRequest,
     OpenAssignment {
         thread: String,
         turn: u64,
@@ -687,6 +689,15 @@ pub(crate) enum FocusTarget {
     ProjectFolder,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ListPlace {
+    pub(crate) expanded: HashSet<String>,
+    pub(crate) details: HashSet<String>,
+    pub(crate) offset: i32,
+    pub(crate) focus: Option<String>,
+    pub(crate) filter: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ReadingPlace {
     pub(crate) offset: i32,
@@ -702,6 +713,7 @@ pub(crate) struct ReadingPlace {
 pub(crate) enum AgentIntent {
     DrawerOpened,
     DrawerClosed,
+    RememberList(ListPlace),
     RememberPlace {
         thread: String,
         place: ReadingPlace,
@@ -721,6 +733,8 @@ pub(crate) enum AgentIntent {
     SelectProvider(String),
     Dismiss,
     StopTurn,
+    StopListed(String),
+    CancelOpenRequest,
     StopParent {
         child: String,
         parent: String,

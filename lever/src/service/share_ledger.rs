@@ -118,10 +118,10 @@ impl ShareLedger {
 
     /// The act a card's answer let through did not find its share: the card
     /// waits on, to be answered again.
-    pub(super) fn answer_fell_through(&mut self, request_id: &str) {
-        if let Some(waiting) = self.waiting_shares.get_mut(request_id) {
-            waiting.resolving = false;
-        }
+    pub(super) fn answer_fell_through(&mut self, request_id: &str) -> Option<&str> {
+        let waiting = self.waiting_shares.get_mut(request_id)?;
+        waiting.resolving = false;
+        Some(&waiting.thread_id)
     }
 
     /// Keeps the Share a queued message was sent with until the message goes.

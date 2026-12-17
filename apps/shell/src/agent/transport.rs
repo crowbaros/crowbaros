@@ -284,15 +284,22 @@ pub(super) fn start_with_stream_clone(
     let path_for_cmds = state_path.clone();
     std::thread::spawn(move || {
         for cmd in cmd_rx {
-            if let AgentCommand::Select { thread } = &cmd {
+            let selection = match &cmd {
+                AgentCommand::Select { thread } => Some(thread.as_deref()),
+                AgentCommand::RememberThread(thread) => Some(Some(thread.as_str())),
+                _ => None,
+            };
+            if let Some(thread) = selection {
                 if let Ok(mut active) = active_for_cmds.lock() {
-                    (*active).clone_from(thread);
+                    *active = thread.map(str::to_owned);
                 }
-                save_active_thread(path_for_cmds.as_deref(), thread.as_deref());
+                save_active_thread(path_for_cmds.as_deref(), thread);
             }
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
+                AgentCommand::RememberThread(_) => continue,
+                AgentCommand::OpenRequest(_) => "open-request",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::ReviewParent { .. } => "review-parent",
                 AgentCommand::Promote { .. } => "promote",
@@ -344,7 +351,8 @@ pub(super) fn start_with_stream_clone(
                     subagent: None,
                     index: None,
                 },
-                AgentCommand::Select { thread: None } => continue,
+                AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },
+                AgentCommand::RememberThread(_) | AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {

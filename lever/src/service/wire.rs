@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Metadata subscription for the drawer's thread list.
 pub const THREAD_LIST_SUBSCRIPTION: &str = "@thread-list";
+pub const DRAWER_LIST_SUBSCRIPTION: &str = "@drawer-list";
 pub(super) const PROJECTS_SUBSCRIPTION: &str = "@projects";
 
 /// The key peers that sent `watch` are subscribed under. No thread has it.
@@ -33,6 +34,7 @@ pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
 pub fn names_a_thread(subscription: &str) -> bool {
     ![
         THREAD_LIST_SUBSCRIPTION,
+        DRAWER_LIST_SUBSCRIPTION,
         ACTIVITY,
         WAITS_SUBSCRIPTION,
         PROJECTS_SUBSCRIPTION,
@@ -424,6 +426,8 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         state: t.state.clone(),
         working: t.working,
         waiting: t.waiting,
+        pending: Vec::new(),
+        queued: t.queued,
         subagents: t.subagents,
         mode: Some(t.mode.clone()),
         unread: t.unread,

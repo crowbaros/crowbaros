@@ -195,7 +195,7 @@ struct WorkingFolder {
 pub(crate) struct AgentState {
     list_view: bool,
     loading: bool,
-    threads: Vec<ThreadSummary>,
+    threads: std::sync::Arc<Vec<ThreadSummary>>,
     #[serde(skip)]
     list_received: bool,
 
@@ -512,6 +512,13 @@ impl AgentState {
 
     pub(crate) fn turn_to_stop(&self) -> Option<u64> {
         self.current_turn().filter(|_| !self.attached_work())
+    }
+
+    pub(crate) fn can_stop_listed(&self, id: &str) -> bool {
+        self.connected
+            && self.threads.iter().any(|t| {
+                t.thread == id && !t.archived && (t.working || t.waiting || t.queued || self.child_work(Some(id)))
+            })
     }
 
     pub(crate) fn can_stop(&self) -> bool {
@@ -1112,6 +1119,15 @@ impl AgentState {
 
     pub(crate) fn is_busy(&self) -> bool {
         self.sending || self.loading
+    }
+
+    pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
+        self.threads.iter().any(|row| {
+            !row.archived
+                && row.thread == link.thread
+                && row.waiting
+                && row.pending.iter().any(|request| request.link == *link)
+        })
     }
 
     pub(crate) fn threads(&self) -> &[ThreadSummary] {

@@ -96,6 +96,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
+        | ClientRequest::OpenRequest { .. }
         | ClientRequest::ReviewParent { .. }
         | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
@@ -133,6 +134,14 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archived: false,
         },
         ClientRequest::Resume { thread: thread() },
+        ClientRequest::OpenRequest {
+            link: crowbar_protocol::lever::RequestLink {
+                thread: thread(),
+                turn: 1,
+                request: "r-1".into(),
+                share: true,
+            },
+        },
         ClientRequest::ReviewParent { thread: thread() },
         ClientRequest::Promote {
             thread: thread(),

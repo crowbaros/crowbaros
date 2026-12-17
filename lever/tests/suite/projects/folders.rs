@@ -504,3 +504,90 @@ fn three_independent_first_messages_share_a_folder_while_the_original_keeps_work
         "ok"
     );
 }
+
+#[test]
+fn two_projects_can_wait_on_the_same_harness_request_without_crossing_answers() {
+    let dir = TempDir::new();
+    let script = ask_script(&dir.0);
+    let log = dir.0.join("stub.log");
+    let lever = Stub::opencode(&script).log(&log).start(&dir.0, my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let mut sender = handshake(&lever.person);
+    let mut observer = handshake(&lever.person);
+    for peer in [&mut drawer, &mut observer] {
+        assert_eq!(ask_lever(peer, json!({"op":"list","watch":true}))["threads"], json!([]));
+    }
+    let mut requests = Vec::new();
+    for name in ["Book", "Music"] {
+        let folder = dir.0.join("lever-home").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let project = open(&mut sender, &folder);
+        let sent = ask_lever(
+            &mut sender,
+            json!({"op":"send","project":project,"cwd":folder,"text":"please run it","mode":"ask-first"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let request = read_until(&mut sender, |f| {
+            f["event"] == "request" && f["thread"] == sent["thread"]
+        });
+        let expected = json!({"thread":sent["thread"],"turn":1,"request":request["request"]});
+        for (peer, surface) in [(&mut observer, false), (&mut drawer, true)] {
+            let snapshot = read_until(peer, |f| {
+                f["event"] == "thread-changes"
+                    && f["threads"].as_array().is_some_and(|threads| {
+                        threads
+                            .iter()
+                            .any(|t| t["thread"] == sent["thread"] && t["waiting"] == true)
+                    })
+            });
+            assert_eq!(snapshot["threads"].as_array().unwrap().len(), 1, "{snapshot}");
+            let row = snapshot["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["project"] == project)
+                .unwrap();
+            if surface {
+                assert_eq!(row["pending"], json!([{"link":expected,"title":request["title"]}]));
+            } else {
+                assert!(row.get("pending").is_none());
+            }
+        }
+        requests.push(expected);
+    }
+    let [first, second] = requests.as_slice() else {
+        unreachable!()
+    };
+    assert_ne!(first["request"], second["request"]);
+    assert!(threads(&mut observer).iter().all(|row| row.get("pending").is_none()));
+    let open_request = |peer: &mut UnixStream, link: &Value| {
+        let reply = ask_lever(peer, json!({"op":"open-request","link":link}));
+        assert_eq!(reply["reply"], "request-source", "{reply}");
+        assert_eq!(reply["link"], *link);
+        reply["source"].clone()
+    };
+    for (field, wrong) in [
+        ("thread", first["thread"].clone()),
+        ("turn", json!(2)),
+        ("share", json!(true)),
+    ] {
+        let mut stale = second.clone();
+        stale[field] = wrong;
+        assert!(open_request(&mut drawer, &stale).is_null());
+    }
+    let source = open_request(&mut drawer, second);
+    assert_eq!(source["thread"], second["thread"]);
+    assert_eq!(source["turns"][0]["requests"][0]["request"], second["request"]);
+    let answer = |thread: &Value| json!({"op":"answer","thread":thread,"request":second["request"],"answer":"once"});
+    assert_eq!(ask_lever(&mut drawer, answer(&first["thread"]))["code"], "no-request");
+    assert_eq!(ask_lever(&mut drawer, answer(&second["thread"]))["reply"], "ok");
+    read_until(&mut drawer, |f| f["event"] == "done" && f["thread"] == second["thread"]);
+    assert_eq!(stub_heard(&log), ["once"]);
+    assert!(open_request(&mut drawer, second).is_null());
+    let still_waiting = open_request(&mut drawer, first);
+    assert_eq!(still_waiting["turns"][0]["requests"][0]["state"], "waiting");
+    ask_lever(&mut sender, json!({"op":"stop","thread":first["thread"]}));
+    read_until(&mut drawer, |f| f["event"] == "request" && f["state"] == "withdrawn");
+    assert!(open_request(&mut drawer, first).is_null());
+    assert!(threads(&mut drawer).iter().all(|row| row.get("pending").is_none()));
+}

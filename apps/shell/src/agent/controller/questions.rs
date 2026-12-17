@@ -44,7 +44,7 @@ impl AgentController {
         if !recovering {
             self.asks.forget_what_is_settled(&self.state);
         }
-        if let Some((req_id, q_count, q_ids)) = active_structured_question(&self.state).map(|(req, _)| {
+        if let Some((req_id, q_count, q_ids)) = self.asks.structured_question(&self.state).map(|(req, _)| {
             let ids: Vec<String> = req.questions.iter().map(|q| q.id.clone()).collect();
             (req.id.clone(), req.questions.len(), ids)
         }) {
@@ -128,7 +128,7 @@ impl AgentController {
         option_label: String,
         effects: &mut Vec<AgentEffect>,
     ) {
-        let Some((req, sending)) = active_structured_question(&self.state) else {
+        let Some((req, sending)) = self.asks.structured_question(&self.state) else {
             return;
         };
         if sending || req.id != request {
@@ -170,7 +170,9 @@ impl AgentController {
         if self.confirm_promotion() {
             return;
         }
-        let Some((req_id, questions, sending)) = active_structured_question(&self.state)
+        let Some((req_id, questions, sending)) = self
+            .asks
+            .structured_question(&self.state)
             .map(|(req, sending)| (req.id.clone(), req.questions.clone(), sending))
         else {
             return;
@@ -219,7 +221,9 @@ impl AgentController {
     }
 
     pub(super) fn question_previous(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
-        let Some((req_id, questions, sending)) = active_structured_question(&self.state)
+        let Some((req_id, questions, sending)) = self
+            .asks
+            .structured_question(&self.state)
             .map(|(req, sending)| (req.id.clone(), req.questions.clone(), sending))
         else {
             return;
@@ -251,7 +255,7 @@ impl AgentController {
         if self.in_hand.confirm_delete() || self.project_form_open() {
             return;
         }
-        let Some(head) = active_ask_queue(&self.state).into_iter().next() else {
+        let Some(head) = self.asks.queue(&self.state).into_iter().next() else {
             return;
         };
         match head {

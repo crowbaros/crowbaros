@@ -29,7 +29,7 @@ mod threads_in_hand;
 mod types;
 mod unfolded;
 
-use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
+use asks::{Asks, PendingQuestionState, QueuedAsk};
 pub(crate) use composer::compose_message_with_quotes;
 #[cfg(test)]
 pub(crate) use composer::reconcile_draft_on_sent;
@@ -143,6 +143,14 @@ impl AgentController {
         self.composer.drafts.get(key).map(String::as_str)
     }
 
+    pub(crate) fn opening_request(&self) -> bool {
+        self.in_hand.opening_request.is_some()
+    }
+
+    pub(crate) fn list_place(&self) -> &ListPlace {
+        &self.in_hand.list_place
+    }
+
     pub(crate) fn project(&self) -> &ProjectFormState {
         &self.project
     }
@@ -176,8 +184,8 @@ impl AgentController {
     }
 
     pub(crate) fn spelling_scope(&mut self) -> crowbar_spelling::IgnoredWords {
-        if let Some(pending) = &mut self.asks.pending_question
-            && let Some((request, _)) = active_structured_question(&self.state)
+        if let Some((request, _)) = self.asks.structured_question(&self.state)
+            && let Some(pending) = &mut self.asks.pending_question
             && pending.request_id == request.id
             && let Some(question) = request.questions.get(pending.question_index)
         {

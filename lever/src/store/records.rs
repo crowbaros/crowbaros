@@ -207,6 +207,7 @@ pub(crate) struct WaitedTurn {
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub order: i64,
+    pub queued: bool,
     pub project: Option<String>,
     pub project_choices: Vec<String>,
     pub parent: Option<TaskParent>,

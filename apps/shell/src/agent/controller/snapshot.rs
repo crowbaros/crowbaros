@@ -11,6 +11,7 @@ use crate::agent::types::ListSnapshot;
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
     pub(crate) place: Option<ReadingPlace>,
+    pub(crate) back_from_request: bool,
     pub(crate) parent_place: Option<ReadingPlace>,
     pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
     pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
@@ -92,6 +93,7 @@ impl AgentController {
         AgentRenderSnapshot {
             state: self.state.clone(),
             place: self.in_hand.place(&self.state),
+            back_from_request: self.in_hand.before_request.is_some(),
             parent_place: review_parent.as_deref().and_then(|p| self.in_hand.place(p)),
             review_parent,
             review_evidence: self.in_hand.review.evidence.clone(),
@@ -115,7 +117,10 @@ impl AgentController {
             },
             draft_threads: self.composer.draft_thread_ids(),
             unsent_threads: self.composer.unsent_threads.clone(),
-            active_unsent: self.composer.active_unsent.clone(),
+            active_unsent: match &self.in_hand.before_list {
+                Some(ThreadAction::OpenDraft(id)) => Some(id.clone()),
+                _ => self.composer.active_unsent.clone(),
+            },
             menu,
             list_snapshot,
             highlight: self.slash_menu.highlight,

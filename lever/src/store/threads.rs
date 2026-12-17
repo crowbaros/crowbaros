@@ -2346,7 +2346,8 @@ impl Store {
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
-                        t.project_id, t.project_choices, t.rowid AS list_order
+                        t.project_id, t.project_choices, t.rowid AS list_order,
+                        EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued
                  FROM threads t
                  LEFT JOIN promotions p ON p.child_thread=t.id
                  LEFT JOIN tasks a ON p.child_thread IS NULL AND a.child_thread=t.id AND a.child_turn=(
@@ -2372,6 +2373,7 @@ impl Store {
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
                     order: r.get("list_order")?,
+                    queued: r.get("has_queued")?,
                     project: r.get("project_id")?,
                     project_choices: r
                         .get::<_, Option<String>>("project_choices")?

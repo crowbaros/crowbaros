@@ -228,12 +228,15 @@ impl Service {
                 (true, describe_input_done(&op, done.drawn))
             }
             Err(FulcrumError::NotShared) => {
-                self.share_cards().answer_fell_through(&ctx.request_id);
-                return error_outcome_for_request(
+                let mut outcome = error_outcome_for_request(
                     ErrorCode::NotShared,
                     "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                     &ctx.request_id,
                 );
+                outcome
+                    .broadcasts
+                    .extend(self.share_cards().restore_answer(&ctx.request_id));
+                return outcome;
             }
             Err(err) => (false, format_input_refusal(&err, kind, true)),
         };
