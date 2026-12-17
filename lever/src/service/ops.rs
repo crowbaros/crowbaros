@@ -779,13 +779,15 @@ impl Service {
             if let Some(share) = queued_share {
                 self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
             }
-            if matches!(
+            let retry = matches!(
                 outcome.reply.as_ref().and_then(ReplyFrame::refusal_code),
                 Some(ErrorCode::StorageError)
-            ) {
+            );
+            if retry {
                 self.retry_delivery(&queued.id, permission);
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
             }
-            self.record().queued_waits_again(thread_id, &queued.id, log);
+            self.record().queued_waits_again(thread_id, &queued.id, retry, log);
             return;
         }
         self.record().queued_went(thread_id, &queued.id, log);

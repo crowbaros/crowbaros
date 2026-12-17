@@ -663,14 +663,81 @@ fn a_caller_ending_drops_its_queued_messages_while_the_destination_is_still_busy
 }
 
 #[test]
+fn a_busy_destination_retries_a_failed_withdrawal_after_its_caller_ends() {
+    for (block, restore) in [
+        (
+            "CREATE TRIGGER busy BEFORE UPDATE OF state ON queued
+            WHEN NEW.state='dropped' BEGIN SELECT RAISE(ABORT,'busy'); END;",
+            "DROP TRIGGER busy",
+        ),
+        (
+            "UPDATE queued SET text=x'ff' WHERE requires_caller=1",
+            "UPDATE queued SET text='Read draft' WHERE requires_caller=1",
+        ),
+    ] {
+        let mut pair = Pair::new("full-access");
+        let queued = result(&pair.response(&pair.send("queue")));
+        let id = queued["queued_id"].as_str().unwrap();
+        pair.db.execute_batch(block).unwrap();
+        pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: pair.caller.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+        let state = || {
+            pair.db
+                .query_row("SELECT state FROM queued WHERE id=?1", [id], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        assert_eq!(state(), "queued");
+        pair.service.on_wake(&mut pair.log);
+        pair.db.execute_batch(restore).unwrap();
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert_eq!(state(), "dropped");
+        let withdrawn = |event: &Value| {
+            event["event"] == "queued"
+                && event["queued"] == id
+                && event["state"] == "dropped"
+                && event["thread"] == pair.target
+        };
+        assert_eq!(effects.broadcasts.iter().filter(|e| withdrawn(&e.message)).count(), 1);
+        assert!(
+            !pair
+                .service
+                .on_wake(&mut pair.log)
+                .broadcasts
+                .iter()
+                .any(|e| withdrawn(&e.message))
+        );
+        pair.finish();
+        assert!(
+            !pair
+                .harness
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, .. }))
+        );
+    }
+}
+
+#[test]
 fn a_transient_queue_write_failure_rechecks_the_live_caller_before_dispatch() {
+    retry_queued_after("BEFORE UPDATE OF state ON queued WHEN NEW.state='going'");
+}
+
+#[test]
+fn starting_the_queued_turn_backs_off_on_storage_failure_and_rechecks_the_caller() {
+    retry_queued_after("BEFORE INSERT ON turns WHEN NEW.turn_number=2");
+}
+
+fn retry_queued_after(problem: &str) {
     let mut pair = Pair::new("full-access");
     let queued = result(&pair.response(&pair.send("queue")));
     pair.db
-        .execute_batch(
-            "CREATE TRIGGER busy BEFORE UPDATE OF state ON queued
-        WHEN NEW.state='going' BEGIN SELECT RAISE(ABORT,'busy'); END;",
-        )
+        .execute_batch(&format!(
+            "CREATE TRIGGER busy {problem} BEGIN SELECT RAISE(ABORT,'busy'); END;"
+        ))
         .unwrap();
     pair.finish();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -688,6 +755,8 @@ fn a_transient_queue_write_failure_rechecks_the_live_caller_before_dispatch() {
         assert!(Instant::now() < deadline, "queue write did not fail");
         std::thread::sleep(Duration::from_millis(1));
     }
+    let wait = pair.service.poll_timeout_ms();
+    assert!((1..=250).contains(&wait), "expected a short retry delay, got {wait} ms");
     pair.db.execute_batch("DROP TRIGGER busy").unwrap();
     loop {
         pair.service.on_wake(&mut pair.log);

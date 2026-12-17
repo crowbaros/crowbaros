@@ -140,6 +140,7 @@ impl Service {
         self.give_up_unanswered_live_list(log);
         self.trigger_due_discovery(log);
         effects.broadcasts.extend(self.retry_stops(log));
+        effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();

@@ -1180,16 +1180,23 @@ impl<'a> Recorder<'a> {
         self.store.insert_queued(message)
     }
 
-    fn drop_caller_queue(&mut self, caller: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn retry_withdrawals(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let pending = self.journal.take_withdrawals();
+        self.withdraw_queued(pending, log)
+    }
+
+    fn withdraw_queued(&mut self, pending: HashMap<String, HashSet<String>>, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        for (thread, ids) in self.turns.release_caller_queue(caller, turn) {
+        for (thread, ids) in pending {
             let waiting = match self.store.queued_of(&thread, false) {
                 Ok(waiting) => waiting,
                 Err(error) => {
                     store_failed(log, &error);
+                    self.journal.retry_withdrawal(thread, ids);
                     continue;
                 }
             };
+            let mut failed = HashSet::new();
             for (behind, mut queued) in waiting {
                 if !queued.requires_caller || !ids.contains(&queued.id) {
                     continue;
@@ -1203,8 +1210,14 @@ impl<'a> Recorder<'a> {
                         });
                     }
                     Ok(false) => {}
-                    Err(error) => store_failed(log, &error),
+                    Err(error) => {
+                        store_failed(log, &error);
+                        failed.insert(queued.id);
+                    }
                 }
+            }
+            if !failed.is_empty() {
+                self.journal.retry_withdrawal(thread, failed);
             }
         }
         events
@@ -1279,14 +1292,16 @@ impl<'a> Recorder<'a> {
 
     /// A message that was going could not begin its turn: it waits again,
     /// to be tried at the next pass, and the log says so once.
-    pub(super) fn queued_waits_again(&mut self, thread_id: &str, queued_id: &str, log: &mut Log) {
+    pub(super) fn queued_waits_again(&mut self, thread_id: &str, queued_id: &str, retry: bool, log: &mut Log) {
         if let Err(err) = self
             .store
             .set_queued_state(thread_id, queued_id, &QueuedState::Going, &QueuedState::Queued)
         {
             store_failed(log, &err);
         }
-        if self.turns.mark_drain_stuck(thread_id.to_string()) {
+        if retry {
+            self.turns.clear_drain_stuck(thread_id);
+        } else if self.turns.mark_drain_stuck(thread_id.to_string()) {
             let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
         }
     }
@@ -1614,7 +1629,8 @@ impl<'a> Recorder<'a> {
                 self.journal.keep_task_ending(thread_id.into(), turn, true);
             }
         }
-        self.drop_caller_queue(thread_id, turn, log)
+        let released = self.turns.release_caller_queue(thread_id, turn);
+        self.withdraw_queued(released, log)
     }
 
     /// Writes what is left of what a subagent said, but for `exclude_role`,
