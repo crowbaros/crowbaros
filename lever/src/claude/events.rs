@@ -1001,6 +1001,13 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
+                if value
+                    .get("task_type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|task_type| task_type != "local_agent")
+                {
+                    return;
+                }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                 let raw_task_id = value
                     .get("task_id")
@@ -1076,6 +1083,13 @@ impl ClaudeHarness {
                 if raw_task_id.is_empty() {
                     return;
                 }
+                if !self
+                    .thread_subagent_ids
+                    .get(&thread_id)
+                    .is_some_and(|ids| ids.contains(raw_task_id))
+                {
+                    return;
+                }
                 let new_title = value
                     .get("patch")
                     .and_then(|p| p.get("description"))
@@ -1107,6 +1121,13 @@ impl ClaudeHarness {
                     .or_else(|| self.launcher_to_task.get(tool_use_id).map(String::as_str))
                     .unwrap_or("");
                 if task_id.is_empty() {
+                    return;
+                }
+                if !self
+                    .thread_subagent_ids
+                    .get(&thread_id)
+                    .is_some_and(|ids| ids.contains(task_id))
+                {
                     return;
                 }
                 let raw_status = value.get("status").and_then(Value::as_str).unwrap_or("completed");

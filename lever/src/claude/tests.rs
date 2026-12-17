@@ -32,6 +32,52 @@ fn ignores_shell_scripts_as_subagent_titles() {
 }
 
 #[test]
+fn ignores_non_agent_task_events() {
+    use super::ClaudeHarness;
+    use crate::harness::HarnessLaunchOptions;
+
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    let mut events = Vec::new();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_bash",
+            "task_id": "bash-task",
+            "tool_use_id": "bash-call",
+            "description": "cd /tmp && cargo test"
+        }),
+        &mut events,
+    );
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "bash-task",
+            "description": "cargo test"
+        }),
+        &mut events,
+    );
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "bash-task",
+            "status": "completed"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.is_empty(),
+        "non-agent tasks must not become subagents: {events:?}"
+    );
+}
+
+#[test]
 fn maps_all_five_modes_bidirectionally() {
     let pairs = [
         ("ask-first", "default"),

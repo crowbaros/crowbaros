@@ -513,6 +513,41 @@ impl Store {
         Ok(interrupted)
     }
 
+    /// Marks the turns and subagents that SQLite still considers working for
+    /// one thread as interrupted after its in-memory harness state is gone.
+    pub fn interrupt_thread_working(&self, thread_id: &str, now: i64) -> Result<Vec<u64>, String> {
+        self.all_or_none("interrupt thread work", || {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT turn_number FROM turns WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number")
+                .map_err(|e| format!("could not prepare thread working turns query: {e}"))?;
+            let turns = stmt
+                .query_map([thread_id], |r| r.get::<_, i64>(0).map(|turn| turn as u64))
+                .map_err(|e| format!("could not query thread working turns: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("could not read thread working turn row: {e}"))?;
+            drop(stmt);
+            if !turns.is_empty() {
+                self.conn
+                    .execute(
+                        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
+                        params![now, thread_id],
+                    )
+                    .map_err(|e| format!("could not mark thread turns interrupted: {e}"))?;
+            }
+            self.conn
+                .execute(
+                    "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
+                    params![now, thread_id],
+                )
+                .map_err(|e| format!("could not mark thread subagents interrupted: {e}"))?;
+            if !turns.is_empty() {
+                self.touch_thread(thread_id, now)?;
+            }
+            Ok(turns)
+        })
+    }
+
     /// Inserts or updates an act and returns `(recorded_turn, ActRecord)` with
     /// Lever's own act ID.
     ///

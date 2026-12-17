@@ -478,6 +478,14 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     let thread_id = sent["thread"].as_str().unwrap().to_string();
     while read_frame(&mut peer).unwrap()["event"] != "done" {}
 
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = ?1 AND turn_number = 1",
+        [&thread_id],
+    )
+    .unwrap();
+    drop(db);
+
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
 
@@ -496,8 +504,13 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
         &json!({ "op": "send", "thread": thread_id, "text": "Again" }),
     )
     .unwrap();
-    let sent2 = read_frame(&mut peer).unwrap();
-    assert_eq!(sent2["turn"], 2);
+    let sent2 = loop {
+        let frame = read_frame(&mut peer).unwrap();
+        if frame["reply"] == "sent" {
+            break frame;
+        }
+    };
+    assert_eq!(sent2["turn"], 2, "{sent2}");
     while read_frame(&mut peer).unwrap()["event"] != "done" {}
 
     let rpc_text = std::fs::read_to_string(&rpc_log).unwrap();
@@ -513,6 +526,7 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
 
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     let resumed = read_frame(&mut peer).unwrap();
+    assert_eq!(resumed["turns"][0]["state"], "interrupted", "{resumed}");
     for turn in resumed["turns"].as_array().unwrap() {
         assert_eq!(turn["answer"], "First turn.", "{resumed}");
         assert_eq!(turn["acts"], json!([]), "{resumed}");
