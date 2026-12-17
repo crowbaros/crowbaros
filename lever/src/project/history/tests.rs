@@ -275,6 +275,27 @@ fn large_files_use_a_digest_and_bounded_comparisons_report_their_limits() {
 }
 
 #[test]
+fn streamed_files_distinguish_binary_data_after_a_text_header_from_split_unicode() {
+    let p = Project::new();
+    let before = p.capture();
+    let mut bytes = vec![b'x'; MAX_TEXT_FILE + 1];
+    bytes[MAX_TEXT_FILE] = 0xff;
+    p.write("image.bin", bytes);
+    let binary = compare(before, p.capture());
+    assert!(!binary.incomplete);
+    assert_eq!(binary.files[0].0.detail, ChangeDetail::Binary);
+    assert!(binary.files[0].1.is_none());
+    fs::remove_file(p.root.join("image.bin")).unwrap();
+    let pages = "船".repeat(MAX_TEXT_FILE / 3 + 1);
+    p.write("pages", &pages);
+    let snapshot = p.capture();
+    let Contents::Digest(hash) = &snapshot.files[Path::new("pages")] else {
+        panic!("split Unicode was treated as binary");
+    };
+    assert_eq!(*hash, Contents::Text(pages).digest());
+}
+
+#[test]
 fn change_and_diff_budgets_apply_to_utf8_and_many_small_files() {
     let p = Project::new();
     let before = p.capture();

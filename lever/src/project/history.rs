@@ -154,6 +154,17 @@ fn unavailable() -> ProjectError {
     ProjectError::Filesystem("The project could not be read completely.".into())
 }
 
+fn utf8_tail(bytes: &[u8]) -> Option<usize> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(_) => Some(0),
+        Err(e) if e.error_len().is_none() => Some(bytes.len() - e.valid_up_to()),
+        Err(_) => None,
+    }
+}
+
 impl Scan<'_> {
     fn relative(&self, path: &Path) -> PathBuf {
         path.strip_prefix(self.base).unwrap_or(path).to_owned()
@@ -281,8 +292,8 @@ impl Scan<'_> {
         let mut bytes = vec![0; len.min(4096)];
         self.read += bytes.len();
         file.read_exact(&mut bytes)?;
-        let mut binary = bytes.contains(&0) || std::str::from_utf8(&bytes).is_err_and(|err| err.error_len().is_some());
-        if !binary && len <= MAX_TEXT_FILE && len <= MAX_TEXT - self.text {
+        let mut tail = utf8_tail(&bytes);
+        if tail.is_some() && len <= MAX_TEXT_FILE && len <= MAX_TEXT - self.text {
             let start = bytes.len();
             self.read += len - start;
             bytes.reserve_exact(len - start);
@@ -296,7 +307,7 @@ impl Scan<'_> {
                 Ok(text) => text.into_bytes(),
                 Err(error) => error.into_bytes(),
             };
-            binary = true;
+            tail = None;
         }
         let start = Instant::now();
         if len > MAX_HASHED - self.hashed || self.hash_time >= HASH_TIME {
@@ -306,6 +317,9 @@ impl Scan<'_> {
         let mut hash = Sha256::new();
         hash.update(&bytes);
         let mut buffer = [0u8; 16 * 1024];
+        if let Some(n) = tail {
+            buffer[..n].copy_from_slice(&bytes[bytes.len() - n..]);
+        }
         let mut remaining = len - bytes.len();
         self.read += remaining;
         while remaining > 0 {
@@ -313,19 +327,26 @@ impl Scan<'_> {
                 self.hash_time = HASH_TIME;
                 return Err(unavailable());
             }
-            let size = remaining.min(buffer.len());
-            let chunk = &mut buffer[..size];
+            let carry = tail.unwrap_or_default();
+            let size = remaining.min(buffer.len() - carry);
+            let end = carry + size;
+            let chunk = &mut buffer[carry..end];
             file.read_exact(chunk)?;
             hash.update(&*chunk);
-            binary |= chunk.contains(&0);
+            if tail.is_some() {
+                tail = utf8_tail(&buffer[..end]);
+                if let Some(n) = tail {
+                    buffer.copy_within(end - n..end, 0);
+                }
+            }
             remaining -= size;
         }
         self.hash_time += start.elapsed();
         let digest = hash.finalize().into();
-        Ok(if binary {
-            Contents::Binary(digest)
-        } else {
+        Ok(if tail == Some(0) {
             Contents::Digest(digest)
+        } else {
+            Contents::Binary(digest)
         })
     }
 }
