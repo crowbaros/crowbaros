@@ -13,6 +13,7 @@ impl AgentController {
                 | ThreadAction::ActWhole(_)
                 | ThreadAction::Context(_)
                 | ThreadAction::Acts(_)
+                | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
                 | ThreadAction::Subagents(_)
@@ -475,6 +476,23 @@ impl AgentController {
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
+            ThreadAction::ChangeView => {
+                if self.unfolded.changes.take().is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                } else if let Some(thread) = self.state.thread()
+                    && let Some(turn) = self
+                        .state
+                        .change_turns()
+                        .rev()
+                        .find(|t| t.changes.is_some_and(|s| s.files > 0))
+                        .or_else(|| self.state.change_turns().next_back())
+                    && let Some(command) = self
+                        .unfolded
+                        .toggle_changes(&self.state, thread.to_owned(), turn.turn, None)
+                {
+                    effects.push(AgentEffect::SendLeverCommand(command));
+                }
+            }
             ThreadAction::Changes { thread, turn, file } => {
                 if let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn, file) {
                     effects.push(AgentEffect::SendLeverCommand(command));

@@ -303,6 +303,7 @@ impl AgentController {
                 .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
         }
         if is_sent {
+            self.unfolded.changes = None;
             self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
             let submitted_quotes = self.take_sent_quotes(&new_key);
@@ -608,6 +609,8 @@ impl AgentController {
                     self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
+                } else if self.unfolded.changes.is_some() {
+                    self.apply_action(ThreadAction::ChangeView, &mut effects);
                 } else if self.suggestion().is_some() {
                     self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);

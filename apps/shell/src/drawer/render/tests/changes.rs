@@ -43,34 +43,44 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     win.run_until_parked();
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
-    let title = "Turn 1, 3 files changed · partial";
+    let title = "Changes";
     check_button(win, title, false);
     let shown = |win: &mut VisualTestContext| {
         view.read_with(win, |v, _| {
             controls_on_display(&v.frame.borrow(), 0.)
                 .iter()
-                .any(|control| control.id == "changes:1")
+                .any(|control| control.id == "change-view")
         })
     };
     win.update(|w, cx| {
         let v = view.read(cx);
-        v.scroll.active.handle.scroll_to_bottom();
+        v.scroll.active.handle.set_offset(gpui::point(px(0.), px(-120.)));
         w.focus(&v.input.focus_handle(cx), cx);
         w.refresh();
     });
     win.run_until_parked();
-    assert!(!shown(win));
-    win.simulate_keystrokes("shift-tab");
-    win.run_until_parked();
-    win.update(gpui::Window::simulate_next_frame);
-    win.run_until_parked();
+    assert!(shown(win));
+    let place = view.read_with(win, |v, _| v.scroll.active.handle.offset());
+    assert_eq!(place.y, px(-120.));
+    for _ in 0..16 {
+        win.simulate_keystrokes("shift-tab");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some(title))
+        {
+            break;
+        }
+    }
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let focused = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
     assert_eq!(focused.label(), Some(title), "{:?}", focused.role());
     assert!(shown(win));
     win.simulate_keystrokes("enter");
     win.run_until_parked();
-    check_button(win, title, true);
+    check_button(win, "Back to thread", true);
     let path = "chapters/this-is-a-long-chapter-name-that-must-wrap-in-a-narrow-drawer.txt";
     receive(
         &view,
@@ -123,9 +133,11 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         assert_eq!(agent.current_draft(), "Keep this draft");
         assert!(!agent.state().sending());
     });
-    click_drawer_control(&view, win, "changes:1");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
     check_button(win, title, false);
     view.read_with(win, |v, _| {
+        assert_eq!(v.scroll.active.handle.offset(), place);
         assert!(
             v.quotes
                 .last_frame
@@ -134,6 +146,53 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
                 .is_empty()
         );
     });
+}
+
+#[gpui::test]
+fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"message":"Review","state":"done","changes":{"files":0,"incomplete":true}},
+            {"turn":2,"message":"Edit","state":"stopped","changes":{"files":1,"incomplete":false},
+             "acts":[{"act":"edit","kind":"edit","title":"Chapter"}]},
+            {"turn":3,"message":"Read","state":"done","changes":{"files":0,"incomplete":false}}
+        ]}),
+    );
+    let heading = |win: &mut VisualTestContext, text: &str| {
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Heading && n.label() == Some(text))
+    };
+    assert!(!heading(win, "1 file changed"));
+    view.read_with(win, |v, _| {
+        assert!(
+            !v.frame
+                .borrow()
+                .controls
+                .iter()
+                .any(|(id, _, _)| id.starts_with("changes:"))
+        )
+    });
+    click_drawer_control(&view, win, "change-view");
+    assert!(heading(win, "1 file changed"));
+    click_drawer_control(&view, win, "changes:3");
+    assert!(heading(win, "No files changed"));
+    click_drawer_control(&view, win, "changes:2");
+    click_drawer_control(&view, win, "changes:1");
+    assert!(heading(win, "File changes unavailable"));
+    click_drawer_control(&view, win, "change-view");
+    click_drawer_control(&view, win, "acts:2");
+    click_drawer_control(&view, win, "changes:2");
+    assert!(heading(win, "1 file changed"));
 }
 
 #[test]

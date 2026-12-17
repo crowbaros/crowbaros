@@ -216,6 +216,7 @@ pub(crate) enum ThreadAction {
     Context(u64),
     /// Open or fold the acts of a turn.
     Acts(u64),
+    ChangeView,
     Changes {
         thread: String,
         turn: u64,

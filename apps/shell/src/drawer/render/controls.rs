@@ -98,6 +98,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
+        ThreadAction::ChangeView => "change-view".into(),
         ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
         ThreadAction::Changes {
             turn, file: Some(file), ..
@@ -311,6 +312,7 @@ impl AgentSurface {
         let in_thread = !matches!(
             action,
             ThreadAction::AddProject
+                | ThreadAction::ChangeView
                 | ThreadAction::CloneProject
                 | ThreadAction::ReviewClone
                 | ThreadAction::ConfirmClone

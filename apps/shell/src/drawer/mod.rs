@@ -672,7 +672,12 @@ impl AgentSurface {
     }
 
     fn reveal_thread_button(&self, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        focus::reveal_on_focus(button, &[&self.scroll.active.handle], window, cx)
+        let handle = if self.scroll.change_turn.is_some() {
+            &self.scroll.changes
+        } else {
+            &self.scroll.active.handle
+        };
+        focus::reveal_on_focus(button, &[handle], window, cx)
     }
 
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {

@@ -83,7 +83,7 @@ impl AgentSurface {
             .focus(move |s| s.border_color(rgb(p.focus)))
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .child(self.thread_control(id))
-            .child(disclosure_icon(open, p.muted))
+            .child(div().flex_none().pt(px(3.)).child(disclosure_icon(open, p.muted)))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
@@ -93,51 +93,174 @@ impl AgentSurface {
         self.reveal_thread_button(button, window, cx)
     }
 
-    pub(super) fn change_summary(
+    pub(super) fn change_view_button(
         &self,
         controller: &AgentRenderSnapshot,
-        turn: u64,
-        summary: ChangeSummary,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let state = &controller.state;
+        if state.list_view() || !state.connected() || state.thread().is_none() || state.change_turns().next().is_none()
+        {
+            return None;
+        }
+        let open = controller.changes.is_some();
+        let (glyph, title, hint) = if open {
+            ("chevron-left", "Back to thread", "Back to thread (Esc)")
+        } else {
+            ("file-diff", "Changes", "Review file changes by turn")
+        };
+        let tone = if open { style::accent_ink(p) } else { p.text };
+        Some(
+            self.button("change-view", "", ThreadAction::ChangeView, true, p, cx)
+                .flex_none()
+                .px(px(6.))
+                .gap(px(6.))
+                .aria_label(title)
+                .aria_expanded(open)
+                .text_color(rgb(tone))
+                .child(icon(glyph, tone, 15.))
+                .when(state.task_parent().is_none(), |button| button.child(title))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into()),
+        )
+    }
+
+    fn change_navigation(
+        &self,
+        state: &agent::AgentState,
+        view: &OpenChanges,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let earlier = state.change_turns().rev().find(|t| t.turn < view.turn);
+        let later = state.change_turns().find(|t| t.turn > view.turn);
+        let turn = view.turn;
+        let jump = |t: &agent::Turn| ThreadAction::Changes {
+            thread: view.thread.clone(),
+            turn: t.turn,
+            file: None,
+        };
+        let previous = earlier
+            .map(jump)
+            .or_else(|| state.earlier_before().map(|_| ThreadAction::EarlierTurns));
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(style::UI))
+            .text_color(rgb(p.muted));
+        for (action, id, glyph, title) in [
+            (
+                previous,
+                "earlier-change",
+                "chevron-left",
+                if earlier.is_some() {
+                    "Previous turn"
+                } else {
+                    "Load earlier turns"
+                },
+            ),
+            (later.map(jump), "later-change", "chevron-right", "Next turn"),
+        ] {
+            if id == "later-change" {
+                row = row.child(format!("Turn {turn}"));
+            }
+            if let Some(action) = action {
+                row = row.child(
+                    self.button(id, "", action, true, p, cx)
+                        .aria_label(title)
+                        .px(px(5.))
+                        .child(icon(glyph, p.text, 15.))
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title, p)).into()),
+                );
+            }
+        }
+        row
+    }
+
+    pub(super) fn change_page(
+        &self,
+        state: &agent::AgentState,
+        view: &OpenChanges,
+        sel: &SelectionRenderCtx<'_>,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let title = label(summary);
-        let color = if summary.incomplete { p.warning() } else { p.muted };
-        let Some(thread) = controller
-            .state
-            .thread()
-            .filter(|_| summary.files > 0 && controller.state.connected())
-        else {
-            return div()
-                .text_color(rgb(color))
-                .text_size(px(style::SMALL))
-                .child(title)
-                .into_any_element();
-        };
-        let open = controller
-            .changes
-            .as_ref()
-            .is_some_and(|v| v.thread == thread && v.turn == turn);
-        let action = ThreadAction::Changes {
-            thread: thread.to_owned(),
-            turn,
-            file: None,
-        };
-        self.change_button(action, format!("Turn {turn}, {title}"), open, p, window, cx)
-            .bg(rgb(style::block_fill(p)))
-            .text_color(rgb(if summary.incomplete {
-                color
+    ) -> Div {
+        let summary = view.summary;
+        let heading = label(summary);
+        let prompt = state
+            .turns()
+            .iter()
+            .find(|t| t.turn == view.turn)
+            .and_then(|t| t.message.lines().map(str::trim).find(|line| !line.is_empty()))
+            .map(|line| line.chars().take(256).collect::<String>());
+        let content = match &view.files {
+            ChangeRead::Loading => div().text_color(rgb(p.muted)).child("Loading file changes…"),
+            ChangeRead::Unavailable => div().text_color(rgb(p.muted)).child(if summary.files == 0 {
+                "Lever couldn’t compare the files for this turn."
             } else {
-                evidence::link_ink(p)
-            }))
-            .child(div().min_w_0().child(title))
-            .into_any_element()
+                "The saved list couldn’t be opened. Return to the thread and try again."
+            }),
+            ChangeRead::Ready(files) if files.is_empty() => div()
+                .text_color(rgb(p.muted))
+                .child("The project files were the same at the start and end of this turn."),
+            ChangeRead::Ready(files) => self.changed_files(view, files, sel, p, window, cx),
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_size(px(style::UI))
+            .line_height(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .id("change-count")
+                                    .role(Role::Heading)
+                                    .aria_label(heading.clone())
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(style::TITLE))
+                                    .line_height(px(23.))
+                                    .text_color(rgb(if summary.incomplete { p.warning() } else { p.text }))
+                                    .child(heading),
+                            )
+                            .child(self.change_navigation(state, view, p, cx).flex_none()),
+                    )
+                    .when_some(prompt, |d, text| {
+                        d.child(div().text_color(rgb(p.muted)).text_ellipsis().child(text))
+                    }),
+            )
+            .child(content)
+            .when(summary.files > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.muted))
+                        .child("Changes during this turn may include edits by others."),
+                )
+            })
     }
 
-    pub(super) fn changed_files(
+    fn changed_files(
         &self,
         view: &OpenChanges,
+        files: &[crowbar_protocol::lever::ChangedFile],
         sel: &SelectionRenderCtx<'_>,
         p: Palette,
         window: &mut Window,
@@ -148,16 +271,9 @@ impl AgentSurface {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(4.))
             .text_size(px(style::SMALL))
             .line_height(px(18.))
             .text_color(rgb(p.muted));
-        let files = match &view.files {
-            ChangeRead::Loading => return list.child("Loading file changes…"),
-            ChangeRead::Unavailable => return list.child("File changes unavailable"),
-            ChangeRead::Ready(files) => files,
-        };
-        list = list.child("Changes during this turn may include edits by others.");
         let turn = view.turn;
         for (index, file) in files.iter().enumerate() {
             let index = index as u32;
@@ -166,38 +282,61 @@ impl AgentSurface {
                 ChangeKind::Added => ("Added", p.success()),
                 ChangeKind::Deleted => ("Deleted", p.danger()),
             };
-            let name = div()
+            let (folder, name) = file
+                .path
+                .rsplit_once('/')
+                .map_or((None, file.path.as_str()), |(path, name)| (Some(path), name));
+            let extra = match file.detail {
+                ChangeDetail::Binary => Some("Binary file"),
+                ChangeDetail::Unavailable => Some("Diff unavailable"),
+                ChangeDetail::Text => None,
+            };
+            let path = div()
+                .flex_1()
                 .min_w_0()
-                .font_family("IBM Plex Mono")
-                .text_color(rgb(p.text))
-                .child(file.path.clone());
-            let kind_label = div().flex_none().w(px(58.)).text_color(rgb(color)).child(kind);
-            if file.detail != ChangeDetail::Text {
-                let (description, id) = if file.detail == ChangeDetail::Binary {
-                    ("Binary file", "change-binary")
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(style::UI))
+                        .text_color(rgb(p.text))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.to_owned()),
+                )
+                .when_some(folder, |d, path| {
+                    d.child(div().text_color(rgb(p.muted)).child(format!("{path}/")))
+                })
+                .when_some(extra, |d, description| {
+                    d.child(div().text_color(rgb(p.muted)).child(description))
+                });
+            let status = div().flex_none().text_color(rgb(color)).child(kind);
+            let mut row = div()
+                .w_full()
+                .min_w_0()
+                .border_t_1()
+                .border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
+                .py(px(4.));
+            if extra.is_some() {
+                let id = if file.detail == ChangeDetail::Binary {
+                    "change-binary"
                 } else {
-                    ("Diff unavailable", "change-unavailable")
+                    "change-unavailable"
                 };
                 list = list.child(
-                    div()
-                        .w_full()
-                        .relative()
-                        .flex()
-                        .items_start()
-                        .pl(px(22.))
-                        .pr(px(6.))
-                        .gap(px(4.))
-                        .child(self.thread_control(format!("{id}:{turn}:{index}")))
-                        .child(kind_label)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(name)
-                                .child(description),
-                        ),
+                    row.child(
+                        div()
+                            .w_full()
+                            .relative()
+                            .flex()
+                            .items_start()
+                            .py(px(6.))
+                            .pl(px(26.))
+                            .pr(px(6.))
+                            .gap(px(8.))
+                            .child(self.thread_control(format!("{id}:{turn}:{index}")))
+                            .child(path)
+                            .child(status),
+                    ),
                 );
                 continue;
             }
@@ -207,14 +346,17 @@ impl AgentSurface {
                 turn,
                 file: Some(index),
             };
-            list = list.child(
+            row = row.child(
                 self.change_button(action, format!("{kind} {}", file.path), diff.is_some(), p, window, cx)
                     .w_full()
-                    .child(kind_label)
-                    .child(name.flex_1()),
+                    .items_start()
+                    .gap(px(8.))
+                    .py(px(6.))
+                    .child(path)
+                    .child(status),
             );
             if let Some((_, read)) = diff {
-                list = list.child(match read {
+                row = row.child(match read {
                     ChangeRead::Loading => div().child("Loading diff…"),
                     ChangeRead::Unavailable => div().child("Diff unavailable"),
                     ChangeRead::Ready(text) => {
@@ -223,17 +365,21 @@ impl AgentSurface {
                             .relative()
                             .w_full()
                             .min_w_0()
-                            .p(px(8.))
-                            .rounded(px(style::RADIUS_S))
+                            .p(px(10.))
+                            .mb(px(6.))
+                            .rounded(px(style::RADIUS_M))
                             .bg(rgb(style::block_fill(p)))
                             .font_family("IBM Plex Mono")
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
                             .text_color(rgb(p.text))
                             .child(self.thread_control(id.clone()))
                             .child(diff_text(id, text, sel, p))
                     }
                 });
             }
+            list = list.child(row);
         }
-        list
+        list.border_b_1().border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
     }
 }

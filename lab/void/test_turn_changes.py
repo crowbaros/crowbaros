@@ -41,7 +41,8 @@ class TurnChanges(unittest.TestCase):
             return dict(draft=changes.PROMPT, state=dict(thread='t-1', connected=connected, turns=[turn]),
                         controls=[dict(id=key, x=x, w=100) for key in ids])
 
-        summary = view('changes:1')
+        summary = view('change-view', 'acts:1')
+        summary['draft'] = changes.DRAFT
         listing = view(chapter, 'change-binary:1:1')
         opened = view('change-diff:1:0', x=1200 if outside else 925)
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,7 +52,7 @@ class TurnChanges(unittest.TestCase):
             draft = view('send')
             draft['state']['cwd'] = str(book)
             session.agent_view.side_effect = [draft, draft, draft, view('resize', x=902), view('resize', x=921),
-                                              summary, listing, opened, summary, view(connected=False),
+                                              summary, summary, listing, opened, summary, view(connected=False),
                                               summary, listing, opened]
 
             def run_command(*args, **kwargs):
@@ -70,10 +71,12 @@ class TurnChanges(unittest.TestCase):
                 changes.exercise(stub)
             self.assertEqual((book / changes.CHAPTER).read_text(), 'Later edit')
         self.assertEqual([c.args[1] for c in frame.call_args_list],
-                         ['changes-01-summary', 'changes-02-files', 'changes-03-diff', 'changes-04-restored'])
+                         ['changes-01-thread', 'changes-02-files', 'changes-03-diff', 'changes-04-returned',
+                          'changes-05-restored'])
+        self.assertIn(call('esc'), session.key.call_args_list)
         self.assertEqual(session.key.call_args_list.count(call('ctrl', 'alt', 'right')), 2)
         self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
-                         ['new-thread-in:book', 'changes:1', chapter, 'changes:1', 'changes:1', chapter])
+                         ['new-thread-in:book', 'change-view', chapter, 'change-view', chapter])
         self.assertEqual(session.run.call_args_list,
                          [call('sv stop /var/service/crowbar-lever'), call('sv start /var/service/crowbar-lever')])
 
@@ -82,7 +85,7 @@ class TurnChanges(unittest.TestCase):
         self.drive()
 
     def test_the_check_rejects_incomplete_clipped_or_recomputed_results_and_extra_messages(self):
-        for error, name in [('incomplete', 'folded summary'), ('outside', 'change-diff'),
+        for error, name in [('incomplete', 'no details'), ('outside', 'change-diff'),
                             ('stale', 'original and final'), ('extra_send', 'sends no message')]:
             with self.subTest(error=error), self.assertRaisesRegex(AssertionError, name):
                 self.drive(**{error: True})

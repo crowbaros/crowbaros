@@ -24,7 +24,7 @@ impl<T> ChangeRead<T> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct OpenChanges {
-    summary: ChangeSummary,
+    pub(crate) summary: ChangeSummary,
     pub(crate) thread: String,
     pub(crate) turn: u64,
     pub(crate) files: ChangeRead<Vec<ChangedFile>>,
@@ -128,7 +128,7 @@ impl Unfolded {
         }
         let record = state.turns().iter().find(|t| t.turn == turn)?;
         let summary = record.changes?;
-        if record.state == TurnState::Working || summary.files == 0 {
+        if record.state == TurnState::Working {
             return None;
         }
         let open = self.changes.as_mut().filter(|v| v.thread == thread && v.turn == turn);
@@ -153,9 +153,18 @@ impl Unfolded {
                 summary,
                 thread: thread.clone(),
                 turn,
-                files: ChangeRead::Loading,
+                files: if summary.files > 0 {
+                    ChangeRead::Loading
+                } else if summary.incomplete {
+                    ChangeRead::Unavailable
+                } else {
+                    ChangeRead::Ready(Arc::default())
+                },
                 diff: None,
             });
+            if summary.files == 0 {
+                return None;
+            }
         }
         Some(AgentCommand::ReadChanges { thread, turn, file })
     }

@@ -1229,6 +1229,12 @@ impl AgentState {
         &self.turns
     }
 
+    pub(crate) fn change_turns(&self) -> impl DoubleEndedIterator<Item = &Turn> {
+        self.turns
+            .iter()
+            .filter(|t| t.state != TurnState::Working && t.changes.is_some())
+    }
+
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }

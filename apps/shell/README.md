@@ -493,9 +493,13 @@ historical behavior evidence, not a current Fedora workflow.
   summoned again and after the shell restarts, from `resume`. Stop shows
   while the thread works or a request of its waits, and withdraws it. A long
   change shows as Lever cut it, what it takes out and what it puts in.
-- On a project turn, open **2 files changed** to see which files were
-  added, modified or deleted. Open a text file to read its saved diff.
-  The comparison includes edits by anyone during the turn. **Partial**
+- In a project thread, **Changes** opens a separate view of the last
+  turn with changed files, or the latest comparison if none has changes.
+  Use the arrows to review other turns. Opening a turn’s work also
+  offers its comparison. Open a text file to read its saved diff.
+  **Back to thread** or Esc returns to the conversation at the same
+  reading position with the draft intact. The comparison includes
+  edits by anyone during the turn. **Partial**
   means Lever could compare only part of the project or show part of a
   diff. **File changes unavailable** means there is no reliable result.
   Only a complete comparison can say **No files changed**.

@@ -1059,7 +1059,7 @@ impl AgentSurface {
                     .child(status)
                     .when_some(context_toggle, gpui::ParentElement::child),
             );
-        } else if acts.is_some() || context_toggle.is_some() || turn.changes.is_some() {
+        } else if acts.is_some() || context_toggle.is_some() {
             let mut header = div()
                 .w_full()
                 .flex()
@@ -1093,19 +1093,33 @@ impl AgentSurface {
                         .child(settled_status(&turn.state, elapsed.as_deref(), None)),
                 );
             }
-            if let Some(summary) = turn.changes {
-                header = header.child(self.change_summary(controller, turn.turn, summary, p, window, cx));
-            }
             if let Some(ct) = context_toggle {
                 header = header.child(ct);
             }
             turn_col = turn_col.child(header);
-            if let Some(view) = &controller.changes
-                && view.turn == turn.turn
-                && controller.state.thread() == Some(&view.thread)
-                && turn.changes.is_some_and(|summary| summary.files > 0)
+            if acts_open
+                && let Some(summary) = turn.changes
+                && let Some(thread) = controller.state.thread()
             {
-                turn_col = turn_col.child(self.changed_files(view, sel, p, window, cx));
+                let action = ThreadAction::Changes {
+                    thread: thread.to_owned(),
+                    turn: turn.turn,
+                    file: None,
+                };
+                let button = self
+                    .button(
+                        ("turn-files", turn.turn),
+                        changes::label(summary),
+                        action,
+                        controller.state.connected(),
+                        p,
+                        cx,
+                    )
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .text_size(px(style::SMALL))
+                    .child(icon("chevron-right", p.muted, 13.));
+                turn_col = turn_col.child(div().flex().child(self.reveal_thread_button(button, window, cx)));
             }
         }
         for (note_ix, note) in turn.notes.iter().enumerate() {

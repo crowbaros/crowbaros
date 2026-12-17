@@ -10,6 +10,8 @@ pub(super) struct ScrollState {
     pub(super) list: super::thread_list::Navigation,
     pub(super) active: Reading,
     pub(super) beside: Reading,
+    pub(super) changes: ScrollHandle,
+    pub(super) change_turn: Option<u64>,
     pub(super) composer_focused: bool,
 }
 

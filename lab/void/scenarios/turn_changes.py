@@ -5,6 +5,7 @@ from scenarios.drawer import frame
 
 CHAPTER = 'chapters/04-the-ferry-crossing-at-dawn.txt'
 PROMPT = 'Revise the crossing and add a map'
+DRAFT = 'Keep the map on the next page'
 BEFORE = 'The ferry leaves at dawn.'
 AFTER = 'The ferry leaves at noon.'
 COMMAND = (f"printf 'Early draft.\\n' > {CHAPTER} && printf '{AFTER}\\n' > {CHAPTER} && "
@@ -71,8 +72,9 @@ book = Path({book!r})
                             and v)
 
     def expand():
-        stub.click_control('changes:1', click=session.click)
+        stub.click_control('change-view', click=session.click)
         listed = visible('change-file:1:0')
+        session.check('the file list has its own view outside the conversation', not stub.control(listed, 'acts:1'))
         session.check('the chapter diff stays folded and the map is marked binary',
                       not stub.control(listed, 'change-diff:1:0') and stub.control(listed, 'change-binary:1:1'))
 
@@ -80,11 +82,14 @@ book = Path({book!r})
         stub.click_control('change-file:1:0', click=session.click)
         visible('change-diff:1:0')
 
-    summary = visible('changes:1')
-    session.check('the narrow drawer shows two changes in a folded summary',
+    session.type(DRAFT)
+    session.wait('the next message stays in the composer', lambda: session.agent_view()['draft'] == DRAFT)
+    summary = visible('change-view')
+    session.check('two saved changes add no details to the conversation',
                   summary['state']['turns'][0]['changes'] == dict(files=2, incomplete=False)
+                  and stub.control(summary, 'acts:1') and not stub.control(summary, 'changes:1')
                   and not stub.control(summary, 'change-file:1:0'))
-    folded = frame(session, 'changes-01-summary', min_canvas=0.25)
+    folded = frame(session, 'changes-01-thread', min_canvas=0.25)
     expand()
     files = frame(session, 'changes-02-files', previous=folded, min_canvas=0.25)
     show_diff()
@@ -92,18 +97,21 @@ book = Path({book!r})
     patch = saved_diff(stub, thread)
     sends = sum(r['has_tools'] for r in stub.stub_requests())
 
-    stub.click_control('changes:1', click=session.click)
-    session.wait('the file list folds', lambda: not stub.control(session.agent_view(), 'change-file:1:0'))
+    session.key('esc')
+    returned = visible('acts:1')
+    session.check('Escape returns to the thread with its draft intact',
+                  returned['draft'] == DRAFT and not stub.control(returned, 'change-file:1:0'))
+    frame(session, 'changes-04-returned', min_canvas=0.25)
     session.python(f"from pathlib import Path\nPath({book + '/' + CHAPTER!r}).write_text('Later edit')", stub.person)
     session.run('sv stop /var/service/crowbar-lever')
     try:
         session.wait('the drawer loses its connection', lambda: not session.agent_view()['state']['connected'])
     finally:
         session.run('sv start /var/service/crowbar-lever')
-    visible('changes:1')
+    visible('change-view')
     expand()
     show_diff()
-    frame(session, 'changes-04-restored', min_canvas=0.25)
+    frame(session, 'changes-05-restored', min_canvas=0.25)
     session.check('a later edit and Lever restart leave the saved comparison intact', saved_diff(stub, thread) == patch)
     session.check('opening the saved comparison starts no harness and sends no message',
                   not stub.lever_surface({'op': 'status'})['harness_started']

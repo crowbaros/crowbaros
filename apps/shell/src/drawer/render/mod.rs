@@ -199,10 +199,26 @@ impl Render for AgentSurface {
             style::layout_for(viewport_width)
         };
         let column = main_width.min(style::COLUMN_MAX);
-        let to_bottom = std::mem::take(&mut self.scroll_to_bottom);
-        self.scroll
-            .active
-            .prepare(in_thread.then_some(state), column, controller.place, to_bottom, window);
+        let changes = controller
+            .changes
+            .as_ref()
+            .filter(|v| in_thread && state.thread() == Some(&v.thread));
+        let selected = changes.map(|v| v.turn);
+        if self.scroll.change_turn != selected {
+            self.scroll.changes = ScrollHandle::new();
+            self.scroll.change_turn = selected;
+        }
+        let to_bottom = changes.is_none() && std::mem::take(&mut self.scroll_to_bottom);
+        if changes.is_none() {
+            self.scroll
+                .active
+                .prepare(in_thread.then_some(state), column, controller.place, to_bottom, window);
+        }
+        let reading = if changes.is_some() {
+            self.scroll.changes.clone()
+        } else {
+            self.scroll.active.handle.clone()
+        };
         if let Some(parent) = parent {
             let follow = self.scroll.beside.near_bottom();
             self.scroll
@@ -394,6 +410,11 @@ impl Render for AgentSurface {
                     .child(div().px(px(10.)).child(self.filter_field(p, window, cx)));
                 body = body.child(self.thread_rows(&controller, true, p, cx));
             }
+        } else if let Some(view) = changes {
+            let selection = self.selection_render_ctx(state, &reading, p, cx);
+            body = body
+                .gap(px(16.))
+                .child(self.change_page(state, view, &selection, p, window, cx));
         } else if state.loading() && state.turns().is_empty() {
             body = body.child(
                 div()
@@ -604,6 +625,7 @@ impl Render for AgentSurface {
 
         const NEWEST_HEIGHT: f32 = 68.;
         let show_newest = in_thread
+            && changes.is_none()
             && !to_bottom
             && !state.turns().is_empty()
             && !self.near_bottom()
@@ -673,11 +695,15 @@ impl Render for AgentSurface {
                     .flex_col()
                     .child(
                         div()
-                            .id("agent-thread")
+                            .id(if changes.is_some() {
+                                "agent-turn-changes"
+                            } else {
+                                "agent-thread"
+                            })
                             .when(!inline_question, gpui::Styled::flex_1)
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.scroll.active.handle)
+                            .track_scroll(&reading)
                             .when(controller.share_menu.is_some() && !self.picker_open, |d| {
                                 d.opacity(0.62)
                             })
@@ -694,9 +720,7 @@ impl Render for AgentSurface {
                         .left_0()
                         .size_full(),
                     )
-                    .when(self.scroll.active.handle.offset().y < px(-1.), |area| {
-                        area.child(top_fade(p))
-                    })
+                    .when(reading.offset().y < px(-1.), |area| area.child(top_fade(p)))
                     .when(show_newest, |area| {
                         area.child(div().absolute().bottom_0().left_0().w_full().h(px(NEWEST_HEIGHT)).bg(
                             linear_gradient(
@@ -1195,6 +1219,9 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelPromotion, w, cx);
+                } else if key == "escape" && this.scroll.change_turn.is_some() {
+                    cx.stop_propagation();
+                    this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
             }))
             .font(style::face())
