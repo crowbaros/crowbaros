@@ -1170,7 +1170,7 @@ impl Render for AgentSurface {
                                         | agent::controller::ProjectPanel::Recover { .. }
                                 ) =>
                         {
-                            taken = this.scroll_project_review(key, cx)
+                            taken = this.scroll_project_review(key, cx);
                         }
                         (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_project_review(key, cx),
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),

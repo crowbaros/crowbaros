@@ -81,7 +81,7 @@ fn a_selected_passage_opens_a_fresh_draft_by_keyboard_and_keeps_the_first_keystr
                 anchor_snippet: None,
                 tail_snippet: None,
             });
-        })
+        });
     });
     win.simulate_keystrokes("ctrl-shift-m");
     assert!(has(win, Role::Dialog, "Move or start fresh in…"));
@@ -149,6 +149,7 @@ fn retry_locate_and_change_remain_reachable_with_errors_and_back(cx: &mut TestAp
         win,
         json!({"reply":"error","code":"project-error","message":"Folder is missing."}),
     );
+    assert!(has(win, Role::Alert, "Folder is missing."));
     win.simulate_keystrokes("down enter");
     assert!(has(win, Role::Dialog, "Locate folder"));
     deliver(
@@ -185,15 +186,14 @@ fn a_long_pasted_excerpt_can_be_reviewed_from_the_keyboard_without_sending(cx: &
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
     win.simulate_keystrokes("pagedown");
-    let offset =
-        |win: &mut VisualTestContext| view.read_with(win, |v, _| v.project_review_scroll().offset().y);
+    let offset = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.project_review_scroll().offset().y);
     assert!(offset(win) < px(0.));
     win.simulate_keystrokes("end");
     view.read_with(win, |v, cx| {
         let scroll = v.project_review_scroll();
         assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         assert!(matches!(&v.model.read(cx).agent.project().panel,
-            ProjectPanel::ReviewMove{excerpt:Some(s),..} if &**s==excerpt));
+            ProjectPanel::ReviewMove {excerpt: Some(s), ..} if **s == excerpt));
         assert!(!v.model.read(cx).agent.state().sending());
     });
     win.simulate_keystrokes("home");

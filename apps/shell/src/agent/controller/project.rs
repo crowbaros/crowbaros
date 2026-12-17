@@ -383,6 +383,17 @@ impl ProjectFormState {
 
     pub(super) fn disconnected(&mut self) -> bool {
         let pending = self.saving || self.browse_loading;
+        if pending {
+            let message = match self.panel {
+                ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. }
+                    if self.saving =>
+                {
+                    "Lever disconnected before confirming. Check the saved destination after reconnecting."
+                }
+                _ => "Lever disconnected. Try again when it reconnects.",
+            };
+            self.error = Some(message.into());
+        }
         self.saving = false;
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;

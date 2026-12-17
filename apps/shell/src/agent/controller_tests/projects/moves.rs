@@ -156,6 +156,25 @@ fn stale_reviews_and_interrupted_moves_never_start_another_thread_or_replay() {
 }
 
 #[test]
+fn a_lost_move_reply_drops_one_time_shares_before_the_next_send() {
+    use crate::agent::controller::ClipboardShareMode;
+    let mut ctrl = conversation();
+    act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+    compare(&mut ctrl, Some("two"), None);
+    move_command(&act(&mut ctrl, ThreadAction::MoveConversation));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    assert!(
+        ctrl.project()
+            .error
+            .as_deref()
+            .is_some_and(|text| text.contains("destination"))
+    );
+    assert_eq!(ctrl.draft_for("t-1"), Some("Keep this private"));
+}
+
+#[test]
 fn retry_uses_the_saved_identity_and_changing_requires_review_of_the_browsed_folder() {
     let mut ctrl = conversation();
     act(&mut ctrl, ThreadAction::InspectProject("one".into()));

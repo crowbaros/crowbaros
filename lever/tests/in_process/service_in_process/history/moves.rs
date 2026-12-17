@@ -103,7 +103,7 @@ fn moving_holds_persistent_waits_and_revokes_only_the_moving_threads_allowances(
         "to":{"project":saved["project"],"cwd":new,"primary_identity":identity}});
     let answer = surface(&mut svc, &mut log, request);
     assert_eq!(answer["reply"], "project-saved", "{answer}");
-    assert_eq!(fulcrum.revoked_threads(), [thread.clone()]);
+    assert_eq!(fulcrum.revoked_threads(), std::slice::from_ref(&thread));
     let waits = json!({"op":"waits","thread":thread});
     let held = surface(&mut svc, &mut log, waits.clone());
     assert_eq!(held["waits"][0]["held"], "moved", "{held}");
@@ -227,6 +227,62 @@ fn a_move_requires_the_person_an_idle_thread_and_the_reviewed_destination() {
     fs::create_dir(&book).unwrap();
     assert_eq!(h.person(request)["code"], "project-error");
     h.check_visible();
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn the_next_review_honors_limits_on_the_destination_and_its_enclosing_folder() {
+    let mut h = History::start();
+    let mut request = h.move_request();
+    h.settle();
+    let restricted = h.dir.0.join("Book");
+    let nested = restricted.join("Appendix");
+    fs::create_dir(&nested).unwrap();
+    let rules = json!({"op":"set-project-delegation","expected":[],"projects":[
+        {"folder":restricted,"allowed":[]},{"folder":nested,"allowed":["fake"]}
+    ]});
+    assert_eq!(h.person(rules)["reply"], "ok");
+    let targets = json!({"op":"review-targets","thread":h.target,"instance":"fake"});
+    let original = h.person(targets.clone())["targets"][0].clone();
+    assert!(original["status"].is_string() && original["status"] != "project-restricted");
+    request["to"]["cwd"] = json!(nested);
+    h.project(request.clone());
+    let destination = h.person(targets.clone());
+    assert_eq!(
+        destination["targets"][0]["status"], "project-restricted",
+        "{destination}"
+    );
+    assert_eq!(destination["targets"][0]["models"], json!([]));
+    h.project(reversed(&request));
+    assert_eq!(h.person(targets)["targets"][0], original);
+    h.assert_at(&request["from"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn messages_queued_while_checking_the_folder_block_the_move_without_losing_work() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let pending = h.svc.handle_request(4, true, false, &request, &mut h.log);
+    assert!(pending.reply.is_none());
+    h.db.execute(
+        "INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
+         VALUES ('later',?1,1,'Keep here','queued',3)",
+        [&h.target],
+    )
+    .unwrap();
+    let refused = project_reply(&mut h.svc, &mut h.log, 4);
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    h.assert_at(&request["from"]);
+    let count: i64 =
+        h.db.query_row(
+            "SELECT count(*) FROM queued WHERE thread_id=?1 AND state='queued' AND text='Keep here'",
+            [&h.target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
     h.svc.shutdown(&mut h.log).unwrap();
 }
 

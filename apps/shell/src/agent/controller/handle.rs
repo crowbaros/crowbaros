@@ -532,7 +532,6 @@ impl AgentController {
 
         let mut notify_drawer = review_changed;
         if is_disconnected && self.project.disconnected() {
-            self.project.error = Some("Lever disconnected. Try again when it reconnects.".into());
             notify_drawer = true;
         }
         if self.drawer_up {

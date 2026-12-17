@@ -912,9 +912,30 @@ impl AgentSurface {
         if step != ProjectStep::Clone
             && let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string))
         {
-            card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
+            card = card.child(
+                div()
+                    .id("project-error")
+                    .role(Role::Alert)
+                    .aria_label(err.clone())
+                    .w_full()
+                    .relative()
+                    .max_h(px(108.))
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .child(failure_card(err, p))
+                    .child(tracked(&self.frame, "project-error".into(), false)),
+            );
         }
         let shortcuts: &[&str] = match step {
+            ProjectStep::Sources
+                if matches!(
+                    proj.panel,
+                    ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
+                ) =>
+            {
+                &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc back"]
+            }
             ProjectStep::Sources if back => &["↑↓ move", "Enter pick", "Esc back"],
             ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
             ProjectStep::Clone => match &proj.panel {

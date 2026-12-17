@@ -5,6 +5,12 @@ use crate::agent::types::ErrorCode;
 impl Shares {
     pub(in crate::agent::controller) fn disconnected(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
         self.clear_new_thread_shares();
+        self.pending_once_clipboard.clear();
+        self.pending_once_visual.clear();
+        self.pending_once_use.clear();
+        self.clipboard_attach_on_next_send.clear();
+        self.visual_attach_on_next_send.clear();
+        self.use_attach_on_next_send.clear();
         self.unsent_attach = None;
         self.pending_clipboard_allowance.clear();
         self.pending_visual_allowance.clear();
