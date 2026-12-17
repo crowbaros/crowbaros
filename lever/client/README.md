@@ -73,6 +73,13 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   the current path, choose an available folder and try again.
   `--resume ID` continues in the thread's saved folder. The `--project`
   and `--path` options with `--resume` move an existing thread.
+- **Starting choices.** When exactly one project matches, a fresh thread
+  uses its [saved choices](../README.md#set-project-start) before the
+  defaults in Lever Settings. Explicit `--harness`, `--model` and
+  `--mode` choices take priority. The client checks Models and any
+  project effort in its actual working folder. If a choice is unavailable,
+  select another or reset it in **Lever Settings → Projects**. If multiple
+  projects match, none supplies starting choices.
 - **Harness instances.** `crowbar-agent harnesses` lists every configured
   harness instance with its kind, state (`off`, `not-installed`, `not-signed-in`,
   `signed-in`, `ready`, `locked`, or `unsupported-version`), and version.
@@ -98,7 +105,15 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   to re-check instances and refresh Models. Lever holds no credential and relays
   none.
 - **Listing and selecting Models.** `crowbar-agent models` lists the Models the
-  harness offers in the current folder, marking the default.
+  harness offers in the current folder, marking the default. Hidden Models
+  stay out of the list. A saved project Model or an explicit `--model`
+  choice can still use one if the folder offers it. An explicit choice
+  takes priority even when every Model is hidden. In that case, the
+  list command succeeds with an empty list and explains how to show Models.
+  Without a choice, the terminal gives the same guidance before sending.
+  `models` and `modes` label a project default **This project**.
+  A project mode that would widen access in this folder gets a warning
+  and no default marker.
   `--model M` sets a thread's Model (alone
   with `--resume ID`, or alongside a message).
 - **[Tasks](../README.md#tasks).** `crowbar-agent tasks THREAD` lists the

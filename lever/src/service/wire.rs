@@ -359,14 +359,12 @@ pub(super) fn models_reply(
     models: Vec<ModelInfo>,
     free_hosted_models: bool,
     steering: bool,
+    project_start: wire::ProjectStart,
 ) -> ReplyFrame {
-    wire::Reply::Models(offer_from_catalog(
-        instance,
-        catalog,
-        models,
-        free_hosted_models,
-        steering,
-    ))
+    wire::Reply::Models {
+        offer: offer_from_catalog(instance, catalog, models, free_hosted_models, steering),
+        project_start,
+    }
     .into()
 }
 

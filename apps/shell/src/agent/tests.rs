@@ -4128,10 +4128,12 @@ fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
     let old = CatalogScope {
         cwd: Some("/work/Old".into()),
         epoch: 1,
+        hidden_project_model: None,
     };
     let current = CatalogScope {
         cwd: Some("/work/New".into()),
         epoch: 2,
+        hidden_project_model: None,
     };
     let models = |scope| AgentCommand::FetchModes {
         scope,
@@ -4182,7 +4184,7 @@ fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
         let mut models = catalog_peer(&listener);
         assert_eq!(
             read_frame(&mut models).unwrap(),
-            json!({"op":"models","cwd":"/work/Book","instance":"book"})
+            json!({"op":"models","cwd":"/work/Book","instance":"book","include_hidden":true})
         );
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
         models
@@ -4210,6 +4212,7 @@ fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
     let folder = CatalogScope {
         cwd: Some("/work/Book".into()),
         epoch: 4,
+        hidden_project_model: Some(("book".into(), "writer".into())),
     };
     let mut offered = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
@@ -4311,6 +4314,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         scope: super::types::CatalogScope {
             cwd: Some("/work/Book".into()),
             epoch: 3,
+            hidden_project_model: None,
         },
         instance: None,
         model: "acme/small".into(),
@@ -4339,6 +4343,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     sender.dispatch(AgentCommand::Send {
         draft_key: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
+            start: Default::default(),
             id: "book".into(),
             name: "Book".into(),
             primary: "/work/Book".into(),
@@ -4365,7 +4370,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
             serde_json::json!({ "op": "set-effort", "thread": "t-1", "effort": "high" }),
             serde_json::json!({ "op": "set-effort", "thread": "t-1", "effort": null }),
             serde_json::json!({
-                "op": "send", "thread": null, "text": "hello", "cwd":"/work/Book", "project":"book",
+                "op": "send", "thread": null, "text": "hello", "cwd":"/work/Book", "project":"book", "expected_start":{},
                 "mode": "plan", "model": "acme/large", "effort": "high"
             }),
         ]
@@ -7545,7 +7550,7 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
     for model in [Some("one"), None] {
         assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
         assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
-        state.restore_new_thread_pick(Some("work"), model, None, None);
+        state.restore_new_thread_pick(Some("work"), false, model, None, None);
         assert!(state.modes().is_empty());
         assert_eq!(state.picker_modes(), ["ask-first"]);
         assert_eq!(state.pending_mode(), None);
@@ -7941,7 +7946,7 @@ fn a_draft_without_a_saved_instance_drops_its_effort_when_picking_the_last_model
     let instance = state.active_instance().unwrap().to_owned();
     state.pick_model("b");
     state.select_thread(None);
-    state.restore_new_thread_pick(None, Some("a"), None, Some("high".into()));
+    state.restore_new_thread_pick(None, false, Some("a"), None, Some("high".into()));
     assert_eq!(state.last_model(), Some("b"));
     assert_eq!(state.shown_effort().as_deref(), Some("high"));
     state.pick_instance_model(&instance, "b");

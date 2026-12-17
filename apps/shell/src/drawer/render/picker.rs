@@ -261,6 +261,31 @@ pub(crate) fn picker_move_hint(
 
 const HOSTED_SCOPE: &str = "All threads · OpenCode’s makers get requests.";
 
+fn project_sources(fields: [(&str, &str); 4], p: Palette) -> Div {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (field, source) in fields {
+        if let Some((_, names)) = groups.iter_mut().find(|(key, _)| *key == source) {
+            names.push(field);
+        } else {
+            groups.push((source, vec![field]));
+        }
+    }
+    div()
+        .px(px(6.))
+        .pb(px(4.))
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .text_color(rgb(p.muted))
+        .children(groups.into_iter().enumerate().map(|(i, (source, names))| {
+            let info = format!("{source} · {}", names.join(", "));
+            div()
+                .id(("project-choice-source", i))
+                .role(Role::Label)
+                .aria_label(info.clone())
+                .child(info)
+        }))
+}
+
 fn model_sources(switch: Option<Stateful<Div>>, settings: Stateful<Div>, p: Palette) -> Div {
     let has_switch = switch.is_some();
     div()
@@ -351,13 +376,13 @@ fn free_models_switch(
 }
 
 /// Quiet link at the foot of the Model picker that opens Lever Settings.
-fn settings_control(id: &'static str, has_switch: bool, column: f32, p: Palette) -> Stateful<Div> {
+fn settings_control(id: &'static str, label: &'static str, has_switch: bool, column: f32, p: Palette) -> Stateful<Div> {
     let compact = has_switch && column < 460.;
     let ink = crowbar_theme::ensure_contrast(p.accent, p.elevated(), 4.5);
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label("Lever Settings")
+        .aria_label(label)
         .relative()
         .flex_none()
         .tab_index(0)
@@ -376,15 +401,18 @@ fn settings_control(id: &'static str, has_switch: bool, column: f32, p: Palette)
         .text_color(rgb(ink))
         .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
         .child(icon("gear", ink, if compact { 16. } else { 13. }))
-        .when(!compact, |d| d.child("Lever Settings"))
+        .when(!compact, |d| d.child(label))
         .when(compact, |d| {
-            d.tooltip(move |_, cx| cx.new(|_| style::Tip::new("Lever Settings", p)).into())
+            d.tooltip(move |_, cx| cx.new(|_| style::Tip::new(label, p)).into())
         })
 }
 
 fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
     let activate = move |this: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>| {
-        if matches!(intent, AgentIntent::Pick(Run::Settings)) {
+        if matches!(
+            intent,
+            AgentIntent::Pick(Run::Settings) | AgentIntent::Action(ThreadAction::OpenSettings { .. })
+        ) {
             this.close_picker(false, w, cx);
         }
         this.dispatch_intent(intent.clone(), w, cx);
@@ -588,11 +616,8 @@ impl AgentSurface {
                     )
                 });
                 let settings = picker_action(
-                    settings_control("model-picker-settings", switch.is_some(), column, p).child(tracked(
-                        &self.frame,
-                        "picker-settings".into(),
-                        false,
-                    )),
+                    settings_control("model-picker-settings", "Lever Settings", switch.is_some(), column, p)
+                        .child(tracked(&self.frame, "picker-settings".into(), false)),
                     AgentIntent::Pick(Run::Settings),
                     cx,
                 );
@@ -654,8 +679,14 @@ impl AgentSurface {
             return div().flex_1();
         }
         if let Some(unusable) = state.instance_unusable() {
+            let project = state
+                .draft_project()
+                .filter(|p| p.start.instance.as_deref() == state.active_instance() && !state.no_harness());
             let open_settings = ThreadAction::OpenSettings {
-                page: Some("harnesses".into()),
+                page: Some(project.map_or_else(
+                    || "harnesses".into(),
+                    |p| crowbar_protocol::lever::project_settings_page(&p.id),
+                )),
             };
             if unusable == agent::InstanceUnusable::NoInstanceOn {
                 let click = open_settings.clone();
@@ -714,7 +745,12 @@ impl AgentSurface {
                     },
                 );
             let chip_label = unusable.chip_label();
-            let show_settings = unusable.fixable_in_settings();
+            let show_settings = unusable.fixable_in_settings() || project.is_some();
+            let settings_label = if project.is_some() {
+                "Project settings"
+            } else {
+                "Lever Settings"
+            };
             let settings_click = open_settings.clone();
             return div()
                 .flex_1()
@@ -760,7 +796,7 @@ impl AgentSurface {
                         div()
                             .id("composer-lever-settings")
                             .role(Role::Button)
-                            .aria_label("Lever Settings")
+                            .aria_label(settings_label)
                             .relative()
                             .flex_none()
                             .h(px(24.))
@@ -778,7 +814,7 @@ impl AgentSurface {
                             .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
                             .focus(move |s| s.border_color(rgb(p.focus)))
                             .child(icon("gear", p.muted, 12.))
-                            .child("Lever Settings")
+                            .child(settings_label)
                             .child(tracked(&self.frame, "composer-lever-settings".into(), false))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.action(settings_click.clone(), w, cx);
@@ -1640,11 +1676,21 @@ impl AgentSurface {
                 cx,
             )
         });
+        let (settings_label, settings_intent) = if let Some(project) = state.draft_project() {
+            (
+                "Project settings",
+                AgentIntent::Action(ThreadAction::OpenSettings {
+                    page: Some(crowbar_protocol::lever::project_settings_page(&project.id)),
+                }),
+            )
+        } else {
+            ("Lever Settings", AgentIntent::Pick(Run::Settings))
+        };
         let settings = picker_action(
-            settings_control("picker-settings", hosted.is_some(), column, p)
+            settings_control("picker-settings", settings_label, hosted.is_some(), column, p)
                 .map(|b| source_tab(b, cx))
                 .child(tracked(&self.frame, "picker-settings".into(), false)),
-            AgentIntent::Pick(Run::Settings),
+            settings_intent,
             cx,
         );
         let sources = model_sources(hosted, settings, p)
@@ -1792,6 +1838,9 @@ impl AgentSurface {
                         footer
                             .rounded_b(px(style::RADIUS_L - 1.))
                             .bg(rgb(style::mix(p.elevated(), p.surface, 0.65)))
+                    })
+                    .when_some(state.project_sources(), |footer, fields| {
+                        footer.child(project_sources(fields, p))
                     })
                     .child(sources)
                     .when(stacked, |footer| {

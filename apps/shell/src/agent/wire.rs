@@ -136,7 +136,7 @@ pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
 pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
     match reply {
         WireReply::Status(status) => Some(AgentEvent::Status(status_from_wire(status))),
-        WireReply::Models(offer) => Some(AgentEvent::Offer(offer)),
+        WireReply::Models { offer, .. } => Some(AgentEvent::Offer(offer)),
         WireReply::FreeModels {
             instance,
             enabled,

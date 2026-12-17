@@ -55,16 +55,9 @@ enum Stage {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Reader {
-    Models {
-        peer: u64,
-        include_hidden: bool,
-        refresh: bool,
-    },
+    Models { query: super::ModelQuery, refresh: bool },
     Efforts(u64),
-    Lookup {
-        peer: u64,
-        refresh: bool,
-    },
+    Lookup { peer: u64, refresh: bool },
     SetModel(ModelChange),
     Background(Option<String>),
 }
@@ -72,7 +65,8 @@ pub(super) enum Reader {
 impl Reader {
     pub(super) fn peer(&self) -> Option<u64> {
         match self {
-            Self::Models { peer, .. } | Self::Lookup { peer, .. } | Self::Efforts(peer) => Some(*peer),
+            Self::Models { query, .. } => Some(query.peer_id),
+            Self::Lookup { peer, .. } | Self::Efforts(peer) => Some(*peer),
             Self::SetModel(change) => Some(change.peer_id),
             Self::Background(_) => None,
         }

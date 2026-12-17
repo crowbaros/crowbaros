@@ -46,6 +46,40 @@ impl AgentController {
         self.was_choosing = self.state.needs_first_run_card();
     }
 
+    fn refresh_project_start(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.state.sending() {
+            return;
+        }
+        let Some(current) = self.state.draft_project() else {
+            return;
+        };
+        let Some(project) = self.project.destination(current) else {
+            if self.fetches.checking_start() {
+                self.fetches.cancel_start();
+                self.state.forget_folder_catalog();
+                self.refuse(
+                    "The selected project folder changed. Choose the destination again.".into(),
+                    effects,
+                );
+            }
+            return;
+        };
+        if current.start != project.start {
+            self.state.choose_destination(Some(project.clone()));
+            if self.fetches.cancel_stale_start(&self.state) {
+                self.refuse(
+                    "The project’s starting choices changed. Check them and send again.".into(),
+                    effects,
+                );
+            }
+            if self.drawer_up {
+                self.reconcile_ui(effects);
+            } else {
+                self.fetches.catalog_changed(&self.state);
+            }
+        }
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         let mut effects = match event {
@@ -114,12 +148,21 @@ impl AgentController {
         effects
     }
 
+    fn refresh_after_refusal(&mut self, effects: &mut Vec<AgentEffect>) {
+        let rejected = self.state.error().map(str::to_owned);
+        self.refresh_project_start(effects);
+        if let Some(message) = rejected {
+            self.state.show_error(message);
+        }
+    }
+
     fn cancel_before_send(&mut self, message: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.submitted = None;
         self.composer.checking_receipt = false;
         self.shares.restore_unsent_picks();
         self.shares.revoke_unsent_shares(&self.state, effects);
         self.state.share_grant_failed(None, message.to_owned());
+        self.refresh_after_refusal(effects);
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
     }
 
@@ -245,7 +288,10 @@ impl AgentController {
                     self.project.browse_home = home;
                 }
                 self.project.saved = projects.into();
-                return vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+                self.composer.refresh_projects(&self.project, &self.state);
+                self.refresh_project_start(&mut effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
             }
             AgentEvent::Dirs(listing) => {
                 self.project.finish_browsing(Ok(listing), &mut effects);
@@ -431,6 +477,9 @@ impl AgentController {
         {
             self.composer.set_composer_text_only(text, &mut effects);
             effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        }
+        if is_error || is_disconnected {
+            self.refresh_after_refusal(&mut effects);
         }
         if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
@@ -987,6 +1036,9 @@ impl AgentController {
                     self.state.show_error(message);
                 } else {
                     self.state.share_grant_failed(request.as_deref(), message);
+                    if request.is_none() {
+                        self.refresh_after_refusal(&mut effects);
+                    }
                 }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
@@ -1016,11 +1068,15 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
                 effects.push(AgentEffect::NotifyDrawer);
             }
-            AgentIntent::AddGlobalQuote(input) => {
-                if let QuoteTarget::NewInProject(project) = &input.target
-                    && self.project.get(&project.id) != Some(project.as_ref())
-                {
-                    return effects;
+            AgentIntent::AddGlobalQuote(mut input) => {
+                if let QuoteTarget::NewInProject(project) = &mut input.target {
+                    let Some(current) = self.project.destination(project) else {
+                        return effects;
+                    };
+                    project.start.clone_from(&current.start);
+                    if project.as_ref() != current {
+                        return effects;
+                    }
                 }
                 if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
                     return effects;

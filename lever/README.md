@@ -384,11 +384,12 @@ Harness instances are never passed on Lever's command line.
     across a shared `continuation_key`; non-shared moves pre-load via the old
     instance when runnable, or refuse with `needs-history` when it is off or
     removed.
-  - A new thread starts on the configured `new_thread` start, or else on the
-    person's `last_pick` persisted by Lever in SQLite across restarts. A Model
-    it takes that way, rather than one asked for with `model`, gives way to
-    the default of the thread's directory when that directory does not offer
-    it. A thread that already has a Model keeps it.
+  - For a new thread, an explicit choice takes priority over the
+    [project's starting choices](#set-project-start), then `new_thread`
+    and the person's compatible `last_pick` saved in SQLite. If the folder
+    lacks the Model from `new_thread` or `last_pick`, use the folder's
+    default. An unavailable explicit or project choice needs a decision
+    before starting. Existing threads keep their own choices.
 - **Delegation.** In Lever Settings, choose **When to delegate** under
   **Threads**. `delegation.when` is `whenever-useful` by default. Choose
   `ask-before-delegating` to require confirmation or `only-when-i-ask` to
@@ -2542,6 +2543,14 @@ last verified choices intact. Concurrent refreshes for the same project
 folder share a read.
 If another read keeps the harness busy, retry the refresh after it ends.
 
+For a person's query with a single matching project, the reply includes
+the project's [saved choices](#set-project-start) in `project_start`
+when present. If the project inherits its harness, the reply names
+the default instance that supplied those choices. A query without an
+explicit `instance` uses the project's starting harness if one is set.
+The same harness rule applies to `efforts`. A folder shared by several
+projects supplies no implicit project choice.
+
 Lever keeps each folder's catalog in SQLite across harness exits and
 Lever restarts. Lever keeps up to 256 of the most recently updated
 catalogs, up to 4 MiB each and 16 MiB in total. If an entry is too
@@ -2966,6 +2975,7 @@ explains how a choice changes what the Agent can find.
   `folder_identities` map keys the saved directory identity by path for
   the primary and additional folders. The desktop launcher checks this
   value before opening a saved folder in Files or a terminal.
+  When present, `start` holds that project's [starting choices](#set-project-start).
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and
@@ -3010,6 +3020,43 @@ becoming projects themselves. A completed handoff alone leaves no
 durable evidence of a project. Unrecognized work stays in the list.
 A thread process cannot use the person's project controls. The Agent
 can still use `make_project` through its authenticated tool session.
+
+#### `set-project-start`
+
+In the drawer, open **Project settings** from a project's menu. In
+[Lever Settings](../apps/lever-settings/README.md), choose **Projects**
+and check the folder. Each menu shows the source of its choice.
+**Use Lever Settings** resets one field. The person socket accepts
+the complete set of overrides for a saved project ID.
+
+```json
+{"op":"set-project-start","project":"p-book","expected":{},"start":{"instance":"opencode","model":"stub/stub-1","effort":"high","mode":"ask-first"}}
+```
+
+Each of `instance`, `model`, `effort` and `mode` is optional. Send the
+current `start` as `expected`, using `{}` when absent. Omit a field from
+`start` to inherit it. Send an empty object to reset the project.
+A stale edit gives `project-error`. On success Lever publishes the updated
+project list and replies with the project's ID.
+
+```json
+{"reply":"project-saved","project":"p-book"}
+```
+
+Lever keeps these preferences in its local store, outside
+the project's files. A reset can remove an unavailable choice even when
+the folder or harness is gone.
+
+Use [`models`](#models) and `efforts` with the project's primary `cwd`
+before choosing a Model or effort. At the first message, check the
+actual working directory again. Project choices apply only to the
+selected project harness. When the project inherits its harness,
+they apply only to the default instance. An effort saved with a Model
+applies only on that Model. A project mode must fit the starting access
+and, for configured access, the folder's own policy. Saving these choices
+cannot enable a disabled harness or grant an allowance. Delegation still
+requires the instance and every enclosing folder to allow it. Starting
+with project preferences leaves the person's global last pick alone.
 
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 
@@ -3153,15 +3200,21 @@ complete message. Full access can launch directly. A harness may also
 ask permission to call the tool.
 
 Explicit `instance`, `model`, `effort` and `mode` choices take precedence
-over compatible project defaults, then Lever Settings. Name both the
-instance and Model to carry the caller's choice. A Model alone must
+over the same [project preferences](#set-project-start) used for a
+first message, then Lever Settings. Name both the instance and Model
+to carry the caller's choice. A Model alone must
 match one allowed, enabled and runnable instance. Lever checks the
 offers for the destination folder, including the configured access for
 Codex. When access comes from that folder's configuration, Lever
 checks that the live default still agrees before the first message.
-A cached offer cannot override a change to the folder's access.
+A project mode must fit the folder's access and Lever Settings. Lever
+keeps the folder's access with the launch and checks it when the first
+message arrives, even after a restart. A cached offer cannot override
+tighter live access. Changing project preferences leaves the choices
+of an already launched thread intact.
 Project defaults without a harness apply to the default harness.
-Lever skips a saved Model or effort from Lever Settings or the last
+Lever checks effort in the chosen folder, including additional project
+folders. It skips a saved Model or effort from Lever Settings or the last
 pick when the destination does not offer it. The harness default can
 supply a missing Model. An unavailable explicit or project choice,
 or a harness that cannot confirm access, stops the launch.
@@ -3284,6 +3337,17 @@ Request:
   idle thread's recorded working folder before using saved project offers.
   If the folder changed while the session was open, Lever returns
   `project-error`. Restore the folder or start a new thread there.
+- `expected_start` on a first message with `cwd` holds the project
+  preferences the client saw, including `{}` when it saw none. Lever
+  compares them again before accepting the turn. For a project with
+  choices but no saved harness, the snapshot must name the default
+  harness in `instance` as returned by `models`. A different harness
+  chosen for this message belongs in the send's own `instance`.
+  A mismatch with the checked preferences gives
+  `project-error` so the person can check the choices and retry. If
+  omitted, Lever reads the [project preferences](#set-project-start)
+  for a chosen project or a single matching project. Pass explicit
+  choices separately.
 - `text`: message text (may be empty when `images` is non-empty).
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
@@ -3300,9 +3364,11 @@ Request:
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model. Lever refuses a first turn when
-  it knows an explicit Model or effort is unavailable in the working
-  folder. An inherited effort that the Model does not offer there
-  gives way to the harness default.
+  it knows an explicit or project Model or effort is unavailable in
+  the working folder. If the live session no longer offers an explicit
+  or project effort, Lever marks the first turn failed and withholds the
+  message. An unavailable effort from global defaults gives way to the
+  harness default.
 - `mode`: optional mode for the thread from this turn on (`ask-first`,
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a

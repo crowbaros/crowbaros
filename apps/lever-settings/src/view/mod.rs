@@ -6,11 +6,13 @@ pub(crate) mod general;
 pub(crate) mod harnesses;
 mod icons;
 mod inputs;
+mod projects;
 mod tasks;
 pub(crate) mod threads;
 pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
+use crate::state::projects::{Field, Projects};
 use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm};
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, titlebar, watch_user_palette,
@@ -30,6 +32,8 @@ actions!(lever_settings, [Next, Previous, Escape, Quit]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dropdown {
+    Project,
+    ProjectStart(Field),
     ThreadsHarness,
     ThreadsModel,
     ThreadsEffort,
@@ -44,6 +48,11 @@ pub(crate) enum Dropdown {
 impl Dropdown {
     fn trigger(self) -> &'static str {
         match self {
+            Self::Project => "project-select",
+            Self::ProjectStart(Field::Harness) => "project-harness-select",
+            Self::ProjectStart(Field::Model) => "project-model-select",
+            Self::ProjectStart(Field::Effort) => "project-effort-select",
+            Self::ProjectStart(Field::Mode) => "project-mode-select",
             Self::ThreadsHarness => "threads-harness-select",
             Self::ThreadsModel => "threads-model-select",
             Self::ThreadsEffort => "threads-effort-select",
@@ -59,6 +68,7 @@ impl Dropdown {
 
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
+    pub(crate) projects: Projects,
     pub(crate) backend: Arc<dyn LeverBackend>,
     pub(crate) palette: UiPalette,
     pub(crate) open_dropdown: Option<Dropdown>,
@@ -105,6 +115,7 @@ impl LeverSettingsView {
         initial_state: LeverSettingsState,
         backend: Arc<dyn LeverBackend>,
         live_rx: Option<async_channel::Receiver<LiveEvent>>,
+        project: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -115,11 +126,7 @@ impl LeverSettingsView {
             cx.notify();
         });
         let root_focus = cx.focus_handle();
-        let sidebar_focus = [
-            cx.focus_handle().tab_stop(true),
-            cx.focus_handle().tab_stop(true),
-            cx.focus_handle().tab_stop(true),
-        ];
+        let sidebar_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
 
         let name_input = make_input("Display name", "Harness name", 80, false, palette, cx);
         let accent_input = make_input("Accent colour", "#49D7E8", 16, true, palette, cx);
@@ -273,13 +280,13 @@ impl LeverSettingsView {
                         match event {
                             LiveEvent::Connected { status, snapshot } => {
                                 let diff = this.state.apply_connected(*status, *snapshot);
-                                if diff.selected_offer_stale {
+                                if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
                                 }
                                 if this.state.page == PageId::Threads {
                                     this.spawn_preload_threads_page(cx);
                                 }
-                                if !this.did_initial_probe {
+                                if !this.did_initial_probe && this.state.page != PageId::Projects {
                                     this.did_initial_probe = true;
                                     this.spawn_check_again(true, cx);
                                 }
@@ -290,12 +297,19 @@ impl LeverSettingsView {
                             }
                             LiveEvent::Disconnected(msg) => {
                                 this.state.apply_disconnected(msg);
+                                this.projects.invalidate();
                                 this.open_dropdown = None;
                                 this.sync_input_disabled(cx);
                             }
+                            LiveEvent::Projects(result) => {
+                                this.projects.replace(result);
+                            }
                             LiveEvent::Instances(snapshot) => {
+                                if this.state.snapshot() != snapshot.as_ref() {
+                                    this.projects.invalidate();
+                                }
                                 let diff = this.state.apply_snapshot(*snapshot);
-                                if diff.selected_offer_stale {
+                                if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
                                 }
                                 if this.state.page == PageId::Threads {
@@ -325,6 +339,7 @@ impl LeverSettingsView {
 
         let view = Self {
             state: initial_state,
+            projects: Projects::new(project),
             backend,
             palette,
             open_dropdown: None,
@@ -601,6 +616,7 @@ impl LeverSettingsView {
                     match page {
                         PageId::Harnesses => icons::Icon::Harnesses,
                         PageId::Threads => icons::Icon::Threads,
+                        PageId::Projects => icons::Icon::Projects,
                         PageId::General => icons::Icon::General,
                     }
                     .draw(16., if active { palette.signal_fg() } else { palette.muted }),
@@ -624,6 +640,10 @@ impl LeverSettingsView {
                         this.spawn_preload_threads_page(cx);
                     } else if page == PageId::Harnesses {
                         this.spawn_preload_selected_models(cx);
+                        if !this.did_initial_probe {
+                            this.did_initial_probe = true;
+                            this.spawn_check_again(true, cx);
+                        }
                     }
                     this.sync_detail_inputs(cx);
                     cx.notify();
@@ -843,6 +863,13 @@ impl Render for LeverSettingsView {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
         self.focus_confirmation(window, cx);
+        if self.state.page == PageId::Projects
+            && self.state.connected
+            && self.projects.current().is_some()
+            && self.root_focus.is_focused(window)
+        {
+            window.focus(&self.focus_for(Dropdown::Project.trigger(), cx), cx);
+        }
         let page_title = self.state.page.label();
         let min_focus = self.focus_for("titlebar-minimize", cx);
         let max_focus = self.focus_for("titlebar-maximize", cx);
@@ -890,6 +917,7 @@ impl Render for LeverSettingsView {
         let page_content: gpui::AnyElement = match self.state.page {
             PageId::Harnesses => harnesses::render_harnesses(self, &self.state, palette, window, cx).into_any_element(),
             PageId::Threads => threads::render_threads(self, &self.state, palette, window, cx).into_any_element(),
+            PageId::Projects => projects::render(self, window, cx).into_any_element(),
             PageId::General => general::render_general(self, &self.state, palette, window, cx).into_any_element(),
         };
 

@@ -26,6 +26,7 @@ pub const APP_ID: &str = "com.crowbaros.LeverSettings";
 enum CliAction {
     Run {
         page: PageId,
+        project: Option<String>,
         socket: Option<PathBuf>,
         #[cfg(feature = "gallery")]
         gallery: Option<String>,
@@ -35,6 +36,15 @@ enum CliAction {
 
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     let mut page = PageId::Harnesses;
+    let mut project = None;
+    let project_id = |arg: &str| {
+        let page = arg
+            .trim()
+            .strip_prefix("crowbar-lever-settings://")
+            .unwrap_or(arg.trim())
+            .trim_matches('/');
+        crowbar_protocol::lever::project_settings_id(page).map(str::to_string)
+    };
     let mut socket: Option<PathBuf> = None;
     #[cfg(feature = "gallery")]
     let mut gallery: Option<String> = None;
@@ -48,14 +58,18 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "crowbaros-lever-settings [--page harnesses|threads|general] [--socket PATH] [crowbar-lever-settings://PAGE]"
+                    "crowbaros-lever-settings [--page harnesses|threads|projects|general] [--socket PATH] [crowbar-lever-settings://PAGE]"
                 );
                 return Ok(CliAction::ExitOk);
             }
             "--page" => {
-                let val = iter.next().ok_or("--page requires harnesses, threads, or general")?;
-                page = PageId::from_arg(val)
-                    .ok_or_else(|| format!("unknown page '{val}' (expected harnesses, threads, or general)"))?;
+                let val = iter
+                    .next()
+                    .ok_or("--page requires harnesses, threads, projects, or general")?;
+                project = project_id(val);
+                page = PageId::from_arg(val).ok_or_else(|| {
+                    format!("unknown page '{val}' (expected harnesses, threads, projects, or general)")
+                })?;
             }
             "--socket" => {
                 let val = iter.next().ok_or("--socket requires a path")?;
@@ -69,6 +83,7 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             other => {
                 if let Some(parsed) = PageId::from_arg(other) {
                     page = parsed;
+                    project = project_id(other);
                 } else {
                     return Err(format!("unknown argument '{other}'"));
                 }
@@ -78,6 +93,7 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
 
     Ok(CliAction::Run {
         page,
+        project,
         socket,
         #[cfg(feature = "gallery")]
         gallery,
@@ -98,6 +114,7 @@ fn main() -> std::process::ExitCode {
 
     let CliAction::Run {
         page,
+        project,
         socket,
         #[cfg(feature = "gallery")]
         gallery,
@@ -146,7 +163,8 @@ fn main() -> std::process::ExitCode {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let entity = cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, window, cx));
+                    let entity =
+                        cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, project, window, cx));
                     let weak = entity.downgrade();
                     window.on_window_should_close(cx, move |_window, cx| {
                         weak.update(cx, |this, cx| {
@@ -217,6 +235,9 @@ mod tests {
             }
         ));
 
+        let deep = parse_cli(&["crowbar-lever-settings://projects/p-123".into()]).unwrap();
+        assert!(matches!(deep, CliAction::Run { page:PageId::Projects,project:Some(id),.. } if id == "p-123"));
+        assert!(parse_cli(&["crowbar-lever-settings://projects/../General".into()]).is_err());
         let c = parse_cli(&["--page".into(), "bogus".into()]);
         assert!(c.is_err());
     }

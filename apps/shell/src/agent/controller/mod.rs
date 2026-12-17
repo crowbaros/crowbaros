@@ -321,11 +321,9 @@ impl AgentController {
         if let Some(did) = self.composer.active_unsent.as_deref() {
             return (QuoteTarget::Draft(did.to_string()), self.target_label(did));
         }
-        if let Some(project) = self.state.draft_project()
-            && self.project.get(&project.id) == Some(project)
-        {
+        if let Some(project) = self.state.draft_project().and_then(|p| self.project.destination(p)) {
             return (
-                QuoteTarget::NewInProject(Box::new(project.clone())),
+                QuoteTarget::new_in_project(project),
                 format!("New thread in {}", project.name),
             );
         }

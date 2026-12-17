@@ -665,6 +665,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         primary: primary.into(),
         folders,
         folder_identities: Default::default(),
+        start: Default::default(),
     };
     model.update(cx, |m, _| {
         m.agent = crate::agent::connected_controller();

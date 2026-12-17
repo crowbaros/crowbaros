@@ -160,12 +160,22 @@ impl LeverBackend for GalleryBackend {
         Ok(())
     }
 
-    fn models(&self, instance: &str, _refresh: bool, _include_hidden: bool) -> Result<Offer, BackendError> {
+    fn models_in(
+        &self,
+        _cwd: Option<&str>,
+        instance: &str,
+        _refresh: bool,
+        _include_hidden: bool,
+    ) -> Result<Offer, BackendError> {
         Ok(sample_offer(instance))
     }
 
-    fn efforts(&self, _instance: &str, _model: &str) -> Result<Vec<EffortInfo>, BackendError> {
+    fn efforts_in(&self, _cwd: Option<&str>, _instance: &str, _model: &str) -> Result<Vec<EffortInfo>, BackendError> {
         Ok(sample_efforts())
+    }
+
+    fn set_project_start(&self, _change: crowbar_protocol::lever::SetProjectStart) -> Result<(), BackendError> {
+        Ok(())
     }
 
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {

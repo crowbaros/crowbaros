@@ -32,7 +32,7 @@ fn harness_name(state: &LeverSettingsState, instance: &HarnessInstanceStatus) ->
     name
 }
 
-fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+pub(super) fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
     let mut name = harness_name(state, instance);
     if !instance.config.enabled || instance.state == InstanceState::Off {
         name.push_str(" · Off");

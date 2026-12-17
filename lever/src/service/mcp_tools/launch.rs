@@ -8,7 +8,7 @@ use super::{
     Confirmation, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
 use crate::project::FolderFingerprint;
-use crate::store::{LaunchRecord, NewRequest, ProjectStart};
+use crate::store::{LaunchProject, LaunchRecord, NewRequest};
 use crowbar_protocol::lever::{AccessMode, LaunchThread, WriteScope};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -119,7 +119,7 @@ impl Source {
 #[derive(PartialEq, Eq)]
 struct Destination {
     cwd: String,
-    project: Option<ProjectStart>,
+    project: Option<LaunchProject>,
 }
 
 enum Stage {
@@ -374,9 +374,11 @@ impl Service {
             });
         }
         let configured_access = choice.configured_access;
+        let project_baseline = choice.project_baseline.clone();
         let receipt = destination.receipt(args, choice)?;
         let record = LaunchRecord {
             configured_access,
+            project_baseline: project_baseline.as_deref(),
             request: args,
             source,
             folders: checked,

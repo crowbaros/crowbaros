@@ -492,7 +492,13 @@ impl LeverBackend for FakeBackend {
         Ok(())
     }
 
-    fn models(&self, instance: &str, _refresh: bool, include_hidden: bool) -> Result<Offer, BackendError> {
+    fn models_in(
+        &self,
+        _cwd: Option<&str>,
+        instance: &str,
+        _refresh: bool,
+        include_hidden: bool,
+    ) -> Result<Offer, BackendError> {
         let mut inner = self.inner.lock().unwrap();
         Self::take_refusal(&mut inner)?;
         let mut offer = inner.offers.get(instance).cloned().unwrap_or(Offer {
@@ -512,7 +518,7 @@ impl LeverBackend for FakeBackend {
         Ok(offer)
     }
 
-    fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
+    fn efforts_in(&self, _cwd: Option<&str>, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
         let mut inner = self.inner.lock().unwrap();
         Self::take_refusal(&mut inner)?;
         Ok(inner
@@ -520,6 +526,13 @@ impl LeverBackend for FakeBackend {
             .get(&(instance.into(), model.into()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn set_project_start(&self, _change: crowbar_protocol::lever::SetProjectStart) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.writes += 1;
+        Ok(())
     }
 
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
@@ -2756,4 +2769,266 @@ fn add_wizard_defaults_and_accent_match_each_harness_kind() {
     assert_eq!(default_accent_for(HarnessKind::OpenCode), "#49D7E8");
     assert_eq!(default_accent_for(HarnessKind::ClaudeCode), "#D97757");
     assert_eq!(default_accent_for(HarnessKind::Acp), "#6D8191");
+}
+
+fn book(id: &str) -> crowbar_protocol::lever::ProjectSummary {
+    crowbar_protocol::lever::ProjectSummary {
+        id: id.into(),
+        name: "Book".into(),
+        primary: format!("/work/{id}/Book"),
+        folders: Vec::new(),
+        folder_identities: Default::default(),
+        start: Default::default(),
+    }
+}
+
+#[test]
+fn a_project_link_never_falls_through_to_a_namesake_or_a_late_folder_reply() {
+    use projects::{Field, Projects};
+    let backend = FakeBackend::with_defaults();
+    let snapshot = backend.instances().unwrap();
+    let mut page = Projects::new(Some("second".into()));
+    page.replace(Ok(vec![book("first")]));
+    assert!(page.current().is_none());
+    assert!(page.inspect(&snapshot, false).is_none());
+    page.replace(Ok(vec![book("first"), book("second")]));
+    assert_eq!(page.current().unwrap().primary, "/work/second/Book");
+    let old = page.inspect(&snapshot, false).unwrap();
+    page.select("first".into());
+    let current = page.inspect(&snapshot, false).unwrap();
+    let result = old.run(&backend);
+    page.inspected(old, result);
+    assert!(page.choices.is_none() && page.checking);
+    let result = current.run(&backend);
+    page.inspected(current, result);
+    assert!(page.choices.is_some() && !page.checking);
+    let save = page.edit(&snapshot, Field::Model, Some("openai/gpt-5".into())).unwrap();
+    let mut newer = book("first");
+    newer.start.model = Some("changed".into());
+    page.replace(Ok(vec![newer, book("second")]));
+    page.saved(save, Ok(()));
+    assert!(page.choices.is_none());
+    assert_eq!(page.current().unwrap().start.model.as_deref(), Some("changed"));
+    let check = page.inspect(&snapshot, false).unwrap();
+    let result = check.run(&backend);
+    page.inspected(check, result);
+    assert!(
+        page.problem(&snapshot)
+            .unwrap()
+            .contains("Model changed is unavailable")
+    );
+    page.replace(Ok(vec![book("second")]));
+    assert!(page.current().is_none());
+}
+
+#[test]
+fn a_hidden_global_model_gives_way_to_the_folder_default_but_a_saved_project_model_does_not() {
+    use crowbar_protocol::lever::StartSource;
+    use projects::{Field, Projects, resolved};
+    let backend = FakeBackend::with_defaults();
+    let hidden = "anthropic/claude-sonnet";
+    {
+        let mut inner = backend.inner.lock().unwrap();
+        inner.snapshot.instances[0].config.models.hidden.push(hidden.into());
+        inner.snapshot.new_thread.model = Some(hidden.into());
+    }
+    let snapshot = backend.instances().unwrap();
+    for explicit in [false, true] {
+        let mut page = Projects::default();
+        let mut row = book("draft");
+        row.start.model = explicit.then(|| hidden.to_owned());
+        page.replace(Ok(vec![row]));
+        let query = page.inspect(&snapshot, false).unwrap();
+        let result = query.run(&backend);
+        page.inspected(query, result);
+        let choice = resolved(Field::Model, page.current().unwrap(), &snapshot, page.choices.as_ref());
+        if explicit {
+            assert_eq!(choice, Some((hidden, StartSource::Project)));
+            assert!(page.problem(&snapshot).is_none());
+        } else {
+            assert_eq!(choice, Some(("openai/gpt-5", StartSource::Harness)));
+            assert_eq!(page.choices.as_ref().unwrap().efforts.as_ref().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn saving_a_project_choice_keeps_its_harness_when_the_last_pick_changes() {
+    use projects::{Field, Projects, resolved};
+    let backend = FakeBackend::with_defaults();
+    for (field, choice) in [
+        (Field::Model, "openai/gpt-5"),
+        (Field::Effort, "high"),
+        (Field::Mode, "ask-first"),
+    ] {
+        let mut snapshot = backend.instances().unwrap();
+        let mut other = snapshot.instances[0].clone();
+        other.config.id = "other".into();
+        snapshot.instances.push(other);
+        let mut page = Projects::default();
+        page.replace(Ok(vec![book("draft")]));
+        let save = page.edit(&snapshot, field, Some(choice.into())).unwrap();
+        page.saved(save, Ok(()));
+        snapshot.last_pick.instance = Some("other".into());
+        assert_eq!(snapshot.default_instance(), Some("other"));
+        let row = page.current().unwrap();
+        assert_eq!(row.start.instance.as_deref(), Some("opencode"));
+        assert_eq!(resolved(field, row, &snapshot, None).unwrap().0, choice);
+    }
+}
+
+#[test]
+fn changing_a_project_harness_with_dependent_choices_requires_an_explicit_reset() {
+    use projects::{Field, Projects};
+    let backend = FakeBackend::with_defaults();
+    let snapshot = backend.instances().unwrap();
+    let mut row = book("draft");
+    row.start.instance = Some("other".into());
+    row.start.mode = Some("ask-first".into());
+    let mut page = Projects::default();
+    page.replace(Ok(vec![row.clone()]));
+    for target in [Some("opencode".into()), None] {
+        assert!(page.edit(&snapshot, Field::Harness, target.clone()).is_none());
+        assert!(
+            page.problem(&snapshot)
+                .is_some_and(|e| e.contains("Reset") && e.contains("Mode"))
+        );
+        assert_eq!(page.current(), Some(&row));
+        let reset = page.edit(&snapshot, Field::Mode, None).unwrap();
+        page.saved(reset, Ok(()));
+        let change = page.edit(&snapshot, Field::Harness, target.clone()).unwrap();
+        page.saved(change, Ok(()));
+        assert_eq!(page.current().unwrap().start.instance, target);
+        assert!(page.current().unwrap().start.mode.is_none());
+        page.replace(Ok(vec![row.clone()]));
+    }
+}
+
+#[test]
+fn a_project_reset_affects_one_choice_and_restores_its_source_only_after_confirmation() {
+    use crowbar_protocol::lever::StartSource;
+    use projects::{Field, Projects, resolved};
+    let backend = FakeBackend::with_defaults();
+    let mut snapshot = backend.instances().unwrap();
+    snapshot.last_pick.instance = Some("opencode".into());
+    snapshot.last_pick.model = Some("openai/gpt-5".into());
+    snapshot.last_pick.effort = Some("low".into());
+    let mut row = book("draft");
+    row.start.effort = Some("high".into());
+    row.start.mode = Some("ask-first".into());
+    let mut page = Projects::default();
+    page.replace(Ok(vec![row.clone()]));
+    let source =
+        |page: &Projects| resolved(Field::Effort, page.current().unwrap(), &snapshot, None).map(|(_, source)| source);
+    assert_eq!(source(&page), Some(StartSource::Project));
+    backend.refuse_next("project-error", "Folder changed. Try again.");
+    let save = page.edit(&snapshot, Field::Effort, None).unwrap();
+    let result = save.run(&backend);
+    page.saved(save, result);
+    assert_eq!(page.current(), Some(&row));
+    assert_eq!(page.problem(&snapshot).as_deref(), Some("Folder changed. Try again."));
+    let save = page.edit(&snapshot, Field::Effort, None).unwrap();
+    let result = save.run(&backend);
+    page.saved(save, result);
+    assert_eq!(source(&page), Some(StartSource::LastPick));
+    assert!(page.problem(&snapshot).is_none());
+    assert_eq!(page.current().unwrap().start.mode.as_deref(), Some("ask-first"));
+    assert_eq!(backend.inner.lock().unwrap().writes, 1);
+}
+
+#[test]
+fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harness_and_model() {
+    use projects::{Field, Projects};
+    let backend = FakeBackend::with_defaults();
+    let snapshot = backend.instances().unwrap();
+    for changed in ["folder", "identity", "harness", "model"] {
+        let mut page = Projects::default();
+        let mut project = book("draft");
+        project.start.model = Some("openai/gpt-5".into());
+        page.replace(Ok(vec![project.clone()]));
+        let query = page.inspect(&snapshot, false).unwrap();
+        let result = query.run(&backend);
+        page.inspected(query, result);
+        let save = page.edit(&snapshot, Field::Effort, Some("high".into())).unwrap();
+        let result = save.run(&backend);
+        page.saved(save, result);
+        assert!(page.choices.is_some());
+        project.start.instance = Some("opencode".into());
+        project.start.effort = Some("high".into());
+        project.start.mode = Some("ask-first".into());
+        page.replace(Ok(vec![project.clone()]));
+        assert!(page.choices.is_some());
+        match changed {
+            "folder" => project.primary = "/another/Book".into(),
+            "identity" => {
+                project.folder_identities.insert(
+                    project.primary.clone(),
+                    crowbar_protocol::lever::DirectoryIdentity("1:2".into()),
+                );
+            }
+            "harness" => project.start.instance = Some("other".into()),
+            _ => project.start.model = Some("anthropic/claude-sonnet".into()),
+        }
+        page.replace(Ok(vec![project]));
+        assert!(page.choices.is_none(), "{changed}");
+    }
+}
+
+#[test]
+fn project_limits_use_every_enclosing_folder_and_compare_access_in_the_selected_folder() {
+    use crowbar_protocol::lever::ModeInfo;
+    use projects::{limits, permits_mode};
+    let backend = FakeBackend::with_defaults();
+    let mut snapshot = backend.instances().unwrap();
+    let row = book("draft");
+    snapshot.project_delegation = ["/work", "/work/draft", "/work/dra", "/work/draft/Book/inside"]
+        .into_iter()
+        .map(|folder| ProjectDelegation {
+            folder: folder.into(),
+            allowed: Default::default(),
+        })
+        .collect();
+    assert_eq!(
+        limits(&snapshot, &row),
+        "Delegation to opencode is blocked by /work · /work/draft. You can still start your own thread."
+    );
+    let mut linked = row.clone();
+    linked.folders = vec!["/linked/Notes/Part".into()];
+    snapshot.project_delegation.push(ProjectDelegation {
+        folder: "/linked/Notes".into(),
+        allowed: Default::default(),
+    });
+    let note = limits(&snapshot, &linked);
+    assert!(
+        note.contains("blocked under /work · /work/draft · /linked/Notes"),
+        "{note}"
+    );
+    assert!(!note.contains("/work/draft/Book/inside"));
+    assert!(!permits_mode(&snapshot, &snapshot.instances[0], None, "full-access"));
+    snapshot.instances[0].config.kind = HarnessKind::Codex;
+    snapshot.new_thread.instance = Some("opencode".into());
+    snapshot.new_thread.mode = Some("unrestricted".into());
+    let offer = Offer {
+        modes: ["workspace-write", "unrestricted", "read-only"]
+            .into_iter()
+            .map(|id| ModeInfo {
+                id: id.into(),
+                name: id.into(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(permits_mode(
+        &snapshot,
+        &snapshot.instances[0],
+        Some(&offer),
+        "read-only"
+    ));
+    assert!(!permits_mode(
+        &snapshot,
+        &snapshot.instances[0],
+        Some(&offer),
+        "unrestricted"
+    ));
+    assert!(!permits_mode(&snapshot, &snapshot.instances[0], None, "unrestricted"));
 }

@@ -1218,6 +1218,7 @@ pub(super) fn project_list() -> Vec<AgentEvent> {
         primary: format!("{HOME}/{path}"),
         folders: Vec::new(),
         folder_identities: Default::default(),
+        start: Default::default(),
     };
     let book = project("book", "Manuscript", "Writing/Manuscript");
     let old = project("old", "Manuscript", "Archive/Manuscript");

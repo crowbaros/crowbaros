@@ -934,8 +934,9 @@ historical behavior evidence, not a current Fedora workflow.
   and `thread-menu:delete` while it is up, and `thread-rename` is the field a
   title is named in. The drawer offers `add-project`, `project:<id>` for a
   known project and `choose-project` for an uncertain thread. A project
-  heading has `project-heading:<id>` and `new-thread-in:<id>`, with
-  `project-details:<id>` when expanded. Each unsent row keeps its
+  heading has `project-heading:<id>`, `new-thread-in:<id>` and
+  `project-options:<id>`, with `project-details:<id>` when expanded.
+  The project menu has `thread-menu:project-settings`. Each unsent row keeps its
   `draft:<number>` control across restarts. An open draft has `draft-destination`.
   The destination picker offers `destination:<id>` and `destination:none`.
   The project picker adds `project-source:new`, `project-source:folder`,
@@ -948,7 +949,8 @@ historical behavior evidence, not a current Fedora workflow.
   `project-clone-error` and `project-clone-open`. Control IDs carry no
   remote or other input from the form.
   When there are saved projects, `projects` holds their IDs, names, primary
-  paths and any additional folders. While the picker shows a project’s
+  paths, any additional folders and any saved starting choices in
+  `start`. While the picker shows a project’s
   folders, `inspected_project` holds its ID. A control scrolled out of view
   is left out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
@@ -1010,8 +1012,9 @@ historical behavior evidence, not a current Fedora workflow.
   for you to send it. A queued message already belongs to a thread.
 - After the shell or Lever restarts, the drawer restores the list or
   draft you left open. Each draft keeps its destination, text, quotes,
-  attachments, harness and explicit Model, mode and effort choices.
-  A Model you leave to the harness can follow the folder's defaults.
+  attachments and the harness, Model, effort and mode you picked for it.
+  Choices you leave to the project follow its current preferences. Resetting
+  a project preference lets the draft use Lever Settings for that choice.
   If a choice is unavailable, choose another or return when it is available.
 - If the connection breaks on the first send, the drawer checks with
   Lever. Until the check finishes, that draft keeps its destination.
@@ -1089,6 +1092,18 @@ historical behavior evidence, not a current Fedora workflow.
   Left and Right fold and unfold, and Enter activates the focused control.
   `Ctrl+Shift+N` starts in the project of the focused row or the thread
   in front. With no such project it opens a destination picker.
+- **Project settings** opens [Lever Settings](../lever-settings/README.md)
+  on that project. Press the menu button beside **+**, right-click the
+  heading or press Menu or `Shift+F10` on it. Escape closes the menu.
+  In Settings, Escape closes the window after any open menu. Use
+  Super+Space to give the keyboard back to the same drawer row.
+- Open the Model picker on a project draft to see which choices come
+  from the draft, the project, Lever Settings or the harness. A draft
+  choice wins over a project choice. A project choice wins over the
+  corresponding default. Open **Project settings** and choose **Use
+  Lever Settings** in a field's menu to reset just that preference.
+  If the starting choices change while the drawer checks a first
+  message, review them before sending again.
 - Press the destination in the draft header or use `Ctrl+Shift+P` to
   find a project by name or path, or choose **No project**. The draft
   keeps its text and attachments. The header counts threads working in

@@ -1485,3 +1485,125 @@ fn withdrawing_the_only_request_keeps_the_keyboard_on_its_folded_project(cx: &mu
         "child"
     );
 }
+
+#[gpui::test]
+fn opening_settings_can_put_the_drawer_away_without_losing_the_chosen_project(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l down down shift-f10 enter");
+    assert!(!has(win, Role::Menu, "Project"));
+    win.update(|w, cx| view.update(cx, |v, cx| v.put_away(w, cx)));
+    let mut updated = projects();
+    updated["projects"][1]["start"] = json!({"instance":"opencode","model":"acme/big","effort":"high"});
+    model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&updated).unwrap()));
+    let (returned, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| returned.update(cx, |v, cx| v.dispatch_intent(AgentIntent::DrawerOpened, w, cx)));
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.simulate_keystrokes("ctrl-shift-n");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.state().cwd().map(str::to_owned)),
+        Some("/other/Books".into())
+    );
+}
+
+#[gpui::test]
+fn project_settings_return_to_the_same_heading_or_menu_button(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l down down shift-f10");
+    assert!(has(win, Role::Menu, "Project"));
+    assert!(has(win, Role::MenuItem, "Project settings"));
+    win.simulate_keystrokes("escape right");
+    assert!(!has(win, Role::Menu, "Project"));
+    assert!(has(win, Role::Button, "Inspect project Books, /other/Books"));
+    assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
+    win.simulate_keystrokes("left menu enter");
+    assert!(!has(win, Role::Menu, "Project"));
+    let take_keyboard = |win: &mut VisualTestContext| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.dispatch_intent(AgentIntent::TakeKeyboard, w, cx)));
+        win.run_until_parked();
+    };
+    take_keyboard(win);
+    win.simulate_keystrokes("right");
+    assert!(has(win, Role::Button, "Inspect project Books, /other/Books"));
+    assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
+    click_drawer_control(&view, win, "project-options:two");
+    assert!(has(win, Role::MenuItem, "Project settings"));
+    click_drawer_control(&view, win, "thread-menu:project-settings");
+    take_keyboard(win);
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Menu, "Project"));
+    win.simulate_keystrokes("escape ctrl-shift-n");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
+fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut list = projects();
+    list["projects"][1]["start"] = json!({"instance":"opencode","model":"acme/big","effort":"high"});
+    deliver(&view, win, list.clone());
+    win.simulate_keystrokes("ctrl-l down down ctrl-shift-n");
+    win.simulate_input("Keep this draft");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"opencode","supported":true,
+        "models":[{"id":"acme/big","name":"Big"},{"id":"acme/small","name":"Small"}],"default":"acme/small"}),
+    );
+    click_drawer_control(&view, win, "picker");
+    assert!(has(win, Role::Label, "This project · Harness, Model, Effort"));
+    assert!(has(win, Role::Label, "Lever Settings · Mode"));
+    assert!(has(win, Role::Button, "Project settings"));
+    click_drawer_control(&view, win, "picker-settings");
+    assert!(!view.read_with(win, |v, _| v.picker_open));
+    list["projects"][1]["start"] = json!({"model":"acme/missing"});
+    deliver(&view, win, list);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"opencode","supported":true,
+        "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"}),
+    );
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Keep this draft");
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+        assert!(
+            m.agent
+                .state()
+                .draft_problem()
+                .is_some_and(|s| s.contains("acme/missing"))
+        );
+    });
+    click_drawer_control(&view, win, "picker");
+    assert!(has(win, Role::Label, "This project · Model"));
+    assert!(has(win, Role::Label, "Lever Settings · Harness, Mode"));
+    click_drawer_control(&view, win, "picker-model:acme/small");
+    if !view.read_with(win, |v, _| v.picker_open) {
+        click_drawer_control(&view, win, "picker");
+    }
+    assert!(has(win, Role::Label, "This draft · Model"));
+    assert!(model.read_with(win, |m, _| m.agent.state().draft_problem().is_none()));
+}

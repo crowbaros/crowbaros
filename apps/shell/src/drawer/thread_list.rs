@@ -19,6 +19,7 @@ use crate::{
 pub(super) struct Navigation {
     pub(super) sidebar: ScrollHandle,
     pub(super) focus_first: bool,
+    pub(super) settings_return: Option<String>,
     chooser: Option<requests::Chooser>,
     waiting: Option<FocusHandle>,
     expanded: HashSet<String>,
@@ -87,7 +88,18 @@ impl Navigation {
         }
     }
 
-    fn focused(&self, window: &Window) -> Option<usize> {
+    pub(super) fn restore_project_row(&mut self, window: &mut Window, cx: &mut Context<AgentSurface>) -> bool {
+        let Some(source) = self.settings_return.take() else {
+            return false;
+        };
+        let Some(row) = self.rows.iter().find(|row| row.id == source) else {
+            return false;
+        };
+        window.focus(&row.focus, cx);
+        true
+    }
+
+    pub(super) fn focused(&self, window: &Window) -> Option<usize> {
         self.rows.iter().position(|row| row.focus.is_focused(window))
     }
 }
@@ -121,11 +133,17 @@ const MENU_GROUP_GAP: f32 = 8.;
 /// The room kept between a menu and the surface's edge.
 const MENU_EDGE: f32 = 8.;
 
-/// The menu of one thread's row.
+#[derive(Clone, Debug, PartialEq)]
+enum RowKind {
+    Thread,
+    Draft,
+    Project { source: String },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThreadMenu {
-    pub(crate) thread: String,
-    pub(crate) is_draft: bool,
+    id: String,
+    kind: RowKind,
     /// Where the pointer was, or the row is, from the surface's corner.
     pub(crate) at: Point<Pixels>,
     /// The item the keys are on, counted through the menu's groups.
@@ -301,7 +319,11 @@ impl AgentSurface {
         } = place;
         let in_thread_area = self.navigation().in_thread_area;
         let renaming = !draft && self.renaming.as_deref() == Some(id);
-        let menu_open = self.thread_menu.as_ref().is_some_and(|menu| menu.thread == id);
+        let kind = if draft { RowKind::Draft } else { RowKind::Thread };
+        let menu_open = self
+            .thread_menu
+            .as_ref()
+            .is_some_and(|menu| menu.id == id && menu.kind == kind);
         let control = if draft { id.to_owned() } else { format!("thread:{id}") };
         let open = if draft {
             ThreadAction::OpenDraft(id.to_owned())
@@ -749,19 +771,35 @@ impl AgentSurface {
         }
         let Some(index) = focused else { return false };
         let row = &self.navigation().rows[index];
+        if row.heading
+            && (key == "menu" || key == "f10" && modifiers.shift)
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform
+            && let Some(id) = row.project.clone()
+        {
+            let source = row.id.clone();
+            let at = self.row_corner(&source);
+            self.open_row_menu(id, RowKind::Project { source }, at, w, cx);
+            return true;
+        }
         if modifiers.modified() {
             return false;
         }
         match key {
             "up" | "down" | "home" | "end" => {
-                let last = self.navigation().rows.len() - 1;
+                let rows = &self.navigation().rows;
+                let vertical = |r: &&ListControl| !r.id.starts_with("project-options:");
                 let next = match key {
-                    "up" => index.saturating_sub(1),
-                    "home" => 0,
-                    "end" => last,
-                    _ => (index + 1).min(last),
+                    "up" => rows[..index].iter().rev().find(vertical),
+                    "home" => rows.first(),
+                    "end" => rows.iter().rev().find(vertical),
+                    _ => rows[index + 1..].iter().find(vertical),
                 };
-                self.focus_list_row(&self.navigation().rows[next], w, cx);
+                if let Some(next) = next {
+                    self.focus_list_row(next, w, cx);
+                }
+                self.navigation_mut().settings_return = None;
             }
             "left" | "right" if row.heading => {
                 let id = row.project.clone();
@@ -795,11 +833,30 @@ impl AgentSurface {
             .project
             .map_or_else(|| name.clone(), |project| project.primary.clone());
         let tip = description.clone();
+        let context_source = heading.clone();
         let title = div()
             .id(SharedString::from(heading.clone()))
             .role(Role::Button)
             .aria_label(name)
             .aria_description(description)
+            .when_some(group.project, |title, project| {
+                let context_id = project.id.clone();
+                title.aria_keyshortcuts("Shift+F10").on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.open_row_menu(
+                            context_id.clone(),
+                            RowKind::Project {
+                                source: context_source.clone(),
+                            },
+                            event.position,
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+            })
             .aria_expanded(expanded)
             .track_focus(&controls.push(&heading, group.id, true, cx))
             .tab_index(0)
@@ -910,7 +967,43 @@ impl AgentSurface {
                     this.action(enter.clone(), w, cx);
                 }
             }));
-            line = line.child(plus);
+            let options_id = format!("project-options:{id}");
+            let show = {
+                let source = options_id.clone();
+                let id = id.clone();
+                move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                    this.open_row_menu(
+                        id.clone(),
+                        RowKind::Project { source: source.clone() },
+                        this.row_corner(&source),
+                        w,
+                        cx,
+                    );
+                }
+            };
+            let activate = show.clone();
+            let options = style::icon_button(
+                SharedString::from(options_id.clone()),
+                "more",
+                format!("Project menu for {}", project.name),
+                true,
+                p,
+            )
+            .track_focus(&controls.push(&options_id, Some(id), true, cx))
+            .aria_description(project.primary.clone())
+            .aria_keyshortcuts("Shift+F10")
+            .aria_expanded(
+                self.thread_menu
+                    .as_ref()
+                    .is_some_and(|m| matches!(m.kind, RowKind::Project { .. }) && m.id == *id),
+            )
+            .child(tracked(&self.frame, options_id, in_thread_area))
+            .on_click(cx.listener(move |this, _, w, cx| show(this, w, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                activate(this, w, cx);
+            }));
+            line = line.child(plus).child(options);
         }
         let mut panel = div().w_full().flex_none().flex().flex_col().child(line);
         if !expanded && let Some(current) = &group.current {
@@ -1124,7 +1217,7 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_row_menu(thread, false, at, window, cx);
+        self.open_row_menu(thread, RowKind::Thread, at, window, cx);
     }
 
     /// Brings up the menu of an unsent draft row at `at`.
@@ -1135,13 +1228,13 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_row_menu(draft_id, true, at, window, cx);
+        self.open_row_menu(draft_id, RowKind::Draft, at, window, cx);
     }
 
     fn open_row_menu(
         &mut self,
-        thread: String,
-        is_draft: bool,
+        id: String,
+        kind: RowKind,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1153,16 +1246,28 @@ impl AgentSurface {
         let within: f32 = window.viewport_size().width.into();
         let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
         self.thread_menu = Some(ThreadMenu {
-            thread,
-            is_draft,
+            id,
             at,
-            row: None,
+            row: matches!(kind, RowKind::Project { .. }).then_some(0),
             copy_open: false,
-            copy_beside: !is_draft && copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
+            copy_beside: kind == RowKind::Thread && copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
+            kind,
             copy_row: None,
         });
         // The surface takes the keys, so the menu's reach it.
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ThreadMenu {
+            kind: RowKind::Project { source },
+            ..
+        }) = self.thread_menu.take()
+            && let Some(row) = self.navigation().rows.iter().find(|row| row.id == source)
+        {
+            self.focus_list_row(row, window, cx);
+        }
         cx.notify();
     }
 
@@ -1181,7 +1286,7 @@ impl AgentSurface {
             .state()
             .threads()
             .iter()
-            .find(|thread| thread.thread == menu.thread)
+            .find(|thread| thread.thread == menu.id)
             .cloned()
     }
 
@@ -1190,12 +1295,27 @@ impl AgentSurface {
         let Some(menu) = self.thread_menu.clone() else {
             return;
         };
-        let thread = menu.thread;
+        let thread = menu.id;
         let copy = |what| ThreadAction::Copy {
             thread: thread.clone(),
             what,
         };
         let action = match item {
+            MenuItem::ProjectSettings => {
+                let RowKind::Project { source } = menu.kind else { return };
+                self.dismiss_row_menu(window, cx);
+                if self.model.read(cx).agent.project().saved.iter().any(|p| p.id == thread) {
+                    self.action(
+                        ThreadAction::OpenSettings {
+                            page: Some(crowbar_protocol::lever::project_settings_page(&thread)),
+                        },
+                        window,
+                        cx,
+                    );
+                    self.navigation_mut().settings_return = Some(source);
+                }
+                return;
+            }
             MenuItem::Copy => {
                 if let Some(menu) = self.thread_menu.as_mut() {
                     menu.copy_open = copy_open_after_press(menu.copy_beside, menu.copy_open);
@@ -1226,8 +1346,12 @@ impl AgentSurface {
 
     /// A key while the menu is up. Says whether the menu took it.
     pub(crate) fn thread_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let is_draft = self.thread_menu.as_ref().is_some_and(|m| m.is_draft);
-        let (entries, copies): (Vec<MenuEntry>, Vec<MenuEntry>) = if is_draft {
+        let Some(menu) = self.thread_menu.as_ref() else {
+            return false;
+        };
+        let (entries, copies): (Vec<MenuEntry>, Vec<MenuEntry>) = if matches!(menu.kind, RowKind::Project { .. }) {
+            (rows::project_menu().into_iter().flatten().collect(), Vec::new())
+        } else if menu.kind == RowKind::Draft {
             (rows::draft_menu().into_iter().flatten().collect(), Vec::new())
         } else {
             let Some(thread) = self.menu_thread(cx) else {
@@ -1252,7 +1376,7 @@ impl AgentSurface {
                 menu.copy_open = false;
                 menu.copy_row = None;
             }
-            "escape" => self.thread_menu = None,
+            "escape" => self.dismiss_row_menu(window, cx),
             "up" | "down" if menu.copy_open => menu.copy_row = step_row(&copies, menu.copy_row, key == "down"),
             "up" | "down" => menu.row = step_row(&entries, menu.row, key == "down"),
             "right" if on_copy => {
@@ -1361,13 +1485,19 @@ impl AgentSurface {
     ) -> Option<Deferred> {
         let menu = self.thread_menu.as_ref()?;
         let state = &controller.state;
-        let (groups, copies) = if menu.is_draft {
-            if !controller.unsent_threads.iter().any(|d| d.id == menu.thread) {
+        let project = matches!(menu.kind, RowKind::Project { .. });
+        let (groups, copies) = if project {
+            if !controller.project.saved.iter().any(|p| p.id == menu.id) {
+                return None;
+            }
+            (rows::project_menu(), Vec::new())
+        } else if menu.kind == RowKind::Draft {
+            if !controller.unsent_threads.iter().any(|d| d.id == menu.id) {
                 return None;
             }
             (rows::draft_menu(), Vec::new())
         } else {
-            let thread = state.threads().iter().find(|thread| thread.thread == menu.thread)?;
+            let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
             (
                 rows::thread_menu(thread, state.connected()),
                 rows::copy_menu(thread, state.connected()),
@@ -1382,7 +1512,7 @@ impl AgentSurface {
         );
 
         let mut panel = self
-            .menu_panel("thread-menu", "Thread", MENU_WIDTH, p)
+            .menu_panel("thread-menu", if project { "Project" } else { "Thread" }, MENU_WIDTH, p)
             .left(px(left))
             .top(px(top));
         let mut index = 0;
@@ -1426,11 +1556,11 @@ impl AgentSurface {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.close_thread_menu(cx)),
+                        cx.listener(|this, _, w, cx| this.dismiss_row_menu(w, cx)),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, _, _, cx| this.close_thread_menu(cx)),
+                        cx.listener(|this, _, w, cx| this.dismiss_row_menu(w, cx)),
                     )
                     .child(panel)
                     .children(copy_panel),

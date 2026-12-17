@@ -57,6 +57,14 @@ the drawer [checks an interrupted first send](../../lever/README.md#resolve-draf
 before the person can try again. The [draft check](../../lab/void/README.md#review-draft-recovery)
 exercises both sides of the acknowledgement.
 
+The project menu opens [Lever Settings](../../apps/lever-settings/README.md)
+on that project. Set the starting harness, Model, effort and mode there.
+The drawer shows the source of each choice. Saved drafts keep explicit
+picks across restarts. Other choices follow the project's current
+preferences, then Lever Settings. Changing folders checks the choices
+again and keeps the draft if one is unavailable. Existing threads keep
+their choices.
+
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
 without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
 cover current work, clean local Git revisions, exclusions and failed

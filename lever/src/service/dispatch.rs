@@ -245,10 +245,22 @@ impl Service {
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage project copies.");
         }
+        if matches!(request, ClientRequest::SetProjectStart(_))
+            && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can choose project preferences.",
+            );
+        }
         if from_thread
             && matches!(
                 request,
                 ClientRequest::Projects { .. }
+                    | ClientRequest::Send {
+                        expected_start: Some(_),
+                        ..
+                    }
                     | ClientRequest::Send { project: Some(_), .. }
                     | ClientRequest::MakeProject { .. }
                     | ClientRequest::OpenProject { .. }
@@ -369,7 +381,8 @@ impl Service {
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
             ClientRequest::ResolveDraft { key } => self.resolve_draft(key),
-            ClientRequest::Send { .. }
+            ClientRequest::SetProjectStart(_)
+            | ClientRequest::Send { .. }
             | ClientRequest::Resume { .. }
             | ClientRequest::Models { .. }
             | ClientRequest::Efforts { .. }
@@ -563,6 +576,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         "review"
         | "research"
         | "set-project-delegation"
+        | "set-project-start"
         | "set-delegation"
         | "set-title-model"
         | "add-instance"

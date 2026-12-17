@@ -115,6 +115,7 @@ mod tests {
                 id: id.clone(),
                 text: text.to_owned(),
                 fallback_title: None,
+                inherited_instance: false,
                 instance: None,
                 model: None,
             }],

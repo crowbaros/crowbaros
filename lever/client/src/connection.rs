@@ -541,6 +541,7 @@ mod tests {
             lever
                 .request(&ClientRequest::Send {
                     draft_key: None,
+                    expected_start: None,
                     project: None,
                     thread: Some("t-1".into()),
                     text: "hi".into(),
@@ -579,6 +580,7 @@ mod tests {
             lever
                 .request(&ClientRequest::Send {
                     draft_key: None,
+                    expected_start: None,
                     project: None,
                     thread: Some("t-1".into()),
                     text: "hi".into(),

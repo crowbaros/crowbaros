@@ -17,6 +17,7 @@ impl Service {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
         self.cancel_launches();
+        self.cancel_saved_starts();
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
             store_failed(log, &err);
             self.record().retry_stop(PendingStop::AllQueues);

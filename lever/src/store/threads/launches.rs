@@ -26,7 +26,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT l.folder_fingerprint,l.receipt,t.project_id,l.configured_access,
+                "SELECT l.folder_fingerprint,l.receipt,t.project_id,l.configured_access,l.project_baseline,
                     t.project_state='chosen' AND (t.project_id IS NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
                         AND f.path=t.cwd AND f.identity=l.folder_identity))
@@ -39,13 +39,14 @@ impl Store {
                         r.get::<_, String>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
-                        r.get::<_, bool>(4)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, bool>(5)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the launch folder: {e}"))?;
-        let Some((fingerprint, receipt, project, configured, current)) = row else {
+        let Some((fingerprint, receipt, project, configured, baseline, current)) = row else {
             return Ok(None);
         };
         let launch: ThreadLaunch =
@@ -56,9 +57,11 @@ impl Store {
         if !current || launch.thread_id != thread || launch.project_id != project {
             return Err("The project changed before the first message.".into());
         }
+        let original = launch.instance == instance && launch.mode == mode;
         Ok(Some(crate::store::LaunchFolder {
             fingerprint,
-            configured_access: configured && launch.instance == instance && launch.mode == mode,
+            configured_access: configured && original,
+            project_baseline: baseline.filter(|_| original),
         }))
     }
 
@@ -173,8 +176,8 @@ impl Store {
             let json = serde_json::to_string(receipt).map_err(|_| "Could not record the launch receipt.")?;
             self.conn
                 .execute(
-                    "INSERT INTO thread_launches (thread,source,source_turn,folder_identity,folder_fingerprint,configured_access,receipt)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    "INSERT INTO thread_launches (thread,source,source_turn,folder_identity,folder_fingerprint,configured_access,project_baseline,receipt)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                     params![
                         thread,
                         source,
@@ -182,6 +185,7 @@ impl Store {
                         folder.identity,
                         fingerprint.bytes(),
                         launch.configured_access,
+                        launch.project_baseline,
                         json
                     ],
                 )

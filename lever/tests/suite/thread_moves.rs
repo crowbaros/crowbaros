@@ -3267,9 +3267,8 @@ fn send_with_invalid_cached_model_refuses_without_retiring_source_and_updates_la
         &dir.0,
         "a.json",
         &json!({
-            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "models": [{ "id": "a/m1", "name": "A 1", "efforts": ["low", "high"] }],
             "default_model": "a/m1",
-            "efforts": ["low", "high"],
             "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
         }),
     );
@@ -3279,7 +3278,6 @@ fn send_with_invalid_cached_model_refuses_without_retiring_source_and_updates_la
         &json!({
             "models": [{ "id": "b/m1", "name": "B 1" }],
             "default_model": "b/m1",
-            "efforts": [],
             "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
         }),
     );
@@ -3326,6 +3324,7 @@ fn send_with_invalid_cached_model_refuses_without_retiring_source_and_updates_la
 
     let after_bad = resume(&mut peer, &tid);
     assert_eq!(after_bad["instance"], "oc-a", "{after_bad}");
+    assert_eq!(after_bad["effort"], "high", "{after_bad}");
     assert_eq!(after_bad["session_instance"], "oc-a", "{after_bad}");
     assert!(after_bad.get("pending_move").is_none(), "{after_bad}");
 

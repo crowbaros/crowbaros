@@ -93,6 +93,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
         | ClientRequest::SetProjectDelegation { .. }
+        | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::TerminalText { .. } => PERSON,
@@ -180,6 +181,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
             draft_key: None,
+            expected_start: None,
             project: None,
             thread: Some(thread()),
             text: "hello".into(),
@@ -246,6 +248,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
             project: "p-book".into(),
             key: "draft".into(),
+        }),
+        ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {
+            project: "p-book".into(),
+            expected: Default::default(),
+            start: Default::default(),
         }),
         ClientRequest::OpenProject {
             expected_identity: None,

@@ -1053,6 +1053,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "project-copies"
                     | "cancel-project-copy"
                     | "read-changes"
+                    | "set-project-start"
             )
         })
         .collect();
@@ -1816,6 +1817,202 @@ fn terminal_starts_use_home_or_the_exact_folder_inside_a_project() {
 }
 
 #[test]
+fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitly_chosen() {
+    let mut lab = Lab::empty();
+    let book = lab.directory.join("home/Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"reader",
+            "turns":[{"steps":[{"kind":"text","text":"{cwd} {model} {effort}"}]}]
+        })),
+    );
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    write_framed(&mut person, &json!({"op":"open-project","path":book}));
+    let project = read_framed(&mut person)["project"].clone();
+    for request in [
+        json!({"op":"models","cwd":book}),
+        json!({"op":"efforts","cwd":book,"model":"writer"}),
+        json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"opencode","model":"writer","effort":"high"}}),
+    ] {
+        write_framed(&mut person, &request);
+        let reply = read_framed(&mut person);
+        assert_ne!(reply["reply"], "error", "{reply}");
+    }
+    for (args, input) in [(&["Read"][..], ""), (&[][..], "Read\n")] {
+        let mut command = lab.agent(args);
+        command.current_dir(&chapter);
+        let result = Ran::of(run(command, input));
+        assert_eq!(result.status, 0, "{result:?}");
+        assert_eq!(result.out, format!("{} writer high\n", chapter.display()));
+    }
+    let mut command = lab.agent(&["--model", "reader", "Explicit"]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, ""));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert!(
+        result.out.starts_with(&format!("{} reader ", chapter.display())),
+        "{result:?}"
+    );
+    assert!(!result.out.contains("high"), "{result:?}");
+    write_framed(&mut person, &json!({"op":"instances"}));
+    let mut instance = read_framed(&mut person)["instances"][0].clone();
+    instance["models"] = json!({"hidden":["reader","writer"]});
+    write_framed(&mut person, &json!({"op":"update-instance","instance":instance}));
+    assert_eq!(read_framed(&mut person)["reply"], "instance");
+    let mut command = lab.agent(&[]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, "Read again\n"));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert_eq!(result.out, format!("{} writer high\n", chapter.display()));
+    let mut command = lab.agent(&["--model", "reader"]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, "Read explicitly\n"));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert!(
+        result.out.starts_with(&format!("{} reader ", chapter.display())),
+        "{result:?}"
+    );
+    assert!(!result.out.contains("high"), "{result:?}");
+    let mut command = lab.agent(&["models"]);
+    command.current_dir(&chapter);
+    let listed = Ran::of(run(command, ""));
+    assert_eq!(listed.status, 0, "{listed:?}");
+    assert!(listed.out.is_empty(), "{listed:?}");
+    assert!(listed.err.contains("hidden"), "{listed:?}");
+    assert!(!listed.err.contains("No Models are available"), "{listed:?}");
+    let mut command = lab.agent(&["--model", "missing"]);
+    command.current_dir(&chapter);
+    let failed = Ran::of(run(command, "Do not send\n"));
+    assert_eq!(failed.status, 1, "{failed:?}");
+    assert!(failed.err.contains("missing"), "{failed:?}");
+    let implicit = lab.run(&[], "Do not send\n");
+    assert_eq!(implicit.status, 1, "{implicit:?}");
+    assert!(
+        implicit.err.contains("All Models for this folder are hidden"),
+        "{implicit:?}"
+    );
+    assert!(!implicit.err.contains("sign in"), "{implicit:?}");
+    assert!(!lab.rpc_messages().contains("Do not send"));
+}
+
+#[test]
+fn a_terminal_refreshes_project_choices_after_refusal_and_waits_for_another_line() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let mut client = Running::start(lab.agent(&["--model", "reader"]));
+    let (mut lever, _) = listener.accept().unwrap();
+    lever.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(read_framed(&mut lever), json!({"version":1}));
+    write_framed(&mut lever, &json!({"version":1}));
+    let models = |id| {
+        json!({"reply":"models","instance":"opencode","supported":true,
+        "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer"}],"default":"reader",
+        "project_start":{"instance":"opencode","model":id}})
+    };
+    assert_eq!(read_framed(&mut lever)["op"], "models");
+    write_framed(&mut lever, &models("reader"));
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "first").unwrap();
+    let first = read_framed(&mut lever);
+    assert_eq!(first["expected_start"]["model"], "reader", "{first}");
+    write_framed(
+        &mut lever,
+        &json!({"reply":"error","code":"project-error","message":"The project changed."}),
+    );
+    client.wait_for_err("The project changed.");
+    writeln!(input, "second").unwrap();
+    let refresh = read_framed(&mut lever);
+    assert_eq!(refresh["op"], "models", "{refresh}");
+    assert_eq!(refresh["cwd"], first["cwd"]);
+    write_framed(&mut lever, &models("writer"));
+    let next = read_framed(&mut lever);
+    assert_eq!(next["op"], "send");
+    assert_eq!(next["text"], "second");
+    assert_eq!(next["expected_start"]["model"], "writer");
+    assert_eq!(next["model"], "reader");
+    for code in ["invalid-model", "invalid-effort", "invalid-mode", "project-error"] {
+        write_framed(
+            &mut lever,
+            &json!({"reply":"error","code":code,"message":"Check the project."}),
+        );
+        writeln!(input, "check again").unwrap();
+        let refresh = read_framed(&mut lever);
+        assert_eq!(refresh["op"], "models", "{code}: {refresh}");
+        write_framed(
+            &mut lever,
+            &json!({"reply":"error","code":"project-error","message":"The folder is offline."}),
+        );
+        client.wait_for_err("The folder is offline.");
+        writeln!(input, "ready {code}").unwrap();
+        assert_eq!(read_framed(&mut lever)["op"], "models");
+        write_framed(&mut lever, &models("reader"));
+        let send = read_framed(&mut lever);
+        assert_eq!(send["text"], format!("ready {code}"));
+        assert_eq!(send["expected_start"]["model"], "reader");
+    }
+    write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":1}));
+    write_framed(&mut lever, &json!({"event":"done","thread":"t-1","turn":1}));
+    drop(input);
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn a_terminal_lists_the_project_source_and_never_marks_a_blocked_mode_as_the_default() {
+    let lab = Lab::with_script(json!({
+        "modes":true,
+        "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer"}],
+        "default_model":"reader"
+    }));
+    let book = lab.directory.join("home/Book");
+    fs::create_dir_all(&book).unwrap();
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    let mut request = |message: Value| {
+        write_framed(&mut person, &message);
+        let reply = read_framed(&mut person);
+        assert_ne!(reply["reply"], "error", "{reply}");
+        reply
+    };
+    let project = request(json!({"op":"open-project","path":book}))["project"].clone();
+    request(json!({"op":"models","cwd":book}));
+    request(json!({"op":"set-default-mode","mode":"full-access"}));
+    request(
+        json!({"op":"set-project-start","project":project,"expected":{},"start":{"model":"writer","mode":"full-access"}}),
+    );
+    let list = |name: &str| {
+        let mut command = lab.agent(&[name]);
+        command.current_dir(&book);
+        Ran::of(run(command, ""))
+    };
+    let allowed = list("modes");
+    assert_eq!(allowed.status, 0, "{allowed:?}");
+    assert!(allowed.out.contains("Full access (default)"), "{allowed:?}");
+    request(json!({"op":"set-default-mode","mode":"ask-first"}));
+    let blocked = list("modes");
+    assert!(!blocked.out.contains("(default)"), "{blocked:?}");
+    assert!(
+        blocked.err.contains("project") && blocked.err.contains("Lever Settings"),
+        "{blocked:?}"
+    );
+    assert!(allowed.out.contains("This project"), "{allowed:?}");
+    let models = list("models");
+    assert!(
+        models.out.contains("Writer  (default)") && models.out.contains("This project"),
+        "{models:?}"
+    );
+    assert!(!lab.rpc_messages().contains("session/prompt"));
+}
+
+#[test]
 fn a_terminal_that_cannot_name_its_folder_never_sends_at_home() {
     use std::os::unix::ffi::OsStrExt;
     let lab = Lab::with_script(json!({"turns":[{"steps":[{"kind":"text","text":"unexpected"}]}]}));
@@ -1910,6 +2107,108 @@ fn a_changed_harness_cannot_take_a_choice_from_an_earlier_prompt() {
         assert_eq!(running.ended(), 1);
         assert_eq!(lab.run(&["free-models"], "").out, "Free hosted Models: off.\n");
     }
+}
+
+#[test]
+fn the_terminal_checks_an_effort_only_preference_against_the_models_available_after_connecting() {
+    for compatible in [true, false] {
+        let lab = Lab::with_script(json!({
+            "no_models_when_free_disabled":true,
+            "models":[{"id":"writer","name":"Writer","efforts":["high"]},{"id":"reader","name":"Reader","efforts":["low"]}],
+            "default_model":"writer",
+            "turns":[{"steps":[{"kind":"text","text":"Used {model} {effort}"}]}]
+        }));
+        let book = lab.directory.join("home/Book");
+        fs::create_dir_all(&book).unwrap();
+        assert_eq!(lab.run(&["free-models", "on"], "").status, 0);
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"open-project","path":book}));
+        let project = read_framed(&mut person)["project"].clone();
+        for request in [
+            json!({"op":"models","cwd":book}),
+            json!({"op":"efforts","cwd":book,"model":"writer"}),
+            json!({"op":"set-project-start","project":project,"expected":{},"start":{"effort":"high"}}),
+        ] {
+            write_framed(&mut person, &request);
+            let reply = read_framed(&mut person);
+            assert_ne!(reply["reply"], "error", "{reply}");
+        }
+        assert_eq!(lab.run(&["free-models", "off"], "").status, 0);
+        let (mut keys, screen) = terminal();
+        let mut cmd = lab.agent(if compatible { &[] } else { &["--model", "reader"] });
+        cmd.current_dir(&book).stdin(Stdio::from(screen));
+        let mut running = Running::start(cmd);
+        wait_for("a connection choice or a refusal", || {
+            running.err.lock().unwrap().contains("Choice [1/2]: ") || running.child.try_wait().unwrap().is_some()
+        });
+        {
+            let err = running.err.lock().unwrap();
+            assert!(err.contains("Choice [1/2]: "), "{err}");
+            assert!(!err.contains("project’s Effort"), "{err}");
+        }
+        writeln!(keys, "1").unwrap();
+        running.wait_for_err("Enabled OpenCode's free hosted Models.");
+        if compatible {
+            writeln!(keys, "Hello").unwrap();
+            running.wait_for_out("Used writer high\n");
+            keys.write_all(&[0x04]).unwrap();
+            assert_eq!(running.ended(), 0);
+        } else {
+            running.wait_for_err("does not offer the project’s Effort");
+            assert_eq!(running.ended(), 1);
+            write_framed(&mut person, &json!({"op":"list"}));
+            assert_eq!(read_framed(&mut person)["threads"], json!([]));
+        }
+    }
+}
+
+#[test]
+fn an_explicit_model_with_a_truly_empty_catalog_still_offers_connection_choices() {
+    connect_with_explicit_model(false);
+}
+
+#[test]
+fn connecting_can_offer_a_hidden_model_chosen_explicitly() {
+    connect_with_explicit_model(true);
+}
+
+fn hide_model(lab: &Lab, model: &str) {
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    write_framed(&mut person, &json!({"op":"instances"}));
+    let mut instance = read_framed(&mut person)["instances"][0].clone();
+    instance["models"] = json!({"hidden":[model]});
+    write_framed(&mut person, &json!({"op":"update-instance","instance":instance}));
+    assert_eq!(read_framed(&mut person)["reply"], "instance");
+}
+
+fn connect_with_explicit_model(hidden: bool) {
+    let lab = Lab::with_script(json!({
+        "no_models_when_free_disabled": true,
+        "models":[{"id":"stub/stub-1","name":"Stub One"}],
+        "default_model":"stub/stub-1",
+        "turns":[{"steps":[{"kind":"text","text":"Reply from {model}"}]}]
+    }));
+    if hidden {
+        hide_model(&lab, "stub/stub-1");
+    }
+    let (mut keys, screen) = terminal();
+    let mut cmd = lab.agent(&["--model", "stub/stub-1"]);
+    cmd.stdin(Stdio::from(screen));
+    let mut running = Running::start(cmd);
+    running.wait_for_err("Choice [1/2]: ");
+    keys.write_all(b"1\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_err("Enabled OpenCode's free hosted Models.");
+    keys.write_all(b"Hello\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_out("Reply from stub/stub-1\n");
+    keys.write_all(&[0x04]).unwrap();
+    keys.flush().unwrap();
+    assert_eq!(running.ended(), 0);
 }
 
 #[test]
@@ -3410,6 +3709,33 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
 
 #[test]
 fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
+    sign_in_to_work(SignInChoice::Visible);
+}
+
+#[test]
+fn a_model_hidden_during_sign_in_can_still_be_used_when_chosen_explicitly() {
+    sign_in_to_work(SignInChoice::Explicit);
+}
+
+#[test]
+fn a_project_keeps_its_model_and_effort_when_the_model_is_hidden_during_sign_in() {
+    sign_in_to_work(SignInChoice::Project);
+}
+
+#[test]
+fn hiding_every_model_during_sign_in_requires_a_choice_before_starting() {
+    sign_in_to_work(SignInChoice::Unselected);
+}
+
+enum SignInChoice {
+    Visible,
+    Explicit,
+    Project,
+    Unselected,
+}
+
+fn sign_in_to_work(choice: SignInChoice) {
+    let hide_during_sign_in = !matches!(choice, SignInChoice::Visible);
     let mut lab = Lab::empty();
     let work_cfg = lab.directory.join("work-opencode-cfg");
     let login_env_log = lab.directory.join("work-login-env.txt");
@@ -3420,9 +3746,9 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
         &unsigned_script,
         serde_json::to_string(&json!({
             "no_models_when_free_disabled": true,
-            "models": [{ "id": "work/model-1", "name": "Work Model" }],
+            "models": [{ "id": "work/model-1", "name": "Work Model", "efforts": ["high"] }],
             "default_model": "work/model-1",
-            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply" }] }]
+            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply {model} {effort}" }] }]
         }))
         .unwrap(),
     )
@@ -3430,9 +3756,9 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
     fs::write(
         &signed_script,
         serde_json::to_string(&json!({
-            "models": [{ "id": "work/model-1", "name": "Work Model" }],
+            "models": [{ "id": "work/model-1", "name": "Work Model", "efforts": ["high"] }],
             "default_model": "work/model-1",
-            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply" }] }]
+            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply {model} {effort}" }] }]
         }))
         .unwrap(),
     )
@@ -3446,6 +3772,7 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
              if [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\n\
              if [ \"$1\" = \"auth\" ] && [ \"$2\" = \"login\" ]; then\n\
                printf 'ARGS=%s %s\\nCFG=%s\\nDATA=%s\\nSTATE=%s\\nCACHE=%s\\n' \"$1\" \"$2\" \"$OPENCODE_CONFIG_DIR\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" > \"{}\"\n\
+               {}\n\
                mkdir -p \"$XDG_DATA_HOME/opencode\"\n\
                touch \"$XDG_DATA_HOME/opencode/signed-in\"\n\
                exit 0\n\
@@ -3455,6 +3782,7 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
              fi\n\
              exec \"{}\" --script \"{}\"\n",
             login_env_log.display(),
+            if hide_during_sign_in { "read -r confirmation || exit 1" } else { ":" },
             stub_harness(),
             signed_script.display(),
             stub_harness(),
@@ -3509,15 +3837,70 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
 
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&["--harness", "work"]);
+    if matches!(choice, SignInChoice::Explicit) {
+        cmd.args(["--model", "work/model-1"]);
+    }
+    if matches!(choice, SignInChoice::Project) {
+        let book = lab.directory.join("Book");
+        fs::create_dir(&book).unwrap();
+        cmd.current_dir(&book);
+        assert_eq!(lab.run(&["free-models", "--harness", "work", "on"], "").status, 0);
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"open-project","path":book}));
+        let project = read_framed(&mut person)["project"].clone();
+        for request in [
+            json!({"op":"models","instance":"work","cwd":book}),
+            json!({"op":"efforts","instance":"work","cwd":book,"model":"work/model-1"}),
+            json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"work","model":"work/model-1","effort":"high"}}),
+        ] {
+            write_framed(&mut person, &request);
+            let reply = read_framed(&mut person);
+            assert_ne!(reply["reply"], "error", "{reply}");
+        }
+        assert_eq!(lab.run(&["free-models", "--harness", "work", "off"], "").status, 0);
+    }
     cmd.stdin(Stdio::from(screen));
     let mut running = Running::start(cmd);
     running.wait_for_err("Choice [1/2]: ");
     keys.write_all(b"2\n").unwrap();
     keys.flush().unwrap();
-    running.wait_for_err("> ");
+    if hide_during_sign_in {
+        wait_for("the simulated sign-in to start", || login_env_log.exists());
+        hide_model(&lab, "work/model-1");
+        writeln!(keys, "confirm").unwrap();
+    }
+    wait_for("the prompt or a refusal after sign-in", || {
+        running.err.lock().unwrap().contains("> ") || running.child.try_wait().unwrap().is_some()
+    });
+    if matches!(choice, SignInChoice::Unselected) {
+        assert!(
+            running
+                .err
+                .lock()
+                .unwrap()
+                .contains("All Models for this folder are hidden.")
+        );
+        assert_eq!(running.ended(), 1);
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"list"}));
+        assert_eq!(read_framed(&mut person)["threads"], json!([]));
+        return;
+    }
+    {
+        let err = running.err.lock().unwrap();
+        assert!(err.contains("> "), "{err}");
+    }
     keys.write_all(b"hello work\n").unwrap();
     keys.flush().unwrap();
-    running.wait_for_out("signed-in-reply\n");
+    running.wait_for_out(if matches!(choice, SignInChoice::Project) {
+        "signed-in-reply work/model-1 high"
+    } else {
+        "signed-in-reply work/model-1"
+    });
     keys.write_all(&[0x04]).unwrap();
     keys.flush().unwrap();
     assert_eq!(running.ended(), 0);

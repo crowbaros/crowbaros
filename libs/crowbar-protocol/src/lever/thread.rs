@@ -7,6 +7,7 @@ use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
     default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
+use super::starts::ProjectStart;
 use super::words::{
     ActState, ParentActivity, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState, TurnOrigin,
     TurnState,
@@ -158,6 +159,8 @@ pub struct TaskHistory {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSummary {
+    #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
+    pub start: ProjectStart,
     pub id: String,
     pub name: String,
     pub primary: String,

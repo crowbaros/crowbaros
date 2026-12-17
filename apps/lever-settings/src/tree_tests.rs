@@ -8,7 +8,7 @@ use std::sync::Arc;
 fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (view, window) =
-        cx.add_window_view(|w, cx| LeverSettingsView::new(state, Arc::new(GalleryBackend), None, w, cx));
+        cx.add_window_view(|w, cx| LeverSettingsView::new(state, Arc::new(GalleryBackend), None, None, w, cx));
     window.simulate_resize(size(px(800.), px(640.)));
     window.run_until_parked();
     (view, window)
@@ -2252,4 +2252,123 @@ fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestApp
     click(window, Role::Tab, "Setup");
     click(window, Role::Tab, "Models");
     assert_eq!(selected(window, "Off"), Some(true));
+}
+
+#[gpui::test]
+fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{ProjectStart, ProjectSummary};
+    cx.update(crate::bind_settings_keys);
+    let mut state = state_for_scene("threads").unwrap();
+    state.page = crate::state::PageId::Projects;
+    let (view, window) = cx.add_window_view(|w, cx| {
+        LeverSettingsView::new(state, Arc::new(GalleryBackend), None, Some("second".into()), w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.projects.replace(Ok(["first", "second"]
+                .into_iter()
+                .map(|id| ProjectSummary {
+                    id: id.into(),
+                    name: "Book".into(),
+                    primary: format!("/projects/{id}/Book"),
+                    folders: vec![],
+                    folder_identities: Default::default(),
+                    start: ProjectStart::default(),
+                })
+                .collect()));
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    for field in [
+        "Project",
+        "Project Harness",
+        "Project Model",
+        "Project Effort",
+        "Project Mode",
+    ] {
+        let control = tree.find(Role::ComboBox, field).unwrap();
+        assert!(!control.disabled && !control.hidden, "{field}");
+    }
+    view.read_with(window, |v, _| assert!(v.projects.choices.is_none()));
+    let description = |window: &mut VisualTestContext, label: &str| {
+        let accessible = crowbar_ui::capture_window_tree(window).unwrap();
+        accessible
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ComboBox && node.label() == Some(label))
+            .unwrap()
+            .1
+            .description()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(description(window, "Project"), "/projects/second/Book");
+    assert_eq!(description(window, "Project Model"), "Lever Settings");
+    assert_eq!(focus_name(window), "Project");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Check choices");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Project Harness");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Project Model");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert!(assert_window_tree(window).find(Role::ListBoxOption, "GPT-5").is_some());
+    window.simulate_keystrokes("tab tab tab");
+    assert_eq!(focus_name(window), "GPT-5");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Project Model");
+    assert!(description(window, "Project Model").starts_with("This project"));
+    assert!(description(window, "Project Harness").starts_with("This project"));
+    click(window, Role::ComboBox, "Project Harness");
+    click(window, Role::ListBoxOption, "Use Lever Settings");
+    assert!(
+        assert_window_tree(window)
+            .controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("Reset") && c.name.contains("Model") && !c.hidden)
+    );
+    click(window, Role::ComboBox, "Project Model");
+    view.read_with(window, |v, _| {
+        assert_eq!(
+            v.projects.current().unwrap().start.model.as_deref(),
+            Some("openai/gpt-5")
+        );
+        assert!(v.projects.items[0].start.is_empty());
+    });
+    window.simulate_keystrokes("tab enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Project Model");
+    assert_eq!(description(window, "Project Model"), "Lever Settings");
+    click(window, Role::ComboBox, "Project Mode");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Full access")
+            .is_none()
+    );
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Project Mode");
+    click(window, Role::ComboBox, "Project");
+    click(window, Role::ListBoxOption, "/projects/first/Book");
+    assert_eq!(description(window, "Project"), "/projects/first/Book");
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.projects.items[0].start.instance = Some("missing".into());
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    assert!(
+        assert_window_tree(window)
+            .controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("Harness missing is unavailable") && !c.hidden)
+    );
+    click(window, Role::ComboBox, "Project Harness");
+    click(window, Role::ListBoxOption, "Use Lever Settings");
+    view.read_with(window, |v, _| assert!(v.projects.current().unwrap().start.is_empty()));
 }

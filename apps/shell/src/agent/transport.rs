@@ -199,7 +199,7 @@ fn catalog_reply(
     )
     .ok()?;
     match (request, &reply) {
-        (ClientRequest::Models { instance, .. }, Reply::Models(offer))
+        (ClientRequest::Models { instance, .. }, Reply::Models { offer, .. })
             if instance.is_none() || instance == &offer.instance => {}
         (
             ClientRequest::Efforts { instance, model, .. },
@@ -406,6 +406,7 @@ pub(super) fn start_with_stream_clone(
                     documents,
                 } => ClientRequest::Send {
                     draft_key,
+                    expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
                     cwd: project.as_ref().map(|p| p.primary.clone()),
                     project: project.map(|p| p.id),
                     thread,
@@ -492,11 +493,15 @@ pub(super) fn start_with_stream_clone(
                     refresh,
                     scope,
                 } => {
+                    let include_hidden = scope
+                        .hidden_project_model
+                        .as_ref()
+                        .is_some_and(|(id, _)| instance.as_ref() == Some(id));
                     let request = ClientRequest::Models {
                         instance,
                         cwd: scope.cwd.clone(),
                         refresh,
-                        include_hidden: false,
+                        include_hidden,
                     };
                     catalog(scope, request);
                     continue;

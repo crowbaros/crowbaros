@@ -13,11 +13,12 @@ impl Service {
         target: &SendTarget,
         request: &SendRequest,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
-        let (fingerprint, revision, configured_access) = match origin {
+        let (fingerprint, revision, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
                 FolderFingerprint::checked(record.folders),
                 revision,
                 record.configured_access,
+                record.project_baseline.map(str::to_owned),
             ),
             _ if target.new_thread => return Ok(None),
             _ => {
@@ -32,6 +33,7 @@ impl Service {
                     folder.fingerprint,
                     self.review_folders(target.cwd.clone()).revision,
                     folder.configured_access && request.mode.is_none(),
+                    folder.project_baseline.filter(|_| request.mode.is_none()),
                 )
             }
         };
@@ -46,6 +48,7 @@ impl Service {
             .clone()
             .ok_or_else(|| error_outcome(ErrorCode::InvalidModel, "Choose a Model before starting this thread."))?;
         Ok(Some(Box::new(LaunchStart {
+            project_baseline,
             instance: target.instance_id.clone(),
             cwd: target.cwd.clone(),
             session: crate::harness::LaunchSession {

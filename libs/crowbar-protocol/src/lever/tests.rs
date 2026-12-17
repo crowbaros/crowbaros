@@ -132,6 +132,7 @@ fn status_reply_accepts_object_partial_object_and_string_harnesses() {
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
         draft_key: None,
+        expected_start: None,
         project: None,
         thread: Some("t-1".into()),
         text: "hello".into(),
@@ -153,6 +154,7 @@ fn client_request_and_reply_roundtrip() {
 
     let img_req = ClientRequest::Send {
         draft_key: None,
+        expected_start: None,
         project: None,
         thread: Some("t-1".into()),
         text: "look".into(),
@@ -379,7 +381,11 @@ fn models_reply_and_event_always_serialize_null_default() {
         modes: Vec::new(),
         steering: true,
     };
-    let reply = serde_json::to_value(Reply::Models(offer.clone())).unwrap();
+    let reply = serde_json::to_value(Reply::Models {
+        offer: offer.clone(),
+        project_start: Default::default(),
+    })
+    .unwrap();
     assert_eq!(reply["reply"], "models");
     assert!(reply.as_object().unwrap().contains_key("default"));
     assert!(reply["default"].is_null());

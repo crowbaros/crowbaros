@@ -427,3 +427,180 @@ fn a_project_replaced_while_verifying_the_saved_catalog_cannot_supply_choices() 
     assert_eq!(peers, [1, 2]);
     assert_eq!(handle.spawns(), 0);
 }
+
+#[test]
+fn saved_folder_choices_wait_for_the_project_harness_without_pinning_the_global_one() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    std::fs::create_dir(&book).unwrap();
+    let global = HarnessInstanceConfig {
+        id: "global".into(),
+        name: "Global".into(),
+        ..instance()
+    };
+    let instances = vec![global.clone(), instance()];
+    let start = json!({"instance":"fake","model":"shared","effort":"high"});
+    let project = {
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", instances.clone());
+        settle_instances(&mut svc, &mut log);
+        let open = json!({"op":"open-project","path":book});
+        assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
+        let project = project_reply(&mut svc, &mut log, 1)["project"].clone();
+        read_catalog(&mut svc, &handle, &mut log, book.to_str().unwrap(), "shared", "low");
+        drop(svc);
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance(), global]);
+        settle_instances(&mut svc, &mut log);
+        read_catalog(&mut svc, &handle, &mut log, book.to_str().unwrap(), "shared", "high");
+        let change = json!({"op":"set-project-start","project":project,"expected":{},"start":start});
+        assert!(svc.handle_request(1, true, false, &change, &mut log).reply.is_none());
+        let saved = project_reply(&mut svc, &mut log, 1);
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        project
+    };
+    for (query, key, expected) in [
+        (json!({"op":"models","cwd":book}), "instance", json!("fake")),
+        (
+            json!({"op":"efforts","cwd":book,"model":"shared"}),
+            "efforts",
+            json!([{"id":"high","name":"HIGH"}]),
+        ),
+        (
+            json!({"op":"models","cwd":book,"instance":"global"}),
+            "instance",
+            json!("global"),
+        ),
+        (
+            json!({"op":"efforts","cwd":book,"instance":"global","model":"shared"}),
+            "efforts",
+            json!([{"id":"low","name":"LOW"}]),
+        ),
+        (
+            json!({"op":"send","project":project,"cwd":book,"text":"write"}),
+            "reply",
+            json!("sent"),
+        ),
+    ] {
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", instances.clone());
+        assert!(svc.handle_request(1, true, false, &query, &mut log).reply.is_none());
+        settle_instances(&mut svc, &mut log);
+        let result = project_reply(&mut svc, &mut log, 1);
+        assert_eq!(result[key], expected, "{query} gave {result}");
+        if query["op"] == "models" {
+            assert_eq!(result["project_start"], start);
+        }
+        if query["op"] == "send" {
+            let listed = svc.handle_request(2, true, false, &json!({"op":"list"}), &mut log);
+            let row = &listed.reply.unwrap()["threads"][0];
+            assert_eq!(row["instance"], "fake", "{row}");
+            assert_eq!(row["effort"], "high", "{row}");
+            let query = json!({"op":"models","cwd":book});
+            let pending = svc.handle_thread_request(3, true, row["thread"].as_str().unwrap(), &query, &mut log);
+            assert!(pending.reply.is_none(), "{:?}", pending.reply);
+            let offered = project_reply(&mut svc, &mut log, 3);
+            assert_eq!(offered["instance"], "global", "{offered}");
+            assert!(offered.get("project_start").is_none());
+        } else {
+            assert_eq!(handle.spawns(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_first_message_refused_when_saved_catalog_verification_finishes_names_the_draft() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    std::fs::create_dir(&book).unwrap();
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        read_catalog(&mut svc, &handle, &mut log, book.to_str().unwrap(), "writer", "high");
+    }
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    let key = "0123456789abcdef0123456789abcdef";
+    let send = json!({"op":"send","project":"p-gone","cwd":book,"text":"write","draft_key":key});
+    let start = svc.handle_request(1, false, false, &send, &mut log);
+    assert!(start.reply.is_none(), "{:?}", start.reply);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let refusal = loop {
+        if let Some(reply) = svc.on_probe_ready(&mut log).replies.pop() {
+            break reply;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    assert_eq!(refusal.peer_id, 1);
+    assert_eq!(refusal.message["code"], "project-error");
+    assert_eq!(refusal.message["request"], key);
+    let resolve = json!({"op":"resolve-draft","key":key});
+    let receipt = svc.handle_request(1, false, false, &resolve, &mut log).reply.unwrap();
+    assert_eq!(receipt["reply"], "draft-resolved");
+    assert_eq!(receipt["key"], key);
+    assert!(receipt["thread"].is_null());
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn stopping_or_disconnecting_during_saved_catalog_verification_withdraws_only_the_first_message() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let project = saved_project(&dir, book.to_str().unwrap());
+    for stop in [false, true] {
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+        let key = "0123456789abcdef0123456789abcdef";
+        let send = json!({"op":"send","project":project,"cwd":book,"text":"write","draft_key":key});
+        let models = json!({"op":"models","cwd":book});
+        assert!(svc.handle_request(1, false, false, &send, &mut log).reply.is_none());
+        assert!(svc.handle_request(2, true, false, &models, &mut log).reply.is_none());
+        if stop {
+            let stopped = svc.handle_request(3, true, false, &json!({"op":"stop-all"}), &mut log);
+            assert_eq!(stopped.reply.unwrap()["stopped"], json!([]));
+            let replies = svc.take_peer_replies();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].peer_id, 1);
+            assert_eq!(replies[0].message["code"], "refused");
+            assert_eq!(replies[0].message["request"], key);
+            assert!(replies[0].message["message"].as_str().unwrap().contains("stopped"));
+            let resolve = json!({"op":"resolve-draft", "key":key});
+            let receipt = svc.handle_request(1, false, false, &resolve, &mut log).reply.unwrap();
+            assert_eq!(receipt["reply"], "draft-resolved");
+            assert_eq!(receipt["key"], key);
+            assert!(receipt["thread"].is_null());
+        } else {
+            svc.on_peer_gone(1);
+        }
+        settle_instances(&mut svc, &mut log);
+        let offered = project_reply(&mut svc, &mut log, 2);
+        assert_eq!(offered["default"], "shared", "{offered}");
+        let listed = svc.handle_request(4, true, false, &json!({"op":"list"}), &mut log);
+        assert_eq!(listed.reply.unwrap()["threads"], json!([]));
+        assert_eq!(handle.spawns(), 0);
+        assert!(svc.take_peer_replies().is_empty());
+    }
+}
+
+#[test]
+fn a_changed_harness_version_invalidates_the_offer_without_erasing_the_project_choice() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let project = saved_project(&dir, book.to_str().unwrap());
+    let start = json!({"instance":"fake","model":"shared","effort":"high"});
+    {
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+        let change = json!({"op":"set-project-start","project":project,"expected":{},"start":start});
+        assert!(svc.handle_request(1, true, false, &change, &mut log).reply.is_none());
+        settle_instances(&mut svc, &mut log);
+        let saved = project_reply(&mut svc, &mut log, 1);
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        assert_eq!(handle.spawns(), 0);
+    }
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.2", vec![instance()]);
+    let send = json!({"op":"send","project":project,"cwd":book,"text":"write","expected_start":start});
+    assert!(svc.handle_request(1, false, false, &send, &mut log).reply.is_none());
+    settle_instances(&mut svc, &mut log);
+    let refused = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(refused["code"], "invalid-model", "{refused}");
+    let projects = svc.handle_request(2, true, false, &json!({"op":"projects"}), &mut log);
+    assert_eq!(projects.reply.unwrap()["projects"][0]["start"], start);
+    let listed = svc.handle_request(3, true, false, &json!({"op":"list"}), &mut log);
+    assert_eq!(listed.reply.unwrap()["threads"], json!([]));
+    assert_eq!(handle.spawns(), 0);
+}

@@ -38,6 +38,41 @@ fn prepare_changes(store: &Store, project: &str, version: u32) {
         .unwrap();
 }
 
+fn save_draft_receipts(store: &Store, folder: &Folder, project: &str) {
+    store
+        .begin_turn_with_attachments(
+            "t-sent",
+            Some(NewThread {
+                project: Some(&ThreadProject::Chosen(project.to_owned())),
+                title: "Saved draft",
+                cwd: &folder.path,
+                harness_instance: Some("desk"),
+                harness_name: Some("Desk"),
+                mode: STARTING_MODE,
+            }),
+            "Sent once",
+            None,
+            TurnAttachments {
+                draft_key: Some("one"),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(store.resolve_draft("closed").unwrap(), None);
+}
+
+fn save_copy(store: &Store, folder: &Folder, project: &str) {
+    store
+        .conn
+        .execute(
+            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
+         VALUES ('copy-1',?1,'first','{}',?2,'chapter','{}')",
+            params![project, folder.identity],
+        )
+        .unwrap();
+}
+
 fn check_launch_upgrade(version: u32) {
     let store = store_in_temp("launch-upgrade");
     let db = store.path().to_owned();
@@ -50,41 +85,14 @@ fn check_launch_upgrade(version: u32) {
     if version == 29 {
         store.conn.execute_batch("DROP TABLE draft_sends;").unwrap();
     } else {
-        store
-            .begin_turn_with_attachments(
-                "t-sent",
-                Some(NewThread {
-                    project: Some(&ThreadProject::Chosen(project.clone())),
-                    title: "Saved draft",
-                    cwd: &folder.path,
-                    harness_instance: Some("desk"),
-                    harness_name: Some("Desk"),
-                    mode: STARTING_MODE,
-                }),
-                "Sent once",
-                None,
-                TurnAttachments {
-                    draft_key: Some("one"),
-                    ..Default::default()
-                },
-                1,
-            )
-            .unwrap();
-        assert_eq!(store.resolve_draft("closed").unwrap(), None);
+        save_draft_receipts(&store, &folder, &project);
     }
     prepare_changes(&store, &project, version);
     store
         .catalogs()
         .save("desk", &folder.path, &[3; 32], b"offers")
         .unwrap();
-    store
-        .conn
-        .execute(
-            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
-         VALUES ('copy-1',?1,'first','{}',?2,'chapter','{}')",
-            params![project, folder.identity],
-        )
-        .unwrap();
+    save_copy(&store, &folder, &project);
     store
         .conn
         .execute_batch(
@@ -206,6 +214,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     let source = Some("owner");
     let launch = LaunchRecord {
         configured_access: false,
+        project_baseline: None,
         request: &request,
         source: Some(("owner", 5)),
         folders: std::slice::from_ref(&folder),
@@ -347,4 +356,138 @@ fn only_a_current_verified_root_confers_project_membership() {
     assert_eq!(verify(&folders), None);
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_of_choices() {
+    use crowbar_protocol::lever::{ProjectStart, SetProjectStart};
+
+    let store = store_in_temp("project-start-upgrade");
+    let db = store.path().to_owned();
+    let folder = Folder {
+        path: "/work/Book".into(),
+        identity: "1:2:3".into(),
+    };
+    let project = store.open_project(&folder, None).unwrap();
+    save_draft_receipts(&store, &folder, &project);
+    save_copy(&store, &folder, &project);
+    store
+        .catalogs()
+        .save("desk", &folder.path, &[4; 32], b"models")
+        .unwrap();
+    let request = LaunchThread {
+        project: Some(project.clone()),
+        request_id: Some("original".into()),
+        ..Default::default()
+    };
+    let receipt = ThreadLaunch {
+        thread_id: "t-draft".into(),
+        title: "Draft".into(),
+        link: thread_link("t-draft", "Draft").unwrap(),
+        project_id: Some(project.clone()),
+        cwd: folder.path.clone(),
+        instance: "desk".into(),
+        harness_name: "Desk".into(),
+        model: "original".into(),
+        effort: None,
+        mode: "read-only".into(),
+        state: ThreadState::Idle,
+        turn: None,
+    };
+    store
+        .begin_launch(
+            LaunchRecord {
+                configured_access: true,
+                project_baseline: None,
+                request: &request,
+                source: None,
+                folders: std::slice::from_ref(&folder),
+                receipt: &receipt,
+            },
+            2,
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE thread_launches DROP COLUMN project_baseline;
+         UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
+            default_mode='workspace-write', default_workspace='copy';
+         UPDATE meta SET value='32' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let mut start = ProjectStart {
+        instance: Some("desk".into()),
+        model: Some("writer".into()),
+        effort: Some("high".into()),
+        mode: Some("workspace-write".into()),
+    };
+    for now in [3, 4] {
+        let store = Store::open(&db, now).unwrap();
+        let version: String = store
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let version = version.parse::<u32>().unwrap();
+        assert_eq!(version, schema::SCHEMA_VERSION);
+        assert!(version >= 33);
+        assert!(store.draft_settled("closed").unwrap());
+        assert_eq!(store.resolve_draft("closed").unwrap(), None);
+        assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
+        let copy: String = store
+            .conn
+            .query_row(
+                "SELECT branch FROM project_copies WHERE id='copy-1' AND project=?1 AND source_identity=?2",
+                params![project, folder.identity],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(copy, "chapter");
+        let mut catalogs = Vec::new();
+        store
+            .catalogs()
+            .read(|instance, path, key, bytes| {
+                catalogs.push((instance, path, key, bytes.to_vec()));
+            })
+            .unwrap();
+        assert_eq!(
+            catalogs,
+            [("desk".into(), folder.path.clone(), [4; 32], b"models".to_vec())]
+        );
+        assert_eq!(
+            store
+                .prior_launch(None, &request, Some(&project), std::slice::from_ref(&folder))
+                .unwrap()
+                .as_ref(),
+            Some(&receipt)
+        );
+        let launch = store
+            .pending_launch_folder("t-draft", &folder.path, "desk", "read-only")
+            .unwrap()
+            .unwrap();
+        assert!(launch.configured_access);
+        assert!(launch.project_baseline.is_none());
+        assert!(launch.fingerprint == crate::project::FolderFingerprint::checked(std::slice::from_ref(&folder)));
+        assert_eq!(store.projects().unwrap()[0].start, start);
+        assert_eq!(
+            store.project_start(&project).unwrap(),
+            (folder.path.clone(), start.clone())
+        );
+        let destination = store.launch_project(Some(&project), None).unwrap();
+        assert_eq!(destination.defaults, start);
+        assert_eq!(destination.workspace, "copy");
+        let reset = SetProjectStart {
+            project: project.clone(),
+            expected: start,
+            start: ProjectStart::default(),
+        };
+        assert!(store.save_project_start(&reset).unwrap()[0].start.is_empty());
+        start = reset.start;
+        assert_eq!(store.launch_project(None, Some(&folder.path)).unwrap().defaults, start);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }

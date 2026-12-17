@@ -102,6 +102,44 @@ fn keyboard_search_opens_a_fresh_project_draft_for_review_and_leaves_the_source_
 }
 
 #[gpui::test]
+fn a_quote_keeps_its_destination_and_uses_current_project_preferences(cx: &mut TestAppContext) {
+    let (model, mut win) = opened(cx);
+    win.simulate_keystrokes("ctrl-p");
+    win.simulate_input("new field maps");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"event":"projects","projects":[
+                {"id":"book","name":"Manuscript","primary":"/work/Manuscript"},
+                {"id":"notes","name":"Notes","primary":"/work/Notes","folders":["/work/Field Maps"],
+                 "start":{"instance":"opencode","model":"acme/large"}}
+            ]}))
+            .unwrap(),
+        );
+    });
+    win.simulate_keystrokes("ctrl-p");
+    win.run_until_parked();
+    let selected = crowbar_ui::assert_window_tree(&mut win)
+        .find(Role::ListBoxOption, "New thread in Notes, /work/Notes")
+        .unwrap()
+        .selected;
+    win.simulate_keystrokes("escape ctrl-enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.agent_window.is_some());
+        assert_eq!(m.agent.state().cwd(), Some("/work/Notes"));
+        assert_eq!(m.agent.state().shown_model().as_deref(), Some("acme/large"));
+        assert!(!m.agent.state().sending());
+        let snap = m.agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].markdown, "Selected passage");
+        assert!(snap.unsent_threads.iter().any(|draft| draft.text == "Keep these notes"));
+    });
+    assert_eq!(selected, Some(true));
+}
+
+#[gpui::test]
 fn a_click_stages_only_on_the_named_existing_thread_in_the_chosen_project(cx: &mut TestAppContext) {
     let (model, mut win) = opened(cx);
     click(

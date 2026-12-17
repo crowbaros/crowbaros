@@ -11,8 +11,8 @@ use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
     ClientRequest, DelegationSettings, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation, Reply, SecretValue, ServerMessage, StatusInfo,
-    TitleModel, read_reply,
+    InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation, ProjectSummary, Reply, SecretValue, ServerMessage,
+    SetProjectStart, StatusInfo, TitleModel, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -63,6 +63,7 @@ pub(crate) enum LiveEvent {
     Disconnected(String),
     Instances(Box<InstancesSnapshot>),
     Models(Box<Offer>),
+    Projects(Result<Vec<ProjectSummary>, String>),
     DrawerPlace(DrawerPlace),
 }
 
@@ -96,8 +97,21 @@ pub(crate) trait LeverBackend: Send + Sync {
     ) -> Result<HarnessInstanceStatus, BackendError>;
     fn remove_instance_secret(&self, instance: &str, name: &str) -> Result<HarnessInstanceStatus, BackendError>;
     fn set_free_models(&self, instance: &str, enabled: bool) -> Result<(), BackendError>;
-    fn models(&self, instance: &str, refresh: bool, include_hidden: bool) -> Result<Offer, BackendError>;
-    fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError>;
+    fn models(&self, instance: &str, refresh: bool, include_hidden: bool) -> Result<Offer, BackendError> {
+        self.models_in(None, instance, refresh, include_hidden)
+    }
+    fn models_in(
+        &self,
+        cwd: Option<&str>,
+        instance: &str,
+        refresh: bool,
+        include_hidden: bool,
+    ) -> Result<Offer, BackendError>;
+    fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
+        self.efforts_in(None, instance, model)
+    }
+    fn efforts_in(&self, cwd: Option<&str>, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError>;
+    fn set_project_start(&self, change: SetProjectStart) -> Result<(), BackendError>;
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError>;
     fn set_delegation(&self, expected: DelegationSettings, delegation: DelegationSettings) -> Result<(), BackendError>;
     fn set_project_delegation(
@@ -204,6 +218,7 @@ impl LiveLeverBackend {
                         continue;
                     };
 
+                    let mut initial_events = Vec::new();
                     let init = (|| -> Result<(StatusInfo, InstancesSnapshot), BackendError> {
                         stream
                             .write_frame_before(&ClientRequest::Status, deadline)
@@ -232,6 +247,26 @@ impl LiveLeverBackend {
                                 )));
                             }
                         };
+                        stream
+                            .write_frame_before(&ClientRequest::Projects { watch: true }, deadline)
+                            .map_err(|e| BackendError::Disconnected(e.to_string()))?;
+                        let projects = read_reply(
+                            &mut stream,
+                            |stream| {
+                                stream
+                                    .read_frame_before(deadline)
+                                    .map_err(|e| BackendError::Disconnected(e.to_string()))
+                            },
+                            |_, event| {
+                                initial_events.extend(live_event(event));
+                                Ok(())
+                            },
+                        )?;
+                        initial_events.push(LiveEvent::Projects(match projects {
+                            Reply::Projects { projects, .. } => Ok(projects),
+                            Reply::Error { message, .. } => Err(message),
+                            _ => Err("Lever could not list projects. Reopen Lever Settings to try again.".into()),
+                        }));
                         Ok((status, snapshot))
                     })();
 
@@ -258,6 +293,11 @@ impl LiveLeverBackend {
                     {
                         break;
                     }
+                    for event in initial_events {
+                        if tx.send_blocking(event).is_err() {
+                            return;
+                        }
+                    }
                     let _ = stream.set_read_timeout(Some(WATCH_POLL_TIMEOUT));
 
                     loop {
@@ -268,13 +308,10 @@ impl LiveLeverBackend {
                             return;
                         }
                         match stream.read_frame::<ServerMessage>() {
-                            Ok(ServerMessage::Event(Event::Instances(snapshot))) => {
-                                if tx.send_blocking(LiveEvent::Instances(Box::new(snapshot))).is_err() {
-                                    return;
-                                }
-                            }
-                            Ok(ServerMessage::Event(Event::Models(offer))) => {
-                                if tx.send_blocking(LiveEvent::Models(Box::new(offer))).is_err() {
+                            Ok(ServerMessage::Event(event)) => {
+                                if let Some(event) = live_event(event)
+                                    && tx.send_blocking(event).is_err()
+                                {
                                     return;
                                 }
                             }
@@ -310,6 +347,15 @@ impl LiveLeverBackend {
             eprintln!("Lever Settings: failed to start watcher thread: {err}");
             let _ = err_tx.send_blocking(LiveEvent::Disconnected(format!("Could not start Lever watcher: {err}")));
         }
+    }
+}
+
+fn live_event(event: Event) -> Option<LiveEvent> {
+    match event {
+        Event::Instances(snapshot) => Some(LiveEvent::Instances(Box::new(snapshot))),
+        Event::Models(offer) => Some(LiveEvent::Models(Box::new(offer))),
+        Event::Projects { projects } => Some(LiveEvent::Projects(Ok(projects))),
+        _ => None,
     }
 }
 
@@ -497,30 +543,50 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
-    fn models(&self, instance: &str, refresh: bool, include_hidden: bool) -> Result<Offer, BackendError> {
+    fn models_in(
+        &self,
+        cwd: Option<&str>,
+        instance: &str,
+        refresh: bool,
+        include_hidden: bool,
+    ) -> Result<Offer, BackendError> {
         match self.request(&ClientRequest::Models {
             instance: Some(instance.to_string()),
-            cwd: None,
+            cwd: cwd.map(str::to_owned),
             refresh,
             include_hidden,
         })? {
-            Reply::Models(offer) => Ok(offer),
+            Reply::Models { offer, .. } if offer.instance.as_deref() == Some(instance) => Ok(offer),
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to models: {other:?}"
             ))),
         }
     }
 
-    fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
+    fn efforts_in(&self, cwd: Option<&str>, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
         match self.request(&ClientRequest::Efforts {
-            cwd: None,
+            cwd: cwd.map(str::to_owned),
             instance: Some(instance.to_string()),
             model: model.to_string(),
         })? {
-            Reply::Efforts { efforts, .. } => Ok(efforts),
+            Reply::Efforts {
+                instance: found,
+                model: target,
+                efforts,
+            } if found.as_deref() == Some(instance) && target == model => Ok(efforts),
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to efforts: {other:?}"
             ))),
+        }
+    }
+
+    fn set_project_start(&self, change: SetProjectStart) -> Result<(), BackendError> {
+        let project = change.project.clone();
+        match self.request(&ClientRequest::SetProjectStart(change))? {
+            Reply::ProjectSaved { project: Some(id) } if id == project => Ok(()),
+            _ => Err(BackendError::Transport(
+                "Lever did not confirm these project preferences. Check the project and try again.".into(),
+            )),
         }
     }
 
@@ -910,6 +976,85 @@ mod tests {
     }
 
     #[test]
+    fn the_project_picker_checks_both_choices_in_the_selected_folder_and_saves_by_id() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-project-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let change = SetProjectStart {
+            project: "p-book".into(),
+            expected: Default::default(),
+            start: crowbar_protocol::lever::ProjectStart {
+                model: Some("writer".into()),
+                ..Default::default()
+            },
+        };
+        let sent = change.clone();
+        let server = std::thread::spawn(move || {
+            for (expected, reply) in [
+                (
+                    ClientRequest::Models {
+                        instance: Some("work".into()),
+                        cwd: Some("/published/Book".into()),
+                        refresh: false,
+                        include_hidden: true,
+                    },
+                    Reply::Models {
+                        offer: Offer {
+                            instance: Some("work".into()),
+                            ..Default::default()
+                        },
+                        project_start: Default::default(),
+                    },
+                ),
+                (
+                    ClientRequest::Efforts {
+                        instance: Some("work".into()),
+                        cwd: Some("/published/Book".into()),
+                        model: "writer".into(),
+                    },
+                    Reply::Efforts {
+                        instance: Some("work".into()),
+                        model: "writer".into(),
+                        efforts: vec![],
+                    },
+                ),
+                (
+                    ClientRequest::SetProjectStart(sent.clone()),
+                    Reply::ProjectSaved {
+                        project: Some("p-other".into()),
+                    },
+                ),
+                (
+                    ClientRequest::SetProjectStart(sent),
+                    Reply::ProjectSaved {
+                        project: Some("p-book".into()),
+                    },
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                    .unwrap();
+                let request: ClientRequest =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                assert_eq!(request, expected);
+                stream.write_all(&encode_frame(&ServerMessage::Reply(reply))).unwrap();
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        let folder = Some("/published/Book");
+        backend.models_in(folder, "work", false, true).unwrap();
+        backend.efforts_in(folder, "work", "writer").unwrap();
+        assert!(backend.set_project_start(change.clone()).is_err());
+        backend.set_project_start(change).unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn live_backend_roundtrips_protocol_and_live_watch_events() {
         let dir = std::env::temp_dir().join(format!("crowbar-ls-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -962,10 +1107,32 @@ mod tests {
                 )))
                 .unwrap();
 
+            let req: ClientRequest =
+                serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+            assert_eq!(req, ClientRequest::Projects { watch: true });
             let mut updated = sample_snapshot();
             updated.instances[0].config.name = "OpenCode Edited".into();
             stream
                 .write_all(&encode_frame(&ServerMessage::Event(Event::Instances(updated))))
+                .unwrap();
+            stream
+                .write_all(&encode_frame(&ServerMessage::Reply(Reply::Projects {
+                    home: None,
+                    projects: vec![],
+                })))
+                .unwrap();
+            let book = ProjectSummary {
+                id: "p-book".into(),
+                name: "Book".into(),
+                primary: "/projects/book".into(),
+                folders: vec![],
+                folder_identities: Default::default(),
+                start: Default::default(),
+            };
+            stream
+                .write_all(&encode_frame(&ServerMessage::Event(Event::Projects {
+                    projects: vec![book],
+                })))
                 .unwrap();
 
             drop(stream);
@@ -992,6 +1159,8 @@ mod tests {
             }
             other => panic!("expected Instances event, got {other:?}"),
         }
+        assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows.is_empty()));
+        assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows[0].id == "p-book"));
         match rx.recv_blocking().unwrap() {
             LiveEvent::Disconnected(_) => {}
             other => panic!("expected Disconnected after server drop, got {other:?}"),

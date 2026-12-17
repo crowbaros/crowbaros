@@ -4,6 +4,7 @@
 mod launch;
 
 use super::catalog::CatalogSource;
+use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
 use super::instances::{AutomaticStart, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
@@ -222,7 +223,9 @@ struct SendTarget {
     existing_session_id: Option<String>,
     desired_model: Option<String>,
     desired_effort: Option<String>,
+    effort_required: bool,
     mode: String,
+    project_baseline: Option<String>,
     new_thread: bool,
     mode_changed: bool,
     effort_changed: bool,
@@ -1107,9 +1110,6 @@ impl Service {
         request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some(request) = self.wait_for_saved_catalog(client, request) else {
-            return RequestOutcome::default();
-        };
         let cwd = if let Some((thread, instance, mode)) = selection(&request) {
             if let Err((code, message)) =
                 self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
@@ -1126,12 +1126,20 @@ impl Service {
         } else {
             match &request {
                 ClientRequest::Resume { thread } => self.history_working_dir(thread),
+                ClientRequest::SetProjectStart(change) => match self.project_start_folder(change) {
+                    Ok(folder) => folder,
+                    Err(outcome) => return outcome,
+                },
                 ClientRequest::Send { thread: None, cwd, .. }
                 | ClientRequest::Models { cwd, .. }
                 | ClientRequest::Efforts { cwd, .. } => cwd.clone(),
                 _ => None,
             }
         };
+        if self.checking_saved_catalog(&request, cwd.as_deref()) {
+            self.wait_for_saved_catalog(client, request);
+            return RequestOutcome::default();
+        }
         if let Some(cwd) = cwd.filter(|cwd| *cwd != default_cwd()) {
             let reserved = match self.recorded().reserved_project_folders() {
                 Ok(folders) => folders,
@@ -1240,10 +1248,36 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
+        let (requested, destination) = match &request {
+            ClientRequest::Send {
+                thread: None, project, ..
+            } => (project.as_deref(), folders),
+            ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => (None, folders),
+            _ => (None, None),
+        };
+        let project = match destination {
+            Some(checked) => match self.recorded().starting_project(requested, checked) {
+                Ok(membership) => Some(membership),
+                Err(error) => return error_outcome(error.code(), error.message()),
+            },
+            None if requested.is_some() => {
+                return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+            }
+            None => None,
+        };
+        let project_start = if client.caller == SendCaller::Person {
+            match self.project_preferences(project.as_ref()) {
+                Ok(start) => start.for_send(self.default_instance_id().as_deref()),
+                Err(outcome) => return outcome,
+            }
+        } else {
+            Default::default()
+        };
         match request {
             ClientRequest::Resume { thread } => {
                 self.handle_resume(client.peer_id, &thread, folders.map(FolderFingerprint::checked), log)
             }
+            ClientRequest::SetProjectStart(change) => self.set_project_start(change, folders),
             ClientRequest::SetMode { thread, mode } => self.handle_set_mode(client.peer_id, &thread, &mode, log),
             ClientRequest::SetModel {
                 thread,
@@ -1264,19 +1298,22 @@ impl Service {
                 refresh,
                 include_hidden,
             } => self.handle_models(
-                client.peer_id,
+                ModelQuery {
+                    peer_id: client.peer_id,
+                    include_hidden,
+                    project_start,
+                },
                 instance.as_deref(),
                 CatalogDirectory {
                     cwd: cwd.as_deref(),
                     folders,
                 },
                 refresh,
-                include_hidden,
                 log,
             ),
             ClientRequest::Efforts { instance, model, cwd } => self.handle_efforts(
                 client.peer_id,
-                instance.as_deref(),
+                instance.as_deref().or(project_start.instance.as_deref()),
                 CatalogDirectory {
                     cwd: cwd.as_deref(),
                     folders,
@@ -1287,7 +1324,8 @@ impl Service {
             ClientRequest::Send {
                 draft_key,
                 thread,
-                project,
+                project: _,
+                expected_start,
                 text,
                 cwd,
                 instance,
@@ -1298,20 +1336,13 @@ impl Service {
                 images,
                 documents,
             } => {
-                let project = match folders.filter(|_| thread.is_none()) {
-                    Some(checked) => match self.recorded().starting_project(project.as_deref(), checked) {
-                        Ok(membership) => Some(membership),
-                        Err(error) => return error_outcome(error.code(), error.message()),
-                    },
-                    None if project.is_some() => {
-                        return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
-                    }
-                    None => None,
-                };
                 let request = SendRequest {
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: None,
                     draft_key,
+                    expected_start: expected_start.or_else(|| {
+                        (client.caller == SendCaller::Person && project.is_some()).then(|| Box::new(project_start))
+                    }),
                     recheck: None,
                     thread,
                     project,
@@ -1902,64 +1933,27 @@ impl Service {
             .requested_thread
             .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
         let Some(tid) = parsed.requested_thread else {
-            let instance_id = match parsed.requested_instance {
-                Some(id) => id.to_string(),
-                None => match self.default_instance_id() {
-                    Some(id) => id,
-                    None => return Err(error_outcome(ErrorCode::NoHarness, "No harness is available.")),
-                },
-            };
+            let project = self.checked_start_for_send(request)?;
+            let instance_id = parsed
+                .requested_instance
+                .or(project.instance.as_deref())
+                .map(str::to_string)
+                .or_else(|| self.default_instance_id())
+                .ok_or_else(|| error_outcome(ErrorCode::NoHarness, "No harness is available."))?;
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
             if let (Some(cwd), Some(folder)) = (parsed.requested_cwd, request.catalog_folder) {
                 self.select_catalog_folder(&instance_id, cwd, folder);
             }
-            if let Some(m) = parsed.requested_mode {
-                self.check_mode(Some(&instance_id), parsed.requested_cwd, m)?;
-            }
-            let nt = self.new_thread_start().clone();
-            let lp = self.last_pick().clone();
-            let nt_matches_instance = nt.instance.is_none() || nt.instance.as_deref() == Some(&instance_id);
             let cwd = parsed.requested_cwd.map_or_else(default_cwd, str::to_string);
-            let inherited = nt_matches_instance.then(|| nt.model.clone()).flatten().or_else(|| {
-                (lp.instance.as_deref() == Some(&instance_id))
-                    .then(|| lp.model.clone())
-                    .flatten()
-            });
-            let model_gave_way;
-            let desired_model = match parsed.requested_model {
-                Some(model) => {
-                    model_gave_way = false;
-                    Some(model.to_string())
-                }
-                None => {
-                    let taken = self.inherited_model(&instance_id, &cwd, inherited.clone());
-                    model_gave_way = inherited.is_some() && taken != inherited;
-                    taken
-                }
-            };
-            let desired_effort = parsed
-                .requested_effort
-                .map(str::to_string)
-                .or_else(|| {
-                    (nt_matches_instance && (nt.model.is_none() || nt.model == desired_model))
-                        .then(|| nt.effort.clone())
-                        .flatten()
-                })
-                .or_else(|| {
-                    (lp.instance.as_deref() == Some(&instance_id) && lp.model == desired_model && nt.model.is_none())
-                        .then(|| lp.effort.clone())
-                        .flatten()
-                })
-                .filter(|effort| {
-                    parsed.requested_effort.is_some()
-                        || self
-                            .check_effort(Some(&instance_id), &cwd, desired_model.as_deref(), effort)
-                            .is_ok()
-                });
+            let FirstChoices {
+                model: desired_model,
+                effort: desired_effort,
+                effort_required,
+                mode,
+                project_baseline,
+                model_gave_way,
+            } = self.first_choices(&instance_id, &cwd, &project, StartRequest::Send(request))?;
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
-            let mode = parsed
-                .requested_mode
-                .map_or_else(|| self.start_access(&instance_id), str::to_string);
             let desired_effort = match origin {
                 SendOrigin::Launch { record, .. } => record.receipt.effort.clone(),
                 _ => desired_effort,
@@ -1973,7 +1967,9 @@ impl Service {
                 existing_session_id: None,
                 desired_model,
                 desired_effort,
+                effort_required,
                 mode,
+                project_baseline,
                 new_thread: true,
                 mode_changed: false,
                 effort_changed,
@@ -2526,7 +2522,9 @@ impl Service {
             existing_session_id,
             desired_model: model,
             desired_effort: effort,
+            effort_required: false,
             mode,
+            project_baseline: None,
             new_thread: false,
             mode_changed,
             effort_changed,
@@ -2662,8 +2660,15 @@ impl Service {
         };
 
         let mut target = self.apply_send_target(plan, &parsed, log)?;
+        let launch = self.first_launch_prompt(origin, &target, request)?;
         let access = if self.configured_access(&target.instance_id) {
-            let requested = if target.new_thread && target.mode == CONFIGURED_ACCESS {
+            let project_baseline = launch
+                .as_ref()
+                .and_then(|start| start.project_baseline.as_deref())
+                .or(target.project_baseline.as_deref());
+            let requested = if let Some(baseline) = project_baseline {
+                format!("{baseline}/{}", target.mode)
+            } else if target.new_thread && target.mode == CONFIGURED_ACCESS {
                 self.model_catalog(&target.instance_id, &target.cwd)
                     .and_then(|c| c.modes.first())
                     .cloned()
@@ -2708,7 +2713,7 @@ impl Service {
             }
         }
         Ok(PreparedTurn {
-            launch: self.first_launch_prompt(origin, &target, request)?,
+            launch,
             origin,
             request,
             target,
@@ -3071,7 +3076,9 @@ impl Service {
                 existing_session_id,
                 desired_model: Some(choice.model.clone()),
                 desired_effort: Some(choice.effort.clone()),
+                effort_required: true,
                 mode: mode.clone(),
+                project_baseline: None,
                 mode_changed: false,
                 effort_changed: false,
                 needs_handoff: false,
@@ -3284,10 +3291,16 @@ impl Service {
                 user_documents: files.documents,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
-                model_inherited: target.new_thread && request.model.is_none(),
+                model_inherited: target.new_thread
+                    && request.model.is_none()
+                    && !request.expected_start.as_ref().is_some_and(|start| {
+                        start.model.is_some()
+                            && start.applies_to(&target.instance_id, self.default_instance_id().as_deref())
+                    }),
                 desired_model: target.desired_model,
                 model_before_switch: None,
                 desired_effort: target.desired_effort,
+                effort_required: target.effort_required,
                 mode: target.mode,
                 access,
                 dispatch: TurnDispatch::WaitingForInit,
@@ -3320,6 +3333,9 @@ impl Service {
     }
 
     fn remember_send_pick(&mut self, target: &SendTarget, request: &SendRequest, log: &mut Log) {
+        if target.new_thread && request.expected_start.as_ref().is_some_and(|start| !start.is_empty()) {
+            return;
+        }
         if target.new_thread && !target.model_gave_way {
             self.update_last_pick(
                 Some(&target.instance_id),

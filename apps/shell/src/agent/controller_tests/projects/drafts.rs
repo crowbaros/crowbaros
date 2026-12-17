@@ -1102,3 +1102,205 @@ fn a_late_receipt_keeps_the_edited_quote_and_any_new_text_in_the_saved_thread() 
         );
     }
 }
+
+#[test]
+fn saved_drafts_follow_project_resets_only_for_choices_the_person_did_not_pick() {
+    let mut ctrl = restored();
+    ctrl.handle_event(settings_event());
+    ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let inherited = active(&ctrl);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Inherit".into()));
+    ctrl.handle_intent(quote(inherited.clone(), "Follow this"));
+    ctrl.handle_intent(attachment(inherited.clone(), "Plan.pdf"));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let explicit = active(&ctrl);
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "opencode".into(),
+        model: "acme/large".into(),
+    }));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
+    let drafts = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Keep".into())));
+    assert_eq!(drafts.drafts.len(), 2);
+    assert!(!drafts.drafts[0].inherited_instance);
+    assert!(drafts.drafts[1].inherited_instance);
+    assert_eq!(drafts.drafts[1].model, None);
+    let mut ctrl = AgentController::restore(drafts, 40);
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    no_replay(&ctrl.handle_event(connected(true)));
+    no_replay(&ctrl.handle_event(settings_event()));
+    let reset = ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    no_replay(&reset);
+    assert_eq!(active(&ctrl), explicit);
+    assert_eq!(ctrl.current_draft(), "Keep");
+    assert_eq!(ctrl.state().draft_picks(), with_start().start);
+    let rows = ctrl.render_snapshot().unsent_threads;
+    assert_eq!(rows[0].instance.as_deref(), Some("opencode"));
+    assert_eq!(rows[0].model.as_deref(), Some("acme/large"));
+    assert_eq!(rows[1].instance.as_deref(), Some("other"));
+    assert_eq!(rows[1].model.as_deref(), Some("beta/pro"));
+    no_replay(&act(&mut ctrl, ThreadAction::OpenDraft(inherited.clone())));
+    assert_eq!(ctrl.current_draft(), "Inherit");
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("low"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+    let link = requests::link("second");
+    ctrl.handle_event(requests::threads(std::slice::from_ref(&link)));
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::OpenRequest(link.clone()));
+    ctrl.handle_event(requests::source(&link));
+    assert_eq!(ctrl.state().thread(), Some("second"));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
+    no_replay(&act(&mut ctrl, ThreadAction::BackFromRequest));
+    assert_eq!(active(&ctrl), inherited);
+    assert!(ctrl.state().draft_picks().is_empty());
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("high"));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("ask-first"));
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].comment, "Follow this");
+    assert_eq!(ctrl.render_snapshot().staged_documents[0].name, "Plan.pdf");
+    let mut unavailable = with_start();
+    unavailable.start.instance = Some("gone".into());
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![unavailable], None)));
+    assert!(ctrl.state().instance_unusable().is_some());
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(!ctrl.state().sending());
+    assert_eq!(ctrl.current_draft(), "Inherit");
+    no_replay(&act(&mut ctrl, ThreadAction::OpenDraft(explicit)));
+    assert_eq!(ctrl.state().draft_picks(), with_start().start);
+    assert_eq!(ctrl.current_draft(), "Keep");
+}
+
+#[test]
+fn a_draft_saved_before_project_preferences_keeps_its_original_harness() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "other".into(),
+        model: "beta/pro".into(),
+    }));
+    let record = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Written earlier".into())));
+    let mut old = serde_json::to_value(record).unwrap();
+    old["drafts"][0].as_object_mut().unwrap().remove("inherited_instance");
+    let mut ctrl = AgentController::restore(serde_json::from_value(old).unwrap(), 41);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_event(settings_event());
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
+    assert_eq!(ctrl.state().pending_instance(), Some("other"));
+    assert_eq!(ctrl.state().pending_model(), Some("beta/pro"));
+    assert_eq!(ctrl.current_draft(), "Written earlier");
+}
+
+#[test]
+fn a_late_quote_and_a_file_for_a_blank_draft_receive_the_current_project_choices() {
+    let mut ctrl = restored();
+    let target = QuoteTarget::NewInProject(Box::new(saved("one", "/work/Books")));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let blank = active(&ctrl);
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(
+        vec![with_start(), saved("two", "/other/Books")],
+        None,
+    )));
+    no_replay(&ctrl.handle_intent(quote_for(target)));
+    let quoted = ctrl.sticky_quote_target().unwrap().to_owned();
+    let drafts = archive(&ctrl.handle_intent(attachment(blank.clone(), "Notes.pdf")));
+    assert_eq!(drafts.drafts.len(), 2);
+    for id in [quoted, blank] {
+        no_replay(&act(&mut ctrl, ThreadAction::OpenDraft(id)));
+        assert_eq!(ctrl.state().draft_project(), Some(&with_start()));
+        assert!(ctrl.state().draft_picks().is_empty());
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    }
+}
+
+#[test]
+fn a_pending_first_message_keeps_its_checked_choices_and_retries_against_the_new_defaults() {
+    for saved_to_disk in [false, true] {
+        let mut ctrl = restored();
+        ctrl.handle_event(settings_event());
+        ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None));
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        let scope = ctrl.state().catalog_scope();
+        ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+        ctrl.handle_event(catalog(scope, effort("high")));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Start".into()));
+        let drafts = archive(&ctrl.handle_intent(AgentIntent::Enter));
+        let key = drafts.key().unwrap();
+        no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None)));
+        assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep this edit".into()));
+        let ready = ctrl.handle_event(saved_event(&drafts, saved_to_disk));
+        if saved_to_disk {
+            assert!(has_command(&ready, |cmd| matches!(cmd,
+                AgentCommand::Send { draft_key: Some(k), project: Some(p), text, model: None, effort: None, mode: None, .. }
+                if k == key && **p == with_start() && text == "Start"
+            )));
+            let refused = ctrl.handle_event(AgentEvent::Error {
+                code: "project-error".into(),
+                message: "Check the new choices and try again.".into(),
+                request: Some(key.into()),
+            });
+            assert!(has_command(&refused, |cmd| matches!(cmd,
+                AgentCommand::ResolveDraft { key: k } if k == key
+            )));
+            no_replay(&ctrl.handle_event(AgentEvent::DraftResolved {
+                key: key.into(),
+                thread: None,
+            }));
+        } else {
+            no_replay(&ready);
+        }
+        assert!(ctrl.state().error().is_some());
+        assert_eq!(ctrl.current_draft(), "Keep this edit");
+        assert_eq!(ctrl.state().active_instance(), Some("other"));
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+        no_replay(&ctrl.handle_event(saved_event(&drafts, true)));
+        let retry = ctrl.handle_intent(AgentIntent::Enter);
+        no_replay(&retry);
+        assert!(has_command(&retry, |cmd| matches!(cmd,
+            AgentCommand::FetchModes { instance: Some(id), .. } if id == "other"
+        )));
+    }
+}
+
+#[test]
+fn replacing_a_project_folder_at_the_same_path_blocks_old_quotes_and_rechecks_a_retargeted_draft() {
+    let mut ctrl = restored();
+    let project = |identity: &str| {
+        let mut row = with_start();
+        row.folder_identities.insert(
+            row.primary.clone(),
+            crowbar_protocol::lever::DirectoryIdentity(identity.to_owned()),
+        );
+        row
+    };
+    ctrl.handle_event(AgentEvent::Projects(vec![project("1:2")], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("At this location".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_event(catalog(scope.clone(), effort("high")));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![project("1:3")], None)));
+    let stale = QuoteTarget::NewInProject(Box::new(project("1:2")));
+    assert!(ctrl.handle_intent(quote_for(stale)).is_empty());
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(!ctrl.state().sending());
+    assert!(
+        ctrl.state()
+            .error()
+            .is_some_and(|message| message.contains("folder changed"))
+    );
+    let retargeted = retarget(&mut ctrl, Some("one"));
+    no_replay(&retargeted);
+    assert_ne!(ctrl.state().catalog_scope(), scope);
+    assert!(has_command(&retargeted, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchModes { .. }
+    )));
+    assert_eq!(ctrl.current_draft(), "At this location");
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+}

@@ -77,6 +77,7 @@ fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft()
             primary: "/notes".into(),
             folders: vec![],
             folder_identities: Default::default(),
+            start: Default::default(),
         }],
         None,
     ));

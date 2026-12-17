@@ -22,7 +22,9 @@ cargo test --release --locked --all-features
 You can also open directly on a specific page:
 
 ```sh
-crowbaros-lever-settings --page harnesses   # or threads, general
+crowbaros-lever-settings --page harnesses
+crowbaros-lever-settings --page projects
+crowbaros-lever-settings crowbar-lever-settings://projects/p-book
 crowbaros-lever-settings crowbar-lever-settings://harnesses
 ```
 
@@ -144,6 +146,20 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   as asking. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
+- **Projects** shows the folder and where each starting choice comes from.
+  Open the project menu in the drawer and choose **Project settings** to
+  go straight to that folder. The project selector has the keyboard.
+  Tab to **Check choices** to refresh the list for this folder, or open a
+  Model, Effort or Mode menu to look up its choices. Checking can start a
+  harness probe. It sends no message to a Model.
+  Choose a harness, Model, Effort or Mode to save it just for this
+  project. Choosing a Model, Effort or Mode also saves the harness
+  that offers it. **Use Lever Settings** in the same menu resets that
+  choice. Reset the other project choices before switching harnesses.
+  An explicit choice in a draft takes priority. Existing threads keep
+  their own choices. If a saved choice is unavailable, choose another
+  value or reset it. A project cannot switch on a harness, widen access,
+  allow delegation or grant a Share or root allowance.
 - **Project limits** under **Threads → Delegation** lets you restrict a
   folder and its subfolders. Choose **Manage**, enter the full path and
   choose **Add limit**. Delegation there starts off for every harness.

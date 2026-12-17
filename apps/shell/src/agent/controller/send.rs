@@ -387,10 +387,7 @@ impl AgentController {
             return;
         }
         if let Some(project) = self.state.draft_project()
-            && self
-                .project()
-                .get(&project.id)
-                .is_none_or(|p| p.primary != project.primary)
+            && self.project().destination(project).is_none()
         {
             self.refuse(
                 "The selected project folder changed. Choose the destination again.".into(),
@@ -510,7 +507,10 @@ impl AgentController {
             self.composer.save_unsent_text(&self.state, &query);
         }
         self.state.begin_sending();
-        let (mode, model, effort) = if thread.is_none() {
+        let (mode, model, effort) = if self.state.draft_project().is_some() {
+            let picks = self.state.draft_picks();
+            (picks.mode, picks.model, picks.effort)
+        } else if thread.is_none() {
             (
                 self.state.pending_mode().map(str::to_string),
                 self.state.new_thread_model(),
@@ -551,7 +551,10 @@ impl AgentController {
         } else {
             AgentCommand::Send {
                 draft_key,
-                project: self.state.draft_project().cloned().map(Box::new),
+                project: self.state.draft_project().cloned().map(|mut project| {
+                    project.start = project.start.for_send(self.state.inherited_instance(None));
+                    Box::new(project)
+                }),
                 thread,
                 instance,
                 text,
