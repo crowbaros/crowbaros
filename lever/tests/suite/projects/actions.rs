@@ -100,11 +100,29 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
     let gone = &list(&mut peer)[0];
     assert_eq!(gone["exists_on_disk"], false);
     assert_eq!(gone["is_git_repo"], false);
+    assert_eq!(gone["pinned"], true);
     assert_eq!(
-        ask_lever(&mut peer, json!({"op":"update-project","project":id,"pinned":false}))["reply"],
+        ask_lever(&mut peer, json!({"op":"update-project","project":id,"scripts":[]}))["reply"],
         "error"
     );
-    assert_eq!(gone["pinned"], true);
+    save(
+        &mut peer,
+        json!({"op":"update-project","project":id,"name":"Shelved","pinned":false,"icon":"pencil"}),
+    );
+    let projects = list(&mut peer);
+    let relabeled = projects.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(relabeled["name"], "Shelved");
+    assert_eq!(relabeled["pinned"], false);
+    let shown = ask_lever(&mut peer, json!({"op":"projects"}));
+    let shown = shown["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    assert_eq!(shown["icon"], "pencil");
+    assert_eq!(relabeled["scripts"], first["scripts"]);
+    assert_eq!(relabeled["exists_on_disk"], false);
 }
 
 #[test]

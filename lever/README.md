@@ -3265,6 +3265,8 @@ The reply includes the project's ID and its new revision.
 A name is a single line of up to 128 bytes. The person can also set
 `icon` to `folder`, `pencil`, `image`, `terminal` or `file`. A label
 change leaves paths, folder identities and thread membership alone.
+The person can rename, pin and choose an icon while the folder is
+missing or replaced. The Agent's edits always check the folder.
 The icon is not part of the revision. The shell keeps its own display
 order.
 
