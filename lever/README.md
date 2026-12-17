@@ -3425,6 +3425,9 @@ or a declined final approval. Repeat the launch to finish publication
 and reuse the same copy, including any edits. To change the choices,
 the same caller can select that `existing_copy` with a new request ID.
 Once that launch succeeds, the original request ID is retired.
+Deleting the calling thread also retires its pending launch keys and
+releases its reservations. A published copy keeps its branch and files
+and can be selected with a fresh request.
 
 #### `make-project`
 

@@ -25,6 +25,13 @@ impl Store {
         launch: &CopyLaunch,
     ) -> Result<(), ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
+        if let Some(caller) = &launch.caller
+            && !tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)", [caller], |row| {
+                row.get::<_, bool>(0)
+            })?
+        {
+            return Err(ProjectError::Cancelled);
+        }
         self.save_copy(request, copy)?;
         if let Some(key) = &launch.request.request_id {
             let saved = tx.execute(

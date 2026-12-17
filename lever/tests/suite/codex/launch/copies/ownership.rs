@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn deleting_a_caller_releases_its_reserved_copy_without_losing_the_branch_or_edits() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let mut person = handshake(&lever.surface);
+    let project = open(&mut person, &root);
+    let caller = send_in_mode(&mut peer, &root, "workspace-write", "Private conversation");
+    wait_for_project(&mut person, &caller, &project);
+    let args = json!({"project":project,"workspace":{"type":"copy","branch":"proof"},
+        "message":"Read page one","request_id":"review","instance":"fixture","mode":"read-only"});
+    let n = send_calls(&dir.0, &mut peer, &caller, json!([launch(args)]));
+    let prepare = approval(&mut peer, "Prepare a separate project copy?", &["New branch    proof"]);
+    assert_eq!(answer(&mut person, &caller, &prepare, "once")["reply"], "ok");
+    let card = approval(&mut peer, "Start an independent thread?", &["Git branch    proof"]);
+    assert_eq!(answer(&mut person, &caller, &card, "no")["reply"], "ok");
+    assert!(tool_results(&mut peer, &caller, n)["replies"][0]["error"].is_string());
+    let copy = copies(&mut person, &project)[0]["copy"].clone();
+    let path = copy_path(&copy);
+    fs::write(path.join("draft"), "keep").unwrap();
+    let claim = request(
+        json!({"project":project,"workspace":{"type":"existing_copy","id":copy["id"]},
+        "request_id":"recover"}),
+    );
+    assert_eq!(call(&mut person, claim.clone())["reply"], "error");
+    assert_eq!(
+        call(&mut person, json!({"op":"delete","thread":caller}))["reply"],
+        "deleted"
+    );
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let mut person = handshake(&restarted.person);
+    let opened = call(&mut person, claim.clone());
+    assert_eq!(opened["copy_id"], copy["id"], "{opened}");
+    assert_eq!(call(&mut person, claim), opened);
+    assert_eq!(copies(&mut person, &project).len(), 1);
+    assert_eq!(git(path, &["branch", "--show-current"]), "proof");
+    assert_eq!(fs::read(path.join("draft")).unwrap(), b"keep");
+}
+
+#[test]
 fn a_reserved_copy_stays_with_its_caller_across_a_restart_and_a_change_of_choices() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");

@@ -2510,6 +2510,12 @@ impl Store {
                 )
                 .map_err(|e| format!("could not delete thread: {e}"))?;
             self.conn
+                .execute(
+                    "UPDATE launch_requests SET preparing_copy=NULL WHERE caller=?1 AND preparing_copy IS NOT NULL",
+                    [thread],
+                )
+                .map_err(|e| format!("could not release the thread's reserved copies: {e}"))?;
+            self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;
             Ok(())
