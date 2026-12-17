@@ -731,6 +731,7 @@ impl AgentSurface {
         if in_thread && !show_actions {
             bar = bar.child(
                 style::untipped_icon_button("agent-thread-more", "more", "More for this thread".into(), true, p)
+                    .aria_expanded(controller.header_menu)
                     .track_focus(&keys.more)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(controller.header_menu, |b| b.bg(rgb(style::hover_fill(p))))

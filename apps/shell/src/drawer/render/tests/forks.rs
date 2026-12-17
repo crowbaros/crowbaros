@@ -968,3 +968,20 @@ fn a_header_menu_closes_when_the_drawer_widens_to_show_its_actions(cx: &mut Test
     assert_eq!(roots, [Role::Button]);
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
 }
+
+#[gpui::test]
+fn the_more_button_says_whether_its_menu_is_open(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let expanded = |win: &mut VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("More for this thread"))
+            .and_then(|(_, n)| n.is_expanded())
+    };
+    assert_eq!(expanded(win), Some(false));
+    click_drawer_control(&view, win, "thread-more");
+    assert_eq!(expanded(win), Some(true));
+    press(win, "escape");
+    assert_eq!(expanded(win), Some(false));
+}
