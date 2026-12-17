@@ -211,7 +211,9 @@ fn a_v39_store_with_a_project_icon_gains_forks_and_keeps_its_sides_moves_and_cop
     assert_eq!(icons(&store)[1].1, ProjectIcon::Terminal);
 }
 
-fn owners_after_earlier_fork_upgrade(name: &str, hold: &str) -> (Option<String>, Option<String>) {
+type Owners = (Option<String>, Option<String>, Option<String>);
+
+fn owners_after_earlier_fork_upgrade(name: &str, hold: &str) -> Owners {
     let store = store_in_temp(name);
     project(&store);
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
@@ -243,7 +245,11 @@ fn owners_after_earlier_fork_upgrade(name: &str, hold: &str) -> (Option<String>,
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
     let owned = |thread: &str| store.get_thread(thread).unwrap().unwrap().copy.map(|c| c.copy_id);
-    (owned(&first), owned(&second))
+    let setup = store
+        .conn
+        .query_row("SELECT setup FROM project_copies WHERE id='copy-2'", [], |r| r.get(0))
+        .unwrap();
+    (owned(&first), owned(&second), setup)
 }
 
 #[test]
@@ -251,25 +257,39 @@ fn the_earlier_fork_upgrade_leaves_a_reserved_or_unfinished_copy_unowned() {
     let copy = Some("copy-2".to_owned());
     assert_eq!(
         owners_after_earlier_fork_upgrade("fork-owner-free", ""),
-        (copy.clone(), None)
+        (copy.clone(), None, Some(r#""used""#.to_owned()))
     );
-    for (name, hold) in [
+    let review = r#"{"review":"setup"}"#;
+    let attempt = r#"{"attempt":{"thread":"parent","run":"run","action":"setup","result":null}}"#;
+    for (name, hold, setup) in [
         (
             "fork-owner-reserved",
             "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy)
-             VALUES ('caller','launch',x'00','copy-2');",
+             VALUES ('caller','launch',x'00','copy-2');"
+                .to_owned(),
+            None,
+        ),
+        (
+            "fork-owner-unclaimed",
+            "UPDATE threads SET project_state='pending' WHERE id IN (SELECT thread_id FROM thread_forks);".to_owned(),
+            None,
         ),
         (
             "fork-owner-review",
-            "UPDATE project_copies SET setup='{\"review\":\"setup\"}' WHERE id='copy-2';",
+            format!("UPDATE project_copies SET setup='{review}' WHERE id='copy-2';"),
+            Some(review),
         ),
         (
             "fork-owner-attempt",
-            "UPDATE project_copies SET setup='{\"attempt\":{\"thread\":\"parent\",\"run\":\"run\",\"action\":\"setup\",\"result\":null}}'
-             WHERE id='copy-2';",
+            format!("UPDATE project_copies SET setup='{attempt}' WHERE id='copy-2';"),
+            Some(attempt),
         ),
     ] {
-        assert_eq!(owners_after_earlier_fork_upgrade(name, hold), (None, None), "{name}");
+        assert_eq!(
+            owners_after_earlier_fork_upgrade(name, &hold),
+            (None, None, setup.map(str::to_owned)),
+            "{name}"
+        );
     }
 }
 
@@ -288,7 +308,7 @@ fn the_earlier_fork_upgrade_gives_a_copy_to_the_first_fork_whose_project_is_chos
     ] {
         assert_eq!(
             owners_after_earlier_fork_upgrade(name, hold),
-            (None, copy.clone()),
+            (None, copy.clone(), Some(r#""used""#.to_owned())),
             "{name}"
         );
     }
