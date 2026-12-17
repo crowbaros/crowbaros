@@ -17,9 +17,19 @@ impl Service {
     }
 
     fn idle_for_move(&self, thread: &str, recovering_folder: bool, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
+        if !recovering_folder && self.recorded().child_thread(thread)? {
+            return Err(ProjectError::Invalid(
+                "A child thread stays in the folder it was given. Start a fresh thread to work elsewhere.".into(),
+            ));
+        }
         let meta = self
             .project_thread(thread, None, recovering_folder, log)
             .map_err(|(_, text)| ProjectError::Invalid(text))?;
+        if self.project_action_before_start(thread) || self.cgroups.project_action_running(thread) {
+            return Err(ProjectError::Invalid(
+                "Wait for the project action to finish or stop it before moving this thread.".into(),
+            ));
+        }
         if self.has_work_to_stop(thread)
             || self.waiting_on_person(thread)
             || self.checking_automatic_start(thread)

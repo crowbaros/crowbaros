@@ -18,6 +18,15 @@ fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
 }
 
 impl Store {
+    pub(crate) fn child_thread(&self, thread: &str) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1)
+             OR EXISTS(SELECT 1 FROM promotions WHERE child_thread=?1)",
+            [thread],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn copy_for_move(&self, request: &MoveToProject) -> Result<Option<Box<CopyReturn>>, ProjectError> {
         if request.to.project.is_none() || !Path::new(&request.to.cwd).starts_with(self.copies_directory()?) {
             return Ok(None);

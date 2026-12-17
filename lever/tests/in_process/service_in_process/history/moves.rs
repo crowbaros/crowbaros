@@ -363,3 +363,77 @@ fn disconnects_and_failed_writes_leave_one_destination_and_one_history_after_res
     assert_eq!(saved(&h.db, &h.target), (true, true, 1));
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let cwd = request["from"]["cwd"].as_str().unwrap();
+    h.db.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('given',?1,1,'key','hash',10)",
+        [&h.caller],
+    )
+    .unwrap();
+    h.db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('assigned','given',0,'fake','m',?1,'read-only','done',10,11,?2,1)",
+        [cwd, &h.target],
+    )
+    .unwrap();
+    let refused = h.person(request.clone());
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("child thread"), "{refused}");
+    h.assert_at(&request["from"]);
+    h.db.execute(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
+         VALUES (?2,?3,1,'given','assigned','review','fake','m','high',?1,'read-only',1)",
+        [cwd, &h.target, &h.caller],
+    )
+    .unwrap();
+    h.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups;").unwrap();
+    let refused = h.person(request.clone());
+    assert!(refused["message"].as_str().unwrap().contains("child thread"), "{refused}");
+    h.assert_at(&request["from"]);
+    h.db.execute_batch("DELETE FROM promotions;").unwrap();
+    h.project(request.clone());
+    h.assert_at(&request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_running_or_unconfirmed_project_action_blocks_a_move() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let groups = h.dir.0.join("groups");
+    let owner = groups.join("threads").join(&h.target);
+    let action = owner.join("project-action");
+    fs::create_dir_all(&action).unwrap();
+    fs::write(groups.join("cgroup.procs"), "").unwrap();
+    for group in [&owner, &action] {
+        fs::write(group.join("cgroup.procs"), "").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        fs::write(group.join("cgroup.kill"), "").unwrap();
+    }
+    h.svc.set_cgroup_root_for_test(groups, &mut h.log);
+    let events = action.join("cgroup.events");
+    for status in [Some("populated 1\n"), None] {
+        match status {
+            Some(status) => fs::write(&events, status).unwrap(),
+            None => fs::remove_file(&events).unwrap(),
+        }
+        let refused = h.person(request.clone());
+        assert_eq!(refused["code"], "project-error", "{status:?} {refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains("project action"),
+            "{refused}"
+        );
+        h.assert_at(&request["from"]);
+    }
+    fs::write(&events, "populated 0\n").unwrap();
+    h.project(request.clone());
+    h.assert_at(&request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}

@@ -132,6 +132,10 @@ impl<'a> Recorded<'a> {
         self.store.thread_copy(thread)
     }
 
+    pub(super) fn child_thread(&self, thread: &str) -> Result<bool, ProjectError> {
+        self.store.child_thread(thread)
+    }
+
     pub(super) fn copy_for_move(
         &self,
         request: &crowbar_protocol::lever::MoveToProject,
