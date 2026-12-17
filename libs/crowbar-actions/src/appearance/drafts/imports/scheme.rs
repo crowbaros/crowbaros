@@ -250,9 +250,25 @@ pub(super) fn read(path: &Path, system: System) -> Result<Palette, ActionError> 
         None => super::tone(base[0], base[5], &mut inferred),
         _ => return Err(malformed()),
     };
-    inferred.push("Elevated, Line, Accent, On accent, Focus, Hover, Pressed, Danger, Warning, Success, Punctuation and ANSI colors".into());
+    let mapping = match system {
+        System::Base16 => {
+            inferred.push("Elevated, Line, Accent, On accent, Focus, Hover, Pressed, Danger, Warning, Success, Punctuation and ANSI colors".into());
+            None
+        }
+        System::Base24 => {
+            inferred.push(
+                "Elevated, Line, Accent, On accent, Focus, Hover, Pressed, Danger, Warning, Success and Punctuation"
+                    .into(),
+            );
+            Some(super::Mapping {
+                desktop: "base10 → Elevated · base11 → On accent · base06 → Focus".into(),
+                terminal: "ANSI 9–14 use base12, base14, base13, base16, base17 and base15.".into(),
+            })
+        }
+    };
     Ok(Palette {
         source,
+        mapping,
         name,
         credits: credits.join(" · "),
         tone,

@@ -198,6 +198,7 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
     skipped.sort();
     let mut palette = Palette {
         source: format!("Omarchy · {name} · {FILE}"),
+        mapping: None,
         name,
         credits: credit.join(" · "),
         tone,

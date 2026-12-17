@@ -77,32 +77,50 @@ enum ExportPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Mapping {
+    desktop: String,
+    terminal: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportReport {
     source: String,
     pub(super) credits: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::settings_store::deserialize_some"
+    )]
+    mapping: Option<Mapping>,
     inferred: String,
     skipped: String,
     export: ExportPolicy,
 }
 
 impl ImportReport {
-    pub fn rows(&self) -> [(&'static str, &str); 5] {
+    pub fn rows(&self) -> Vec<(&'static str, &str)> {
+        let mut rows = vec![("Source", self.source.as_str()), ("Credits", self.credits.as_str())];
+        if let Some(mapping) = &self.mapping {
+            rows.push(("Desktop", &mapping.desktop));
+            rows.push(("Terminal", &mapping.terminal));
+        }
         let export = match self.export {
             ExportPolicy::PrivatePictures => {
                 "Imported pictures stay private. Share colors only with permission and keep the credits."
             }
         };
-        [
-            ("Source", &self.source),
-            ("Credits", &self.credits),
-            ("Inferred", &self.inferred),
-            ("Skipped", &self.skipped),
-            ("Export", export),
-        ]
+        rows.push(("Inferred", &self.inferred));
+        rows.push(("Skipped", &self.skipped));
+        rows.push(("Export", export));
+        rows
     }
 
     pub(super) fn valid(&self) -> bool {
         public_label_issue(&self.credits).is_none()
+            && self.mapping.as_ref().is_none_or(|mapping| {
+                public_label_issue(&mapping.desktop).is_none() && public_label_issue(&mapping.terminal).is_none()
+            })
             && self
                 .rows()
                 .iter()
@@ -113,6 +131,7 @@ impl ImportReport {
 struct Palette {
     name: String,
     source: String,
+    mapping: Option<Mapping>,
     credits: String,
     tone: Appearance,
     colors: ThemeColors,
@@ -130,6 +149,7 @@ pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
     };
     let report = ImportReport {
         source: palette.source,
+        mapping: palette.mapping,
         credits: palette.credits,
         inferred: palette.inferred.join(", "),
         skipped: if palette.skipped.is_empty() {

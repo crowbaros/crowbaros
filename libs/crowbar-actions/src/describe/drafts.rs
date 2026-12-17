@@ -108,7 +108,10 @@ fn info() -> Value {
         "required":["id","name","revision","study","variant","accent","samples","pictures","selected"],
         "properties":{
             "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"artwork":{"const":true},"study":study(),"variant":variant(),"accent":accent(),
-            "import":{"type":"object","required":["source","credits","inferred","skipped","export"],"maxProperties":5,"properties":{"export":{"const":"private-pictures"}},"additionalProperties":{"type":"string"}},
+            "import":{"type":"object","required":["source","credits","inferred","skipped","export"],"additionalProperties":false,
+                "properties":{"source":{"type":"string"},"credits":{"type":"string"},"inferred":{"type":"string"},
+                    "skipped":{"type":"string"},"export":{"const":"private-pictures"},
+                    "mapping":{"type":"object","required":["desktop","terminal"],"maxProperties":2,"additionalProperties":{"type":"string"}}}},
             "samples":{"type":"array","minItems":1,"maxItems":8,"items":accent()},
             "pictures":{"type":"integer","minimum":0,"maximum":PICTURE_LIMIT},
             "selected":{"type":["integer","null"],"minimum":0,"maximum":PICTURE_LIMIT-1,"description":"First wallpaper index, from zero. Null for no pictures."}
@@ -206,11 +209,11 @@ pub(super) fn create(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Create an editable Theme Studio draft.",
-        "Start blank or use one source. Use from for a catalog variant, image for a picture or import for Base16 YAML or an Omarchy folder or colors.toml. Review inferred roles and skipped data. No scripts run. Pictures stay private. Check permission and keep credits when sharing colors. The source, catalog and desktop stay unchanged.",
+        "Start blank or use one source. Use from for a catalog variant, image for a picture or import for Base16 or Base24 YAML, an Omarchy folder or colors.toml. Review the mapping, inferred roles and skipped data. No scripts run. Pictures stay private. Check permission and keep credits when sharing colors. The source, catalog and desktop stay unchanged.",
         json!({"type":"object","additionalProperties":false,"required":["name"],
             "properties":{"name":name(),"from":super::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent(),
                 "import":{"type":"object","required":["format","path"],"additionalProperties":false,
-                    "properties":{"format":{"enum":["omarchy","base16"]},"path":{"type":"string","pattern":"^/"}}}}}),
+                    "properties":{"format":{"enum":["omarchy","base16","base24"]},"path":{"type":"string","pattern":"^/"}}}}}),
         info(),
     )
 }
