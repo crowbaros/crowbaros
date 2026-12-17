@@ -107,7 +107,7 @@ fn check_creation(
     copies: &Path,
 ) -> Result<Option<PathBuf>, ProjectError> {
     let (destination, overlaps) = resolve_location(path, reserved)?;
-    if destination.starts_with(copies) && overlaps {
+    if destination.starts_with(copies) {
         return Err(ProjectError::Filesystem(
             "Choose a project folder outside the managed copy.".into(),
         ));
