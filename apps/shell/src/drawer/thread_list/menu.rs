@@ -218,6 +218,7 @@ impl AgentSurface {
             reply,
             message: None,
             query: None,
+            from_row: false,
             at,
             row: matches!(kind, RowKind::Project { .. }).then_some(0),
             copy_open: false,
@@ -248,21 +249,33 @@ impl AgentSurface {
     pub(in crate::drawer) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = &self.model.read(cx).agent;
         let state = controller.state();
-        if controller.project_form_open() || state.is_busy() || controller.fork_folders_open() {
+        if controller.project_form_open()
+            || state.is_busy()
+            || controller.fork_folders_open()
+            || controller.confirm_delete()
+            || controller.confirm_promotion()
+            || self.has_quote_popover()
+        {
             return;
         }
         let navigation = self.navigation();
         let focused = navigation
             .focused(window)
             .and_then(|index| navigation.rows[index].id.strip_prefix("thread:"));
-        let Some(thread) = focused.or_else(|| state.thread().filter(|_| !state.list_view())) else {
+        let from_row = focused.is_some();
+        let Some(thread) = focused
+            .or_else(|| state.thread().filter(|_| !state.list_view()))
+            .map(str::to_owned)
+        else {
             return;
         };
+        self.dispatch_intent(AgentIntent::CommandsOpened, window, cx);
         let size = window.viewport_size();
         let at = point((size.width - px(MENU_WIDTH)) / 2., (size.height * 0.16).min(px(120.)));
-        self.open_thread_menu(thread.to_string(), at, window, cx);
+        self.open_thread_menu(thread, at, window, cx);
         if let Some(menu) = &mut self.thread_menu {
             menu.query = Some(String::new());
+            menu.from_row = from_row;
             menu.row = Some(0);
         }
     }
@@ -423,6 +436,10 @@ impl AgentSurface {
                 key if key.len() == 1 && query.len() < 32 => {
                     query.push_str(key);
                     menu.row = Some(0);
+                }
+                "escape" if menu.from_row => {
+                    self.dismiss_row_menu(window, cx);
+                    return true;
                 }
                 "escape" => {
                     self.close_thread_menu(cx);

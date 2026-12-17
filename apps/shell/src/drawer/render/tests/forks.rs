@@ -520,3 +520,153 @@ fn a_wide_split_header_offers_fork_beside_its_other_actions(cx: &mut TestAppCont
     activate(win, "Fork · Through reply 2");
     check_fork(&view, win, 2, json!("reply"));
 }
+
+fn focused_label(win: &mut VisualTestContext) -> Option<String> {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    tree.nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .and_then(|(_, n)| n.label().map(str::to_owned))
+}
+
+fn arrow_to_row(win: &mut VisualTestContext, title: &str) {
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    assert!(
+        (0..8).any(|_| {
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let found = tree.nodes.iter().any(|(id, node)| {
+                *id == tree.focus && node.role() == Role::ListItem && node.label().is_some_and(|l| l.starts_with(title))
+            });
+            if !found {
+                win.simulate_keystrokes("down");
+            }
+            found
+        }),
+        "{title}"
+    );
+}
+
+#[gpui::test]
+fn escape_from_ctrl_k_returns_to_the_row_or_the_composer_it_was_opened_from(cx: &mut TestAppContext) {
+    for width in [360., 1100.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        if width < 760. {
+            win.simulate_keystrokes("ctrl-l");
+            win.run_until_parked();
+        }
+        if view.read_with(win, |v, _| {
+            !controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "thread:source")
+        }) {
+            click_drawer_control(&view, win, "project-heading:site");
+        }
+        arrow_to_row(win, "Choose a day");
+        win.simulate_keystrokes("ctrl-k");
+        win.run_until_parked();
+        check_action(win, "Fork · Through reply 2", true);
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.thread_menu.is_none()));
+        assert!(
+            focused_label(win).is_some_and(|l| l.starts_with("Choose a day")),
+            "{width}: {:?}",
+            focused_label(win)
+        );
+        if width >= 760. {
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            win.simulate_keystrokes("ctrl-k escape");
+            win.run_until_parked();
+            win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        }
+    }
+}
+
+#[gpui::test]
+fn ctrl_k_replaces_the_header_and_share_menus_and_waits_out_a_confirmation_or_a_quote(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let commands =
+        |view: &Entity<AgentSurface>, win: &mut VisualTestContext| view.read_with(win, |v, _| v.thread_menu.is_some());
+    click_drawer_control(&view, win, "thread-more");
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    assert!(commands(&view, win));
+    view.read_with(win, |v, cx| {
+        assert!(!v.model.read(cx).agent.render_snapshot().header_menu);
+    });
+    check_action(win, "Fork · Through reply 2", true);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Make a project")));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+
+    click_drawer_control(&view, win, "share-clipboard");
+    view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.share_menu_open()));
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    assert!(commands(&view, win));
+    view.read_with(win, |v, cx| assert!(!v.model.read(cx).agent.share_menu_open()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::AskDelete, w, cx)));
+    win.run_until_parked();
+    view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.confirm_delete()));
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    assert!(!commands(&view, win));
+    view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.confirm_delete()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| assert!(!v.model.read(cx).agent.confirm_delete()));
+
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+            let segment = v
+                .quotes
+                .last_frame
+                .borrow()
+                .segments
+                .iter()
+                .find(|s| s.display_text == "Monday")
+                .unwrap()
+                .clone();
+            let anchor = SelectionPoint {
+                segment: segment.segment_ix,
+                offset: 0,
+            };
+            v.quotes.selection = Some(ThreadSelection {
+                scope: segment.scope,
+                anchor,
+                head: SelectionPoint { offset: 6, ..anchor },
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            assert!(v.open_quote_popover_from_selection(w, cx));
+        });
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    assert!(!commands(&view, win));
+    assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+}
+
+#[gpui::test]
+fn ctrl_k_waits_out_the_question_before_a_side_is_made_independent(cx: &mut TestAppContext) {
+    let (view, win) = super::waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "ask-promotion");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.thread_menu.is_none());
+        assert!(v.model.read(cx).agent.confirm_promotion());
+    });
+}

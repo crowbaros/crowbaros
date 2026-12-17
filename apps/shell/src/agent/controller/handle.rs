@@ -1341,6 +1341,12 @@ impl AgentController {
                     &mut effects,
                 );
             }
+            AgentIntent::CommandsOpened => {
+                self.unfolded.header_menu = false;
+                self.shares.close_share_menu();
+                effects.push(AgentEffect::SyncAgentView);
+                effects.push(AgentEffect::NotifyDrawer);
+            }
             AgentIntent::PickerOpened => {
                 self.fetches.picker_opened();
                 self.shares.close_share_menu();

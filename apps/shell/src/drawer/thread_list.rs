@@ -98,6 +98,7 @@ pub(crate) struct ThreadMenu {
     reply: Option<u64>,
     message: Option<ForkPoint>,
     query: Option<String>,
+    from_row: bool,
     /// Where the pointer was, or the row is, from the surface's corner.
     pub(crate) at: Point<Pixels>,
     /// The item the keys are on, counted through the menu's groups.
