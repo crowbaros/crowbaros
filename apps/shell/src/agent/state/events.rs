@@ -1278,7 +1278,6 @@ impl AgentState {
                 }
                 self.settings_error = snapshot.settings_error;
                 changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
-                self.recompute_default_instance();
                 if let Some(inst) = self.active_free_models_instance()
                     && self.free_hosted_models != inst.config.free_hosted_models
                 {

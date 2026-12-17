@@ -965,7 +965,6 @@ impl AgentState {
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
         changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick);
-        self.recompute_default_instance();
         self.reset_catalog_for_instance_switch(prev_active);
         if free_changed || harness_came_up {
             self.offer_known = false;

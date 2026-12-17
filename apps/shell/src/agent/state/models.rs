@@ -587,7 +587,7 @@ impl AgentState {
         ((self.offer_known || !self.models.is_empty()) && shown == Some(instance)).then_some(self.models.as_slice())
     }
 
-    pub(super) fn recompute_default_instance(&mut self) {
+    fn recompute_default_instance(&mut self) {
         let is_enabled =
             |id: &str| self.enabled_instance_ids.is_empty() || self.enabled_instance_ids.iter().any(|e| e == id);
         self.default_instance = self
@@ -652,56 +652,42 @@ impl AgentState {
     }
 
     pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
-        let prev_mode = self.new_thread.settings.mode.clone();
-        let prev_server_model = self
-            .new_thread
-            .settings
-            .model
-            .clone()
-            .or_else(|| self.server_last_pick.model.clone());
-        let defaults_changed = self.new_thread.settings != *new_thread || self.server_last_pick != *last_pick;
-        if !defaults_changed {
-            return false;
-        }
         let previous = (self.draft_project().is_some() && !self.sending).then(|| self.resolved_start());
-        let mut changed = defaults_changed;
-        self.new_thread.settings = new_thread.clone();
-        self.server_last_pick = last_pick.clone();
-        if let Some(ref mode) = new_thread.mode {
-            if self.default_mode.as_deref() != Some(mode.as_str()) {
-                self.default_mode = Some(mode.clone());
-                changed = true;
-            }
-        } else if prev_mode.is_some() && self.default_mode.as_deref() != Some("ask-first") {
-            self.default_mode = Some("ask-first".to_string());
-            changed = true;
+        let previous_instance = self.default_instance.clone();
+        let defaults_changed = self.new_thread.settings != *new_thread || self.server_last_pick != *last_pick;
+        if defaults_changed {
+            self.update_starting_picks(new_thread, last_pick);
+            self.new_thread.settings.clone_from(new_thread);
+            self.server_last_pick.clone_from(last_pick);
         }
-        // Explicit `new_thread` overrides `last_pick`; `last_pick` only applies to the same pinned harness.
-        let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;
-        if let Some(ref model) = new_thread.model {
-            if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != new_thread.effort {
-                changed = true;
-            }
-            self.last_model = Some(model.clone());
-            self.last_effort.clone_from(&new_thread.effort);
-        } else if last_pick_matches_start && let Some(ref model) = last_pick.model {
-            if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != last_pick.effort {
-                changed = true;
-            }
-            self.last_model = Some(model.clone());
-            self.last_effort.clone_from(&last_pick.effort);
-        } else if (prev_server_model.is_some() || !last_pick_matches_start)
-            && (self.last_model.is_some() || self.last_effort.is_some())
-        {
-            self.last_model = None;
-            self.last_effort = None;
-            changed = true;
-        }
+        self.recompute_default_instance();
         if previous.is_some_and(|before| before != self.resolved_start()) {
             self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
             self.modes_loading = false;
         }
-        changed
+        defaults_changed || previous_instance != self.default_instance
+    }
+
+    fn update_starting_picks(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) {
+        if new_thread.mode.is_some() {
+            self.default_mode.clone_from(&new_thread.mode);
+        } else if self.new_thread.settings.mode.is_some() {
+            self.default_mode = Some("ask-first".to_string());
+        }
+        let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;
+        if new_thread.model.is_some() {
+            self.last_model.clone_from(&new_thread.model);
+            self.last_effort.clone_from(&new_thread.effort);
+        } else if last_pick_matches_start && last_pick.model.is_some() {
+            self.last_model.clone_from(&last_pick.model);
+            self.last_effort.clone_from(&last_pick.effort);
+        } else if self.new_thread.settings.model.is_some()
+            || self.server_last_pick.model.is_some()
+            || !last_pick_matches_start
+        {
+            self.last_model = None;
+            self.last_effort = None;
+        }
     }
 
     /// Mirrors Lever's `models_chosen()` rule on `Event::Instances` until `Status`/`Offer` arrives.

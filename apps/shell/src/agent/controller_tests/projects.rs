@@ -1503,6 +1503,57 @@ fn an_echo_of_a_picker_choice_does_not_cancel_the_effort_query_for_that_choice()
 }
 
 #[test]
+fn a_pinned_harness_losing_the_project_mode_cancels_a_pending_folder_check() {
+    use crate::agent::slash::Run;
+    for update in ["instances", "status", "order"] {
+        let mut ctrl = project_controller();
+        let AgentEvent::Instances(mut settings) = settings_event() else {
+            unreachable!()
+        };
+        settings.new_thread.model = None;
+        settings.new_thread.effort = None;
+        settings.new_thread.instance = (update != "order").then(|| "opencode".into());
+        settings.instances.reverse();
+        ctrl.handle_event(AgentEvent::Instances(settings.clone()));
+        let mut project = saved("one", "/work/Books");
+        project.start.mode = Some("ask-first".into());
+        ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+            instance: "opencode".into(),
+            model: "acme/large".into(),
+        }));
+        assert_eq!(ctrl.state().pending_instance(), Some("opencode"));
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("ask-first"));
+        let scope = ctrl.state().catalog_scope();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Review the last chapter".into()));
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        assert!(ctrl.render_snapshot().checking_start);
+        let changed = if update == "status" {
+            let mut info = status(true, true);
+            info.harness_ids = vec!["other".into(), "opencode".into()];
+            info.new_thread = settings.new_thread;
+            info.new_thread.instance = Some("other".into());
+            AgentEvent::Status(info)
+        } else {
+            if update == "order" {
+                settings.instances.reverse();
+            } else {
+                settings.new_thread.instance = Some("other".into());
+            }
+            AgentEvent::Instances(settings)
+        };
+        no_start(&ctrl.handle_event(changed));
+        assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+        assert!(!ctrl.render_snapshot().checking_start, "{update}");
+        no_start(&ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer()))));
+        assert_eq!(ctrl.current_draft(), "Review the last chapter");
+        assert!(ctrl.state().error().is_some_and(|e| e.contains("again")));
+    }
+}
+
+#[test]
 fn a_changed_inherited_start_does_not_submit_a_draft_waiting_for_folder_capabilities() {
     let mut ctrl = project_controller();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
