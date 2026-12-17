@@ -1918,29 +1918,40 @@ impl Service {
             .min()
     }
 
-    pub(super) fn advance_changes(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let mut events = Vec::new();
-        for finished in self.turns.changes.advance() {
-            let changes::Finished {
-                thread,
-                turn,
-                target,
-                result,
-            } = finished;
-            let Some(current) = self.change_target(&thread, turn, log) else {
-                continue;
-            };
-            if current.project != target.project || current.id != target.id {
-                continue;
-            }
-            let summary = result.filter(|_| current == target).and_then(|comparison| {
-                self.record()
-                    .save_changes(&target, &comparison)
-                    .map_err(|err| store_failed(log, err.message()))
-                    .ok()
-            });
-            events.push(changes_event(&thread, turn, summary));
+    fn record_changes(&mut self, finished: changes::Finished, log: &mut Log) -> Option<Broadcast> {
+        let changes::Finished {
+            thread,
+            turn,
+            target,
+            result,
+        } = finished;
+        let current = self.change_target(&thread, turn, log)?;
+        if current.project != target.project || current.id != target.id {
+            return None;
         }
+        let summary = result.filter(|_| current == target).and_then(|comparison| {
+            self.record()
+                .save_changes(&target, &comparison)
+                .map_err(|err| store_failed(log, err.message()))
+                .ok()
+        });
+        Some(changes_event(&thread, turn, summary))
+    }
+
+    pub(super) fn close_changes(&mut self, log: &mut Log) {
+        for finished in self.turns.changes.close() {
+            self.record_changes(finished, log);
+        }
+    }
+
+    pub(super) fn advance_changes(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events: Vec<_> = self
+            .turns
+            .changes
+            .advance()
+            .into_iter()
+            .filter_map(|finished| self.record_changes(finished, log))
+            .collect();
         let ready: Vec<_> = self
             .turns
             .working_turns()

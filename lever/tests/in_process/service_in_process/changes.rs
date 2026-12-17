@@ -215,6 +215,24 @@ fn pending_deletion_hides_changes_and_deletion_removes_them() {
 }
 
 #[test]
+fn a_clean_shutdown_immediately_after_done_keeps_the_last_comparison() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "final draft\n").unwrap();
+    h.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: h.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    let mut h = h.restart();
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+final draft\n");
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn an_interrupted_capture_is_unavailable_after_restart() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);

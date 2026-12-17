@@ -178,6 +178,24 @@ impl History {
         });
         finished
     }
+
+    pub(super) fn close(&mut self) -> Vec<Finished> {
+        self.active
+            .drain()
+            .filter_map(|(thread, capture)| {
+                let Phase::Finishing(worker) = capture.phase else {
+                    return None;
+                };
+                let remaining = worker.until.saturating_duration_since(Instant::now());
+                Some(Finished {
+                    thread,
+                    turn: capture.turn,
+                    target: capture.target,
+                    result: worker.answer.recv_timeout(remaining).ok(),
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

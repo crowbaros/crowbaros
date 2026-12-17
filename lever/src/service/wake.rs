@@ -291,6 +291,7 @@ impl Service {
         self.stop_harness_slots("on Lever stop", log);
         self.finish_departures(log);
         self.stop_title_runs();
+        self.close_changes(log);
         self.close_record(log)
     }
 }
