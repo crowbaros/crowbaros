@@ -82,7 +82,11 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> bool {
-        self.store.catalog_folder_matches(thread, folders).unwrap_or(false)
+        self.check_catalog_folder(thread, folders).unwrap_or(false)
+    }
+
+    pub(super) fn check_catalog_folder(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        self.store.catalog_folder_matches(thread, folders)
     }
 
     pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {

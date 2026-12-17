@@ -34,7 +34,7 @@ use crowbar_protocol::lever::{
 };
 use std::collections::HashSet;
 
-type CheckedStarts = [(AutomaticStart, Option<Vec<Folder>>)];
+type CheckedStarts = [(AutomaticStart, Option<Result<Vec<Folder>, ProjectError>>)];
 
 enum StartFolder {
     Ready(Option<FolderFingerprint>),
@@ -455,7 +455,18 @@ impl Service {
     /// Lever cannot begin now is tried again at the next pass.
     pub(super) fn drain_queues(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        let wanted: Vec<String> = self.turns.threads_wanting_drain().map(|(tid, _)| tid.clone()).collect();
+        let wanted: Vec<String> = self
+            .turns
+            .threads_wanting_drain()
+            .filter(|(tid, delay)| {
+                checked.is_empty()
+                    || delay.is_zero() && !self.turns.is_drain_stuck(tid)
+                    || checked
+                        .iter()
+                        .any(|(start, _)| start.thread == **tid && start.queued.is_some())
+            })
+            .map(|(tid, _)| tid.clone())
+            .collect();
         for thread_id in wanted {
             self.drain_queue(&thread_id, Drain::Automatic(checked), &mut broadcasts, log);
         }
@@ -510,13 +521,17 @@ impl Service {
             cwd: meta.cwd,
             queued: queued.map(str::to_owned),
         };
-        if let Some((_, folders)) = checked.iter().find(|(target, _)| *target == start) {
-            let Some(folders) = folders
-                .as_ref()
-                .filter(|f| self.recorded().catalog_folder_matches(thread, f))
-            else {
-                return StartFolder::Changed;
+        if let Some((_, result)) = checked.iter().find(|(target, _)| *target == start) {
+            let folders = match result {
+                Some(Ok(folders)) => folders,
+                None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
+                Some(Err(_)) => return StartFolder::Changed,
             };
+            match self.recorded().check_catalog_folder(thread, folders) {
+                Ok(true) => {}
+                Ok(false) => return StartFolder::Changed,
+                Err(_) => return StartFolder::Retry,
+            }
             let folder = FolderFingerprint::checked(folders);
             let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
                 return StartFolder::Retry;
@@ -691,31 +706,32 @@ impl Service {
                 self.record().keep_return(target, false);
                 continue;
             }
-            let text = match self.review_delivery(&target) {
-                Ok(ReviewDelivery::Send(text)) => text,
+            let delivery = match self.review_delivery(&target) {
+                Ok(ReviewDelivery::Send(text)) => match self.automatic_folder(parent, None, checked) {
+                    StartFolder::Ready(folder) => Some((text, folder)),
+                    StartFolder::Changed => None,
+                    status => {
+                        self.record().keep_return(target, matches!(status, StartFolder::Retry));
+                        continue;
+                    }
+                },
                 Ok(ReviewDelivery::Wait) => {
                     self.record().keep_return(target, false);
                     continue;
                 }
-                Ok(ReviewDelivery::Hold) => {
-                    if let Err(err) = self.record().hold_review(&target) {
-                        store_failed(log, &err);
-                        self.record().keep_return(target, true);
-                    }
-                    continue;
-                }
+                Ok(ReviewDelivery::Hold) => None,
                 Err(err) => {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
                     continue;
                 }
             };
-            let folder = match self.automatic_folder(parent, None, checked) {
-                StartFolder::Ready(folder) => folder,
-                status => {
-                    self.record().keep_return(target, matches!(status, StartFolder::Retry));
-                    continue;
+            let Some((text, folder)) = delivery else {
+                if let Err(err) = self.record().hold_review(&target) {
+                    store_failed(log, &err);
+                    self.record().keep_return(target, true);
                 }
+                continue;
             };
             let outcome = match SendRequest::to_thread(parent, &text) {
                 Ok(mut request) => {

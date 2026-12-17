@@ -147,7 +147,7 @@ impl Service {
                     client, request, cwd, ..
                 } => self.checked_destination(client, *request, &cwd, result.destination, log),
                 ProjectCheck::Automatic { start, .. } => {
-                    starts.push((start, result.destination.and_then(Result::ok)));
+                    starts.push((start, result.destination));
                     continue;
                 }
                 ProjectCheck::Capture { id, cwd, .. } => {

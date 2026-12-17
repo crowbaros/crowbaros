@@ -240,26 +240,81 @@ fn a_wait_keeps_its_event_when_the_project_changes_and_obeys_a_stop_during_verif
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 }
 
+fn assigned_project(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
+    let (mut svc, handle, mut log, db, child) = assigned_turn(dir);
+    let idle = svc.wait_poll_fds().len();
+    let cwd = book.0.to_str().unwrap();
+    db.execute("UPDATE threads SET cwd=?1,mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent'", [cwd]).unwrap();
+    db.execute("UPDATE tasks SET cwd=?1", [cwd]).unwrap();
+    db.execute(
+        "UPDATE task_groups SET delivery='collecting',folder_id=?1",
+        [folder_identity(&book.0)],
+    )
+    .unwrap();
+    register(&mut svc, &mut log, book);
+    finish_checks(&mut svc, &mut log, idle);
+    handle.take_calls();
+    read_neon(&mut svc, &handle, &mut log, book);
+    handle.take_calls();
+    (svc, handle, log, db, child)
+}
+
+fn finish_one_check(svc: &mut Service, log: &mut Log, idle: &[i32]) {
+    let extra: Vec<_> = svc
+        .wait_poll_fds()
+        .into_iter()
+        .filter(|fd| !idle.contains(fd))
+        .collect();
+    let [fd] = extra.as_slice() else {
+        panic!("expected one folder check")
+    };
+    let mut fds = [libc::pollfd {
+        fd: *fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(crowbar_lever::sys::poll(&mut fds, 3000).unwrap(), 1);
+    assert!(svc.on_wake(log).replies.is_empty());
+}
+
+#[test]
+fn a_failed_queue_and_a_changed_task_folder_do_not_restart_each_others_checks() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let other = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_project(&dir, &book);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &other);
+    let message = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    assert_eq!(
+        svc.handle_request(5, true, false, &message, &mut log).reply.unwrap()["reply"],
+        "queued"
+    );
+    let idle = svc.wait_poll_fds();
+    replace_project(&dir, &book);
+    refuse_turn_commit(&db);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    finish_one_check(&mut svc, &mut log, &idle);
+    assert_eq!(task_delivery(&db), "ready");
+    finish_one_check(&mut svc, &mut log, &idle);
+    assert_eq!(svc.wait_poll_fds(), idle);
+    assert_eq!(task_delivery(&db), "held");
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    assert!(handle.take_calls().is_empty());
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    svc.on_wake(&mut log);
+    finish_one_check(&mut svc, &mut log, &idle);
+    assert_continued(&handle);
+    assert_eq!(svc.wait_poll_fds(), idle);
+    assert_eq!(task_delivery(&db), "held");
+}
+
 #[test]
 fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents_catalog() {
     for stop in [false, true] {
         let dir = TempDir::new();
         let book = TempDir::new();
-        let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
-        let idle = svc.wait_poll_fds().len();
-        let cwd = book.0.to_str().unwrap();
-        db.execute("UPDATE threads SET cwd=?1,mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent'", [cwd]).unwrap();
-        db.execute("UPDATE tasks SET cwd=?1", [cwd]).unwrap();
-        db.execute(
-            "UPDATE task_groups SET delivery='collecting',folder_id=?1",
-            [folder_identity(&book.0)],
-        )
-        .unwrap();
-        register(&mut svc, &mut log, &book);
-        finish_checks(&mut svc, &mut log, idle);
-        handle.take_calls();
-        read_neon(&mut svc, &handle, &mut log, &book);
-        handle.take_calls();
+        let (mut svc, handle, mut log, db, child) = assigned_project(&dir, &book);
         let idle = svc.wait_poll_fds().len();
         finish_turn(&mut svc, &handle, &mut log, &child, 1);
         svc.on_wake(&mut log);
