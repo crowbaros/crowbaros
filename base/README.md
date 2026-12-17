@@ -535,8 +535,11 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   `/etc/chromium/native-messaging-hosts/com.crowbaros.quote.json` and
   `/etc/opt/chrome/native-messaging-hosts/com.crowbaros.quote.json` that run
   `/usr/local/lib/crowbaros/crowbar-quote-native-host`
-  (`crowbar quote --native-messaging`). Right-clicking a text selection, a mixed
-  text+image selection (up to 6 rendered `<img>` elements), or an image sends
+  (`crowbar quote --native-messaging`). Its `Quote` menu item carries the
+  CrowbarOS app icon, rendered into `desktop/chromium-quote/icons/` from
+  `docs/branding/crowbaros-brand-kit/logos/svg/crowbaros-app-icon.svg`.
+  Right-clicking a text selection, a mixed text+image selection (up to 6
+  rendered `<img>` elements), or an image sends
   the quote with exact page URL and title to the shell's `/run/crowbar-quote/socket`,
   where the shell enriches it with the active browser window's Fulcrum
   `window_id` and `workspace`. Because managed policies apply system-wide,
