@@ -217,6 +217,23 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
     );
     click_drawer_control(&view, win, "change-file:1:23");
     check_button(win, "Added pages/23.txt", true);
+    receive(
+        &view,
+        win,
+        json!({"reply":"changes","thread":"parent","turn":1,"file":23,
+            "diff":"@@ -0,0 +1,4 @@\n+one\n+two\n+three\n+four\n"}),
+    );
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let (expanded, viewport) = bounds(win, "change-diff:1:23");
+    assert!(bounds(win, "change-file:1:23").0.top() >= viewport.top());
+    assert!(
+        expanded.bottom() <= viewport.bottom() - px(16.),
+        "The open comparison should clear the fade above the composer, {expanded:?} {viewport:?}"
+    );
+    win.simulate_keystrokes("home");
+    win.run_until_parked();
+    assert!(bounds(win, "change-file:1:0").0.top() >= viewport.top());
 }
 
 #[gpui::test]

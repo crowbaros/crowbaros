@@ -671,13 +671,16 @@ impl AgentSurface {
         self.scroll.active.near_bottom()
     }
 
-    fn reveal_thread_button(&self, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let handle = if self.scroll.change_turn.is_some() {
+    fn thread_scroll(&self) -> &ScrollHandle {
+        if self.scroll.change_turn.is_some() {
             &self.scroll.changes
         } else {
             &self.scroll.active.handle
-        };
-        focus::reveal_on_focus(button, &[handle], window, cx)
+        }
+    }
+
+    fn reveal_thread_button(&self, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        focus::reveal_on_focus(button, &[self.thread_scroll()], window, cx)
     }
 
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {

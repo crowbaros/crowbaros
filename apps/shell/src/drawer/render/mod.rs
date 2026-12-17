@@ -214,11 +214,7 @@ impl Render for AgentSurface {
                 .active
                 .prepare(in_thread.then_some(state), column, controller.place, to_bottom, window);
         }
-        let reading = if changes.is_some() {
-            self.scroll.changes.clone()
-        } else {
-            self.scroll.active.handle.clone()
-        };
+        let reading = self.thread_scroll().clone();
         if let Some(parent) = parent {
             let follow = self.scroll.beside.near_bottom();
             self.scroll

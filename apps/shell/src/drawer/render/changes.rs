@@ -359,6 +359,14 @@ impl AgentSurface {
             .line_height(px(18.))
             .text_color(rgb(p.muted));
         let turn = view.turn;
+        let preview = view
+            .diff
+            .as_ref()
+            .and_then(|(index, read)| (!matches!(read, ChangeRead::Loading)).then_some((turn, *index)));
+        let last = window
+            .use_keyed_state("change-preview", cx, |_, _| std::cell::Cell::new(None))
+            .read(cx)
+            .replace(preview);
         for (index, file) in files.iter().enumerate() {
             let index = index as u32;
             let (kind, color) = match file.kind {
@@ -482,6 +490,11 @@ impl AgentSurface {
                             .child(diff::render(&id, text, sel, p))
                     }
                 });
+                if preview.is_some() && preview != last {
+                    row = row
+                        .relative()
+                        .child(crate::drawer::focus::reveal_picker_row(&[self.thread_scroll()]).bottom(px(-16.)));
+                }
             }
             list = list.child(row);
         }
