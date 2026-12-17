@@ -1100,11 +1100,13 @@ class Desktop(BuildFixture):
         self.assertEqual(commands, [
             ['crowbar', 'theme', 'create', '$name', '--import', 'base16', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'base24', '$path', '--json'],
+            ['crowbar', 'theme', 'create', '$name', '--import', 'ghostty', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
             ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
         ])
         for text in ('private draft', 'Never run', 'credits', 'Apply separately',
-                     'Show the desktop roles and bright ANSI order from `import.mapping`'):
+                     'Show the desktop roles and bright ANSI order from `import.mapping`',
+                     'Never launch Ghostty or change its configuration to import colors.'):
             self.assertIn(text, ' '.join(section.split()))
 
     def test_installed_guides_keep_theme_download_review_and_install_separate(self):

@@ -53,6 +53,10 @@ Create a private draft from the local source the person chooses.
 - For one Base24 YAML file, use
   `crowbar theme create "$name" --import base24 "$path" --json`.
   Show the desktop roles and bright ANSI order from `import.mapping`.
+- For one Ghostty theme file, use
+  `crowbar theme create "$name" --import ghostty "$path" --json`.
+  Show the cursor and selection mapping and any skipped palette entries.
+  Never launch Ghostty or change its configuration to import colors.
 - For an Omarchy folder or its `colors.toml`, use
   `crowbar theme create "$name" --import omarchy "$path" --json`.
 

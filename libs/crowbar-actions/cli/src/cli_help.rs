@@ -79,7 +79,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeCreate | ActionId::ThemeEdit => {
             let arguments = if id == ActionId::ThemeCreate {
-                "<name> [--from <theme-id> | --image <path> | --import omarchy <folder-or-colors.toml>\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>]"
+                "<name> [--from <theme-id> | --image <path> | --import omarchy <folder-or-colors.toml>\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]"
             } else {
                 "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [--color <role>=#rrggbb | --lock-color <role> | --unlock-color <role>\n        | --relink <role> | --companion | --correct]"
             };
