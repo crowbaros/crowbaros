@@ -2039,14 +2039,18 @@ fn many_requests_for_a_long_record_from_a_peer_that_reads_nothing_are_answered_a
     let thread = thread.unwrap();
     drop(first);
 
+    let baseline = resident_kib(lever.pid());
     let mut peer = handshake(&lever.person);
     let request = encode_frame(&json!({ "op": "resume", "thread": thread }));
     peer.write_all(&request.repeat(REQUESTS)).unwrap();
     peer.shutdown(std::net::Shutdown::Write).unwrap();
     std::thread::sleep(Duration::from_millis(500));
 
-    let held = resident_kib(lever.pid());
-    assert!(held < 40 * 1024, "Lever holds {held} KiB for a peer that reads nothing");
+    let grown = resident_kib(lever.pid()).saturating_sub(baseline);
+    assert!(
+        grown < 16 * 1024,
+        "Lever grew by {grown} KiB for a peer that reads nothing"
+    );
 
     for n in 0..REQUESTS {
         let reply = read_frame(&mut peer).unwrap_or_else(|err| panic!("reply {n} was lost: {err}"));
@@ -2097,13 +2101,15 @@ fn a_harness_that_writes_a_line_with_no_end_is_stopped_and_its_turn_interrupted(
             .count()
     };
 
+    let baseline = resident_kib(lever.pid());
     let (thread, turn) = send(&mut peer, None, "Flood");
     let events = turn_events(&mut peer, &thread, turn);
     assert_eq!(text_of(&events), "Before.");
     assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
-    assert!(resident_kib(lever.pid()) < 60 * 1024, "Lever kept the line");
+    let grown = resident_kib(lever.pid()).saturating_sub(baseline);
+    assert!(grown < 12 * 1024, "Lever kept the line: it grew by {grown} KiB");
     assert_eq!(stopped_for_it(&lever), 1, "{}", lever.log_text());
 
     let (thread, turn) = send(&mut peer, None, "To the brim");
