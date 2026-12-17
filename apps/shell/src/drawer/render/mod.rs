@@ -106,6 +106,23 @@ impl AgentSurface {
         self.scroll.header_menu.clone()
     }
 
+    /// Tab or Shift+Tab: to the request chooser first, then an open menu or
+    /// quote, then the header menu, and otherwise along the drawer.
+    fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.request_key(if forward { "down" } else { "up" }, window, cx)
+            || self.thread_menu.is_some()
+            || self.has_quote_popover()
+        {
+            return;
+        }
+        if let Some(keys) = self.header_keys()
+            && self.step_header_menu(&keys, forward, window, cx)
+        {
+            return;
+        }
+        self.step_focus(forward, window, cx);
+    }
+
     fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if forward {
             Window::focus_next
@@ -954,26 +971,8 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Next, w, cx| {
-                if let Some(keys) = this.header_keys()
-                    && this.step_header_menu(&keys, true, w, cx)
-                {
-                    return;
-                }
-                if !this.request_key("down", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
-                    this.step_focus(true, w, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Previous, w, cx| {
-                if let Some(keys) = this.header_keys()
-                    && this.step_header_menu(&keys, false, w, cx)
-                {
-                    return;
-                }
-                if !this.request_key("up", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
-                    this.step_focus(false, w, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &Next, w, cx| this.tab_step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| this.tab_step(false, w, cx)))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
                 if !this.request_key("up", w, cx) && !this.step_share_menu(true, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);

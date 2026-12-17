@@ -868,6 +868,9 @@ impl AgentSurface {
     /// that they reach the menu. Opened with the keys, it starts on its
     /// first item that can be taken.
     fn open_header_menu(&mut self, keys: &HeaderMenuFocus, by_keys: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_open {
+            self.close_picker(false, window, cx);
+        }
         self.action(ThreadAction::HeaderMenu, window, cx);
         keys.from_more.set(by_keys);
         window.focus(&keys.more, cx);

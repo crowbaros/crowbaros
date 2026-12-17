@@ -734,6 +734,7 @@ impl AgentSurface {
                     && !self.navigation().rows.is_empty()
                     && style::layout_for(w.viewport_size().width.into()) == style::Layout::Split
                 {
+                    self.put_away_header_menus(w, cx);
                     self.focus_list_start(w, cx);
                     return true;
                 }

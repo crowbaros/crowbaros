@@ -900,6 +900,9 @@ impl AgentController {
             ThreadAction::Waits => self.unfolded.waits_folded = !self.unfolded.waits_folded,
             ThreadAction::HeaderMenu => {
                 self.unfolded.header_menu = !was_header_menu && self.state.thread_options_available();
+                if self.unfolded.header_menu {
+                    self.shares.close_share_menu();
+                }
             }
             ThreadAction::SignIn => {
                 if self.state.connected()

@@ -1014,6 +1014,100 @@ fn widening_past_more_moves_the_keyboard_from_it_to_the_composer(cx: &mut TestAp
     }
 }
 
+fn waiting_rows() -> Value {
+    let mut rows = rows(Some(2));
+    for owner in ["first", "second"] {
+        rows["threads"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"thread":owner,"title":owner,"waiting":true,"working":true,
+            "pending":[{"link":{"thread":owner,"turn":1,"request":"same"},"title":format!("Continue {owner}?")}]}));
+    }
+    rows
+}
+
+fn on_choice(label: Option<&str>, owner: &str) -> bool {
+    label.is_some_and(|l| l.contains(&format!("Continue {owner}?")))
+}
+
+#[gpui::test]
+fn the_request_chooser_puts_the_header_and_share_menus_away_and_keeps_tab(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    receive(&view, win, waiting_rows());
+    for opener in ["thread-more", "share-clipboard"] {
+        click_drawer_control(&view, win, opener);
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(
+                agent.render_snapshot().header_menu || agent.share_menu_open(),
+                "{opener}"
+            );
+        });
+        let label = press(win, "ctrl-shift-l");
+        assert!(on_choice(label.as_deref(), "first"), "{opener} {label:?}");
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(!agent.render_snapshot().header_menu, "{opener}");
+            assert!(!agent.share_menu_open(), "{opener}");
+        });
+        let label = press(win, "escape");
+        assert!(!on_choice(label.as_deref(), "first"), "{opener} {label:?}");
+    }
+
+    win.simulate_keystrokes("ctrl-shift-l");
+    win.run_until_parked();
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::HeaderMenu, w, cx)));
+    win.run_until_parked();
+    assert!(header_menu_open(&view, win));
+    let label = press(win, "tab");
+    assert!(on_choice(label.as_deref(), "second"), "{label:?}");
+}
+
+#[gpui::test]
+fn tab_stays_with_the_commands_over_a_header_menu(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::HeaderMenu, w, cx)));
+    win.run_until_parked();
+    assert!(header_menu_open(&view, win));
+    let label = press(win, "tab");
+    assert!(view.read_with(win, |v, _| v.thread_menu.is_some()));
+    assert_ne!(label.as_deref(), Some("Fork · Through reply 1"));
+    assert_ne!(label.as_deref(), Some("Act as root"));
+}
+
+#[gpui::test]
+fn ctrl_l_to_the_list_beside_puts_the_header_menu_away(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 760., "child", Some(2));
+    click_drawer_control(&view, win, "thread-more");
+    assert!(header_menu_open(&view, win));
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    assert!(!header_menu_open(&view, win));
+    assert!(view.read_with(win, |v, _| v.thread_menu.is_none()));
+}
+
+#[gpui::test]
+fn the_header_menu_puts_the_share_menu_and_the_picker_away(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    click_drawer_control(&view, win, "share-clipboard");
+    view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.share_menu_open()));
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::HeaderMenu, w, cx)));
+    win.run_until_parked();
+    assert!(header_menu_open(&view, win));
+    view.read_with(win, |v, cx| assert!(!v.model.read(cx).agent.share_menu_open()));
+    press(win, "escape");
+    assert!(!header_menu_open(&view, win));
+
+    click_drawer_control(&view, win, "picker");
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    focus_more(&view, win);
+    press(win, "enter");
+    assert!(header_menu_open(&view, win));
+    assert!(!view.read_with(win, |v, _| v.picker_open));
+}
+
 #[gpui::test]
 fn the_more_button_says_whether_its_menu_is_open(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
