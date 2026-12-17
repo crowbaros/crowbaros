@@ -721,9 +721,12 @@ impl AgentSurface {
         }
         if in_thread && !show_actions {
             bar = bar.child(
-                style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
+                style::untipped_icon_button("agent-thread-more", "more", "More for this thread".into(), true, p)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(controller.header_menu, |b| b.bg(rgb(style::hover_fill(p))))
+                    .when(!controller.header_menu, |b| {
+                        b.tooltip(move |_, cx| cx.new(|_| style::Tip::new("More for this thread", p)).into())
+                    })
                     .child(tracked(&self.frame, "thread-more".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.action(ThreadAction::HeaderMenu, w, cx);

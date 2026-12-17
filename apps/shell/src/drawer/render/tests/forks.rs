@@ -670,3 +670,49 @@ fn ctrl_k_waits_out_the_question_before_a_side_is_made_independent(cx: &mut Test
         assert!(v.model.read(cx).agent.confirm_promotion());
     });
 }
+
+#[gpui::test]
+fn the_more_button_keeps_its_tip_off_the_open_header_menu(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let more = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "thread-more")
+            .unwrap()
+            .1
+    });
+    let tip = |win: &mut VisualTestContext| {
+        win.executor().advance_clock(std::time::Duration::from_millis(800));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        win.debug_bounds("Tip: More for this thread").is_some()
+    };
+    win.simulate_mouse_move(more.center(), None, Default::default());
+    assert!(tip(win));
+    win.simulate_mouse_move(gpui::point(px(20.), px(400.)), None, Default::default());
+    assert!(!tip(win));
+    win.simulate_mouse_move(more.center(), None, Default::default());
+    win.simulate_click(more.center(), Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.model.read(cx).agent.render_snapshot().header_menu);
+    });
+    assert!(!tip(win));
+    win.simulate_mouse_move(more.center() + gpui::point(px(1.), px(0.)), None, Default::default());
+    assert!(!tip(win));
+    win.simulate_keystrokes("escape");
+    win.simulate_mouse_move(gpui::point(px(20.), px(400.)), None, Default::default());
+    assert!(!tip(win));
+    tab_to(win, "More for this thread");
+    win.simulate_mouse_move(more.center(), None, Default::default());
+    assert!(tip(win));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.model.read(cx).agent.render_snapshot().header_menu);
+    });
+    assert!(!tip(win));
+}
