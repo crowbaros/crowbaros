@@ -730,6 +730,8 @@ impl AgentSurface {
                 | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
                 | ThreadAction::BackFromRequest
+                | ThreadAction::Fork { .. }
+                | ThreadAction::OpenOrigin { .. }
                 | ThreadAction::OpenAssignment { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,

@@ -107,6 +107,7 @@ fn no_turn(effects: &[AgentEffect]) {
 
 fn place(composer: bool) -> ReadingPlace {
     ReadingPlace {
+        message: None,
         turn: 1,
         offset: 21,
         distance: 20,

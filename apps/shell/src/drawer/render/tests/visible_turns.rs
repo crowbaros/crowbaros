@@ -301,6 +301,7 @@ fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppCo
         let remember = |thread: &str, turn| AgentIntent::RememberPlace {
             thread: thread.into(),
             place: ReadingPlace {
+                message: None,
                 offset: 0,
                 turn,
                 distance: -20,
@@ -534,6 +535,7 @@ fn a_large_wheel_step_from_a_saved_place_does_not_skip_to_the_end(cx: &mut TestA
         m.agent.handle_intent(AgentIntent::RememberPlace {
             thread: "parent".into(),
             place: ReadingPlace {
+                message: None,
                 offset: 0,
                 turn: 64,
                 distance: -20,

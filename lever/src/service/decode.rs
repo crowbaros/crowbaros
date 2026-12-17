@@ -222,6 +222,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadChanges { .. }
         | ClientRequest::ReadText { .. }
+        | ClientRequest::ForkThread(_)
+        | ClientRequest::ChooseForkCopy(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
@@ -596,6 +598,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "read-text" => read_text(value)?,
+        "fork-thread" => {
+            let Ok(request) = serde_json::from_value(value.clone()) else {
+                return refused("Check the source thread, message and fork key.");
+            };
+            request
+        }
         "resolve-draft" => ClientRequest::ResolveDraft {
             key: draft_key(&value["key"])?,
         },
@@ -688,7 +696,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(_) => return refused("Check the project choices and action definitions."),
             }
         }
-        "create-project-copy" | "project-copies" | "cancel-project-copy" => {
+        "create-project-copy" | "project-copies" | "cancel-project-copy" | "choose-fork-copy" => {
             let Ok(request) = serde_json::from_value(value.clone()) else {
                 return refused("Check the project, key and copy choices.");
             };
@@ -1393,6 +1401,17 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
             },
+            ClientRequest::ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy {
+                thread: "t-one".into(),
+                project: "p-book".into(),
+                copy: "c-edits".into(),
+                original: false,
+            }),
+            ClientRequest::ForkThread(crowbar_protocol::lever::ForkThread {
+                thread: thread(),
+                key: "example".into(),
+                point: None,
+            }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
                 draft_key: Some("a".repeat(32)),

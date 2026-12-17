@@ -1870,9 +1870,18 @@ impl Service {
             if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
             }
-            let fork = (turn == 1 && effective_existing.is_none() && self.review_slot(thread_id).is_some())
-                .then(|| self.recorded().native_side(thread_id, &slot_instance))
-                .flatten();
+            let fork = if self.review_slot(thread_id).is_some() {
+                (turn == 1 && effective_existing.is_none())
+                    .then(|| self.recorded().native_side(thread_id, &slot_instance))
+                    .flatten()
+            } else {
+                self.turns
+                    .working_turn(thread_id)
+                    .filter(|active| {
+                        effective_existing.is_none() && active.handoff_prompt.is_some() && active.move_commit.is_none()
+                    })
+                    .and_then(|_| self.recorded().native_fork(thread_id, turn, &slot_instance))
+            };
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
                 .thread_harness(thread_id)

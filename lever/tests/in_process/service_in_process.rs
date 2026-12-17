@@ -6,6 +6,7 @@ mod catalog;
 mod changes;
 mod copies;
 mod drafts;
+mod forks;
 mod history;
 mod review_returns;
 mod thread_actions;

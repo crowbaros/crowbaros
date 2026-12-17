@@ -555,6 +555,9 @@ pub(crate) enum MenuItem {
     MoveUp,
     MoveDown,
     RecentUse,
+    Fork,
+    Branch,
+    New,
     Rename,
     RegenerateTitle,
     MarkUnread,
@@ -582,6 +585,9 @@ impl MenuItem {
             MenuItem::MoveUp => "move-project-up",
             MenuItem::MoveDown => "move-project-down",
             MenuItem::RecentUse => "recent-use",
+            MenuItem::Fork => "fork",
+            MenuItem::Branch => "branch",
+            MenuItem::New => "new",
             MenuItem::Rename => "rename",
             MenuItem::RegenerateTitle => "regenerate-title",
             MenuItem::MarkUnread => "mark-unread",
@@ -692,7 +698,7 @@ pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<Me
                 connected && has_turns && !busy && !thread.unread,
             ),
         ],
-        vec![entry(MenuItem::Copy, "Copy", true)],
+        vec![entry(MenuItem::Copy, "Copy", true), fork_entry(thread, connected)],
         vec![
             entry(MenuItem::Archive, "Archive thread", connected),
             MenuEntry {
@@ -701,6 +707,39 @@ pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<Me
             },
         ],
     ]
+}
+
+pub(crate) fn fork_label(reply: Option<u64>) -> String {
+    reply.map_or_else(
+        || "Fork · No completed reply".into(),
+        |turn| format!("Fork · Through reply {turn}"),
+    )
+}
+
+pub(crate) fn fork_entry(thread: &ThreadSummary, connected: bool) -> MenuEntry {
+    let enabled = thread.turns > 0
+        && thread.last_reply.is_some()
+        && thread.project_choices.is_empty()
+        && thread.parent.is_none()
+        && !thread.archived;
+    entry(MenuItem::Fork, "Fork", connected && enabled)
+}
+
+pub(crate) fn message_menu(enabled: bool) -> Vec<Vec<MenuEntry>> {
+    vec![vec![entry(MenuItem::Branch, "Branch from here", enabled)]]
+}
+
+pub(crate) fn commands(thread: &ThreadSummary, connected: bool, query: &str) -> Vec<Vec<MenuEntry>> {
+    let query = query.to_ascii_lowercase();
+    let mut entries = vec![
+        fork_entry(thread, connected),
+        entry(MenuItem::New, "New thread", connected),
+        entry(MenuItem::CopyThread, "Copy thread", connected && thread.turns > 0),
+        entry(MenuItem::CopyId, "Copy thread ID", true),
+        entry(MenuItem::CopyPath, "Copy folder path", !thread.cwd.is_empty()),
+    ];
+    entries.retain(|entry| entry.label.to_ascii_lowercase().contains(&query));
+    vec![entries]
 }
 
 /// What the Copy item of `thread`'s menu offers.
@@ -732,6 +771,8 @@ mod tests {
             copy: None,
             side: None,
             order: None,
+            last_reply: Some(2),
+            fork: None,
             project: None,
             project_choices: Vec::new(),
             parent: None,
@@ -1221,7 +1262,7 @@ mod tests {
                     ("Regenerate title", true),
                     ("Mark unread", true)
                 ],
-                vec![("Copy", true)],
+                vec![("Copy", true), ("Fork", true)],
                 vec![("Archive thread", true), ("Delete", true)],
             ]
         );
@@ -1266,7 +1307,12 @@ mod tests {
         assert_eq!((item.label, item.enabled), ("Writing a title…", false));
         assert_eq!(
             off(&enabled(|t| t.turns = 0, true)),
-            vec![MenuItem::RegenerateTitle, MenuItem::MarkUnread, MenuItem::CopyThread]
+            vec![
+                MenuItem::RegenerateTitle,
+                MenuItem::MarkUnread,
+                MenuItem::Fork,
+                MenuItem::CopyThread
+            ]
         );
         assert_eq!(
             enabled(|_| {}, false)

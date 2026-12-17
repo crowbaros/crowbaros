@@ -1123,6 +1123,18 @@ today from the deliveries that establish these guarantees.
   independent thread. A later reply, retry or delayed first send cannot
   advance that boundary. Keep drafts, queues, pending requests and running
   work with the source. Choose the working folder or copy separately.
+  In one transaction, `thread_forks` records the request key and origin
+  and Lever saves the conversation text through that point under the new
+  thread ID. A follow-up is identified by its position among the turn's
+  saved follow-ups. Retain the receipt after deletion so a retry cannot
+  recreate a deleted thread. A fork of a managed copy starts in its
+  registered source folder. Until the first send, the person can choose
+  an available copy of that folder. Launches and forks claim copies
+  through the same unique `threads.copy_id`. Save the verified folder
+  identity and fingerprint in `thread_forks` for Undo. A move releases
+  ownership and keeps this evidence. Recheck the source, copy, Git
+  branch and applicable limits before each prompt. A fork in a copy
+  uses a bounded handoff naming its current working folder.
 - **Origin, control and delivery are separate.** A fork and an independent
   launch record their origins. Neither adds a Stop link. Side adds a
   Stop link and no result delivery. An assignment
@@ -1147,7 +1159,12 @@ today from the deliveries that establish these guarantees.
   of replies and independent cancellation. Otherwise use a separate
   session with a bounded handoff if it can meet the same required limits.
   Report missing context and refuse an unsafe start. A prompt cannot
-  enforce a read-only session.
+  enforce a read-only session. At the first ordinary send, the Codex
+  adapter can verify a short prefix of plain messages against the
+  source's account, folder, saved turn references and text. Check the
+  same prefix on the detached session and rule out an inherited goal
+  before sending. The fallback reads the fork's own saved turns,
+  including when the source has since changed or disappeared.
 - **Keep portable choices apart from execution.** The Agent's home holds
   portable definitions and preferences. Each Lever owns its local folder
   associations, credentials through the existing secret store, permissions,

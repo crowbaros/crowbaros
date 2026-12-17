@@ -1054,6 +1054,23 @@ historical behavior evidence, not a current Fedora workflow.
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
+- To continue independently, choose **Fork** in the thread menu or press
+  `Ctrl+K`, type `fork` and press Enter. The menu shows the last completed
+  reply. You can fork while the Agent works on a later turn. Before the
+  first reply finishes, there is no reply to fork from. To start at an
+  earlier reply, a question or a follow-up, open **…** on that message or
+  right-click it and choose **Branch from here**.
+- The new thread opens with an empty message box in the same project or
+  in **No project**. Follow **From** to the exact message and the link
+  under it to return. The source keeps its draft, pending requests,
+  queued messages, Shares and root allowance. Stop applies to the thread
+  you are looking at.
+- Both threads work in the same folder unless you choose **Separate copy**
+  in the fork before its first send. Choose a saved copy or ask to create
+  one. Only creating a copy can create a Git branch or worktree. Forking
+  copies conversation text and leaves the files alone. If the harness
+  cannot fork at the chosen reply, a new session starts with up to 64 KiB
+  of that text. The Agent can read more of the saved conversation on demand.
 - **New thread**, `/new` or `Ctrl+N` opens a draft in the focused project.
   In **All projects** it opens a draft in **No project**. Its first message
   starts in the person's home, even after working in a project.

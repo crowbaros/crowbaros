@@ -9,6 +9,7 @@ use crowbar_protocol::lever::RequestLink;
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
+    pub(super) forks: super::forks::Forks,
     pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<RequestLink>,
     pub(super) before_request: Option<(ThreadAction, Option<ReadingPlace>)>,
@@ -35,6 +36,7 @@ impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
             review: Default::default(),
+            forks: Default::default(),
             history: Default::default(),
             opening_request: None,
             before_request: None,
@@ -98,6 +100,7 @@ impl ThreadsInHand {
     }
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
+        self.forks.on_event(event, effects);
         // Re-announce seen state across reconnects in case the prior command was lost.
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
             self.seen_sent = None;

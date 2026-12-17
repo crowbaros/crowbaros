@@ -14,7 +14,7 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
-use crate::project::{Folder, PreparedProject, ProjectError};
+use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError};
 use crate::store::{
     ActPatch, CommitThreadMove, CopyLaunch, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate,
     QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
@@ -22,8 +22,8 @@ use crate::store::{
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
-    SetProjectStart,
+    ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
+    ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink, RequestState,
@@ -112,6 +112,10 @@ impl<'a> Recorded<'a> {
         folders: &[Folder],
     ) -> Result<crate::store::ThreadProject, ProjectError> {
         self.store.project_for_new_thread(requested, folders)
+    }
+
+    pub(super) fn fork_choice(&self, choice: &ChooseForkCopy) -> Result<Box<ForkChoice>, ProjectError> {
+        self.store.fork_choice(choice)
     }
 
     pub(super) fn copy_plan(&self, request: &CreateProjectCopy) -> Result<CopyPlan, ProjectError> {
@@ -944,6 +948,17 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn is_fork(&self, thread: &str) -> bool {
+        self.store.is_fork(thread).unwrap_or(true)
+    }
+
+    pub(super) fn native_fork(&self, thread: &str, turn: u64, instance: &str) -> Option<crate::harness::NativeFork> {
+        self.store
+            .native_fork(thread, turn, instance, crate::handoff::MAX_HANDOFF_BYTES)
+            .ok()
+            .flatten()
+    }
+
     pub(super) fn turn_references(&self, thread: &str) -> Option<Vec<String>> {
         self.store.turn_references(thread).ok()
     }
@@ -1029,6 +1044,31 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn fork_thread(&self, request: &ForkThread) -> Result<(String, ForkOrigin), ProjectError> {
+        if self.turns.deleting(&request.thread)
+            || self.turns.session_reset_pending(&request.thread)
+            || self.journal.has_unsaved_turn_ending(&request.thread)
+        {
+            return Err(ProjectError::Invalid(
+                "Wait for Lever to finish saving this thread.".into(),
+            ));
+        }
+        self.store.fork_thread(request, unix_now())
+    }
+
+    pub(super) fn choose_fork_copy(&self, checked: &ForkChoice, folders: &[Folder]) -> Result<String, ProjectError> {
+        let thread = &checked.choice.thread;
+        if self.turns.deleting(thread)
+            || self.turns.has_working_turn(thread)
+            || self.turns.session_reset_pending(thread)
+        {
+            return Err(ProjectError::Invalid(
+                "Choose the folder before sending a message.".into(),
+            ));
+        }
+        self.store.choose_fork_copy(checked, folders, unix_now())
+    }
+
     pub(super) fn save_copy(
         &self,
         request: &CreateProjectCopy,
@@ -1643,9 +1683,10 @@ impl<'a> Recorder<'a> {
         session_id: &str,
         peer_instances: &[&str],
         continuation_key: Option<&str>,
+        native_fork: bool,
     ) -> Result<(), String> {
         self.store
-            .set_harness_session_id_for_peers(thread_id, session_id, peer_instances, continuation_key)
+            .register_session(thread_id, session_id, peer_instances, continuation_key, native_fork)
     }
 
     /// Enters or retargets an uncommitted cross-harness move.

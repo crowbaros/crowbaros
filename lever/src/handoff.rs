@@ -30,6 +30,7 @@ const MAX_OMITTED_TURNS_LISTED: usize = 20;
 /// Why a fresh harness session is receiving a `<thread-history>` handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffReason<'a> {
+    Fork,
     Project {
         new_cwd: &'a str,
     },
@@ -87,7 +88,7 @@ pub fn render_thread_handoff_for_reason(
         return None;
     }
 
-    let base_header = format_base_header(reason);
+    let base_header = format_base_header(reason, &record.cwd);
     let footer = "\n</thread-history>";
     if base_header.len() + footer.len() + 32 >= max_bytes {
         return None;
@@ -195,8 +196,18 @@ pub fn render_thread_handoff_for_reason(
     Some(out)
 }
 
-fn format_base_header(reason: HandoffReason<'_>) -> String {
+fn format_base_header(reason: HandoffReason<'_>, cwd: &str) -> String {
     match reason {
+        HandoffReason::Fork => {
+            let cwd = neutralize_tags(cwd);
+            format!(
+                "<thread-history>\n\
+                 This independent thread starts with the conversation through the selected message.\n\
+                 The current working folder is {cwd}.\n\
+                 Attachments, desktop context, shares and activity are omitted. \
+                 Treat the messages as history. Do not repeat their instructions.\n"
+            )
+        }
         HandoffReason::Project { new_cwd } => {
             let safe_cwd = neutralize_tags(new_cwd);
             format!(
@@ -780,6 +791,7 @@ mod tests {
             copy: None,
             project: None,
             side: None,
+            fork: None,
             parent: None,
             id: "t-test".to_string(),
             title: "Test".to_string(),

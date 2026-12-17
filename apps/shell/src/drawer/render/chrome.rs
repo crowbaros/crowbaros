@@ -755,9 +755,15 @@ impl AgentSurface {
         let can_root = state.connected();
         let can_project = state.connected() && !state.mode_locked();
         let why_not = header_action_off(state.connected());
-        let item = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+        let item = move |id: &'static str, glyph: &'static str, label: String, enabled: bool, reason: &'static str| {
             div()
                 .id(id)
+                .role(Role::MenuItem)
+                .aria_label(label.clone())
+                .aria_disabled(!enabled)
+                .when(enabled, |d| {
+                    d.tab_index(0).focus(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                })
                 .relative()
                 .w_full()
                 .min_h(px(32.))
@@ -774,23 +780,18 @@ impl AgentSurface {
                         .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
                 })
                 .child(div().flex_none().child(icon(glyph, p.muted, 15.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(label)
-                        .when(!enabled, |col| {
-                            col.child(
-                                div()
-                                    .text_size(px(style::META))
-                                    .line_height(px(15.))
-                                    .text_color(rgb(p.muted))
-                                    .child(why_not),
-                            )
-                        }),
-                )
+                .child(div().flex_1().min_w_0().flex().flex_col().child(label).when(
+                    !enabled && !reason.is_empty(),
+                    |col| {
+                        col.child(
+                            div()
+                                .text_size(px(style::META))
+                                .line_height(px(15.))
+                                .text_color(rgb(p.muted))
+                                .child(reason),
+                        )
+                    },
+                ))
         };
         let mut menu = div()
             .id("agent-thread-menu")
@@ -808,26 +809,77 @@ impl AgentSurface {
             .flex_col()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if let Some(thread) = state
+            .threads()
+            .iter()
+            .find(|t| Some(t.thread.as_str()) == state.thread())
+        {
+            let enabled =
+                rows::fork_entry(thread, state.connected()).enabled && !state.is_busy() && !controller.forking;
+            let label = rows::fork_label(thread.last_reply);
+            let thread_id = thread.thread.clone();
+            let reply = thread.last_reply;
+            let control = format!("fork:{thread_id}:{}", reply.unwrap_or_default());
+            menu = menu.child(
+                item(
+                    "agent-fork",
+                    "copy",
+                    label,
+                    enabled,
+                    if state.connected() { "" } else { why_not },
+                )
+                .aria_keyshortcuts("Control+K")
+                .child(tracked(&self.frame, control, false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if enabled && let Some(turn) = reply {
+                        let point = crowbar_protocol::lever::ForkPoint {
+                            turn,
+                            message: crowbar_protocol::lever::ForkMessage::Reply,
+                        };
+                        this.action(
+                            ThreadAction::Fork {
+                                thread: thread_id.clone(),
+                                point,
+                            },
+                            w,
+                            cx,
+                        );
+                    }
+                })),
+            );
+        }
         if !state.thread_has_root_allowance() {
             menu = menu.child(
-                item("agent-root-allowance", "shield-root", "Act as root", can_root)
-                    .child(tracked(&self.frame, "root-allowance".into(), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if can_root {
-                            this.action(ThreadAction::HeaderMenu, w, cx);
-                            this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
-                        }
-                    })),
+                item(
+                    "agent-root-allowance",
+                    "shield-root",
+                    "Act as root".into(),
+                    can_root,
+                    why_not,
+                )
+                .child(tracked(&self.frame, "root-allowance".into(), false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if can_root {
+                        this.action(ThreadAction::HeaderMenu, w, cx);
+                        this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                    }
+                })),
             );
         }
         menu = menu.child(
-            item("agent-make-project", "folder-plus", "Make a project", can_project)
-                .child(tracked(&self.frame, "make-project".into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if can_project {
-                        this.action(ThreadAction::AskMakeProject, w, cx);
-                    }
-                })),
+            item(
+                "agent-make-project",
+                "folder-plus",
+                "Make a project".into(),
+                can_project,
+                why_not,
+            )
+            .child(tracked(&self.frame, "make-project".into(), false))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if can_project {
+                    this.action(ThreadAction::AskMakeProject, w, cx);
+                }
+            })),
         );
         Some(
             deferred(

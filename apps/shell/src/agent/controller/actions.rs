@@ -136,6 +136,32 @@ impl AgentController {
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
             }
+            ThreadAction::Fork { thread, point } => {
+                if self.in_hand.forks.pending() || !self.state.connected() {
+                    return false;
+                }
+                let Some(key) = self.composer.operation_key() else {
+                    self.state
+                        .show_error("Could not prepare a fork request. Reopen the drawer and try again.");
+                    effects.push(AgentEffect::NotifyDrawer);
+                    return false;
+                };
+                self.composer.keep_followup(&thread);
+                let request = crowbar_protocol::lever::ForkThread {
+                    thread,
+                    key,
+                    point: Some(point),
+                };
+                self.in_hand.forks.begin(request, &self.state, effects);
+            }
+            ThreadAction::ForkFolder(action) => {
+                let key = (action == FolderAction::Create)
+                    .then(|| self.composer.operation_key())
+                    .flatten();
+                self.in_hand
+                    .forks
+                    .folder_action(action, key, &self.state, &self.project.saved, effects);
+            }
             ThreadAction::List => {
                 let previous = self.current_destination();
                 self.unfolded.changes = None;
@@ -779,6 +805,14 @@ impl AgentController {
                 self.set_composer_text("", effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            ThreadAction::OpenOrigin { thread, point } => {
+                if !self.state.listed(true).any(|row| row.thread == thread)
+                    || !self.apply_action(ThreadAction::Open(thread.clone()), effects)
+                {
+                    return false;
+                }
+                self.read_turn(thread, point.turn, Some(point.message), effects);
+            }
             ThreadAction::OpenAssignment { thread, turn } => {
                 if self.state.thread() == Some(&thread) && !self.state.list_view() {
                     if !self.state.connected() {
@@ -789,7 +823,7 @@ impl AgentController {
                     return false;
                 }
                 self.in_hand.review.details = false;
-                self.read_turn(thread, turn, effects);
+                self.read_turn(thread, turn, None, effects);
             }
             ThreadAction::ReviewSource { child, target } => {
                 if !self.open_assignment(&child) || !self.state.connected() {
@@ -824,7 +858,7 @@ impl AgentController {
                     self.unfolded.opened_turns.insert(turn);
                     self.unfolded.expanded_context.insert(turn);
                 }
-                self.read_turn(thread, turn, effects);
+                self.read_turn(thread, turn, None, effects);
             }
             ThreadAction::ReadAnswer { thread, turn } => {
                 if !self.open_assignment(&thread) || !self.state.connected() {
@@ -991,10 +1025,17 @@ impl AgentController {
         effects.push(AgentEffect::ScrollToBottom);
     }
 
-    fn read_turn(&mut self, thread: String, turn: u64, effects: &mut Vec<AgentEffect>) {
+    fn read_turn(
+        &mut self,
+        thread: String,
+        turn: u64,
+        message: Option<crowbar_protocol::lever::ForkMessage>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         self.in_hand.remember(
             thread,
             ReadingPlace {
+                message,
                 turn,
                 offset: 0,
                 distance: 8,

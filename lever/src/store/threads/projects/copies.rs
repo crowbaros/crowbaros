@@ -1,8 +1,8 @@
 use super::Store;
 use crate::project::actions::CopySetup;
 use crate::project::copies::{CopyPage, CopyPlan};
-use crate::project::{Folder, FolderFingerprint, ProjectError};
-use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy};
+use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError};
+use crowbar_protocol::lever::{ChooseForkCopy, CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -46,6 +46,111 @@ impl Store {
             .parent()
             .ok_or_else(|| ProjectError::Storage("Missing Lever state folder.".into()))?;
         Ok(std::path::absolute(state)?.join("copies"))
+    }
+
+    pub(crate) fn fork_choice(&self, choice: &ChooseForkCopy) -> Result<Box<ForkChoice>, ProjectError> {
+        let (cwd, previous) = self
+            .conn
+            .query_row(
+                "SELECT t.cwd,t.copy_id FROM thread_forks f JOIN threads t ON t.id=f.thread_id
+             WHERE f.thread_id=?1 AND t.project_id=?2 AND t.project_state='chosen' AND t.project_choices IS NULL
+               AND NOT t.archived AND t.harness_session_id IS NULL AND NOT f.native
+               AND NOT EXISTS(SELECT 1 FROM turns WHERE thread_id=f.thread_id AND turn_number>f.boundary)",
+                params![choice.thread, choice.project],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| invalid("Choose a copy for this fork before sending its first message."))?;
+        let copy = self.managed_copy(&choice.project, &choice.copy)?;
+        let same_source = match &previous {
+            Some(id) => {
+                (!choice.original || id == &copy.id)
+                    && self
+                        .thread_copy(&choice.thread)?
+                        .is_some_and(|current| current.source == copy.source)
+            }
+            None => !choice.original || cwd == copy.source.path,
+        };
+        if !same_source {
+            return Err(invalid("Choose a copy of this fork’s project folder."));
+        }
+        let other_folders = if choice.original || previous.as_ref() == Some(&copy.id) {
+            BTreeSet::new()
+        } else {
+            if matches!(
+                self.copy_setup(&copy)?,
+                Some(CopySetup::Review(_) | CopySetup::Attempt { .. })
+            ) {
+                return Err(invalid(
+                    "Finish reviewing or recovering setup before choosing this copy.",
+                ));
+            }
+            self.other_working_folders(&copy, None)?
+                .ok_or_else(|| invalid("Another thread already uses this copy. Choose a different copy."))?
+        };
+        Ok(Box::new(ForkChoice {
+            choice: choice.clone(),
+            copy,
+            cwd,
+            previous,
+            other_folders,
+        }))
+    }
+
+    pub(crate) fn choose_fork_copy(
+        &self,
+        checked: &ForkChoice,
+        folders: &[Folder],
+        now: i64,
+    ) -> Result<String, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let choice = &checked.choice;
+        let current = self.fork_choice(choice)?;
+        let copy = &checked.copy;
+        let target = if choice.original { &copy.source } else { &copy.working };
+        let selected = (!choice.original).then_some(&copy.id);
+        if current.cwd != checked.cwd
+            || current.previous != checked.previous
+            || current.copy != *copy
+            || !current.other_folders.is_subset(&checked.other_folders)
+            || folders
+                .first()
+                .is_none_or(|folder| folder.path != target.path || folder.identity != target.identity)
+        {
+            return Err(invalid("The fork or copy changed. Check the folder again."));
+        }
+        if current.previous.as_ref() == selected {
+            if !self.catalog_folder_matches(&choice.thread, folders)? {
+                return Err(invalid("The working folder changed. Check its location."));
+            }
+            return Ok(target.path.clone());
+        }
+        self.check_direct_folder(folders)?;
+        if selected.is_some() {
+            self.mark_copy_used(copy)?;
+        }
+        tx.execute(
+            "UPDATE threads SET cwd=?1,copy_id=?2,updated_at=?3 WHERE id=?4",
+            params![target.path, selected, now, choice.thread],
+        )?;
+        tx.execute(
+            "UPDATE thread_forks SET folder_identity=?1,folder_fingerprint=?2 WHERE thread_id=?3",
+            params![
+                selected.map(|_| &target.identity),
+                selected.map(|_| FolderFingerprint::checked(folders).bytes()),
+                choice.thread
+            ],
+        )?;
+        tx.commit()?;
+        Ok(target.path.clone())
+    }
+
+    pub(in crate::store::threads) fn mark_copy_used(&self, copy: &ProjectCopy) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "UPDATE project_copies SET setup=?1 WHERE project=?2 AND id=?3",
+            params![encode(&CopySetup::Used)?, copy.project, copy.id],
+        )?;
+        Ok(())
     }
 
     fn copy_source(&self, project: &str, folder: Option<&str>) -> Result<CopyFolder, ProjectError> {
@@ -224,8 +329,8 @@ impl Store {
         let owned = self
             .conn
             .query_row(
-                "SELECT t.project_state='chosen' AND t.cwd=?2 AND l.folder_fingerprint=?3
-             FROM threads t JOIN thread_launches l ON l.thread=t.id
+                "SELECT t.project_state='chosen' AND t.cwd=?2 AND coalesce(l.folder_fingerprint,f.folder_fingerprint) IS ?3
+             FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
              WHERE t.id=?1 AND t.copy_id IS NOT NULL",
                 params![thread, folders.first().map(|folder| &folder.path), fingerprint.bytes()],
                 |row| row.get(0),
@@ -241,8 +346,9 @@ impl Store {
         let Some((id, project, cwd, identity)) = self
             .conn
             .query_row(
-                "SELECT t.copy_id,t.project_id,t.cwd,l.folder_identity FROM threads t
-             LEFT JOIN thread_launches l ON l.thread=t.id WHERE t.id=?1 AND t.copy_id IS NOT NULL",
+                "SELECT t.copy_id,t.project_id,t.cwd,coalesce(l.folder_identity,f.folder_identity) FROM threads t
+             LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
+             WHERE t.id=?1 AND t.copy_id IS NOT NULL",
                 [thread],
                 |row| {
                     Ok((

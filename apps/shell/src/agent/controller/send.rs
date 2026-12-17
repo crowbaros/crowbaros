@@ -360,6 +360,10 @@ impl AgentController {
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.in_hand.forks.folders_for(&self.state).is_some() {
+            self.refuse("Finish choosing the working folder before sending.".into(), effects);
+            return;
+        }
         if self.composer.pending_key().is_some() {
             if self.state.connected() && !self.state.sending() && !self.composer.checking_receipt {
                 self.state.clear_error();

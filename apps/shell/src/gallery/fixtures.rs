@@ -699,6 +699,8 @@ pub(super) fn summary(
         copy: None,
         side: None,
         order: None,
+        last_reply: None,
+        fork: None,
         project: None,
         project_choices: Vec::new(),
         parent: None,

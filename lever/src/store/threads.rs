@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod forks;
 mod launches;
 mod projects;
 mod reviews;
@@ -2170,10 +2171,34 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
     ) -> Result<(), String> {
+        self.register_session(thread_id, session_id, peer_instances, continuation_key, false)
+    }
+
+    pub(crate) fn register_session(
+        &self,
+        thread_id: &str,
+        session_id: &str,
+        peer_instances: &[&str],
+        continuation_key: Option<&str>,
+        native_fork: bool,
+    ) -> Result<(), String> {
         let both = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not store harness session id: {e}"))?;
+        if native_fork {
+            let saved = both
+                .execute(
+                    "UPDATE thread_forks SET native=1 WHERE thread_id=?1 AND native=0
+                     AND EXISTS(SELECT 1 FROM threads WHERE id=?1 AND copy_id IS NULL AND handoff_kind='fork')",
+                    [thread_id],
+                )
+                .map_err(|e| format!("could not record the fork session: {e}"))?;
+            if saved != 1 {
+                return Err("The fork no longer matches the requested session.".into());
+            }
+            self.clear_needs_handoff(thread_id)?;
+        }
         let (instance_id, stored_ck) = self.thread_session_scope(thread_id)?;
         let effective_ck = continuation_key.or(stored_ck.as_deref());
         let mut effective_peers: Vec<&str> = peer_instances.to_vec();
@@ -2354,6 +2379,7 @@ impl Store {
     }
 
     pub(super) fn prepare_thread_summaries(&self, filter: &str) -> Result<rusqlite::Statement<'_>, String> {
+        let last_reply = forks::LAST_REPLY;
         self.conn
             .prepare(&format!(
                 "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
@@ -2371,6 +2397,7 @@ impl Store {
                         COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
+                        {last_reply} AS last_reply, f.source, f.boundary, f.message, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context
                  FROM threads t
@@ -2381,6 +2408,7 @@ impl Store {
                  )
                  LEFT JOIN task_groups g ON g.id=a.group_id
                  LEFT JOIN project_copies c ON c.id=t.copy_id
+                 LEFT JOIN thread_forks f ON f.thread_id=t.id
                  WHERE {filter} \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
                  LIMIT ? OFFSET ?"
@@ -2402,6 +2430,8 @@ impl Store {
                     copy: thread_copy_row(r)?,
                     order: r.get("list_order")?,
                     queued: r.get("has_queued")?,
+                    last_reply: r.get::<_, Option<i64>>("last_reply")?.map(|n| n as u64),
+                    fork: forks::origin(r)?,
                     project: r.get("project_id")?,
                     project_choices: r
                         .get::<_, Option<String>>("project_choices")?
@@ -2584,6 +2614,7 @@ impl Store {
         struct ThreadHeaderRow {
             copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
             project: Option<String>,
+            fork: Option<crowbar_protocol::lever::ForkOrigin>,
             id: String,
             title: String,
             cwd: String,
@@ -2604,14 +2635,15 @@ impl Store {
                         model, mode, created_at, updated_at, effort, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
-                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
+                        f.source, f.boundary, f.message, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner \
-                 FROM threads t LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
+                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
                     Ok(ThreadHeaderRow {
                         copy: thread_copy_row(r)?,
                         project: r.get("owner")?,
+                        fork: forks::origin(r)?,
                         id: r.get(0)?,
                         title: r.get(1)?,
                         cwd: r.get(2)?,
@@ -2855,6 +2887,7 @@ impl Store {
         Ok(Some(ThreadRecord {
             copy: header.copy,
             project: header.project,
+            fork: header.fork,
             parent: self.task_parent(thread_id)?,
             side: self.side_origin(thread_id)?,
             id: header.id,

@@ -278,12 +278,14 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
         WireReply::DraftResolved { key, thread } => Some(AgentEvent::DraftResolved { key, thread }),
+        WireReply::Forked { key, thread, origin } => Some(AgentEvent::Forked { key, thread, origin }),
+        WireReply::ForkFolder { thread, cwd, copy } => Some(AgentEvent::ForkFolder { thread, cwd, copy }),
+        WireReply::ProjectCopy { copy } => Some(AgentEvent::ProjectCopy(copy)),
+        WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::TitleModel { .. }
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
         | WireReply::ProjectUpdated { .. }
-        | WireReply::ProjectCopy { .. }
-        | WireReply::ProjectCopies { .. }
         | WireReply::Tasks(_)
         | WireReply::ThreadLaunched(_)
         | WireReply::ReviewAccepted(_)
@@ -690,7 +692,9 @@ mod tests {
     #[test]
     fn listing_copies_does_not_replace_the_project_list() {
         let page = br#"{"reply":"project-copies","copies":[],"before":"c-first"}"#;
-        assert!(decode_agent_event(page).unwrap().is_none());
+        assert!(matches!(decode_agent_event(page).unwrap(),
+            Some(AgentEvent::ProjectCopies { copies, before }) if copies.is_empty() && before.as_deref() == Some("c-first")
+        ));
     }
 
     #[test]

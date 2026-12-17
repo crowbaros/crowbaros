@@ -203,8 +203,21 @@ impl AgentSurface {
         }
         let within: f32 = window.viewport_size().width.into();
         let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
+        let reply = (kind == RowKind::Thread)
+            .then(|| {
+                let state = self.model.read(cx).agent.state();
+                state
+                    .threads()
+                    .iter()
+                    .find(|t| t.thread == id)
+                    .and_then(|t| t.last_reply)
+            })
+            .flatten();
         self.thread_menu = Some(ThreadMenu {
             id,
+            reply,
+            message: None,
+            query: None,
             at,
             row: matches!(kind, RowKind::Project { .. }).then_some(0),
             copy_open: false,
@@ -215,6 +228,43 @@ impl AgentSurface {
         // The surface takes the keys, so the menu's reach it.
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    pub(in crate::drawer) fn open_message_menu(
+        &mut self,
+        thread: String,
+        point: ForkPoint,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_thread_menu(thread, at, window, cx);
+        if let Some(menu) = &mut self.thread_menu {
+            menu.message = Some(point);
+            menu.row = Some(0);
+        }
+    }
+
+    pub(in crate::drawer) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let controller = &self.model.read(cx).agent;
+        let state = controller.state();
+        if controller.project_form_open() || state.is_busy() || controller.fork_folders_open() {
+            return;
+        }
+        let navigation = self.navigation();
+        let focused = navigation
+            .focused(window)
+            .and_then(|index| navigation.rows[index].id.strip_prefix("thread:"));
+        let Some(thread) = focused.or_else(|| state.thread().filter(|_| !state.list_view())) else {
+            return;
+        };
+        let size = window.viewport_size();
+        let at = point((size.width - px(MENU_WIDTH)) / 2., (size.height * 0.16).min(px(120.)));
+        self.open_thread_menu(thread.to_string(), at, window, cx);
+        if let Some(menu) = &mut self.thread_menu {
+            menu.query = Some(String::new());
+            menu.row = Some(0);
+        }
     }
 
     pub(crate) fn close_thread_menu(&mut self, cx: &mut Context<Self>) {
@@ -263,7 +313,10 @@ impl AgentSurface {
             RowKind::Draft => Some((rows::draft_menu(), Vec::new())),
             RowKind::Thread => {
                 let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
-                Some((rows::thread_menu(thread, connected), rows::copy_menu(thread, connected)))
+                Some((
+                    menu.groups(thread, connected && !agent.forking()),
+                    rows::copy_menu(thread, connected),
+                ))
             }
         }
     }
@@ -314,6 +367,17 @@ impl AgentSurface {
                 self.start_rename(thread, window, cx);
                 return;
             }
+            MenuItem::Fork | MenuItem::Branch => {
+                let point = menu.message.or_else(|| {
+                    menu.reply.map(|turn| ForkPoint {
+                        turn,
+                        message: ForkMessage::Reply,
+                    })
+                });
+                let Some(point) = point else { return };
+                ThreadAction::Fork { thread, point }
+            }
+            MenuItem::New => ThreadAction::New,
             MenuItem::RegenerateTitle => ThreadAction::RegenerateTitle(thread.clone()),
             MenuItem::MarkUnread => ThreadAction::MarkUnread(thread.clone()),
             MenuItem::CopyPath => copy(CopyWhat::Path),
@@ -325,12 +389,51 @@ impl AgentSurface {
         };
         log::info!("SHELL agent-thread-menu item={}", item.id());
         self.thread_menu = None;
+        if menu.query.is_some() && !self.model.read(cx).agent.state().list_view() {
+            self.focus_composer(window, cx);
+        }
         self.action(action, window, cx);
         cx.notify();
     }
 
     /// A key while the menu is up. Says whether the menu took it.
     pub(crate) fn thread_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.thread_menu.as_mut() else {
+            return false;
+        };
+        if key == "escape" && menu.message.is_some() {
+            self.close_thread_menu(cx);
+            self.focus_composer(window, cx);
+            return true;
+        }
+        if let Some(query) = &mut menu.query {
+            match key {
+                "backspace" => {
+                    query.pop();
+                    menu.row = Some(0);
+                }
+                "space" => {
+                    if query.len() < 32 {
+                        query.push(' ');
+                        menu.row = Some(0);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                key if key.len() == 1 && query.len() < 32 => {
+                    query.push_str(key);
+                    menu.row = Some(0);
+                }
+                "escape" => {
+                    self.close_thread_menu(cx);
+                    if !self.model.read(cx).agent.state().list_view() {
+                        self.focus_composer(window, cx);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let Some((groups, copies)) = self.menu_entries(cx) else {
             self.dismiss_row_menu(window, cx);
             return false;
@@ -371,6 +474,7 @@ impl AgentSurface {
                     }
                 }
             }
+            _ if menu.query.is_some() => {}
             _ => return false,
         }
         cx.notify();
@@ -379,6 +483,11 @@ impl AgentSurface {
 
     fn menu_item(&self, entry: &MenuEntry, on: bool, opens: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let item = entry.item;
+        let label = self
+            .thread_menu
+            .as_ref()
+            .filter(|_| item == MenuItem::Fork)
+            .map_or_else(|| entry.label.to_owned(), ThreadMenu::fork_label);
         let enabled = entry.enabled;
         let chosen = matches!(item, MenuItem::SetIcon(icon)
             if self.thread_menu.as_ref()
@@ -393,7 +502,7 @@ impl AgentSurface {
         div()
             .id(SharedString::from(format!("thread-menu-{}", item.id())))
             .role(Role::MenuItem)
-            .aria_label(entry.label)
+            .aria_label(label.clone())
             .aria_disabled(!enabled)
             .when(on, StatefulInteractiveElement::aria_active_descendant)
             .relative()
@@ -419,7 +528,7 @@ impl AgentSurface {
                 |d, icon| d.child(p.icon(crate::catalog::project_icon(icon), ink, 16.).flex_none()),
             )
             .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(rgb(fill))))
-            .child(div().flex_1().min_w_0().text_ellipsis().child(entry.label))
+            .child(div().flex_1().min_w_0().text_ellipsis().child(label))
             .when(chosen, |d| {
                 d.aria_description("Current icon").child(icon("check", ink, 13.))
             })
@@ -485,9 +594,10 @@ impl AgentSurface {
         let (groups, copies) = self.menu_entries(cx)?;
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
+        let header = if menu.query.is_some() { MENU_ITEM } else { 0. };
         let (left, top) = place_menu(
             (menu.at.x.into(), menu.at.y.into()),
-            (MENU_WIDTH, menu_height(&groups)),
+            (MENU_WIDTH, menu_height(&groups) + header),
             within,
         );
 
@@ -495,6 +605,32 @@ impl AgentSurface {
             .menu_panel("thread-menu", if project { "Project" } else { "Thread" }, MENU_WIDTH, p)
             .left(px(left))
             .top(px(top));
+        if let Some(query) = &menu.query {
+            let label = if query.is_empty() {
+                "Type a command".to_owned()
+            } else {
+                format!("› {query}")
+            };
+            panel = panel.child(
+                div()
+                    .h(px(header))
+                    .px(px(10.))
+                    .text_color(rgb(p.muted))
+                    .text_size(p.interface.px(style::UI))
+                    .flex()
+                    .items_center()
+                    .child(div().min_w_0().text_ellipsis().child(label)),
+            );
+            if groups.iter().all(Vec::is_empty) {
+                panel = panel.child(
+                    div()
+                        .px(px(10.))
+                        .text_size(p.interface.px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child("No matching commands"),
+                );
+            }
+        }
         let mut index = 0;
         let mut copy_row_top = top;
         for (group_ix, group) in groups.iter().enumerate() {

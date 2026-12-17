@@ -93,6 +93,29 @@ impl AgentController {
                 | AgentEvent::Recovered(_)
         );
         let mut effects = match event {
+            AgentEvent::Forked { key, thread, origin } => {
+                let mut effects = vec![AgentEffect::NotifyDrawer];
+                if self.in_hand.forks.resolved(&key, &origin, &self.state)
+                    && self.drawer_up
+                    && !self.project_form_open()
+                {
+                    self.apply_action(ThreadAction::Open(thread), &mut effects);
+                    self.composer.keep_followup(&origin.thread);
+                }
+                effects
+            }
+            AgentEvent::Error {
+                request: Some(ref key),
+                ref code,
+                ref message,
+            } if code.as_str() != crate::agent::types::DISCONNECTED && self.in_hand.forks.failed(key) => {
+                self.state.show_error(message.clone());
+                let mut effects = vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+                if self.drawer_up && !self.state.list_view() && !self.project_form_open() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+                effects
+            }
             AgentEvent::DraftStorage { key, saved } => self.drafts_saved(key, saved),
             AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread),
             AgentEvent::Error {
@@ -697,6 +720,7 @@ impl AgentController {
             && !self.state.needs_first_run_card()
             && !self.in_hand.confirm_delete()
             && !self.confirm_promotion()
+            && !self.fork_folders_open()
     }
 
     /// Handles an intent from the person or shell.
@@ -925,7 +949,9 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Dismiss => {
-                if self.unfolded.header_menu {
+                if self.in_hand.forks.folders_for(&self.state).is_some() {
+                    self.apply_action(ThreadAction::ForkFolder(super::FolderAction::Close), &mut effects);
+                } else if self.unfolded.header_menu {
                     self.unfolded.header_menu = false;
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.shares.share_menu_open() {

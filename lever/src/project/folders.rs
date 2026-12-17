@@ -1,8 +1,8 @@
 use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
 use crowbar_protocol::lever::{
-    DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy, ProjectCopyStatus,
-    RecoverProjectFolder,
+    ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
+    ProjectCopyStatus, RecoverProjectFolder,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -463,22 +463,56 @@ pub(crate) struct CopyReturn {
     pub(crate) other_folders: BTreeSet<String>,
 }
 
-impl CopyReturn {
-    fn verify(&self, folders: &[Folder], home: &Path, reserved: &[Folder]) -> Result<(), ProjectError> {
-        let copy = &self.copy;
-        copies::verify_launch(copy)?;
-        let source = Folder::for_start(&copy.source.path, home, reserved)?;
-        if source
+fn verify_copy(
+    copy: &ProjectCopy,
+    other_folders: &BTreeSet<String>,
+    home: &Path,
+    reserved: &[Folder],
+) -> Result<Vec<Folder>, ProjectError> {
+    copies::verify_launch(copy)?;
+    let source = Folder::for_start(&copy.source.path, home, reserved)?;
+    let working = Folder::for_start(&copy.working.path, home, reserved)?;
+    if source
+        .first()
+        .is_none_or(|f| f.path != copy.source.path || f.identity != copy.source.identity)
+        || working
             .first()
-            .is_none_or(|f| f.path != copy.source.path || f.identity != copy.source.identity)
-            || self.fingerprint != FolderFingerprint::checked(folders)
-            || copies::used_through_alias(copy, &self.other_folders)
+            .is_none_or(|f| f.path != copy.working.path || f.identity != copy.working.identity)
+        || copies::used_through_alias(copy, other_folders)
+    {
+        return Err(ProjectError::Filesystem(
+            "The copy changed or is already in use.".into(),
+        ));
+    }
+    Ok(working)
+}
+
+#[derive(Clone)]
+pub(crate) struct ForkChoice {
+    pub(crate) choice: ChooseForkCopy,
+    pub(crate) copy: Box<ProjectCopy>,
+    pub(crate) cwd: String,
+    pub(crate) previous: Option<String>,
+    pub(crate) other_folders: BTreeSet<String>,
+}
+
+impl ForkChoice {
+    fn verify(&self, home: &Path, reserved: &[Folder]) -> Result<Vec<Folder>, ProjectError> {
+        let source = &self.copy.source;
+        if self.choice.original {
+            copies::verify(source)?;
+            return Folder::for_start(&source.path, home, reserved);
+        }
+        if self.previous.is_none()
+            && !Folder::for_start(&self.cwd, home, reserved)?
+                .iter()
+                .any(|folder| folder.path == source.path && folder.identity == source.identity)
         {
             return Err(ProjectError::Filesystem(
-                "The original copy changed or is already in use.".into(),
+                "Choose a copy of this fork’s project folder.".into(),
             ));
         }
-        Ok(())
+        verify_copy(&self.copy, &self.other_folders, home, reserved)
     }
 }
 
@@ -488,6 +522,7 @@ pub(crate) enum FolderJob {
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage),
     ReopenCopy(Box<ProjectCopy>),
+    ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Browse {
         path: Option<String>,
         exact: bool,
@@ -519,6 +554,7 @@ pub(crate) enum CheckedFolders {
         before: Option<String>,
     },
     ReopenedCopy(Box<ProjectCopy>),
+    ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Listing(DirListing),
     Opened(Folder, Option<String>),
     Choice {
@@ -561,14 +597,21 @@ impl FolderJob {
                 )
             }
             Self::Move(request, reserved, returning) => {
-                let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;
+                let folders = if let Some(target) = &returning {
+                    let folders = verify_copy(&target.copy, &target.other_folders, home, &reserved)?;
+                    if target.fingerprint != FolderFingerprint::checked(&folders) {
+                        return Err(ProjectError::Filesystem(
+                            "The original copy changed. Check it again.".into(),
+                        ));
+                    }
+                    folders
+                } else {
+                    Folder::for_start(&request.to.cwd, home, &reserved)?
+                };
                 if folders.is_empty() && Path::new(&request.to.cwd) != home {
                     return Err(ProjectError::Filesystem(
                         "Choose a working folder other than the filesystem root.".into(),
                     ));
-                }
-                if let Some(target) = &returning {
-                    target.verify(&folders, home, reserved.as_slice())?;
                 }
                 let origin = request
                     .from
@@ -583,6 +626,10 @@ impl FolderJob {
                 copies: page.copies.into_iter().map(copies::inspect).collect(),
                 before: page.before,
             },
+            Self::ForkCopy(choice, reserved) => {
+                let folders = choice.verify(home, &reserved)?;
+                CheckedFolders::ForkCopy(choice, folders)
+            }
             Self::ReopenCopy(copy) => {
                 copies::recover(&copy)?;
                 copies::verify_launch(&copy)?;

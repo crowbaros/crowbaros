@@ -255,12 +255,18 @@ impl Service {
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
         }
+        if matches!(request, ClientRequest::ForkThread(_))
+            && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the person can fork a thread.");
+        }
         if matches!(
             request,
             ClientRequest::ListProjects(_)
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::RunProjectScript(_)
                 | ClientRequest::CancelProjectScript(_)
+                | ClientRequest::ChooseForkCopy(_)
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
                 | ClientRequest::CancelProjectCopy(_)
@@ -399,6 +405,8 @@ impl Service {
             ClientRequest::RunProjectScript(request) => self.person_run_project_script(peer_id, request),
             ClientRequest::CancelProjectScript(request) => self.cancel_project_script(&request.run_id),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
+            ClientRequest::ForkThread(request) => self.handle_fork(request),
+            ClientRequest::ChooseForkCopy(request) => self.choose_fork_copy(peer_id, request),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
             ClientRequest::CancelProjectCopy(request) => self.cancel_project_copy(&request),

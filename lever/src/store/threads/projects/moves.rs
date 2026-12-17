@@ -36,11 +36,13 @@ impl Store {
         let (receipt, identity, fingerprint) = self
             .conn
             .query_row(
-                "SELECT receipt,folder_identity,folder_fingerprint FROM thread_launches WHERE thread=?1",
+                "SELECT receipt,folder_identity,folder_fingerprint FROM thread_launches WHERE thread=?1
+                 UNION ALL SELECT NULL,folder_identity,folder_fingerprint FROM thread_forks
+                 WHERE thread_id=?1 AND folder_fingerprint IS NOT NULL",
                 [&request.thread],
                 |row| {
                     Ok((
-                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(0)?,
                         row.get::<_, String>(1)?,
                         FolderFingerprint::from_bytes(row.get(2)?),
                     ))
@@ -48,17 +50,25 @@ impl Store {
             )
             .optional()?
             .ok_or_else(unavailable)?;
-        let launch: crowbar_protocol::lever::ThreadLaunch = serde_json::from_str(&receipt)
-            .map_err(|_| ProjectError::Storage("Could not read the original launch.".into()))?;
         let project = request.to.project.as_deref().ok_or_else(unavailable)?;
-        let location = launch.copy.ok_or_else(unavailable)?;
-        if launch.thread_id != request.thread
-            || launch.project_id.as_deref() != Some(project)
-            || launch.cwd != request.to.cwd
-        {
-            return Err(unavailable());
-        }
-        let copy = self.managed_copy(project, &location.copy_id)?;
+        let copy = if let Some(receipt) = receipt {
+            let launch: crowbar_protocol::lever::ThreadLaunch = serde_json::from_str(&receipt)
+                .map_err(|_| ProjectError::Storage("Could not read the original launch.".into()))?;
+            let location = launch.copy.ok_or_else(unavailable)?;
+            if launch.thread_id != request.thread
+                || launch.project_id.as_deref() != Some(project)
+                || launch.cwd != request.to.cwd
+            {
+                return Err(unavailable());
+            }
+            self.managed_copy(project, &location.copy_id)?
+        } else {
+            let id = Path::new(&request.to.cwd)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(unavailable)?;
+            self.managed_copy(project, id)?
+        };
         if copy.working.identity != identity || copy.working.path != request.to.cwd {
             return Err(unavailable());
         }

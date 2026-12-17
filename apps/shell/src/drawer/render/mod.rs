@@ -43,6 +43,7 @@ mod changes;
 mod chrome;
 mod controls;
 mod evidence;
+mod forks;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -486,6 +487,7 @@ impl Render for AgentSurface {
                     let mut body = column_body(range.start == 0, last);
                     let sel_ctx = surface.selection_render_ctx(state, &surface.scroll.active.handle, p, cx);
                     let turn_view = TurnView {
+                        reading: &surface.scroll.active,
                         short,
                         compact: layout == Layout::Single || column < 520.,
                         now,
@@ -508,6 +510,7 @@ impl Render for AgentSurface {
                             body = body.child(surface.review_group(&controller, group, p, now, cx));
                         }
                     }
+                    let mut fork_note = surface.fork_history_note(&controller, p, cx);
                     for turn in &state.turns()[range] {
                         for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
                             body = body.child(surface.move_divider_committed(state, moved, p));
@@ -518,6 +521,9 @@ impl Render for AgentSurface {
                                 .active
                                 .track(turn.turn, surface.turn(&controller, turn, &turn_view, window, cx)),
                         );
+                        if let Some((_, note)) = fork_note.take_if(|(boundary, _)| *boundary == turn.turn) {
+                            body = body.child(note);
+                        }
                     }
                     if last && let Some(pending) = state.pending_move() {
                         body = body.child(surface.move_divider_pending(state, pending, p));
@@ -767,6 +773,9 @@ impl Render for AgentSurface {
                     && !self.picker_open,
                 |main| main.child(self.project_bar(&controller, column, p, cx)),
             )
+            .when(in_thread && !self.picker_open, |main| {
+                main.children(self.fork_origin(&controller, p, cx))
+            })
             .when(
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
@@ -973,7 +982,9 @@ impl Render for AgentSurface {
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) {
                     return;
                 }
-                if this.input.read(cx).has_context_menu() {
+                if this.thread_menu.is_some() {
+                    this.thread_menu_key("escape", w, cx);
+                } else if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                 } else if this.quote_comment_entity().read(cx).has_context_menu() {
                     this.quote_comment_entity()
@@ -1005,6 +1016,13 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if this.model.read(cx).agent.fork_folders_open() {
+                    if key == "escape" {
+                        this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.request_key(key, w, cx) {
                     cx.stop_propagation();
                     return;
@@ -1042,6 +1060,19 @@ impl Render for AgentSurface {
                 if this.thread_menu.is_some() {
                     if this.thread_menu_key(key, w, cx) {
                         cx.stop_propagation();
+                    }
+                    return;
+                }
+                if modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && key == "k"
+                    && this.renaming.is_none()
+                    && !this.has_lightbox()
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.open_commands(w, cx);
                     }
                     return;
                 }
@@ -1373,7 +1404,9 @@ impl Render for AgentSurface {
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)));
-        let root = if showing_project_form {
+        let root = if let Some(folder) = controller.fork_folders.as_ref() {
+            root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
+        } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {

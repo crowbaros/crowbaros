@@ -1,0 +1,404 @@
+use super::{click_drawer_control, drawer_test_model};
+use crate::{
+    agent::{AgentController, AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event},
+    drawer::{AgentSurface, controls_on_display},
+};
+use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+fn rows(reply: Option<u64>) -> Value {
+    json!({"event":"threads","threads":[
+        {"thread":"source","title":"Choose a day","cwd":"/work/site","project":"site","turns":3,"last_reply":reply,"working":true},
+        {"thread":"child","title":"Monday","cwd":"/work/site","project":"site","turns":1,"last_reply":1,
+            "fork":{"thread":"source","point":{"turn":1,"message":"reply"}}}
+    ]})
+}
+
+fn drawer<'a>(
+    cx: &'a mut TestAppContext,
+    width: f32,
+    thread: &str,
+    reply: Option<u64>,
+) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        let mut ctrl = AgentController::restore(Default::default(), 12);
+        ctrl.handle_event(AgentEvent::Connected {
+            status: StatusInfo {
+                lever_version: "test".into(),
+                harness_started: true,
+                harnesses: vec!["Codex".into()],
+                harness_ids: vec!["work".into()],
+                free_hosted_models: false,
+                models_chosen: true,
+                default_mode: None,
+                new_thread: Default::default(),
+                last_pick: Default::default(),
+                settings_error: None,
+            },
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_event(parse_agent_event(&rows(reply)).unwrap());
+        ctrl.handle_event(
+            parse_agent_event(
+                &json!({"reply":"projects","projects":[{"id":"site","name":"Site","primary":"/work/site"}]}),
+            )
+            .unwrap(),
+        );
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
+        let mut turns = vec![json!({"turn":1,"message":"When?","answer":"Monday","state":"done","ended":1})];
+        if thread == "source" {
+            turns.push(json!({"turn":2,"message":"Correction","answer":"Tuesday","state":"done","ended":2}));
+            turns.push(json!({"turn":3,"message":"Check","state":"working","answer":"Still looking"}));
+        }
+        ctrl.handle_event(
+            parse_agent_event(
+                &json!({"reply":"resumed","thread":thread,"working":thread=="source","cwd":"/work/site","turns":turns}),
+            )
+            .unwrap(),
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep this draft".into()));
+        m.agent = ctrl;
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+    win.simulate_resize(size(px(width), px(860.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    (view, win)
+}
+
+fn receive(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: Value) {
+    win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        let effects = model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
+        view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+        w.refresh();
+    });
+    win.run_until_parked();
+}
+
+fn tab_to(win: &mut VisualTestContext, label: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes.iter().any(|_| {
+            win.simulate_keystrokes("tab");
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            tree.nodes
+                .iter()
+                .any(|(id, node)| *id == tree.focus && node.label() == Some(label))
+        }),
+        "{label}"
+    );
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+}
+
+fn activate(win: &mut VisualTestContext, label: &str) {
+    tab_to(win, label);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+}
+
+fn check_action(win: &mut VisualTestContext, name: &str, enabled: bool) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let names = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::MenuItem)
+        .map(|(_, n)| (n.label().unwrap_or_default(), !n.is_disabled()))
+        .collect::<Vec<_>>();
+    assert!(names.contains(&(name, enabled)), "{names:?}");
+}
+
+fn check_fork(view: &Entity<AgentSurface>, win: &mut VisualTestContext, turn: u64, message: Value) {
+    view.read_with(win, |v, cx| {
+        let ctrl = &v.model.read(cx).agent;
+        assert!(ctrl.render_snapshot().forking, "{:?}", ctrl.state().error());
+        assert_eq!(ctrl.current_draft(), "Keep this draft");
+    });
+    receive(
+        view,
+        win,
+        json!({"reply":"forked","thread":"fresh","key":format!("{:032x}",12),
+        "origin":{"thread":"source","point":{"turn":turn,"message":message}}}),
+    );
+    view.read_with(win, |v, cx| {
+        let ctrl = &v.model.read(cx).agent;
+        assert_eq!(ctrl.state().thread(), Some("fresh"));
+        assert!(ctrl.current_draft().is_empty());
+        assert_eq!(ctrl.draft_for("source"), Some("Keep this draft"));
+    });
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn ctrl_k_filters_commands_and_pins_the_displayed_reply_even_if_work_finishes(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    win.simulate_keystrokes("ctrl-k f o r k");
+    win.run_until_parked();
+    check_action(win, "Fork · Through reply 2", true);
+    receive(&view, win, rows(Some(3)));
+    check_action(win, "Fork · Through reply 2", true);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    check_fork(&view, win, 2, json!("reply"));
+}
+
+#[gpui::test]
+fn a_first_reply_is_required_in_both_menus_and_escape_returns_to_the_composer(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", None);
+    win.simulate_keystrokes("ctrl-k f enter");
+    win.run_until_parked();
+    check_action(win, "Fork · No completed reply", false);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.thread_menu.is_none());
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert!(!v.model.read(cx).agent.render_snapshot().forking);
+    });
+    click_drawer_control(&view, win, "thread-more");
+    check_action(win, "Fork · No completed reply", false);
+    receive(&view, win, rows(Some(2)));
+    check_action(win, "Fork · Through reply 2", true);
+    click_drawer_control(&view, win, "fork:source:2");
+    check_fork(&view, win, 2, json!("reply"));
+}
+
+#[gpui::test]
+fn a_message_menu_branches_at_the_earlier_reply_and_never_at_streaming_text(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let controls = controls_on_display(&frame, 0.);
+        assert!(!controls.iter().any(|c| c.id == "message-menu:3:reply"));
+        assert!(controls.iter().any(|c| c.id == "message-menu:3:message"));
+    });
+    click_drawer_control(&view, win, "message-menu:1:reply");
+    check_action(win, "Branch from here", true);
+    click_drawer_control(&view, win, "thread-menu:branch");
+    check_fork(&view, win, 1, json!("reply"));
+}
+
+#[gpui::test]
+fn a_right_click_on_the_persons_message_opens_its_own_branch_point(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 1000., "source", Some(2));
+    let at = view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        frame
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "message-menu:2:message")
+            .unwrap()
+            .1
+            .center()
+    });
+    win.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(at, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    check_action(win, "Branch from here", true);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    check_fork(&view, win, 2, json!("message"));
+}
+
+#[gpui::test]
+fn the_fork_links_to_the_saved_message_and_offers_a_separate_copy_before_sending(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Link && n.label() == Some("From reply 1 · Choose a day"))
+    );
+    click_drawer_control(&view, win, "fork-copies");
+    receive(&view, win, json!({"reply":"project-copies","copies":[]}));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some("Separate copy"))
+    );
+    win.simulate_keystrokes("ctrl-k a escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.thread_menu.is_none());
+        assert!(!v.model.read(cx).agent.fork_folders_open());
+        assert!(v.input.focus_handle(cx).is_focused(w));
+    });
+    click_drawer_control(&view, win, "fork-origin:source:1");
+    let long = "A longer paragraph.\n\n".repeat(40);
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"source","turns":[
+            {"turn":1,"message":long,"state":"done","answer":"Monday","ended":1},
+            {"turn":2,"message":"Correction","state":"done","answer":long,"ended":2}
+        ]}),
+    );
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("source"));
+        assert!(
+            controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "fork-child:child")
+        );
+    });
+    click_drawer_control(&view, win, "fork-child:child");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("child"));
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
+    });
+}
+
+#[gpui::test]
+fn tab_and_enter_open_a_message_menu_without_sending_the_draft(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    activate(win, "More for reply 1");
+    check_action(win, "Branch from here", true);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    check_fork(&view, win, 1, json!("reply"));
+}
+
+#[gpui::test]
+fn tab_reveals_the_earlier_message_menu_and_its_fork_link(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    win.simulate_resize(size(px(360.), px(480.)));
+    let long = "Later work.\n\n".repeat(32);
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"source","turns":[
+            {"turn":1,"message":"When?","state":"done","answer":"Monday","ended":1},
+            {"turn":2,"message":"Correction","state":"done","answer":long,"ended":2}
+        ]}),
+    );
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.update(|w, cx| {
+        view.read(cx).scroll.active.handle.scroll_to_bottom();
+        w.refresh();
+    });
+    win.run_until_parked();
+    let shown = |win: &mut VisualTestContext, name: &str| {
+        view.read_with(win, |v, _| {
+            controls_on_display(&v.frame.borrow(), 0.).iter().any(|c| c.id == name)
+        })
+    };
+    assert!(!shown(win, "message-menu:1:reply"));
+    tab_to(win, "More for reply 1");
+    assert!(shown(win, "message-menu:1:reply"));
+    tab_to(win, "Fork · Monday");
+    assert!(shown(win, "fork-child:child"));
+}
+
+#[gpui::test]
+fn tab_and_enter_follow_both_fork_links(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    activate(win, "From reply 1 · Choose a day");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("source"));
+    });
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"source","turns":[
+            {"turn":1,"message":"When?","state":"done","answer":"Monday","ended":1}
+        ]}),
+    );
+    activate(win, "Fork · Monday");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("child"));
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
+    });
+}
+
+#[gpui::test]
+fn the_threads_list_can_fork_a_live_row_by_mouse(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    click_drawer_control(&view, win, "project-heading:site");
+    let at = view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        frame
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "thread:source")
+            .unwrap()
+            .1
+            .center()
+    });
+    win.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(at, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    check_action(win, "Fork · Through reply 2", true);
+    click_drawer_control(&view, win, "thread-menu:fork");
+    receive(
+        &view,
+        win,
+        json!({"reply":"forked","thread":"fresh","key":format!("{:032x}",12),
+        "origin":{"thread":"source","point":{"turn":2,"message":"reply"}}}),
+    );
+    view.read_with(win, |v, cx| {
+        let ctrl = &v.model.read(cx).agent;
+        assert_eq!(ctrl.state().thread(), Some("fresh"));
+        assert!(!ctrl.state().list_view());
+        assert_eq!(ctrl.draft_for("source"), Some("Keep this draft"));
+    });
+}
+
+#[gpui::test]
+fn a_waiting_command_keeps_the_menu_available_and_does_not_take_the_fork_shortcut(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 430., "source", Some(2));
+    receive(
+        &view,
+        win,
+        json!({"event":"request","thread":"source","turn":3,"request":"ask","kind":"command",
+        "title":"Check the time","state":"waiting","answers":[{"answer":"once","label":"Allow once"}]}),
+    );
+    click_drawer_control(&view, win, "thread-more");
+    check_action(win, "Fork · Through reply 2", true);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(!v.model.read(cx).agent.render_snapshot().header_menu);
+    });
+    win.simulate_keystrokes("ctrl-k f o r k enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(
+            v.model.read(cx).agent.state().turns()[2].requests[0].state,
+            crate::agent::types::RequestState::Waiting
+        );
+    });
+    check_fork(&view, win, 2, json!("reply"));
+}
+
+#[gpui::test]
+fn repeated_identical_follow_ups_have_different_branch_points(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 430., "source", Some(2));
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"source","turns":[
+            {"turn":1,"message":"When?","answer":"Monday","ended":1,"state":"done","steered":[
+                {"text":"Please check","at":2},{"text":"Please check","at":2}
+            ]}
+        ]}),
+    );
+    click_drawer_control(&view, win, "message-menu:1:steer-1");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    check_fork(&view, win, 1, json!({"steer":1}));
+}

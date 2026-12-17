@@ -1,0 +1,336 @@
+use super::*;
+use crate::agent::{
+    controller::{DraftArchive, FolderAction},
+    wire::parse_agent_event,
+};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, ForkThread};
+use serde_json::{Value, json};
+
+fn receive(ctrl: &mut AgentController, value: Value) -> Vec<AgentEffect> {
+    ctrl.handle_event(parse_agent_event(&value).unwrap())
+}
+
+fn connected() -> AgentEvent {
+    AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    }
+}
+
+fn with_source() -> AgentController {
+    let mut ctrl = AgentController::restore(DraftArchive::default(), 12);
+    ctrl.handle_event(connected());
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    receive(
+        &mut ctrl,
+        json!({"event":"threads","threads":[
+            {"thread":"source","title":"Check dates","turns":2,"last_reply":1,"working":true,"cwd":"/work/site","project":"one"},
+            {"thread":"other","title":"Another thread"}
+        ]}),
+    );
+    act(&mut ctrl, ThreadAction::Open("source".into()));
+    receive(
+        &mut ctrl,
+        json!({"reply":"resumed","thread":"source","working":true,"cwd":"/work/site","turns":[
+            {"turn":1,"message":"Which day?","state":"done","answer":"Monday"},
+            {"turn":2,"message":"Check again","state":"working"}
+        ]}),
+    );
+    ctrl.handle_intent(AgentIntent::DraftChanged("Next, format the dates".into()));
+    ctrl
+}
+
+fn action(message: ForkMessage) -> ThreadAction {
+    ThreadAction::Fork {
+        thread: "source".into(),
+        point: ForkPoint { turn: 1, message },
+    }
+}
+
+fn request(ctrl: &mut AgentController, message: ForkMessage) -> ForkThread {
+    act(ctrl, action(message))
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::Fork(request)) => Some(request),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn receipt(request: &ForkThread) -> Value {
+    json!({"reply":"forked","thread":"child","key":request.key,"origin":{"thread":"source","point":request.point}})
+}
+
+fn open_fork(ctrl: &mut AgentController) -> Vec<AgentEffect> {
+    let fork = request(ctrl, ForkMessage::Reply);
+    let effects = receive(ctrl, receipt(&fork));
+    receive(
+        ctrl,
+        json!({"event":"threads","threads":[
+            {"thread":"source","title":"Check dates","turns":2,"last_reply":1,"working":true,"cwd":"/work/site","project":"one"},
+            {"thread":"child","title":"Fork","turns":1,"last_reply":1,"cwd":"/work/site","project":"one",
+             "fork":{"thread":"source","point":fork.point}}
+        ]}),
+    );
+    receive(
+        ctrl,
+        json!({"reply":"resumed","thread":"child","cwd":"/work/site","turns":[
+            {"turn":1,"message":"Which day?","state":"done","answer":"Monday"}
+        ]}),
+    );
+    effects
+}
+
+#[test]
+fn a_live_source_keeps_its_draft_shares_and_root_while_a_fork_opens_ready_to_write() {
+    let mut ctrl = with_source();
+    ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+        thread: "source".into(),
+        kind: "clipboard".into(),
+        target: None,
+        turn_only: false,
+    }]));
+    ctrl.handle_intent(AgentIntent::RootState {
+        yolo: false,
+        until: None,
+        allowances: vec!["source".into()],
+    });
+    assert!(ctrl.state().working() && ctrl.state().thread_has_root_allowance());
+    let effects = open_fork(&mut ctrl);
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd,AgentCommand::Select {thread:Some(id)} if id=="child")
+    ));
+    assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Send { .. } | AgentCommand::Stop { .. } | AgentCommand::CreateProjectCopy(_)
+    )));
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert!(ctrl.current_draft().is_empty());
+    assert_eq!(ctrl.draft_for("source"), Some("Next, format the dates"));
+    assert!(!ctrl.state().thread_has_root_allowance());
+    assert!(!ctrl.state().has_clipboard_allowance("child"));
+    assert!(ctrl.state().has_clipboard_allowance("source"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check only Monday".into()));
+    let point = ForkPoint {
+        turn: 1,
+        message: ForkMessage::Reply,
+    };
+    act(
+        &mut ctrl,
+        ThreadAction::OpenOrigin {
+            thread: "source".into(),
+            point,
+        },
+    );
+    assert_eq!(ctrl.current_draft(), "Next, format the dates");
+    assert_eq!(ctrl.draft_for("child"), Some("Check only Monday"));
+    assert!(ctrl.state().thread_has_root_allowance());
+    let page = receive(
+        &mut ctrl,
+        json!({"reply":"resumed","thread":"source","turns":[
+            {"turn":52,"message":"Continue","state":"done","answer":"Ok"}
+        ]}),
+    );
+    assert!(has_command(
+        &page,
+        |cmd| matches!(cmd, AgentCommand::EarlierTurns {thread,before:52} if thread=="source")
+    ));
+    let place = ctrl.render_snapshot().place.unwrap();
+    assert_eq!((place.turn, place.message), (1, Some(ForkMessage::Reply)));
+}
+
+#[test]
+fn reconnection_repeats_the_same_point_and_key_and_a_late_receipt_never_steals_focus() {
+    let mut ctrl = with_source();
+    let first = request(&mut ctrl, ForkMessage::Message);
+    assert_eq!(first.point.unwrap().message, ForkMessage::Message);
+    assert!(!has_command(
+        &act(&mut ctrl, action(ForkMessage::Reply)),
+        |cmd| matches!(cmd, AgentCommand::Fork(_))
+    ));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let effects = ctrl.handle_event(connected());
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd, AgentCommand::Fork(retry) if retry==&first)
+    ));
+    act(&mut ctrl, ThreadAction::Open("other".into()));
+    receive(&mut ctrl, json!({"reply":"resumed","thread":"other","turns":[]}));
+    for _ in 0..2 {
+        let effects = receive(&mut ctrl, receipt(&first));
+        assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Select { .. })));
+        assert_eq!(ctrl.state().thread(), Some("other"));
+    }
+    assert!(!ctrl.render_snapshot().forking);
+}
+
+#[test]
+fn refusal_is_scoped_to_the_request_and_a_new_attempt_gets_a_new_key() {
+    let mut ctrl = with_source();
+    let first = request(&mut ctrl, ForkMessage::Steer(0));
+    receive(
+        &mut ctrl,
+        json!({"reply":"error","code":"invalid-request","request":"other","message":"Unrelated"}),
+    );
+    assert!(ctrl.render_snapshot().forking);
+    receive(
+        &mut ctrl,
+        json!({"reply":"error","code":"invalid-request","request":first.key,"message":"Choose a saved message."}),
+    );
+    assert_eq!(ctrl.state().error(), Some("Choose a saved message."));
+    assert_eq!(ctrl.current_draft(), "Next, format the dates");
+    assert_ne!(first.key, request(&mut ctrl, ForkMessage::Reply).key);
+}
+
+#[test]
+fn a_folder_choice_uses_the_saved_project_and_rechecks_before_releasing_the_draft() {
+    let mut ctrl = with_source();
+    open_fork(&mut ctrl);
+    receive(
+        &mut ctrl,
+        json!({"reply":"projects","projects":[{"id":"one","name":"Site","primary":"/work/site"}]}),
+    );
+    ctrl.handle_intent(AgentIntent::DraftChanged("Edit a copy".into()));
+    let show = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    assert!(has_command(
+        &show,
+        |cmd| matches!(cmd,AgentCommand::ProjectCopies(q) if q.project=="one" && q.before.is_none())
+    ));
+    assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |cmd| matches!(
+        cmd,
+        AgentCommand::Send { .. }
+    )));
+    receive(
+        &mut ctrl,
+        json!({"reply":"project-copies","copies":[],"before":"earlier"}),
+    );
+    let more = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::More));
+    assert!(has_command(
+        &more,
+        |cmd| matches!(cmd,AgentCommand::ProjectCopies(q) if q.before.as_deref()==Some("earlier"))
+    ));
+    receive(&mut ctrl, json!({"reply":"project-copies","copies":[]}));
+    let make = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Create));
+    let key = make
+        .iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::CreateProjectCopy(c))
+                if c.folder.as_deref() == Some("/work/site") =>
+            {
+                Some(&c.key)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let choose = receive(
+        &mut ctrl,
+        json!({"reply":"project-copy","copy":{
+            "project":"one","id":"copy-a","key":key,"created_at":1,"start":"current","files":3,"bytes":26,"exclusions":[],
+            "source":{"path":"/work/site","identity":"source"},"working":{"path":"/work/copy","identity":"copy"}
+        }}),
+    );
+    assert!(has_command(
+        &choose,
+        |cmd| matches!(cmd,AgentCommand::ChooseForkCopy(choice) if choice.thread=="child" && choice.copy=="copy-a" && !choice.original)
+    ));
+    assert!(ctrl.fork_folders_open());
+    let done = receive(
+        &mut ctrl,
+        json!({"reply":"fork-folder","thread":"child","copy":"copy-a","cwd":"/work/copy"}),
+    );
+    assert!(!ctrl.fork_folders_open());
+    assert!(done.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert_eq!(ctrl.current_draft(), "Edit a copy");
+    assert_eq!(ctrl.state().cwd(), Some("/work/copy"));
+    assert_eq!(ctrl.state().threads()[0].cwd, "/work/site");
+    act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(ctrl.render_snapshot().fork_folders.unwrap().error.is_some());
+    ctrl.handle_intent(AgentIntent::Dismiss);
+    assert!(!ctrl.fork_folders_open());
+}
+
+#[test]
+fn the_source_draft_survives_a_shell_restart_while_the_fork_is_in_front() {
+    let mut ctrl = with_source();
+    let effects = act(&mut ctrl, action(ForkMessage::Reply));
+    let saved = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SaveDrafts(record) => Some(record),
+            _ => None,
+        })
+        .expect("keep the source draft when starting a fork");
+    assert!(saved.valid());
+    let mut restored = AgentController::restore((*saved).clone(), 40);
+    restored.handle_event(connected());
+    restored.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut restored, ThreadAction::Open("child".into()));
+    receive(&mut restored, json!({"reply":"resumed","thread":"child","turns":[]}));
+    assert!(restored.current_draft().is_empty());
+    act(&mut restored, ThreadAction::Open("source".into()));
+    assert_eq!(restored.current_draft(), "Next, format the dates");
+}
+
+fn last_saved(effects: &[AgentEffect]) -> DraftArchive {
+    let saved = effects
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            AgentEffect::SaveDrafts(value) => Some(serde_json::to_vec(value.as_ref()).unwrap()),
+            _ => None,
+        })
+        .unwrap();
+    serde_json::from_slice(&saved).unwrap()
+}
+
+#[test]
+fn a_restart_keeps_a_selected_fork_and_the_message_its_origin_link_opened() {
+    let restart = |saved: DraftArchive| {
+        let mut ctrl = AgentController::restore(saved, 13);
+        ctrl.handle_event(connected());
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        assert!(ctrl.state().list_view());
+        ctrl
+    };
+    let mut ctrl = with_source();
+    open_fork(&mut ctrl);
+    let restored = restart(last_saved(&act(&mut ctrl, ThreadAction::List)));
+    assert_eq!(restored.render_snapshot().selected_thread.as_deref(), Some("child"));
+
+    let mut ctrl = with_source();
+    open_fork(&mut ctrl);
+    let point = ForkPoint {
+        turn: 1,
+        message: ForkMessage::Message,
+    };
+    act(
+        &mut ctrl,
+        ThreadAction::OpenOrigin {
+            thread: "source".into(),
+            point,
+        },
+    );
+    receive(
+        &mut ctrl,
+        json!({"reply":"resumed","thread":"source","working":true,"cwd":"/work/site","turns":[
+            {"turn":1,"message":"Which day?","state":"done","answer":"Monday"}
+        ]}),
+    );
+    let mut restored = restart(last_saved(&act(&mut ctrl, ThreadAction::List)));
+    assert_eq!(restored.render_snapshot().selected_thread.as_deref(), Some("source"));
+    receive(
+        &mut restored,
+        json!({"event":"threads","threads":[
+            {"thread":"source","title":"Check dates","turns":2,"last_reply":1,"cwd":"/work/site","project":"one"}
+        ]}),
+    );
+    act(&mut restored, ThreadAction::Open("source".into()));
+    let place = restored.render_snapshot().place.unwrap();
+    assert_eq!((place.turn, place.message), (1, Some(ForkMessage::Message)));
+}

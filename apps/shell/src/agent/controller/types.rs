@@ -153,6 +153,16 @@ pub(crate) enum ReviewTarget {
     Parent,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FolderAction {
+    Show,
+    More,
+    Create,
+    Choose(String),
+    Original,
+    Close,
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -165,6 +175,15 @@ pub(crate) enum ThreadAction {
     AddToConversation {
         thread: String,
         quote: Box<SideQuote>,
+    },
+    Fork {
+        thread: String,
+        point: crowbar_protocol::lever::ForkPoint,
+    },
+    ForkFolder(FolderAction),
+    OpenOrigin {
+        thread: String,
+        point: crowbar_protocol::lever::ForkPoint,
     },
     List,
     New,
@@ -791,6 +810,7 @@ pub(crate) struct ListPlace {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReadingPlace {
+    pub(crate) message: Option<crowbar_protocol::lever::ForkMessage>,
     pub(crate) offset: i32,
     pub(crate) turn: u64,
     pub(crate) distance: i32,

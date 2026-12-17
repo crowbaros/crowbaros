@@ -64,6 +64,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
+        | ClientRequest::ForkThread(_)
+        | ClientRequest::ChooseForkCopy(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
         | ClientRequest::CancelProjectCopy(_)
@@ -204,6 +206,17 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             index: None,
             offset: 0,
         },
+        ClientRequest::ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy {
+            thread: "t-one".into(),
+            project: "p-book".into(),
+            copy: "c-edits".into(),
+            original: false,
+        }),
+        ClientRequest::ForkThread(crowbar_protocol::lever::ForkThread {
+            thread: thread(),
+            key: "example".into(),
+            point: None,
+        }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
             draft_key: None,

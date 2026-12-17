@@ -857,7 +857,25 @@ impl AgentState {
                 }
                 true
             }
-            AgentEvent::Dirs(_)
+            AgentEvent::ForkFolder { thread, cwd, copy } => {
+                if let Some(row) = Arc::make_mut(&mut self.threads)
+                    .iter_mut()
+                    .find(|row| row.thread == thread)
+                {
+                    row.cwd.clone_from(&cwd);
+                    if let Some(fork) = &mut row.fork {
+                        fork.copy = copy;
+                    }
+                }
+                if self.thread.as_deref() == Some(&thread) {
+                    self.set_cwd(Some(cwd));
+                }
+                true
+            }
+            AgentEvent::Forked { .. }
+            | AgentEvent::ProjectCopies { .. }
+            | AgentEvent::ProjectCopy(_)
+            | AgentEvent::Dirs(_)
             | AgentEvent::Projects(..)
             | AgentEvent::ProjectSaved(_)
             | AgentEvent::CloneFinished(..) => false,

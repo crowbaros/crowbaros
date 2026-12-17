@@ -2,13 +2,16 @@ mod moves;
 
 use super::Service;
 use super::instances::ProjectCheck;
-use super::wire::{Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, error_outcome, store_failed};
+use super::wire::{
+    Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request,
+    store_failed, thread_updated,
+};
 use crate::log::Log;
 use crate::project::copies::{self, CopyPlan};
 use crate::project::{CheckedFolders, FolderJob, ProjectError};
 use crowbar_protocol::lever::{
-    CancelProjectCopy, CreateProjectCopy, DirectoryIdentity, ErrorCode, Event, ProjectCopies, ProjectSummary, Reply,
-    SetProjectStart,
+    CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, DirectoryIdentity, ErrorCode, Event, ForkThread,
+    ProjectCopies, ProjectSummary, Reply, SetProjectStart,
 };
 
 fn answer(reply: Reply) -> RequestOutcome {
@@ -20,6 +23,44 @@ fn answer(reply: Reply) -> RequestOutcome {
 }
 
 impl Service {
+    pub(super) fn handle_fork(&mut self, request: ForkThread) -> RequestOutcome {
+        if !copies::valid_id(&request.key) || !copies::valid_id(&request.thread) {
+            return error_outcome(ErrorCode::InvalidRequest, "Check the source thread and fork key.");
+        }
+        match self.record().fork_thread(&request) {
+            Ok((thread, origin)) => RequestOutcome {
+                broadcasts: vec![thread_updated(&thread, ThreadChange::default())],
+                ..answer(Reply::Forked {
+                    key: request.key,
+                    thread,
+                    origin,
+                })
+            },
+            Err(error) => error_outcome_for_request(error.code(), error.message(), &request.key),
+        }
+    }
+
+    pub(super) fn choose_fork_copy(&mut self, peer: u64, choice: ChooseForkCopy) -> RequestOutcome {
+        if ![&choice.thread, &choice.project, &choice.copy]
+            .into_iter()
+            .all(|id| copies::valid_id(id))
+        {
+            return error_outcome(ErrorCode::InvalidRequest, "Check the fork, project and copy IDs.");
+        }
+        let record = self.recorded();
+        let plan = match record.fork_choice(&choice) {
+            Ok(plan) => plan,
+            Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
+        };
+        if self.pending_copy_key(&choice.project) == Some(&plan.copy.key) || self.checking_thread_send(&choice.thread) {
+            return error_outcome(ErrorCode::ProjectError, "Wait for the copy or message to finish.");
+        }
+        match record.reserved_project_folders() {
+            Ok(reserved) => self.check_folders(peer, FolderJob::ForkCopy(plan, reserved)),
+            Err(error) => error_outcome(error.code(), error.message()),
+        }
+    }
+
     pub(super) fn create_project_copy(
         &mut self,
         peer: u64,
@@ -201,6 +242,25 @@ impl Service {
             }
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
             CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),
+            CheckedFolders::ForkCopy(checked, folders) => {
+                if self.checking_thread_send(&checked.choice.thread) {
+                    return Err(ProjectError::Invalid("A message is already being sent.".into()));
+                }
+                let cwd = self.record().choose_fork_copy(&checked, &folders)?;
+                let choice = checked.choice;
+                let change = ThreadChange {
+                    cwd: Some(cwd.clone()),
+                    ..ThreadChange::default()
+                };
+                return Ok(RequestOutcome {
+                    broadcasts: vec![thread_updated(&choice.thread, change)],
+                    ..answer(Reply::ForkFolder {
+                        thread: choice.thread,
+                        cwd,
+                        copy: (!choice.original).then_some(choice.copy),
+                    })
+                });
+            }
             CheckedFolders::Listing(listing) => return Ok(answer(Reply::Dirs(listing))),
             CheckedFolders::Opened(folder, project) => {
                 let id = self.record().open_project(&folder, project.as_deref())?;

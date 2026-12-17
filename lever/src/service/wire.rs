@@ -438,6 +438,8 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
     wire::ThreadSummary {
         copy: t.copy.clone(),
         order: Some(t.order),
+        last_reply: t.last_reply,
+        fork: t.fork.clone().map(Box::new),
         project: t.project.clone(),
         project_choices: t.project_choices.clone(),
         parent: t.parent.clone().map(Box::new),
@@ -473,6 +475,7 @@ pub(super) fn resumed_thread(
 ) -> ResumedWire {
     ResumedWire {
         copy: r.copy.clone(),
+        fork: r.fork.clone().map(Box::new),
         suggestion: None,
         parent: r.parent.clone().map(Box::new),
         side: r.side.clone().map(Box::new),

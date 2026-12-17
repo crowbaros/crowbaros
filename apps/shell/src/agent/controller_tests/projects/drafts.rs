@@ -168,6 +168,7 @@ fn a_list_with_no_drafts_recovers_its_thread_selection_and_reading_position() {
         .unwrap(),
     );
     let reading = ReadingPlace {
+        message: None,
         offset: -123,
         turn: 7,
         distance: -13,
