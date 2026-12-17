@@ -437,3 +437,60 @@ fn only_the_open_side_draft_can_stop_its_visible_parent() {
     );
     no_turn(&ctrl.handle_intent(stop));
 }
+
+fn two_harnesses(ctrl: &mut AgentController, default: &str) {
+    use crate::agent::tests::harness_instance;
+    ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+        project_delegation: vec![],
+        delegation: Default::default(),
+        instances: vec![
+            harness_instance("opencode", "opencode", "OpenCode"),
+            harness_instance("claude", "claude-code", "Claude Code"),
+        ],
+        new_thread: crowbar_protocol::lever::NewThreadStart {
+            instance: Some(default.into()),
+            ..Default::default()
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+        titles: Default::default(),
+    }));
+}
+
+#[test]
+fn side_keeps_the_parents_harness_over_a_different_default_or_new_thread_pick() {
+    for explicit in [false, true] {
+        let mut ctrl = connect(DraftArchive::default());
+        two_harnesses(&mut ctrl, "claude");
+        if explicit {
+            act(&mut ctrl, ThreadAction::New);
+            ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
+                instance: "claude".into(),
+                model: "beta/pro".into(),
+            }));
+            assert_eq!(ctrl.state().active_instance(), Some("claude"));
+        }
+        list(&mut ctrl, None, &[]);
+        act(&mut ctrl, ThreadAction::Open("source".into()));
+        resume(&mut ctrl, parent());
+        start(&mut ctrl, None);
+        assert_eq!(
+            ctrl.state().active_instance(),
+            Some("opencode"),
+            "explicit pick: {explicit}"
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Which harness?".into()));
+        let archive = saved(&ctrl.handle_intent(AgentIntent::Enter));
+        let sent = ctrl.handle_event(AgentEvent::DraftStorage {
+            key: archive.key().map(str::to_owned),
+            saved: true,
+        });
+        assert!(
+            has_command(&sent, |cmd| matches!(
+                cmd, AgentCommand::AskSide(ask) if ask.source.instance == "opencode"
+            )),
+            "explicit pick: {explicit} {sent:?}"
+        );
+    }
+}
