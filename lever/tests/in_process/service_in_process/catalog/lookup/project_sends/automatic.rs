@@ -1,4 +1,5 @@
 use super::*;
+use common::fake_root_helper::{Answer, FakeRootHelper};
 
 fn saved_queue(dir: &TempDir, book: &TempDir, cwd: &TempDir) -> (String, String) {
     let (mut svc, handle, mut log, path) = build_service(dir, full_capabilities(), None);
@@ -177,6 +178,76 @@ fn an_unchecked_queue_cannot_follow_an_alias_into_the_first_project_after_restar
     assert_eq!(send_reply(&mut svc, &mut log, &take)["reply"], "ok");
     assert_eq!(send_reply(&mut svc, &mut log, &message)["turn"], 2);
     resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+}
+
+fn park_ask(dir: &TempDir, svc: &mut Service, log: &mut Log, caller: &Caller) -> std::sync::mpsc::Sender<Answer> {
+    let (answer, wait) = std::sync::mpsc::channel();
+    let mut wait = Some(wait);
+    let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), move |_| Answer::Hold(wait.take().unwrap()));
+    svc.set_root_helper_socket(root.path);
+    svc.set_root_ask_in_turn_wait_for_test(Duration::ZERO);
+    let mut ask = caller.call(json!({"argv":["true"]}));
+    ask["tool"] = json!("run_as_root");
+    assert!(svc.handle_request(7, false, true, &ask, log).reply.is_none());
+    assert_eq!(received(svc, log, 7)["ok"], true);
+    answer
+}
+
+#[test]
+fn a_parked_answer_for_a_registered_project_can_start_its_turn_after_restart() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, caller) = in_project(&dir, &book);
+    read_neon(&mut svc, &handle, &mut log, &book);
+    let _pending = park_ask(&dir, &mut svc, &mut log, &caller);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    drop(svc);
+
+    let root = FakeRootHelper::spawn(&dir.0.join("after.sock"), |_| Answer::No);
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    svc.set_root_helper_socket(root.path);
+    settle_instances(&mut svc, &mut log);
+    start_neon(&mut svc, &handle, &mut log, &caller.thread, "main", "plan", "low");
+    assert_eq!(handle.spawns(), 1);
+    assert_eq!(
+        handle.calls().iter().filter(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, text, .. } if text.contains("The person refused"))).count(),
+        1
+    );
+    check_offers(&mut svc, &mut log, &book, "org/neon-8", "Neon 8", "low");
+}
+
+#[test]
+fn a_parked_answer_without_a_checked_folder_stays_queued_after_registration_and_restart() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &book);
+    park_ask(&dir, &mut svc, &mut log, &caller).send(Answer::No).unwrap();
+    let store = Store::open(&path, unix_now()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let queued = loop {
+        svc.on_wake(&mut log);
+        if let Some((_, queued)) = store.queued_of(&caller.thread, false).unwrap().pop() {
+            break queued;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    replace_project(&dir, &book);
+    let idle = svc.wait_poll_fds().len();
+    register(&mut svc, &mut log, &book);
+    finish_checks(&mut svc, &mut log, idle);
+    read_neon(&mut svc, &handle, &mut log, &book);
+    store
+        .finish_turn(&caller.thread, 1, &TurnState::Done, None, unix_now())
+        .unwrap();
+    drop(svc);
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    let waiting = store.queued_of(&caller.thread, false).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1.id, queued.id);
 }
 
 #[test]
