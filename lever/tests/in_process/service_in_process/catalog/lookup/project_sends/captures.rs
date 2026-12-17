@@ -144,6 +144,7 @@ fn a_captured_project_send_preserves_its_single_image_and_accepts_stop_and_disco
             "disconnect" => svc.on_peer_gone(4),
             "send" => {
                 assert_eq!(project_reply(&mut svc, &mut log, 4)["turn"], 2);
+                wait_for_project_prompt(&mut svc, &handle, &mut log, &caller.thread, 2);
                 assert!(
                     matches!(handle.take_calls().as_slice(), [RecordedCall::SendPrompt { turn: 2, images, text, .. }] if images.len() == 1 && text == "Look at this.")
                 );

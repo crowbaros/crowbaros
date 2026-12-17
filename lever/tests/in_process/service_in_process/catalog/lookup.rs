@@ -26,6 +26,7 @@ impl Caller {
         assert_eq!(sent["reply"], "sent", "{sent}");
         let thread = sent["thread"].as_str().unwrap().to_owned();
         drive_init_and_session(svc, handle, log, &thread, "main", "plan");
+        wait_for_project_prompt(svc, handle, log, &thread, 1);
         let (auth, token) = mcp_credentials(handle, &thread);
         handle.take_calls();
         Self { thread, auth, token }
