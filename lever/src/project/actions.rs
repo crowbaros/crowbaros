@@ -28,6 +28,13 @@ pub(crate) struct SetupGrant {
     source: CopyFolder,
     copy: String,
     destination: CopyFolder,
+    branch: Option<String>,
+}
+
+impl SetupGrant {
+    pub(crate) fn verified(&self) -> bool {
+        copies::verify_destination(&self.source, &self.destination, self.branch.as_deref()).is_ok()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -81,6 +88,7 @@ impl ActionProject {
                     && grant.source == copy.source
                     && grant.copy == copy.id
                     && grant.destination == copy.working
+                    && grant.branch.as_ref() == copy.git.as_ref().map(|git| &git.branch)
             })
     }
 
@@ -148,6 +156,7 @@ impl ActionProject {
                     source: source.clone(),
                     copy: copy.id,
                     destination: copy.working,
+                    branch: copy.git.map(|git| git.branch),
                 };
                 if grants.contains(&grant) {
                     return Err(invalid("Choose each setup command and copy once."));
@@ -182,8 +191,7 @@ impl ActionProject {
             .filter(|copy| {
                 copy.project == self.id
                     && (copy.source == self.primary || self.folders.contains(&copy.source))
-                    && copies::verify(&copy.source).is_ok()
-                    && copies::verify(&copy.working).is_ok()
+                    && copies::verify_launch(copy).is_ok()
             })
             .map(|copy| ProjectCopyLocation {
                 id: copy.id,
@@ -200,8 +208,7 @@ impl ActionProject {
                         script.run_on_copy_create
                             && script.command == grant.command
                             && self.root(script) == Ok(&grant.source)
-                            && copies::verify(&grant.source).is_ok()
-                            && copies::verify(&grant.destination).is_ok()
+                            && grant.verified()
                     })
                 })
                 .map(|grant| ProjectSetupTrust {

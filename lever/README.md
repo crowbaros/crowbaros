@@ -3218,7 +3218,9 @@ complete set of trusted pairs separately from definitions. An empty
 list revokes them all. You can revoke all setup trust and reset starting
 choices even if the folder is missing. Editing an action revokes its
 trust, even if the edit is later reversed. Another copy or a replacement
-at the same path needs its own review. Saving trust runs nothing. See
+at the same path needs its own review. For a Git copy, Lever verifies its
+recorded branch before listing the destination, accepting trust or
+running an action. Saving trust runs nothing. See
 [setup during launch](#setup-during-launch) for the review and retry steps.
 
 #### `run-project-script` and `cancel-project-script`

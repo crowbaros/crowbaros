@@ -184,10 +184,18 @@ pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
 }
 
 pub(crate) fn verify_launch(copy: &ProjectCopy) -> Result<()> {
-    verify(&copy.source)?;
-    verify(&copy.working)?;
-    if let Some(git) = &copy.git {
-        git::verify_branch(Path::new(&copy.working.path), &git.branch)?;
+    verify_destination(
+        &copy.source,
+        &copy.working,
+        copy.git.as_ref().map(|git| git.branch.as_str()),
+    )
+}
+
+pub(crate) fn verify_destination(source: &CopyFolder, working: &CopyFolder, branch: Option<&str>) -> Result<()> {
+    verify(source)?;
+    verify(working)?;
+    if let Some(branch) = branch {
+        git::verify_branch(Path::new(&working.path), branch)?;
     }
     Ok(())
 }

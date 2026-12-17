@@ -500,3 +500,54 @@ fn a_change_to_the_approved_project_or_access_during_setup_stops_before_the_next
         );
     }
 }
+
+#[test]
+fn git_setup_sees_local_edits_and_refuses_a_changed_branch_without_touching_the_source() {
+    use crate::projects::copies::{git, repo};
+    for switch in [false, true] {
+        let dir = TempDir::new();
+        let root = dir.0.join("work");
+        repo(&root);
+        fs::write(root.join("text"), "local edit").unwrap();
+        fs::write(root.join("draft"), "untracked").unwrap();
+        let original = git(&root, &["status", "--porcelain"]);
+        let command = "cat text draft > report; printf prepared > text";
+        let (_lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
+        let mut args = launch(&action["project"]);
+        args["workspace"]["branch"] = json!("proof");
+        let (thread, path) = review(&dir.0, &mut peer, &args);
+        assert_eq!(git(&path, &["branch", "--show-current"]), "proof");
+        if switch {
+            let reviewed = project(&mut peer);
+            git(&path, &["switch", "-c", "alternative"]);
+            let stale = project(&mut peer);
+            assert_eq!(stale["copies"], json!([]));
+            assert_eq!(stale["trusted_setup"], json!([]));
+            let denied = call(
+                &mut peer,
+                json!({"op":"update-project","project":reviewed["id"],
+                "expected_revision":reviewed["revision"],"trusted_setup":reviewed["trusted_setup"]}),
+            );
+            assert_eq!(denied["reply"], "error", "{denied}");
+        }
+        let reply = call(&mut peer, args);
+        if switch {
+            assert_eq!(reply["reply"], "error", "{reply}");
+            assert!(reply["message"].as_str().unwrap().contains("branch"), "{reply}");
+            assert!(!path.join("report").exists());
+            assert_eq!(fs::read(path.join("text")).unwrap(), b"local edit");
+            assert_eq!(prompts(&dir.0), 0);
+        } else {
+            assert_eq!(reply["thread_id"], thread, "{reply}");
+            wait_for_done(&mut peer, &thread);
+            assert_eq!(reply["copy_branch"], "proof");
+            assert_eq!(fs::read(path.join("report")).unwrap(), b"local edituntracked");
+            assert_eq!(fs::read(path.join("text")).unwrap(), b"prepared");
+            assert_eq!(prompts(&dir.0), 1);
+        }
+        assert_eq!(git(&root, &["status", "--porcelain"]), original);
+        assert_eq!(git(&root, &["branch", "--show-current"]), "main");
+        assert!(!root.join("report").exists());
+        assert_eq!(fs::read(root.join("text")).unwrap(), b"local edit");
+    }
+}

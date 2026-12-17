@@ -159,6 +159,7 @@ impl PendingProjectAction {
                 }
                 if change.trusted_setup.is_some() {
                     job.targets.extend(next.trusted_destinations().cloned());
+                    job.grants.clone_from(&next.grants);
                 }
             }
         }

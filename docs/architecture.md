@@ -993,7 +993,7 @@ today from the deliveries that establish these guarantees.
   covers the caller and each affected destination, including enclosing
   restrictions. A main session can propose an action. Only the person
   can trust its exact command for a managed copy. Bind the grant to the
-  source and copy identities as well as their paths.
+  source and copy identities, their paths and any recorded Git branch.
 - **Run the named command in its verified destination.** The person
   and the Agent reach the same [Lever worker](../lever/src/actions/project.rs)
   through [`PendingActions`](../lever/src/service/action_worker.rs).
