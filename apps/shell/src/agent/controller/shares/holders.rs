@@ -114,7 +114,7 @@ impl Shares {
         kind: Option<ShareKind>,
         target: Option<&str>,
         effects: &mut Vec<AgentEffect>,
-    ) {
+    ) -> bool {
         if let Some(req_id) = request {
             let removed = self.pending_share_answers.remove(req_id);
             let card_key = removed.map(|(k, _)| k).or_else(|| {
@@ -136,13 +136,17 @@ impl Shares {
                 }
             }
         } else {
-            if let Some(pending) = self.pending_new_thread_shares.take() {
+            if let Some(pending) = self
+                .pending_new_thread_shares
+                .take_if(|pending| Some(pending.pending_key.as_str()) == thread)
+            {
                 effects.push(AgentEffect::RevokeShare {
                     thread: pending.pending_key,
                     kind: None,
                     target: None,
                     token: None,
                 });
+                return true;
             }
             let failed_tid = thread.or(state.thread()).map(str::to_string);
             if let Some(tid) = failed_tid {
@@ -210,6 +214,7 @@ impl Shares {
                 self.pending_once_sends.clear();
             }
         }
+        false
     }
 
     pub(in crate::agent::controller) fn answer_share(

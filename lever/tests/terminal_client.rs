@@ -1041,15 +1041,18 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::os::unix::net::UnixListener;
 
     let blocks = readme_json_blocks();
-    // Exclude `notified`: it belongs to the shell's surface socket, not `crowbar-agent`.
     let doc_ops: BTreeSet<String> = blocks
         .iter()
         .filter_map(|v| v.get("op").and_then(Value::as_str).map(str::to_string))
-        .filter(|op| op != "notified")
         .filter(|op| {
             !matches!(
                 op.as_str(),
-                "create-project-copy" | "project-copies" | "cancel-project-copy" | "read-changes"
+                "notified"
+                    | "resolve-draft"
+                    | "create-project-copy"
+                    | "project-copies"
+                    | "cancel-project-copy"
+                    | "read-changes"
             )
         })
         .collect();
@@ -1137,6 +1140,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             }
             let req = read_framed(&mut stream);
             let op = req["op"].as_str().expect("op").to_string();
+            assert!(req.get("draft_key").is_none());
             assert!(server_ops.contains(&op), "client sent undocumented op {op:?}");
             ops_ref.lock().unwrap().insert(op.clone());
 

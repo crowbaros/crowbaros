@@ -117,6 +117,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        draft_key: None,
         project: None,
         thread: thread.map(str::to_string),
         text: message.to_string(),
@@ -1453,6 +1454,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                draft_key: None,
                 project: None,
                 thread: Some("t-1".into()),
                 text: "continue".into(),
@@ -1477,6 +1479,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                draft_key: None,
                 project: None,
                 thread: None,
                 text: "start".into(),
@@ -1546,6 +1549,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                draft_key: None,
                 project: None,
                 thread: Some("t-1".into()),
                 text: "continue here".into(),

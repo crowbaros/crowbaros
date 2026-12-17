@@ -2343,7 +2343,7 @@ fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQ
                 width: 4,
                 height: 3,
                 label: None,
-                data_base64: String::new(),
+                data_base64: "".into(),
                 source_path: None,
             })
             .collect(),

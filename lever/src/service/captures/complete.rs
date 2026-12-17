@@ -369,7 +369,7 @@ impl Service {
             PendingCaptureKind::SendAttach { send, .. } => {
                 effects.replies.push(PeerReply {
                     peer_id: send.client.peer_id,
-                    message: error_reply(ErrorCode::Cancelled, reason),
+                    message: error_reply(ErrorCode::Cancelled, reason).for_draft(send.request.draft_key),
                     subscribe: None,
                 });
             }

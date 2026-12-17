@@ -94,6 +94,16 @@ impl ReplyFrame {
         }
     }
 
+    pub(super) fn for_draft(mut self, key: Option<String>) -> Self {
+        if key.is_some()
+            && let Self::Reply(reply) = &mut self
+            && let wire::Reply::Error { request, .. } = reply.as_mut()
+        {
+            *request = key;
+        }
+        self
+    }
+
     pub(super) fn is_error(&self) -> bool {
         matches!(self.as_reply(), Some(wire::Reply::Error { .. }))
     }

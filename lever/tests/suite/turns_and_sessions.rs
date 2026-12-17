@@ -717,6 +717,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "read-text",
                 "read-turns",
                 "research",
+                "resolve-draft",
                 "resume",
                 "review",
                 "review-targets",
@@ -748,6 +749,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "default-mode",
                 "archived",
                 "deleted",
+                "draft-resolved",
                 "effort-set",
                 "efforts",
                 "error",
@@ -925,9 +927,13 @@ fn lever_speaks_every_message_documented_in_readme() {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
+    let lookup = blocks.iter().find(|block| block["op"] == "resolve-draft").unwrap();
     write_frame(
         &mut peer,
-        &json!({ "op": "send", "thread": null, "text": "List the files", "cwd": dir.0.to_str().unwrap() }),
+        &json!({
+            "op": "send", "thread": null, "text": "List the files", "cwd": dir.0.to_str().unwrap(),
+            "draft_key": lookup["key"]
+        }),
     )
     .unwrap();
     let sent = loop {
@@ -943,6 +949,18 @@ fn lever_speaks_every_message_documented_in_readme() {
             break;
         }
     }
+
+    let mut reconnected = handshake(&lever.surface);
+    write_frame(&mut reconnected, lookup).unwrap();
+    let receipt = record(
+        read_frame(&mut reconnected).unwrap(),
+        &mut seen_replies,
+        &mut seen_events,
+    );
+    assert_eq!(receipt["reply"], "draft-resolved");
+    assert_eq!(receipt["key"], lookup["key"]);
+    assert_eq!(receipt["thread"], thread_id);
+    drop(reconnected);
 
     write_frame(
         &mut peer,

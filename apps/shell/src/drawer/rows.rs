@@ -1152,7 +1152,6 @@ mod tests {
             project: None,
             mode: None,
             effort: None,
-            destination_chosen: false,
             id: "draft:1".into(),
             text: "  First line of draft\nsecond line".into(),
             fallback_title: None,

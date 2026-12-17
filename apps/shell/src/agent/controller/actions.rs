@@ -52,11 +52,18 @@ impl AgentController {
         match action {
             ThreadAction::List => {
                 self.unfolded.changes = None;
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
                 self.composer.sticky_quote_target = None;
                 self.composer.attachment_notice = None;
+                if self.state.thread().is_none()
+                    && !self.composer.unsent_threads.is_empty()
+                    && !self.state.destination_chosen()
+                {
+                    self.state.choose_destination(None);
+                }
                 self.state.enter_list_view();
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -65,7 +72,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::FindDestination { new_thread } => {
-                if self.project.saving || !new_thread && (self.state.thread().is_some() || self.state.list_view()) {
+                if self.project.saving || !new_thread && !self.can_change_destination() {
                     return false;
                 }
                 self.shares.close_share_menu();
@@ -79,7 +86,7 @@ impl AgentController {
                 if new_thread {
                     return self.apply_action(id.map_or(ThreadAction::New, ThreadAction::NewInProject), effects);
                 }
-                if self.state.thread().is_some() || self.state.list_view() {
+                if !self.can_change_destination() {
                     return false;
                 }
                 let project = match id {
@@ -128,13 +135,17 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return true;
                 }
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
                 self.shares.clear_new_thread_shares();
-                let next_unsent = self.composer.allocate_unsent();
-                self.composer.active_unsent = Some(next_unsent);
+                let blank = self.composer.blank_for(project.as_ref());
+                let id = blank
+                    .as_ref()
+                    .map_or_else(|| self.composer.allocate_unsent(), |d| d.id.clone());
+                self.composer.active_unsent = Some(id);
                 self.composer.sticky_quote_target = None;
                 self.composer.attachment_notice = None;
                 if self.state.select_thread(None) {
@@ -146,6 +157,14 @@ impl AgentController {
                 if project.is_some() || recheck_at_home || !self.state.connected() || self.state.needs_first_run_card()
                 {
                     self.state.choose_destination(project);
+                }
+                if let Some(blank) = blank {
+                    self.state.restore_new_thread_pick(
+                        blank.instance.as_deref(),
+                        blank.model.as_deref(),
+                        blank.mode,
+                        blank.effort,
+                    );
                 }
                 self.set_composer_text("", effects);
                 self.sync_pending_question(effects);
@@ -161,35 +180,8 @@ impl AgentController {
                 if !self.state.connected() {
                     return false;
                 }
-                self.asks.put_away(&mut self.composer.drafts);
-                self.in_hand.leave_thread();
-                self.shares.close_share_menu();
                 self.project.close();
-                self.composer.active_unsent = None;
-                self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
-                let thread = Some(t);
-                if self.state.select_thread(thread.clone()) {
-                    // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
-                    self.in_hand.wait_until_opened();
-                    if self.state.configured() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
-                    }
-                }
-                let draft = self
-                    .composer
-                    .drafts
-                    .get(&self.composer.active_key(&self.state))
-                    .cloned()
-                    .unwrap_or_default();
-                self.set_composer_text(draft, effects);
-                self.sync_pending_question(effects);
-                self.unfolded.fold_all();
-                self.fetches.forget_commands();
-                self.slash_menu.provider = None;
-                self.slash_menu.effort_after = None;
-                effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::ScrollToBottom);
+                self.show_thread(t, effects);
                 effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
             }
             ThreadAction::OpenDraft(draft_id) => {
@@ -199,12 +191,12 @@ impl AgentController {
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
                     return false;
                 };
+                self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
                 self.shares.clear_new_thread_shares();
-                self.composer.active_unsent = Some(draft_id.clone());
                 self.composer.sticky_quote_target = None;
                 self.composer.attachment_notice = None;
                 if self.state.select_thread(None) {
@@ -213,18 +205,7 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                if saved.destination_chosen
-                    || saved.project.is_some()
-                    || (!self.project.saved.is_empty() && self.state.last_model().is_some())
-                {
-                    self.state.choose_destination(saved.project);
-                }
-                self.state.restore_new_thread_pick(
-                    saved.instance.as_deref(),
-                    saved.model.as_deref(),
-                    saved.mode,
-                    saved.effort,
-                );
+                self.composer.restore_selection(&mut self.state, &saved);
                 let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);
@@ -734,6 +715,37 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    pub(super) fn show_thread(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
+        self.composer.put_away_blank(&self.state);
+        self.asks.put_away(&mut self.composer.drafts);
+        self.in_hand.leave_thread();
+        self.shares.close_share_menu();
+        self.composer.active_unsent = None;
+        self.composer.sticky_quote_target = None;
+        self.composer.attachment_notice = None;
+        let thread = Some(thread);
+        if self.state.select_thread(thread.clone()) {
+            self.in_hand.wait_until_opened();
+            if self.state.configured() {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
+            }
+        }
+        let draft = self
+            .composer
+            .drafts
+            .get(&self.composer.active_key(&self.state))
+            .cloned()
+            .unwrap_or_default();
+        self.set_composer_text(draft, effects);
+        self.sync_pending_question(effects);
+        self.unfolded.fold_all();
+        self.fetches.forget_commands();
+        self.slash_menu.provider = None;
+        self.slash_menu.effort_after = None;
+        effects.push(AgentEffect::ResetScroll);
+        effects.push(AgentEffect::ScrollToBottom);
     }
 
     fn read_turn(&mut self, thread: String, turn: u64, effects: &mut Vec<AgentEffect>) {

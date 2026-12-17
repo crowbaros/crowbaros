@@ -30,8 +30,10 @@ mod types;
 mod unfolded;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
+pub(crate) use composer::compose_message_with_quotes;
+#[cfg(test)]
+pub(crate) use composer::reconcile_draft_on_sent;
 use composer::{Composer, collect_send_documents, collect_send_images, draft_key};
-pub(crate) use composer::{compose_message_with_quotes, reconcile_draft_on_sent};
 use desktop::Desktop;
 use fetches::CatalogFetches;
 #[cfg(test)]
@@ -100,6 +102,23 @@ impl AgentController {
             was_choosing,
             told_titles: std::collections::HashMap::new(),
         }
+    }
+
+    pub(crate) fn restore(drafts: DraftArchive, seed: u128) -> Self {
+        let mut controller = Self::new(true);
+        if let Some(active) = drafts
+            .active
+            .as_ref()
+            .and_then(|id| drafts.drafts.iter().find(|d| d.id == *id))
+        {
+            controller.state.select_thread(None);
+            controller.composer.restore_selection(&mut controller.state, active);
+        } else if drafts.listed {
+            controller.state.choose_destination(None);
+            controller.state.enter_list_view();
+        }
+        controller.composer.restore(drafts, seed);
+        controller
     }
 
     pub(crate) fn elapsed_time_running(&self) -> bool {
@@ -174,6 +193,17 @@ impl AgentController {
         self.composer.ignored.entry(key).or_default().clone()
     }
 
+    fn can_change_destination(&self) -> bool {
+        self.state.thread().is_none()
+            && !self.state.list_view()
+            && !self.state.is_busy()
+            && !self.project.saving
+            && self
+                .composer
+                .pending_owner()
+                .is_none_or(|owner| self.composer.active_unsent.as_deref() != Some(owner))
+    }
+
     pub(crate) fn can_open_desktop_target(&self) -> bool {
         !self.state.is_busy()
             && !self.project.saving
@@ -218,7 +248,10 @@ impl AgentController {
 
     /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot
     /// for clipboard paste / file-picker workers.
-    pub(crate) fn attachment_intake_context(&self) -> (String, IntakeContext) {
+    pub(crate) fn attachment_intake_context(&mut self) -> (String, IntakeContext) {
+        if self.state.thread().is_none() && self.composer.active_unsent.is_none() {
+            self.composer.active_unsent = Some(self.composer.allocate_unsent());
+        }
         let key = self.composer.active_key(&self.state);
         let quotes = self.composer.current_quotes(&self.state);
         let draft_images = self.composer.current_images(&self.state);
@@ -277,9 +310,7 @@ impl AgentController {
         if let Some(tid) = self.state.thread() {
             return (QuoteTarget::Thread(tid.to_string()), self.target_label(tid));
         }
-        if let Some(did) = self.composer.active_unsent.as_deref()
-            && self.composer.unsent_threads.iter().any(|d| d.id == did)
-        {
+        if let Some(did) = self.composer.active_unsent.as_deref() {
             return (QuoteTarget::Draft(did.to_string()), self.target_label(did));
         }
         if let Some(project) = self.state.draft_project()

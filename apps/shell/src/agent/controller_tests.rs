@@ -3572,6 +3572,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     assert!(ctrl.state().sending());
 
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
     assert!(
@@ -3647,6 +3648,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         })
         .unwrap_or_else(|| panic!("an existing thread's once use share is granted by token: {send_effects:?}"));
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "Could not give the Agent its hands back: timed out".into(),
     });
     assert!(
@@ -3674,6 +3676,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     );
 
     let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
@@ -3698,6 +3701,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         "the new Allowance attaches to the next message: {first:?}"
     );
     let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
     let again = ctrl.handle_intent(AgentIntent::Enter);
@@ -6601,7 +6605,9 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
     assert_eq!(snap3.unsent_threads.len(), 1);
     assert_eq!(snap3.unsent_threads[0].id, first_id);
 
-    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })));
     let _ = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-3".into(),
         turn: 1,
@@ -6928,6 +6934,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
     });
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
 
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
     let effects = ctrl.handle_intent(AgentIntent::Enter);
     let sent = effects.iter().find_map(|e| match e {
         AgentEffect::SendLeverCommand(AgentCommand::Send { text, images, .. }) => Some((text.clone(), images.clone())),
@@ -7371,7 +7378,7 @@ fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft
 
     let mut ctrl = connected_controller();
     let (key_before, _) = ctrl.attachment_intake_context();
-    assert!(key_before.is_empty());
+    assert!(key_before.starts_with("draft:"));
 
     let clip_img = || StagedImage {
         id: 0,

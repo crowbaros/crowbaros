@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+use super::{AgentEffect, AgentState, Composer, UNSENT_DRAFT_PREFIX, UnsentThreadDraft};
+use crate::agent::controller::{DraftArchive, Submission};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub(in crate::agent::controller) struct Archive {
+    latest: Arc<DraftArchive>,
+    next_key: u128,
+    followups: HashSet<String>,
+}
+
+impl Composer {
+    pub(in crate::agent::controller) fn restore(&mut self, archive: DraftArchive, seed: u128) {
+        self.next_unsent_id = archive.last_draft + 1;
+        self.next_quote_id = archive.last_quote + 1;
+        self.next_image_id = archive.last_image + 1;
+        self.next_document_id = archive.last_document + 1;
+        self.unsent_threads.clone_from(&archive.drafts);
+        self.drafts.clone_from(&archive.followups);
+        self.drafts.retain(|_, text| !text.is_empty());
+        for draft in &archive.drafts {
+            if !draft.text.is_empty() {
+                self.drafts.insert(draft.id.clone(), draft.text.clone());
+            }
+        }
+        self.quotes.clone_from(&archive.quotes);
+        self.attached_images.clone_from(&archive.images);
+        self.attached_documents.clone_from(&archive.documents);
+        self.submitted.clone_from(&archive.pending);
+        self.archive = Some(Archive {
+            next_key: seed,
+            followups: archive.followups.keys().cloned().collect(),
+            latest: Arc::new(archive),
+        });
+    }
+
+    pub(in crate::agent::controller) fn pending_key(&self) -> Option<&str> {
+        self.submitted.as_ref()?.key.as_deref()
+    }
+
+    pub(in crate::agent::controller) fn pending_owner(&self) -> Option<&str> {
+        self.submitted
+            .as_ref()
+            .filter(|s| s.key.is_some())
+            .map(|s| s.owner.as_str())
+    }
+
+    pub(in crate::agent::controller) fn next_key(&mut self, owner: &str) -> Option<String> {
+        let archive = self.archive.as_mut()?;
+        if !self.unsent_threads.iter().any(|draft| draft.id == owner) {
+            return None;
+        }
+        let key = archive.next_key;
+        archive.next_key = key.wrapping_add(1);
+        Some(format!("{key:032x}"))
+    }
+
+    pub(in crate::agent::controller) fn saved_followup(&self, thread: &str) -> Option<&String> {
+        self.archive.as_ref()?.latest.followups.get(thread)
+    }
+
+    pub(in crate::agent::controller) fn keep_followup(&mut self, thread: &str) {
+        if let Some(archive) = &mut self.archive {
+            archive.followups.insert(thread.to_owned());
+        }
+    }
+
+    pub(in crate::agent::controller) fn save_changes(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        let Some(archive) = &mut self.archive else {
+            return;
+        };
+        let last = &archive.latest;
+        let active = self
+            .active_unsent
+            .as_ref()
+            .filter(|id| self.unsent_threads.iter().any(|d| &d.id == *id));
+        let listed = state.list_view() && !self.unsent_threads.is_empty();
+        let pending = self.submitted.as_ref().filter(|submission| submission.key.is_some());
+        archive.followups.retain(|id| {
+            self.drafts.contains_key(id)
+                || self.quotes.contains_key(id)
+                || self.attached_images.contains_key(id)
+                || self.attached_documents.contains_key(id)
+        });
+        let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&archive.followups);
+        if last.active.as_ref() == active
+            && last.listed == listed
+            && last.pending.as_ref() == pending
+            && last.drafts == self.unsent_threads
+            && last.followups.len() == archive.followups.len()
+            && archive.followups.iter().all(|id| {
+                last.followups
+                    .get(id)
+                    .is_some_and(|t| Some(t).filter(|s| !s.is_empty()) == self.drafts.get(id))
+            })
+            && owners().all(|id| {
+                self.quotes.get(id) == last.quotes.get(id)
+                    && self.attached_images.get(id) == last.images.get(id)
+                    && self.attached_documents.get(id) == last.documents.get(id)
+            })
+        {
+            return;
+        }
+        let mut drafts = DraftArchive {
+            active: active.cloned(),
+            listed,
+            drafts: self.unsent_threads.clone(),
+            pending: pending.cloned(),
+            last_draft: self.next_unsent_id - 1,
+            last_quote: self.next_quote_id - 1,
+            last_image: self.next_image_id - 1,
+            last_document: self.next_document_id - 1,
+            ..DraftArchive::default()
+        };
+        for id in owners() {
+            if !id.starts_with(UNSENT_DRAFT_PREFIX) {
+                drafts
+                    .followups
+                    .insert(id.clone(), self.drafts.get(id).cloned().unwrap_or_default());
+            }
+            copy_owner(id, &self.quotes, &mut drafts.quotes);
+            copy_owner(id, &self.attached_images, &mut drafts.images);
+            copy_owner(id, &self.attached_documents, &mut drafts.documents);
+        }
+        let next = Arc::new(drafts);
+        archive.latest = next.clone();
+        effects.push(AgentEffect::SaveDrafts(next));
+    }
+
+    pub(in crate::agent::controller) fn restore_selection(
+        &mut self,
+        state: &mut AgentState,
+        draft: &UnsentThreadDraft,
+    ) {
+        self.active_unsent = Some(draft.id.clone());
+        state.choose_destination(draft.project.clone());
+        state.restore_new_thread_pick(
+            draft.instance.as_deref(),
+            draft.model.as_deref(),
+            draft.mode.clone(),
+            draft.effort.clone(),
+        );
+    }
+
+    pub(in crate::agent::controller) fn submit(
+        &mut self,
+        submission: Submission,
+        effect: AgentEffect,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if submission.key.is_some() {
+            self.waiting_for_save = Some(effect);
+        } else {
+            effects.push(effect);
+        }
+        self.submitted = Some(submission);
+    }
+}
+
+fn copy_owner<T: Clone>(key: &str, source: &HashMap<String, T>, destination: &mut HashMap<String, T>) {
+    if let Some(value) = source.get(key) {
+        destination.insert(key.to_owned(), value.clone());
+    }
+}

@@ -19,6 +19,7 @@ fn capture(svc: &mut Service, log: &mut Log, fulcrum: &FakeShareFulcrum, cwd: &T
     if let Some(thread) = thread {
         send["thread"] = json!(thread);
     } else {
+        send["draft_key"] = json!("d".repeat(32));
         send["cwd"] = json!(cwd.0);
         send["shares"][0]["share_thread"] = json!(key);
     }
@@ -89,6 +90,7 @@ fn a_capture_cannot_start_a_new_thread_in_a_replaced_subfolder() {
     assert!(wait_capture(&mut svc, &mut log).replies.is_empty());
     let reply = project_reply(&mut svc, &mut log, 4);
     assert_eq!(reply["code"], "project-error", "{reply}");
+    assert_eq!(reply["request"], "d".repeat(32));
     assert_eq!(handle.spawns(), 0);
     assert!(
         send_reply(&mut svc, &mut log, &json!({"op":"list"}))["threads"]

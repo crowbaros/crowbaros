@@ -95,7 +95,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::TerminalText { .. } => PERSON,
-        ClientRequest::Notified { .. }
+        ClientRequest::ResolveDraft { .. }
+        | ClientRequest::Notified { .. }
         | ClientRequest::ReviewParent { .. }
         | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
@@ -166,7 +167,9 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             index: None,
             offset: 0,
         },
+        ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
+            draft_key: None,
             project: None,
             thread: Some(thread()),
             text: "hello".into(),

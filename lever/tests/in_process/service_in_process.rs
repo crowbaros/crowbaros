@@ -5,6 +5,7 @@ mod bridge_reviews;
 mod catalog;
 mod changes;
 mod copies;
+mod drafts;
 mod history;
 mod review_returns;
 mod wait_thread;

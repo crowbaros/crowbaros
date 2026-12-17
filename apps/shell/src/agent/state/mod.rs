@@ -747,10 +747,9 @@ impl AgentState {
             return;
         }
         if let Some(instance) = instance {
-            self.select_draft_instance(instance, model);
-        } else {
-            self.pending_model = model.map(str::to_owned);
+            self.select_draft_instance(instance, None);
         }
+        self.pending_model = model.map(str::to_owned);
         self.pending_mode = mode;
         self.pending_effort = effort;
     }

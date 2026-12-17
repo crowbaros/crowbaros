@@ -100,6 +100,10 @@ impl<'a> Recorded<'a> {
         self.store.project_copies(query, pending)
     }
 
+    pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
+        self.store.draft_settled(key)
+    }
+
     pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
         self.store.projects()
     }
@@ -951,6 +955,10 @@ impl<'a> Recorder<'a> {
         }
         self.store
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
+    }
+
+    pub(super) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+        self.store.resolve_draft(key)
     }
 
     pub(super) fn idle_compaction(&mut self, thread: &str, session: &str, now: i64) -> Result<Option<u64>, String> {

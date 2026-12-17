@@ -18,6 +18,7 @@ type ExistingAct = (String, u64, String, String, ActState, Option<String>, Optio
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurnAttachments<'a> {
+    pub draft_key: Option<&'a str>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
 }
@@ -87,6 +88,25 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn draft_settled(&self, key: &str) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM draft_sends WHERE key=?1)", [key], |r| {
+                r.get(0)
+            })
+            .map_err(|e| format!("could not read the draft receipt: {e}"))
+    }
+
+    pub(crate) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "INSERT INTO draft_sends(key) VALUES(?1)
+                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id",
+                [key],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not settle the draft send: {e}"))
+    }
+
     fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
         self.conn
             .execute(
@@ -149,6 +169,14 @@ impl Store {
             self.choose_turn_mode(thread_id, mode)?;
         }
         let turn = self.create_turn(thread_id, message, None, None, now)?;
+        if let Some(key) = attachments.draft_key {
+            self.conn
+                .execute(
+                    "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
+                    params![key, thread_id],
+                )
+                .map_err(|e| format!("could not save the draft receipt: {e}"))?;
+        }
         if let Some(images) = attachments.images {
             self.set_turn_images(thread_id, turn, images)?;
         }

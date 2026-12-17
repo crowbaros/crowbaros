@@ -17,6 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
+| [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Eight `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines and scrolling |
@@ -211,6 +212,30 @@ Use the full desktop check for requests, locking, two displays and recovery.
 [Measure drawer interaction times](project-timing.md) with two projects and
 20 threads or 30 projects and 600 threads. Repeat the baseline before
 comparing the list, scrolling, a new draft and its first letter.
+
+### Review draft recovery
+
+Run `lab/void/desktop_check.py --only drafts` on its own. The
+[scenario](scenarios/drafts.py) uses two OpenCode instances and local
+scripted Models in the disposable guest. The repository offers Spare
+One. At home only Stub One is available. Open `drawer-drafts-*.png`
+in order in the printed run directory.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Start two drafts in Manuscript and one at home. Stage a quote and a text file on the first. | 01 → 02 | One quote and attachment together, three **Draft** rows with their own destinations and choices, no queued message. |
+| Switch projects, return, hide and summon the drawer, then pop it out and dock it with Ctrl+O. | 03 | The same text and staged items in the Agent window. Each first keystroke appends once. |
+| Turn off both harnesses, restart Lever and the shell, then edit all three drafts. Turn on just the first harness. | 04 → 05 | The draft stays readable and editable. Enter on the unavailable harness starts nothing. The home draft keeps **No project**. |
+| Stage a clipboard allowance. Disconnect before delivery, edit the draft, then send again. | 06 | The text remains ready for editing. The clipboard chip is gone. |
+| Lose the saved reply, restart the disconnected shell, reconnect, then disconnect after a fresh message's reply. | 07 → 08 | One first turn and one answer per thread, no repeated question or restored allowance. |
+| Return to **Threads**. | 09 | Both project drafts remain beside the two home threads. |
+
+The guest's [relay](scenarios/draft_relay.py) pauses the shell's surface
+connection at each boundary. The check compares draft IDs, staged items
+and choices with the shell's private record, counts sends and lookups
+and checks Lever's threads and the local Model's prompts. Keep raw logs
+local. Run `python3 lab/void/test_draft_relay.py` to check the relay and
+the scenario's assertions on the host without starting a guest.
 
 ### Review projects on the desktop
 

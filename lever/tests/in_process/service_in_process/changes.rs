@@ -134,20 +134,40 @@ fn the_summary_list_and_diff_survive_a_restart_without_reopening_the_project_or_
 
 #[test]
 fn upgrading_a_version_29_thread_keeps_old_turns_and_compares_the_next_one() {
+    upgrade_thread(29);
+}
+
+#[test]
+fn upgrading_a_version_30_thread_preserves_its_draft_receipt_and_compares_the_next_turn() {
+    upgrade_thread(30);
+}
+
+fn upgrade_thread(previous: u32) {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);
     h.finish(1, TurnOutcome::Done);
     h.svc.shutdown(&mut h.log).unwrap();
     let database = h.state.0.join("lever.db");
-    Connection::open(&database)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE turn_diffs;
+    let db = Connection::open(&database).unwrap();
+    let key = "0123456789abcdef0123456789abcdef";
+    if previous == 29 {
+        db.execute_batch("DROP TABLE draft_sends;").unwrap();
+    } else {
+        db.execute("INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)", [key, &h.thread])
+            .unwrap();
+    }
+    db.execute_batch(
+        "DROP TABLE turn_diffs;
              DROP TABLE turn_changes;
-             DROP INDEX folders_by_path;
-             UPDATE meta SET value='29' WHERE key='schema_version';",
-        )
-        .unwrap();
+             DROP INDEX folders_by_path;",
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE meta SET value=?1 WHERE key='schema_version'",
+        [previous.to_string()],
+    )
+    .unwrap();
+    drop(db);
     (h.svc, h.handle, h.log, _) = build_service(&h.state, full_capabilities(), None);
     let version: u32 = Connection::open(&database)
         .unwrap()
@@ -157,7 +177,14 @@ fn upgrading_a_version_29_thread_keeps_old_turns_and_compares_the_next_one() {
             |row| row.get(0),
         )
         .unwrap();
-    assert!(version > 29);
+    assert!(version > previous);
+    let receipt = h.person(json!({"op":"resolve-draft","key":key}));
+    assert_eq!(receipt["reply"], "draft-resolved");
+    if previous == 30 {
+        assert_eq!(receipt["thread"], h.thread);
+    } else {
+        assert!(receipt["thread"].is_null());
+    }
     let resumed = h.person(json!({"op":"resume","thread":h.thread}));
     assert_eq!(resumed["turns"][0]["message"], "Revise");
     assert!(resumed["turns"][0].get("changes").is_none());

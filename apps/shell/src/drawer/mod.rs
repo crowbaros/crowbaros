@@ -1702,7 +1702,7 @@ impl AgentSurface {
         };
 
         let text_only = !self.model.read(cx).agent.state().thread_options_available();
-        let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
+        let (target_key, intake_ctx) = self.model.update(cx, |m, _| m.agent.attachment_intake_context());
         let launcher = self.model.read(cx).launcher_client.clone();
 
         if let Some(offered) = cx.clipboard_mime_types() {
@@ -1866,7 +1866,7 @@ impl AgentSurface {
         self.quotes.file_picker_open = true;
         cx.notify();
 
-        let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
+        let (target_key, intake_ctx) = self.model.update(cx, |m, _| m.agent.attachment_intake_context());
         let launcher = self.model.read(cx).launcher_client.clone();
         let direct = launcher.is_configured() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none();
         let picker = (!direct).then(|| {

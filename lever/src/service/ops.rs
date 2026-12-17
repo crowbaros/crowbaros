@@ -1073,7 +1073,7 @@ impl Service {
         if let Some(reply) = outcome.reply {
             effects.replies.push(PeerReply {
                 peer_id: client.peer_id,
-                message: reply,
+                message: reply.for_draft(request.draft_key),
                 subscribe: outcome.subscribe,
             });
         }
@@ -1274,6 +1274,7 @@ impl Service {
                 log,
             ),
             ClientRequest::Send {
+                draft_key,
                 thread,
                 project,
                 text,
@@ -1299,6 +1300,7 @@ impl Service {
                 let request = SendRequest {
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: None,
+                    draft_key,
                     recheck: None,
                     thread,
                     project,
@@ -1323,6 +1325,17 @@ impl Service {
         }
     }
 
+    pub(super) fn resolve_draft(&mut self, key: String) -> RequestOutcome {
+        match self.record().resolve_draft(&key) {
+            Ok(thread) => RequestOutcome {
+                reply: Some(WireReply::DraftResolved { key, thread }.into()),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            Err(error) => super::wire::error_outcome_for_request(ErrorCode::StorageError, &error, &key),
+        }
+    }
+
     pub(super) fn send_from_client(
         &mut self,
         client: SendClient,
@@ -1331,6 +1344,13 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Some(key) = &request.draft_key {
+            match self.recorded().draft_settled(key) {
+                Ok(true) => return error_outcome(ErrorCode::Refused, "This draft send is already settled."),
+                Err(error) => return error_outcome(ErrorCode::StorageError, &error),
+                Ok(false) => {}
+            }
+        }
         let mut client = client;
         if let Some(thread) = request.thread.as_deref() {
             let assignment = match self.recorded().review_thread(thread) {
@@ -2694,6 +2714,7 @@ impl Service {
                 &request.text,
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
+                    draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
                 },

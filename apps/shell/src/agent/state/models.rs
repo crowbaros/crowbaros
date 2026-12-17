@@ -33,6 +33,18 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn pending_model(&self) -> Option<&str> {
+        self.pending_model.as_deref()
+    }
+
+    pub(crate) fn pending_effort(&self) -> Option<&str> {
+        self.pending_effort.as_deref()
+    }
+
+    pub(crate) fn draft_mode(&self) -> Option<&str> {
+        self.pending_mode.as_deref()
+    }
+
     pub(crate) fn pending_mode(&self) -> Option<&str> {
         self.pending_mode.as_deref().filter(|mode| self.permits_mode(mode))
     }
@@ -233,6 +245,8 @@ impl AgentState {
         };
         if switched || self.last_model.as_deref() != Some(model) {
             self.last_effort = None;
+        }
+        if switched || self.pending_model.as_deref() != Some(model) {
             self.pending_effort = None;
         }
         self.last_model = Some(model.to_string());

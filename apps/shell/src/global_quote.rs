@@ -669,7 +669,7 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
                 } else {
                     gesture.title.clone()
                 },
-                data_base64: b64.to_string(),
+                data_base64: b64.into(),
                 source_path: None,
             },
             render,
@@ -877,7 +877,7 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
                 width: img.width,
                 height: img.height,
                 label: img.label.clone(),
-                data_base64: img.png_base64.clone(),
+                data_base64: img.png_base64.clone().into(),
                 source_path: None,
             },
             render: img.thumbnail.clone(),
@@ -1241,7 +1241,7 @@ mod tests {
             width: 4,
             height: 3,
             label: Some("instalation".into()),
-            data_base64: png,
+            data_base64: png.into(),
             source_path: None,
         };
         for cancel in [true, false] {

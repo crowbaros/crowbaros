@@ -928,10 +928,16 @@ today from the deliveries that establish these guarantees.
   then recheck the caller, folder and offers before returning results.
   Validate explicit choices in the destination folder.
   The catalog grants no access and cannot establish review eligibility.
-- **The local record serves navigation.** Persist independent drafts and
-  their staged material privately, distinct from sent turns, queues and
-  live shares. Acknowledge a send before retiring its draft. After a
-  disconnect, reconcile the send before retrying. The shell keeps focus,
+- **The local record serves navigation.** The shell writes independent
+  drafts and staged material atomically in its private state directory.
+  Save explicit choices separately from inherited defaults. Keep live
+  shares, root allowances and queued messages out of that record.
+  Before a first send, save its key, text and staged item IDs. Lever
+  records the key and thread ID in the first turn's transaction. After
+  a disconnect, [settle the key](../lever/README.md#resolve-draft) before
+  retrying. A lookup that finds no turn closes the key against delayed
+  delivery. Retire only acknowledged material and keep later edits
+  with the saved thread. The shell keeps focus,
   selection and reading position by stable identity. Read bounded pages
   and activity summaries, including requests off the visible page.
   Keep filesystem discovery, copies and long searches off the service

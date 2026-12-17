@@ -2,8 +2,12 @@
 //! Lever Unix-socket transport adapter: handshake, bootstrap, reconnect backoff,
 //! command writer, and runtime-directory persistence for active thread & picks.
 
+mod drafts;
+
+use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
 use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
+use drafts::DraftWriter;
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -30,9 +34,22 @@ pub(super) const INIT_DEADLINE: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub(crate) struct CommandSender {
     tx: mpsc::Sender<AgentCommand>,
+    drafts: Option<DraftWriter>,
 }
 
 impl CommandSender {
+    pub(crate) fn save_drafts(&self, drafts: Arc<DraftArchive>) {
+        if let Some(writer) = &self.drafts {
+            writer.queue(drafts);
+        }
+    }
+
+    pub(crate) fn flush_drafts(&self) {
+        if let Some(writer) = &self.drafts {
+            writer.flush();
+        }
+    }
+
     pub(crate) fn dispatch(&self, command: AgentCommand) {
         let _ = self.tx.send(command);
     }
@@ -45,6 +62,7 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            draft_key: None,
             project: None,
             thread,
             instance: None,
@@ -105,14 +123,22 @@ fn is_routine_connect_error(err: &anyhow::Error) -> bool {
 }
 
 /// Starts the background client for `CROWBAR_LEVER_SOCKET`, if configured.
-pub(crate) fn start_from_env(events: Sender<AgentEvent>) -> Option<CommandSender> {
-    let path = std::env::var_os(LEVER_SOCKET_ENV).map(PathBuf::from)?;
-    Some(start_with_options(
+pub(crate) fn start_from_env(events: Sender<AgentEvent>) -> (AgentController, Option<CommandSender>) {
+    let Some(path) = std::env::var_os(LEVER_SOCKET_ENV).map(PathBuf::from) else {
+        return (AgentController::new(false), None);
+    };
+    let (writer, drafts, seed) = DraftWriter::start(events.clone());
+    let prefer_draft = drafts.active.is_some() || drafts.listed;
+    let mut tx = start_with_stream_clone(
         path,
         events,
         INIT_DEADLINE,
         default_thread_state_path(),
-    ))
+        prefer_draft,
+        UnixStream::try_clone,
+    );
+    tx.drafts = Some(writer);
+    (AgentController::restore(drafts, seed), Some(tx))
 }
 
 /// Starts the background client for a specific surface socket path.
@@ -121,13 +147,14 @@ pub(super) fn start(path: PathBuf, events: Sender<AgentEvent>) -> CommandSender 
     start_with_options(path, events, INIT_DEADLINE, None)
 }
 
+#[cfg(test)]
 pub(super) fn start_with_options(
     path: PathBuf,
     events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
 ) -> CommandSender {
-    start_with_stream_clone(path, events, init_deadline, state_path, UnixStream::try_clone)
+    start_with_stream_clone(path, events, init_deadline, state_path, false, UnixStream::try_clone)
 }
 
 #[derive(Default)]
@@ -238,11 +265,16 @@ pub(super) fn start_with_stream_clone(
     events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
+    prefer_draft: bool,
     mut clone_stream: impl FnMut(&UnixStream) -> io::Result<UnixStream> + Send + 'static,
 ) -> CommandSender {
     let (cmd_tx, cmd_rx) = mpsc::channel::<AgentCommand>();
     let writer: Arc<Mutex<Option<UnixStream>>> = Arc::new(Mutex::new(None));
-    let initial_thread = load_saved_thread(state_path.as_deref());
+    let initial_thread = if prefer_draft {
+        None
+    } else {
+        load_saved_thread(state_path.as_deref())
+    };
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
     let catalog = catalog_requests(path.clone(), events.clone());
@@ -260,6 +292,7 @@ pub(super) fn start_with_stream_clone(
             }
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
+                AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::ReviewParent { .. } => "review-parent",
                 AgentCommand::Promote { .. } => "promote",
@@ -350,7 +383,9 @@ pub(super) fn start_with_stream_clone(
                     path,
                 },
                 AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
+                AgentCommand::ResolveDraft { key } => ClientRequest::ResolveDraft { key },
                 AgentCommand::Send {
+                    draft_key,
                     project,
                     thread,
                     instance,
@@ -362,6 +397,7 @@ pub(super) fn start_with_stream_clone(
                     images,
                     documents,
                 } => ClientRequest::Send {
+                    draft_key,
                     cwd: project.as_ref().map(|p| p.primary.clone()),
                     project: project.map(|p| p.id),
                     thread,
@@ -493,8 +529,9 @@ pub(super) fn start_with_stream_clone(
                     });
                     continue;
                 }
-                let share_request = match request {
+                let request_id = match request {
                     ClientRequest::AnswerShare { request, .. } => Some(request),
+                    ClientRequest::ResolveDraft { key } => Some(key),
                     _ => None,
                 };
                 match op {
@@ -514,11 +551,11 @@ pub(super) fn start_with_stream_clone(
                         });
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
-                    | "set-model" | "set-effort" | "efforts" | "end-wait" => {
+                    | "set-model" | "set-effort" | "efforts" | "end-wait" | "resolve-draft" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
-                            request: share_request,
+                            request: request_id,
                         });
                     }
                     _ => {}
@@ -531,7 +568,7 @@ pub(super) fn start_with_stream_clone(
         let mut backoff = INITIAL_BACKOFF;
         let mut skipped_resume: Option<(String, SkipResumeReason)> = None;
         let mut last_bootstrap_warn: Option<String> = None;
-        let mut allow_list_fallback = active_thread.lock().ok().is_none_or(|g| g.is_none());
+        let mut allow_list_fallback = !prefer_draft && active_thread.lock().ok().is_none_or(|g| g.is_none());
         loop {
             let existing_thread = active_thread.lock().ok().and_then(|g| g.clone());
             match connect_and_bootstrap(
@@ -721,7 +758,10 @@ pub(super) fn start_with_stream_clone(
         }
     });
 
-    CommandSender { tx: cmd_tx }
+    CommandSender {
+        tx: cmd_tx,
+        drafts: None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

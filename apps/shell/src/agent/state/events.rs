@@ -105,7 +105,10 @@ impl AgentState {
             }
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
-            AgentEvent::ReviewEvidence { .. } | AgentEvent::Changes { .. } => false,
+            AgentEvent::Changes { .. }
+            | AgentEvent::ReviewEvidence { .. }
+            | AgentEvent::DraftStorage { .. }
+            | AgentEvent::DraftResolved { .. } => false,
             AgentEvent::AnswerSlice(part) => {
                 self.thread() == Some(&part.thread)
                     && self.task_parent().is_some()

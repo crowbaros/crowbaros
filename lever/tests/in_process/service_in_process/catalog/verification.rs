@@ -331,6 +331,47 @@ fn a_restored_project_catalog_checks_first_turn_choices_in_the_destination() {
 }
 
 #[test]
+fn a_draft_receipt_requires_the_same_folder_and_the_exact_saved_choices_after_restart() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let original = dir.0.join("Original");
+    let project = saved_project(&dir, book.to_str().unwrap());
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    settle_instances(&mut svc, &mut log);
+    std::fs::rename(&book, &original).unwrap();
+    std::fs::create_dir(&book).unwrap();
+    for (attempt, effort, failure) in [
+        (1, "high", Some("project-error")),
+        (2, "low", Some("invalid-effort")),
+        (3, "high", None),
+    ] {
+        let key = format!("{attempt:032x}");
+        let send = json!({
+            "op":"send", "draft_key":key, "project":project, "cwd":book, "text":"write",
+            "instance":"fake", "model":"shared", "effort":effort, "mode":"ask-first"
+        });
+        assert!(svc.handle_request(1, false, false, &send, &mut log).reply.is_none());
+        let reply = project_reply(&mut svc, &mut log, 1);
+        let check = json!({"op":"resolve-draft","key":key});
+        let receipt = svc.handle_request(2, false, false, &check, &mut log).reply.unwrap();
+        assert_eq!(receipt["reply"], "draft-resolved", "{receipt}");
+        if let Some(code) = failure {
+            assert_eq!(reply["code"], code, "{reply}");
+            assert!(receipt["thread"].is_null());
+            assert_eq!(handle.spawns(), 0);
+        } else {
+            assert_eq!(reply["reply"], "sent", "{reply}");
+            assert_eq!(receipt["thread"], reply["thread"]);
+            assert_eq!(handle.spawns(), 1);
+        }
+        if attempt == 1 {
+            std::fs::remove_dir(&book).unwrap();
+            std::fs::rename(&original, &book).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_saved_project_checks_the_folder_only_for_peers_still_waiting_for_choices() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

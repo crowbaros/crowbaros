@@ -174,7 +174,12 @@ pub enum ClientRequest {
         #[serde(default)]
         offset: u64,
     },
+    ResolveDraft {
+        key: String,
+    },
     Send {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_key: Option<String>,
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
@@ -493,6 +498,10 @@ pub enum Reply {
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
     Text(TextSliceWire),
+    DraftResolved {
+        key: String,
+        thread: Option<String>,
+    },
     Sent {
         thread: String,
         turn: u64,
