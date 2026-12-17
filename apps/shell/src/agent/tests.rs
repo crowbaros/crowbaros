@@ -146,7 +146,7 @@ fn parses_every_lever_surface_message() {
         })),
         Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
-                order: 0,
+                order: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,
@@ -3002,7 +3002,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
-        order: 0,
+        order: None,
         project: None,
         project_choices: Vec::new(),
         parent: None,
@@ -4597,7 +4597,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     state.apply(
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
-                order: 0,
+                order: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,

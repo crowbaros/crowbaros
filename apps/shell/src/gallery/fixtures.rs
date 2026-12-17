@@ -694,7 +694,7 @@ pub(super) fn summary(
     subagents: u64,
 ) -> ThreadSummary {
     ThreadSummary {
-        order: 0,
+        order: None,
         project: None,
         project_choices: Vec::new(),
         parent: None,

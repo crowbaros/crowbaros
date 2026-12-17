@@ -1163,20 +1163,15 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "New"))
     });
-    let titles: Vec<&str> = pushed["threads"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["title"].as_str())
-        .collect();
-    assert!(!titles.contains(&"Gone"), "a deleted thread came back: {titles:?}");
+    assert_eq!(pushed["threads"].as_array().unwrap().len(), 1);
+    let current = ask_lever(&mut peer, json!({"op":"list","watch":true}));
+    let rows = current["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
     assert!(
-        pushed["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["thread"] == slow)
+        !rows.iter().any(|t| t["title"] == "Gone"),
+        "a deleted thread came back: {rows:?}"
     );
+    assert!(rows.iter().any(|t| t["thread"] == slow));
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
