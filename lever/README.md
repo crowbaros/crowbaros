@@ -3299,6 +3299,65 @@ destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
 alone never invokes this operation. The action controls in the drawer
 and Settings remain separate work.
+#### `move-to-project`
+
+The person or drawer can move an idle thread. Review the old and new
+working directories, the destination’s instructions and limits and
+[who can read the history](#who-can-read-a-thread) before sending.
+Take `thread`, `turns`, the current `project` and `cwd` from `list`.
+Use the project’s `folder_identities` entry for the closest registered
+folder enclosing each path, falling back to the primary entry for an
+alias. Each location needs an explicit project ID or `null`. Omit
+`folder_identity` for **No project**. Use home for a new destination
+outside projects and a project’s primary path for a move into it.
+
+```json
+{"op":"move-to-project","thread":"t-book","turns":3,"from":{"project":null,"cwd":"/home/person"},"to":{"project":"p-book","cwd":"/work/Book","folder_identity":"1:2"}}
+```
+
+Lever verifies the destination and checks that the reviewed thread,
+turn count and registered folders still match. Finish outstanding work,
+requests and queued messages first. A successful move replies with
+`project-saved` and the destination `project` or `null`. The thread keeps
+its ID, messages and attachments. Files stay in place. Shares and root
+allowances end. Active waits are held as `moved` until the person’s next
+message. The next turn checks the new working folder and starts a fresh
+harness session with a bounded handoff. An old link confers no access.
+
+For immediate Undo, exchange `from` and `to`, keeping the reviewed turn
+count and the original subfolder. This cannot undo information already
+read or restore access grants. If the connection breaks, read `list`
+before choosing another destination. A move never sends a message.
+**Start fresh there** stages only the person’s excerpt in a separate
+drawer draft. Its [first send](#send) creates a different thread.
+
+#### `recover-project-folder`
+
+Take `project`, `path` and `identity` from the saved project and its
+`folder_identities`. For a shared folder, review every owner and list
+the other project IDs in `shared` when changing the registration.
+
+```json
+{"op":"recover-project-folder","project":"p-book","path":"/work/Book","identity":"1:2","action":{"kind":"try-again"}}
+```
+
+- **Try again** checks the same folder at the saved path. It creates
+  nothing and preserves the session if the folder is back.
+- **Locate folder** uses `{"kind":"locate","path":"/work/Edition"}`
+  as the action. Only the original directory identity qualifies.
+- **Change folder** uses `{"kind":"change","path":"/work/Book","identity":"1:3"}`.
+  Take that identity from the exact `list-dirs` reply for the folder the
+  person reviewed. Lever checks it again, including when a replacement
+  occupies the old path.
+
+A changed path or identity requires the affected threads to be idle.
+A single transaction updates all reviewed owners and their working
+directories, preserving relative subfolders and separate registrations.
+It applies the same wait, grant and handoff rules as a move. The reply
+is `project-saved` with the original project ID. A missing subfolder
+still needs attention before a turn can start. Browse saved history
+even when the folder is unavailable. A stale or conflicting choice
+returns `project-error`.
 
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 
@@ -4293,7 +4352,7 @@ Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
 `service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
 waits on in words, whether it waits again after its turn (`repeat`), when it
 was `set` and how many `turns` it has started, and when present: why it is
-`held` (`stop`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
+`held` (`stop`, `moved`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
 when its event came and its turn starts once the thread is free. Times are in
 seconds since 1970.
 
