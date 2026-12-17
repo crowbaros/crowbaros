@@ -160,6 +160,8 @@ fn order_comments_case_and_line_endings_do_not_change_the_approved_scheme() {
             draft.import_report().unwrap().clone(),
         )
     };
+    let (_, colors, _) = load(&DARK.replace(r#"base00: "101820""#, "base00: 001122"));
+    assert_eq!(colors.canvas, 0x001122);
     let extra = "shell: ignored\nversion: 4";
     let original = load(&format!("{DARK}{extra}"));
     let mut reversed = DARK
