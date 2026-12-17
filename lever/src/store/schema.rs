@@ -667,6 +667,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';",
         )
         .map_err(|e| format!("could not prepare thread forks: {e}"))?;
+    if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
+        migration
+            .execute_batch(
+                "UPDATE project_copies SET setup='\"used\"' WHERE setup IS NULL
+                   AND id IN (SELECT copy_id FROM thread_forks WHERE copy_id IS NOT NULL);
+                 ALTER TABLE thread_forks DROP COLUMN copy_id;",
+            )
+            .map_err(|e| format!("could not upgrade thread forks: {e}"))?;
+    }
+    ensure_column(&migration, "thread_forks", "folder_identity", "TEXT")?;
+    ensure_column(&migration, "thread_forks", "folder_fingerprint", "BLOB")?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(

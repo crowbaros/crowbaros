@@ -15,6 +15,53 @@ fn existing(copy: &Value) -> Value {
 }
 
 #[test]
+fn upgrading_a_fork_receipt_keeps_its_history_without_displacing_a_copy_owner_or_replaying_setup() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let source = send_in_mode(&mut peer, &root, "read-only", "First draft");
+    let child = fork(&mut peer, &source, "revise");
+    let copy = prepared(&mut peer, &project);
+    let receipt = call(&mut peer, existing(&copy));
+    let owner = receipt["thread_id"].as_str().unwrap();
+    lever.kill_and_wait();
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE thread_forks DROP COLUMN folder_identity;
+         ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
+         ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
+         UPDATE thread_forks SET copy_id=(SELECT id FROM project_copies);
+         UPDATE project_copies SET setup=NULL;
+         UPDATE threads SET cwd=(SELECT json_extract(details,'$.working.path') FROM project_copies)
+            WHERE id IN (SELECT thread_id FROM thread_forks);
+         UPDATE meta SET value='38' WHERE key='schema_version';",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let mut restarted = start(&dir.0);
+        let mut peer = handshake(&restarted.person);
+        assert_eq!(fork(&mut peer, &source, "revise"), child);
+        let saved = resume(&mut peer, &child);
+        assert_eq!(saved["turns"][0]["message"], "First draft");
+        assert!(saved["fork"].get("copy").is_none() && saved.get("copy_id").is_none());
+        assert_eq!(resume(&mut peer, owner)["copy_id"], copy["id"]);
+        assert_eq!(call(&mut peer, choose(&child, &copy, false))["reply"], "error");
+        let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Do not enter"}));
+        assert_eq!(sent["code"], "project-error", "{sent}");
+        let (_, turn) = send(&mut peer, Some(owner), "Continue here");
+        assert_eq!(text_of(&turn_events(&mut peer, owner, turn)), "answered");
+        let setup: String = db
+            .query_row("SELECT setup FROM project_copies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(setup, r#""used""#);
+        restarted.kill_and_wait();
+    }
+}
+
+#[test]
 fn a_fork_cannot_take_a_reserved_copy_or_the_copy_of_an_archived_launch() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
