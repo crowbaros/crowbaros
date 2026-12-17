@@ -79,7 +79,7 @@ Nothing else is installed.
 
 ## The Agent
 
-1. **Always reachable.** One gesture, Super+Space, brings the Agent up over
+1. **Always reachable.** One gesture, Super+L, brings the Agent up over
    whatever is on screen, in any app, on any workspace, and the same gesture
    puts it away. The compositor owns that gesture, so no app can take it or
    block it.

@@ -393,7 +393,7 @@ historical behavior evidence, not a current Fedora workflow.
   launcher service (`open_terminal`), which picks the entry and starts it.
   Locked, the chord does nothing. The Agent reads a terminal's text only in
   foot; in another terminal it sees pictures.
-- Super+Space, the summon gesture, brings up the Agent's surface:
+- Super+L, the summon gesture, brings up the Agent's surface:
   a drawer on the right of the display the pointer is on, that display's
   full height and a third of its width, above every window, a fullscreen one
   included, and taking no room from any. The person drags the drawer's left
@@ -1184,7 +1184,7 @@ historical behavior evidence, not a current Fedora workflow.
   on that project. Press the menu button beside **+**, right-click the
   heading or press Menu or `Shift+F10` on it. Escape closes the menu.
   In Settings, Escape closes the window after any open menu. Use
-  Super+Space to give the keyboard back to the same drawer row.
+  Super+L to give the keyboard back to the same drawer row.
 - Open the Model picker on a project draft to see which choices come
   from the draft, the project, Lever Settings or the harness. A draft
   choice wins over a project choice. A project choice wins over the
@@ -1262,7 +1262,7 @@ historical behavior evidence, not a current Fedora workflow.
   the row.
   What the person put between backticks in a message shows as code.
 - The desktop starts locked. While the compositor has it locked, the shell
-  shows its lock screen, and the bar's lock button and Super+L lock it. The
+  shows its lock screen, and the bar's lock button locks it. The
   lock screen takes the person's password at once and sends it to Base's
   unlock helper (`CROWBAR_UNLOCK_SOCKET`), which checks it and tells the
   compositor to unlock; a wrong one shows "Wrong password" after a pause.

@@ -217,7 +217,8 @@ fn keys_and_displays(contract: &mut Contract) {
 
     for (chord, name) in [
         (&[KEY_LEFTMETA][..], "launcher"),
-        (&[KEY_LEFTMETA, KEY_SPACE][..], "summon"),
+        (&[KEY_LEFTMETA, KEY_SPACE][..], "launcher"),
+        (&[KEY_LEFTMETA, 38][..], "summon"),
         (&[KEY_PRINT][..], "screenshot"),
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),

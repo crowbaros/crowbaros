@@ -1,4 +1,4 @@
-//! The summon gesture, Super+Space, and the Agent's surface it brings up: the shell's drawer, which
+//! The summon gesture, Super+L, and the Agent's surface it brings up: the shell's drawer, which
 //! the shell shows, puts away, and
 //! moves the keyboard to by asking.
 
@@ -19,6 +19,7 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::
 const OVERLAY: u32 = 3;
 
 const KEY_SUPER: u32 = 125;
+const KEY_L: u32 = 38;
 const KEY_SPACE: u32 = 57;
 
 /// An app's window at 48,48 that has the keyboard, as a new window does.
@@ -31,23 +32,23 @@ fn window(compositor: &Compositor, app_id: &str) -> Client {
     client
 }
 
-/// Super+Space is the compositor's: the shell is told, with the display the
+/// Super+L is the compositor's: the shell is told, with the display the
 /// pointer is on and where the keyboard is, and the app with the keyboard
-/// hears nothing of the Space. It is no tap of Super alone.
+/// hears nothing of the L key. It is no tap of Super alone.
 #[test]
-fn super_space_tells_the_shell_and_no_app_hears_it() {
+fn super_l_tells_the_shell_and_no_app_hears_it() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
     let mut app = window(&compositor, "test.app");
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
 
     assert_eq!(
         control.message(),
         r#"{"event":"summon","output":"TEST-1","width":1280,"keyboard":false}"#
     );
     assert!(
-        !common::keys_heard(&mut app).contains(&KEY_SPACE),
+        !common::keys_heard(&mut app).contains(&KEY_L),
         "an app heard the summon gesture"
     );
     let next = control.ask(r#"{"op":"launching"}"#);
@@ -57,8 +58,23 @@ fn super_space_tells_the_shell_and_no_app_hears_it() {
     assert_eq!(control.message(), r#"{"event":"launcher"}"#);
 }
 
+#[test]
+fn super_space_tells_the_launcher_and_no_app_hears_it() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = window(&compositor, "test.app");
+
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+
+    assert_eq!(control.message(), r#"{"event":"launcher"}"#);
+    assert!(
+        !common::keys_heard(&mut app).contains(&KEY_SPACE),
+        "an app heard the launcher shortcut"
+    );
+}
+
 /// While the desktop is locked the gesture is dropped: the shell is told
-/// nothing, and the lock screen hears no Space.
+/// nothing, and the lock screen hears no L key.
 #[test]
 fn the_gesture_is_dropped_while_locked() {
     let compositor = Compositor::start();
@@ -82,16 +98,16 @@ fn the_gesture_is_dropped_while_locked() {
         .unwrap();
     shell.take_keys().unwrap();
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
 
     assert!(
-        !common::keys_heard(&mut shell).contains(&KEY_SPACE),
+        !common::keys_heard(&mut shell).contains(&KEY_L),
         "the lock screen heard the gesture"
     );
     assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert!(control.message().starts_with(r#"{"event":"summon","#));
 }
 
@@ -135,7 +151,7 @@ fn the_agents_surface_comes_up_on_the_display_the_pointer_was_on_at_the_summon()
     let mut shell = compositor.shell();
     compositor.pointer(640 + 100, 100);
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(
         control.message(),
         r#"{"event":"summon","output":"TEST-2","width":900,"keyboard":false}"#
@@ -183,7 +199,7 @@ fn the_shell_gives_the_agents_surface_the_keyboard_as_it_shows() {
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(false));
     assert_eq!(control.ask(FOCUS), OK);
     app.take_keys().unwrap();
@@ -204,7 +220,7 @@ fn the_shell_gives_the_agents_surface_the_keyboard_as_it_shows() {
     );
     assert_eq!(common::keys_heard(&mut app), [], "the window kept the keyboard");
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(true));
 }
 
@@ -243,7 +259,7 @@ fn the_keyboard_goes_to_a_clicked_window_back_to_the_surface_and_then_to_the_win
         Some(DRAWER),
         "the Agent's surface went away"
     );
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(false));
 
     assert_eq!(control.ask(FOCUS), OK);
@@ -402,7 +418,7 @@ fn the_agents_surface_is_above_a_fullscreen_window_and_takes_no_room_from_it() {
 
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(false));
     drawer(&mut shell, 1280);
 
@@ -445,7 +461,7 @@ fn the_shells_window_with_the_agents_app_id_is_the_agents_surface() {
         [KEY_A, KEY_A],
         "the Agent's window did not get the keyboard"
     );
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(true));
 
     assert_eq!(control.ask(UNFOCUS), OK);
@@ -456,7 +472,7 @@ fn the_shells_window_with_the_agents_app_id_is_the_agents_surface() {
         [KEY_A, KEY_A],
         "the window that had the keyboard did not get it back"
     );
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(false));
 
     assert_eq!(control.ask(FOCUS), OK);
@@ -479,7 +495,7 @@ fn an_apps_window_with_the_agents_app_id_is_not_the_agents_surface() {
     let mut first = window(&compositor, "test.first");
     let mut imposter = window(&compositor, AGENT_APP_ID);
 
-    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), summoned(false));
 
     compositor.click(60, 60);

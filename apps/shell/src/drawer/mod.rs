@@ -56,7 +56,7 @@ fn can_follow_thread(state: &agent::AgentState, id: &str) -> bool {
     !state.is_busy() && state.thread() != Some(id)
 }
 
-/// What the summon gesture, Super+Space, does.
+/// What the summon gesture, Super+L, does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gesture {
     /// Bring the surface up, with the keyboard.

@@ -47,7 +47,7 @@ impl State {
     /// any of the shell's surfaces a single `ask_yolo_mode`. Synthetic input
     /// targeting either invalidates its note, a real press elsewhere clears
     /// it, and releases never create one (so releasing `Super` after
-    /// `Super+Space` or releasing a drag from another window cannot open a
+    /// `Super+L` or releasing a drag from another window cannot open a
     /// grant window).
     pub(crate) fn note_seat_input(
         &mut self,

@@ -195,7 +195,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - Super+Enter sends the shell a `terminal` event, for it to open the
   person's default terminal. Locked, it is taken and nothing is sent.
 - **The summon gesture and the Agent's surface**:
-  Super+Space sends the shell a `summon` event, and no client hears the
+  Super+L sends the shell a `summon` event, and no client hears the
   Space. Locked, the gesture is dropped. The Agent's surface is the shell's
   layer surface of namespace `crowbaros-agent`, which the shell shows by
   making it and puts away by destroying it. Made with no output, it goes on
@@ -304,7 +304,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   120ths: the largest scale of the outputs it is on, again whenever that
   changes.
 - **Lock**: the shell's `lock` request,
-  Super+L, or `--lock-after` seconds without input lock the session, unless
+  the shell request or `--lock-after` seconds without input lock the session, unless
   a shown surface inhibits idle. Locked, the shell's lock screen (its layer
   surface of namespace `crowbaros-lock`) is all that is drawn, every other
   display is blank, and input goes to it alone, at once: the person types
@@ -586,8 +586,8 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | --- | --- |
 | `{"event":"snapshot","workspace":2,"active":null,"locked":false,"windows":[]}` | It carries what the snapshot reply does. A connection is sent it once it has stated the version, and again after each turn of the event loop in which something it carries changed, so the bar shows a workspace or a window as it changes, with no asking |
 | `{"event":"launcher"}` | The person tapped Super alone, for the shell to open or close its launcher |
-| `{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}` | The person pressed Super+Space, the summon gesture. It names the display the pointer is on, with its width on the desktop, in logical units, and says whether the Agent's surface has the keyboard. The shell decides what the gesture does: show the surface, bring the keyboard back to it, or put it away. Not sent while the desktop is locked |
-| `{"event":"locked"}`, `{"event":"unlocked"}` | The desktop locked or unlocked, whoever asked: Super+L and the idle timer lock it too. A connection that asks is sent the event before its reply |
+| `{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}` | The person pressed Super+L, the summon gesture. It names the display the pointer is on, with its width on the desktop, in logical units, and says whether the Agent's surface has the keyboard. The shell decides what the gesture does: show the surface, bring the keyboard back to it, or put it away. Not sent while the desktop is locked |
+| `{"event":"locked"}`, `{"event":"unlocked"}` | The desktop locked or unlocked, whoever asked: the shell request and the idle timer lock it too. A connection that asks is sent the event before its reply |
 | `{"event":"shares_changed","allowances":[...],"turn_uses":[...],"active_uses":[...],"active_streams":[...],"stopped":false}` | The set of live thread Allowances, turn-scoped use shares, windows actively in use by the Agent's pointer, active capture streams, or the global Agent stop flag changed (grant, revoke, bind, input op claim, stream start/stop, turn end, stop/resume, pinned window close, display removal, YOLO disable, or Agent disconnect) |
 | `{"event":"stop_agent"}` | The person pressed Super+Escape, halting Agent input in Fulcrum across every window and signalling the shell to interrupt active turns in Lever (`stop-all`) without revoking active Shares or Allowances |
 | `{"event":"put_agent_away"}` | Lever Settings is opening on a display where the Agent's drawer shows, and is too wide for the room beside it. Fulcrum centres it on the display, and the shell puts the drawer away so it covers no part of it. Lever Settings that fits beside the drawer opens centred in that room, and the drawer stays |

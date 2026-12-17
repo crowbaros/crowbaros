@@ -50,7 +50,7 @@ pub(crate) struct Snapshot {
     pub(crate) visiting: Option<String>,
 }
 
-/// The summon gesture, Super+Space, as the compositor tells of it.
+/// The summon gesture, Super+L, as the compositor tells of it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub(crate) struct Summon {
     /// The display the pointer was on.

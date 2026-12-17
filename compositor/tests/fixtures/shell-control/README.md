@@ -122,7 +122,7 @@ word.
 | --- | --- | --- |
 | `snapshot` | [`snapshot.event.json`](snapshot.event.json) | The desk, as a connection is told of it once it has stated the version. It carries what the `snapshot` reply does |
 | `launcher` | [`launcher.event.json`](launcher.event.json) | The person tapped Super alone |
-| `summon` | [`summon.event.json`](summon.event.json) | The person pressed Super+Space with the pointer on `DP-1`, while the Agent's surface does not have the keyboard |
+| `summon` | [`summon.event.json`](summon.event.json) | The person pressed Super+L with the pointer on `DP-1`, while the Agent's surface does not have the keyboard |
 | `locked` | [`locked.event.json`](locked.event.json) | The desktop locked |
 | `unlocked` | [`unlocked.event.json`](unlocked.event.json) | The desktop unlocked |
 | `screenshot` | [`screenshot.event.json`](screenshot.event.json) | The person pressed Print |
