@@ -689,6 +689,7 @@ pub struct SubagentActPatch<'a> {
 
 #[derive(Clone)]
 pub enum ThreadProject {
+    NoProject,
     Chosen(String),
     Matched(Vec<String>),
 }
@@ -770,4 +771,27 @@ pub struct ActPatch<'a> {
 pub struct NoteRecord {
     pub id: String,
     pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectStart {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) folder: crate::project::Folder,
+    pub(crate) defaults: crowbar_protocol::lever::NewThreadStart,
+    pub(crate) workspace: String,
+}
+
+pub(crate) struct LaunchFolder {
+    pub(crate) fingerprint: crate::project::FolderFingerprint,
+    pub(crate) configured_access: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LaunchRecord<'a> {
+    pub(crate) configured_access: bool,
+    pub(crate) request: &'a crowbar_protocol::lever::LaunchThread,
+    pub(crate) source: Option<(&'a str, u64)>,
+    pub(crate) folders: &'a [crate::project::Folder],
+    pub(crate) receipt: &'a crowbar_protocol::lever::ThreadLaunch,
 }

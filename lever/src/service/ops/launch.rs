@@ -1,0 +1,236 @@
+use super::{
+    Broadcast, ErrorCode, LaunchStart, Log, ProjectResult, RecordedTurn, RequestOutcome, ReviewFolders, SendOrigin,
+    SendRequest, SendTarget, Service, ThreadChange, TurnDispatch, TurnFiles, WireReply, error_outcome, store_failed,
+    thread_updated,
+};
+use crate::project::FolderFingerprint;
+use crate::store::LaunchRecord;
+
+impl Service {
+    pub(super) fn first_launch_prompt(
+        &self,
+        origin: SendOrigin<'_>,
+        target: &SendTarget,
+        request: &SendRequest,
+    ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
+        let (fingerprint, revision, configured_access) = match origin {
+            SendOrigin::Launch { record, revision } => (
+                FolderFingerprint::checked(record.folders),
+                revision,
+                record.configured_access,
+            ),
+            _ if target.new_thread => return Ok(None),
+            _ => {
+                let Some(folder) = self
+                    .recorded()
+                    .pending_launch_folder(&target.thread_id, &target.cwd, &target.instance_id, &target.mode)
+                    .map_err(|_| error_outcome(ErrorCode::StorageError, "Cannot verify the original launch folder."))?
+                else {
+                    return Ok(None);
+                };
+                (
+                    folder.fingerprint,
+                    self.review_folders(target.cwd.clone()).revision,
+                    folder.configured_access && request.mode.is_none(),
+                )
+            }
+        };
+        if request.catalog_folder.is_some_and(|checked| checked != fingerprint) {
+            return Err(error_outcome(
+                ErrorCode::ProjectError,
+                "The launch folder changed. Restore the original folder before sending the first message.",
+            ));
+        }
+        let model = target
+            .desired_model
+            .clone()
+            .ok_or_else(|| error_outcome(ErrorCode::InvalidModel, "Choose a Model before starting this thread."))?;
+        Ok(Some(Box::new(LaunchStart {
+            instance: target.instance_id.clone(),
+            cwd: target.cwd.clone(),
+            session: crate::harness::LaunchSession {
+                mode: target.mode.clone(),
+                model,
+                effort: target.desired_effort.clone(),
+                configured_access,
+            },
+            fingerprint,
+            revision,
+        })))
+    }
+
+    pub(in super::super) fn start_independent_thread(
+        &mut self,
+        record: LaunchRecord<'_>,
+        revision: u64,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let receipt = record.receipt;
+        let thread = &receipt.thread_id;
+        let request;
+        let prepared = if let Some(text) = &record.request.message {
+            let catalog_folder = receipt
+                .project_id
+                .as_ref()
+                .map(|_| FolderFingerprint::checked(record.folders));
+            request = match SendRequest::for_launch(receipt, text, catalog_folder) {
+                Ok(request) => request,
+                Err(error) => return error,
+            };
+            let origin = SendOrigin::Launch {
+                record: &record,
+                revision,
+            };
+            let turn = match self.prepare_turn(origin, &request, None, Some(thread.clone()), log) {
+                Ok(turn) => turn,
+                Err(error) => return error,
+            };
+            let target = &turn.target;
+            if !target.new_thread
+                || target.thread_id != *thread
+                || target.instance_id != receipt.instance
+                || target.cwd != receipt.cwd
+                || target.mode != receipt.mode
+                || target.desired_model.as_ref() != Some(&receipt.model)
+                || target.desired_effort != receipt.effort
+            {
+                return error_outcome(
+                    ErrorCode::Refused,
+                    "The starting choices changed. Check the launch and try again.",
+                );
+            }
+            Some(turn)
+        } else {
+            None
+        };
+        if let Err(error) = self.record().begin_launch(record) {
+            store_failed(log, &error);
+            return error_outcome(
+                ErrorCode::StorageError,
+                "Could not save the new thread. No work started.",
+            );
+        }
+        let mut broadcasts = vec![thread_updated(
+            thread,
+            ThreadChange {
+                title: Some(receipt.title.clone()),
+                cwd: Some(receipt.cwd.clone()),
+                instance: Some(receipt.instance.clone()),
+                harness_name: Some(receipt.harness_name.clone()),
+                mode: Some(receipt.mode.clone()),
+                model: Some(receipt.model.clone()),
+                effort: Some(receipt.effort.clone()),
+                ..Default::default()
+            },
+        )];
+        let mut receipt = receipt.clone();
+        if let Some(prepared) = prepared {
+            let recorded = RecordedTurn {
+                prepared,
+                turn: 1,
+                files: TurnFiles {
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                },
+            };
+            broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
+            if LaunchRecord::reports_turn_state(record.source.map(|(id, _)| id), receipt.project_id.as_deref())
+                && let Ok(Some((1, state, _))) = self.recorded().latest_turn(thread)
+            {
+                receipt.state = (&state).into();
+            }
+        }
+        RequestOutcome {
+            reply: Some(WireReply::ThreadLaunched(receipt).into()),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    pub(in super::super) fn checked_launch_prompt(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        session: String,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(thread).filter(|active| {
+            active.turn == turn
+                && matches!(active.dispatch, TurnDispatch::CheckingFolder)
+                && active.stop_asked.is_none()
+        }) else {
+            return Vec::new();
+        };
+        let Some(chosen) = &active.launch else {
+            return Vec::new();
+        };
+        let instance = &chosen.instance;
+        let record = self.recorded();
+        let expected = &chosen.session;
+        let correct_folder = chosen.revision == folders.revision
+            && self.session_catalog_folder(thread) == Some(chosen.fingerprint)
+            && record
+                .pending_launch_folder(thread, &chosen.cwd, instance, &expected.mode)
+                .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
+            && self.review_settings_current(chosen.revision)
+            && folders.rules == self.project_delegation()
+            && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
+            && result
+                .launch_folders()
+                .is_some_and(|checked| FolderFingerprint::checked(checked) == chosen.fingerprint)
+            && result.matches().is_some_and(|applies| {
+                applies.len() == folders.rules.len()
+                    && folders
+                        .launch_instances(applies)
+                        .is_none_or(|ids| ids.contains(instance))
+            });
+        if !correct_folder {
+            return self.fail_turn(
+                thread,
+                turn,
+                "The folder or its settings changed before the first message. Check the destination.",
+                log,
+            );
+        }
+        let current = !active.unsaved
+            && active.mode == expected.mode
+            && active.cwd == chosen.cwd
+            && !record.being_deleted(thread)
+            && !record.stop_pending(Some(thread))
+            && matches!(record.archived(thread), Ok(false))
+            && record.meta(thread).ok().flatten().is_some_and(|meta| {
+                !meta.has_pending_move()
+                    && meta.cwd == chosen.cwd
+                    && meta.working_turn == Some(turn)
+                    && meta.harness_instance.as_ref() == Some(instance)
+                    && meta.session_instance.as_ref() == Some(instance)
+                    && meta.harness_session_id.as_ref() == Some(&session)
+                    && meta.mode == expected.mode
+            })
+            && self.review_parent_slot(thread) == Some(instance.as_str())
+            && !self.session_disputed(instance, &session)
+            && !self.session_owned_or_loading_elsewhere(instance, thread, &session)
+            && self.task_session_available(instance, thread, &session)
+            && self.thread_harness(thread).is_some_and(|h| {
+                h.session_for_thread(thread) == Some(session.as_str())
+                    && h.thread_for_session(&session) == Some(thread)
+                    && !h.is_subagent_session(&session)
+                    && h.session_current_mode(&session) == Some(expected.mode.as_str())
+                    && h.session_current_model(&session) == Some(expected.model.as_str())
+                    && expected.effort.as_ref().is_none_or(|effort| {
+                        h.session_effort(&session)
+                            .is_some_and(|s| s.current == *effort && s.offers(effort))
+                    })
+            });
+        if !current {
+            return self.fail_turn(thread, turn, "The live session did not confirm the chosen harness, Model, effort and mode. The first message was withheld.", log);
+        }
+        let mut events = self.send_ready_prompt(thread, session, None, log);
+        if matches!(self.recorded().title(thread), Ok(Some((_, None)))) {
+            events.extend(self.ask_for_first_title(thread, super::super::titles::FirstTitleAt::FirstMessage, log));
+        }
+        events
+    }
+}

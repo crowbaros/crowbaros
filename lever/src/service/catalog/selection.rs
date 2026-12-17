@@ -155,7 +155,7 @@ impl CatalogChoice {
         Poll::Pending
     }
 
-    fn needed(
+    pub(super) fn needed(
         &self,
         service: &Service,
         folders: Option<&[crate::project::Folder]>,

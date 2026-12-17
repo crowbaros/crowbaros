@@ -18,6 +18,14 @@ pub(crate) struct Folder {
 pub(crate) struct FolderFingerprint([u8; 32]);
 
 impl FolderFingerprint {
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub(crate) fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+
     pub(crate) fn checked(folders: &[Folder]) -> Self {
         let mut hash = Sha256::new();
         for folder in folders {

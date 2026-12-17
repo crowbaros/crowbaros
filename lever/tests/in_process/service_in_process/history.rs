@@ -48,7 +48,7 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
     let db = Connection::open(path).unwrap();
     db.execute_batch(
-        "INSERT INTO projects VALUES ('p-book','Book'),('p-trip','Trip');
+        "INSERT INTO projects (id, name) VALUES ('p-book','Book'),('p-trip','Trip');
          INSERT INTO threads (id,title,cwd,created_at,updated_at,needs_history,project_id,project_state)
          VALUES ('t-book','Private draft','/book',1,1,1,'p-book','matched'),
                 ('t-trip','Trip notes','/trip',2,2,0,'p-trip','chosen');",
@@ -161,7 +161,7 @@ impl History {
     fn same_project(&self) {
         self.db
             .execute_batch(
-                "INSERT INTO projects VALUES ('p-one','Manual'),('p-two','Manual');
+                "INSERT INTO projects (id, name) VALUES ('p-one','Manual'),('p-two','Manual');
              UPDATE threads SET project_state='chosen',project_id='p-one';",
             )
             .unwrap();

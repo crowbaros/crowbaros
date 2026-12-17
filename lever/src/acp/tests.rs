@@ -960,6 +960,20 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
 }
 
 #[test]
+fn an_independent_launch_request_names_the_destination_and_prompt() {
+    let call: ToolCallUpdateFields = serde_json::from_value(json!({
+        "kind":"other", "title":"crowbar_launch_thread",
+        "rawInput":{"project":"Book","instance":"desk","model":"small","message":"Check the last chapter"}
+    }))
+    .unwrap();
+    let (detail, path) = request_detail(Some(ToolKind::Other), &call, Path::new("/home/person"));
+    let detail = detail.unwrap();
+    assert!(path.is_none());
+    assert!(detail.contains("Project    Book") && detail.contains("Check the last chapter"));
+    assert!(!detail.contains('{'));
+}
+
+#[test]
 fn an_os_actions_request_carries_every_field_of_its_input() {
     let home = Path::new("/home/person");
     let start: ToolCallUpdateFields = serde_json::from_value(json!({

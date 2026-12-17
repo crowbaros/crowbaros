@@ -60,6 +60,7 @@ impl Store {
     pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
         let (state, project, choices) = match thread.project {
             None => ("pending", None, None),
+            Some(ThreadProject::NoProject) => ("chosen", None, None),
             Some(ThreadProject::Chosen(id)) => ("chosen", Some(id), None),
             Some(ThreadProject::Matched(ids)) => match ids.as_slice() {
                 [] => ("matched", None, None),

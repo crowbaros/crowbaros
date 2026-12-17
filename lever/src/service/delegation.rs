@@ -1,6 +1,6 @@
 use super::Service;
 use super::catalog::CatalogDirectory;
-use super::decode::ReviewCaller;
+use super::decode::MainCaller;
 use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
 use super::wire::{RequestOutcome, default_cwd, error_outcome};
 use crate::factory;
@@ -243,7 +243,7 @@ impl Service {
         &mut self,
         peer: u64,
         request: ReviewGroup,
-        caller: Option<Box<ReviewCaller>>,
+        caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
         let parent = match self.admit_review(&request) {
             Ok(parent) => parent,
@@ -766,7 +766,7 @@ impl Service {
         peer: u64,
         thread: String,
         instance: Option<String>,
-        caller: Option<Box<ReviewCaller>>,
+        caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
         let parent = match self.review_parent(&thread) {
             Ok(parent) => parent,

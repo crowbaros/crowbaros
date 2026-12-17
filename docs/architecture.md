@@ -918,6 +918,19 @@ today from the deliveries that establish these guarantees.
   and every retry. Lever's folder worker verifies the reviewed path and
   identity before registration. A moved or replaced checkout needs a
   deliberate choice. The remote stays out of the project definition.
+- **Independent launches have a receipt.** Scope a retry key to the
+  originating thread across turns or to the person across client sockets.
+  Commit its request digest, launch origin, destination identity and
+  receipt with the new thread and optional first turn. Keep the key
+  reserved after deletion without retaining the deleted receipt. Check
+  current project membership before returning a receipt. Pin the
+  destination folder and its ancestors from catalog selection through
+  approval, retries and the first prompt, including after a restart.
+  Recheck the caller's working folder and live session before launch.
+  Verify the receiving session and access before the first prompt,
+  even when the launch began idle. Preserve whether access
+  came from the folder's configuration so that a cached default cannot
+  override a later restriction.
 - **A catalog records offers.** Lever saves Models, modes and known efforts
   per harness instance and working directory. Check the launch settings
   and detected version before using saved offers. When Lever checks a

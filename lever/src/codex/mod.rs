@@ -8,8 +8,8 @@ mod setup;
 
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
-    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, ModelOption, PromptAttachments,
-    SessionHistory, TurnOutcome,
+    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, ModelCatalog, ModelOption,
+    PromptAttachments, SessionHistory, TurnOutcome,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -101,7 +101,8 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
-    checked_task: Option<(String, u64)>,
+    checked_prompt: Option<(String, u64)>,
+    launch: Option<LaunchSession>,
     initialized: bool,
     instance: String,
     store: String,
@@ -206,7 +207,7 @@ enum Work {
         servers: Vec<McpServerSpec>,
         recovered: bool,
     },
-    CheckTask(u64),
+    CheckPrompt(u64),
     Send {
         message: String,
         input: Value,
@@ -274,12 +275,15 @@ impl Protocol {
                 target,
                 result: Err(message),
             },
-            Some(Work::Open { turn, .. } | Work::CheckTask(turn)) => Event::SessionFailed {
-                thread_id,
-                turn,
-                message,
-                no_models: false,
-            },
+            Some(Work::Open { turn, .. } | Work::CheckPrompt(turn)) => {
+                self.launch = None;
+                Event::SessionFailed {
+                    thread_id,
+                    turn,
+                    message,
+                    no_models: false,
+                }
+            }
             Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
             Some(Work::Send { .. }) | None => {
                 self.finish(TurnOutcome::Failed(message));
@@ -301,6 +305,7 @@ impl Protocol {
         self.extras.last_usage_turn = self.turn_id.take().filter(|_| matches!(outcome, TurnOutcome::Done));
         self.completed_turn = self.extras.last_usage_turn.clone().map(|id| (turn, id));
         self.work = None;
+        self.launch = None;
         self.stopping = false;
         self.withdraw_parent();
         self.events.push(Event::PromptFinished {
@@ -446,14 +451,22 @@ impl Harness for Codex {
     fn session_effort(&self, sid: &str) -> Option<&EffortSelector> {
         self.thread_for_session(sid).and(self.protocol.effort.as_ref())
     }
-    fn prepare_access(&mut self, mode: &str) {
-        mode.clone_into(&mut self.protocol.requested);
+    fn prepare_access(&mut self, mode: &str, launch: Option<LaunchSession>) {
+        self.protocol.requested = if launch.as_ref().is_some_and(|s| s.configured_access) {
+            crowbar_protocol::lever::CONFIGURED_ACCESS.into()
+        } else {
+            mode.into()
+        };
+        self.protocol.launch = launch;
     }
-    fn prepare_task_access(&mut self, turn: u64) -> std::task::Poll<()> {
-        self.protocol.checked_task = None;
-        self.protocol.work = Some(Work::CheckTask(turn));
+    fn prepare_prompt_access(&mut self, turn: u64) -> std::task::Poll<()> {
+        self.protocol.checked_prompt = None;
+        self.protocol.work = Some(Work::CheckPrompt(turn));
         self.config();
         std::task::Poll::Pending
+    }
+    fn is_planning(&self) -> bool {
+        self.protocol.extras.planning()
     }
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         Some(!self.protocol.access.as_ref().is_some_and(Access::full_access))
@@ -462,7 +475,7 @@ impl Harness for Codex {
         self.protocol.account.as_deref()
     }
     fn opening_session(&self) -> bool {
-        matches!(self.protocol.work, Some(Work::Open { .. } | Work::CheckTask(_)))
+        matches!(self.protocol.work, Some(Work::Open { .. } | Work::CheckPrompt(_)))
     }
     fn allows_fresh_fallback(&self) -> bool {
         false
@@ -516,7 +529,8 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
-        self.protocol.checked_task = None;
+        self.protocol.launch = None;
+        self.protocol.checked_prompt = None;
         self.protocol.loading = None;
         self.protocol.extras = Extras::default();
     }
@@ -564,16 +578,18 @@ impl Harness for Codex {
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();
-        let require_review_access = p
-            .checked_task
+        let checked = p
+            .checked_prompt
             .take()
             .is_some_and(|(sid, n)| sid == session && n == turn);
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
-            require_review_access,
+            require_review_access: checked && p.launch.is_none(),
         });
-        if p.review.is_some() || require_review_access {
+        if p.launch.is_some() && !checked {
+            p.fail("The launch session changed before sending.");
+        } else if p.review.is_some() || checked {
             if let Err(message) = self.submit() {
                 self.protocol.fail(&message);
             }

@@ -1,6 +1,8 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+mod launch;
+
 use super::catalog::CatalogSource;
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
@@ -8,7 +10,7 @@ use super::instances::{AutomaticStart, DirectoryRequest, ProjectCheck, ProjectRe
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingMoveCommit, TaskContext, TurnDispatch, Wanted, WorkingTurn};
+use super::turns::{LaunchStart, PendingMoveCommit, TaskContext, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
     RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title,
@@ -69,6 +71,10 @@ enum SendOrigin<'a> {
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
     Review(&'a ReviewGroup),
+    Launch {
+        record: &'a crate::store::LaunchRecord<'a>,
+        revision: u64,
+    },
 }
 
 impl SendOrigin<'_> {
@@ -76,7 +82,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.from_surface,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Launch { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
         }
     }
 
@@ -84,6 +90,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.caller == SendCaller::Person,
             Self::Queued { from_person, .. } => from_person,
+            Self::Launch { record, .. } => record.source.is_none(),
             Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
         }
     }
@@ -91,14 +98,16 @@ impl SendOrigin<'_> {
     fn can_choose_access(self) -> bool {
         matches!(
             self,
-            Self::Client(SendClient {
-                caller: SendCaller::Person,
-                ..
-            }) | Self::Queued {
-                from_person: true,
-                person_retry: true,
-                ..
-            }
+            Self::Launch { .. }
+                | Self::Client(SendClient {
+                    caller: SendCaller::Person,
+                    ..
+                })
+                | Self::Queued {
+                    from_person: true,
+                    person_retry: true,
+                    ..
+                }
         )
     }
 }
@@ -229,6 +238,7 @@ struct SendTarget {
 }
 
 struct PreparedTurn<'a> {
+    launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
     request: &'a SendRequest,
     target: SendTarget,
@@ -1950,7 +1960,11 @@ impl Service {
             let mode = parsed
                 .requested_mode
                 .map_or_else(|| self.start_access(&instance_id), str::to_string);
-            let effort_changed = desired_effort.is_some();
+            let desired_effort = match origin {
+                SendOrigin::Launch { record, .. } => record.receipt.effort.clone(),
+                _ => desired_effort,
+            };
+            let effort_changed = desired_effort.is_some() && !matches!(origin, SendOrigin::Launch { .. });
             return Ok(SendPlan::New(Box::new(SendTarget {
                 thread_id: tid,
                 instance_id,
@@ -2694,6 +2708,7 @@ impl Service {
             }
         }
         Ok(PreparedTurn {
+            launch: self.first_launch_prompt(origin, &target, request)?,
             origin,
             request,
             target,
@@ -2767,20 +2782,44 @@ impl Service {
         }
     }
 
-    pub(super) fn ready_reviews(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
+    pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
         self.turns
             .working_turns()
-            .filter(|(_, active)| matches!(active.dispatch, TurnDispatch::ReviewReady))
+            .filter(|(_, active)| matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck))
     }
 
-    pub(super) fn check_ready_reviews(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<_> = self
-            .ready_reviews()
-            .map(|(thread, active)| (thread.clone(), active.turn, active.cwd.clone(), active.task_context))
+            .ready_for_folder_check()
+            .map(|(thread, active)| {
+                (
+                    thread.clone(),
+                    active.turn,
+                    active.cwd.clone(),
+                    active.task_context,
+                    active.launch.is_some(),
+                )
+            })
             .collect();
         let mut events = Vec::new();
-        for (child, turn, cwd, context) in ready {
-            let project = if context.is_some() {
+        for (child, turn, cwd, context, launch) in ready {
+            let project = if launch {
+                let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
+                    events.extend(self.fail_turn(
+                        &child,
+                        turn,
+                        "The launch session ended before the first message.",
+                        log,
+                    ));
+                    continue;
+                };
+                ProjectCheck::LaunchPrompt {
+                    thread: child.clone(),
+                    turn,
+                    session: session.to_owned(),
+                    folders: self.review_folders(cwd),
+                }
+            } else if context.is_some() {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
                     continue;
@@ -2803,11 +2842,11 @@ impl Service {
                 events.extend(self.fail_turn(
                     &child,
                     turn,
-                    reply.refusal_message().unwrap_or("Cannot check the review folder."),
+                    reply.refusal_message().unwrap_or("Cannot check the working folder."),
                     log,
                 ));
             } else if let Some(active) = self.turns.working_turn_mut(&child) {
-                active.dispatch = TurnDispatch::WaitingForReview;
+                active.dispatch = TurnDispatch::CheckingFolder;
             }
         }
         events
@@ -2823,7 +2862,7 @@ impl Service {
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(thread).filter(|active| {
             active.turn == turn
-                && matches!(active.dispatch, TurnDispatch::WaitingForReview)
+                && matches!(active.dispatch, TurnDispatch::CheckingFolder)
                 && active.stop_asked.is_none()
         }) else {
             return Vec::new();
@@ -2941,7 +2980,7 @@ impl Service {
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child).filter(|active| {
             active.turn == turn
-                && matches!(active.dispatch, TurnDispatch::WaitingForReview)
+                && matches!(active.dispatch, TurnDispatch::CheckingFolder)
                 && active.stop_asked.is_none()
         }) else {
             return Vec::new();
@@ -3056,6 +3095,7 @@ impl Service {
         };
         for ((target, message), turn) in launches.into_iter().zip(turns) {
             let prepared = PreparedTurn {
+                launch: None,
                 origin: SendOrigin::Review(request),
                 request: &message,
                 target,
@@ -3086,6 +3126,7 @@ impl Service {
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
         let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
+            launch,
             origin,
             request,
             mut target,
@@ -3112,6 +3153,7 @@ impl Service {
                 context: None,
                 origin: match origin {
                     SendOrigin::Review(request) => Some(request.origin()),
+                    SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
                     SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
                     _ => None,
                 },
@@ -3133,14 +3175,17 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        if !matches!(origin, SendOrigin::Review(_) | SendOrigin::TaskResult(_)) {
+        if !matches!(
+            origin,
+            SendOrigin::Review(_) | SendOrigin::TaskResult(_) | SendOrigin::Launch { .. }
+        ) {
             self.remember_send_pick(&target, request, log);
         }
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
-        if target.new_thread && !matches!(origin, SendOrigin::Review(_)) {
+        if target.new_thread && launch.is_none() && !matches!(origin, SendOrigin::Review(_)) {
             broadcasts.extend(self.ask_for_first_title(
                 &target.thread_id,
                 super::titles::FirstTitleAt::FirstMessage,
@@ -3214,11 +3259,16 @@ impl Service {
         }
         let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
         if harness_start.is_ok() {
-            self.note_starting_session_folder(&target.thread_id, request.catalog_folder);
+            let folder = launch
+                .as_ref()
+                .map(|start| start.fingerprint)
+                .or(request.catalog_folder);
+            self.note_starting_session_folder(&target.thread_id, folder);
         }
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
+                launch,
                 turn,
                 message: request.text.clone(),
                 from_surface: origin.uses_surface(),

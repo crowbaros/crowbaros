@@ -43,6 +43,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadChanges { .. }
         | ClientRequest::ReadText { .. }
+        | ClientRequest::LaunchThread(_)
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
@@ -269,6 +270,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             path: Some(folder.to_string_lossy().into_owned()),
             exact: true,
         },
+        ClientRequest::LaunchThread(crowbar_protocol::lever::LaunchThread {
+            project: Some("absent".into()),
+            ..Default::default()
+        }),
         ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
             thread: thread(),
             turn: 1,

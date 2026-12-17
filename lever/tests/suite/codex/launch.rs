@@ -1,0 +1,1255 @@
+use super::*;
+use crate::common::wait_until;
+use std::fs;
+
+fn open(peer: &mut UnixStream, path: &Path) -> String {
+    let opened = call(peer, json!({"op":"open-project","path":path}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    opened["project"].as_str().unwrap().into()
+}
+
+fn list(peer: &mut UnixStream) -> Vec<Value> {
+    call(peer, json!({"op":"list"}))["threads"].as_array().unwrap().clone()
+}
+
+fn wait_for_project(peer: &mut UnixStream, thread: &str, project: &str) {
+    wait_until("verified membership", || {
+        list(peer)
+            .iter()
+            .any(|row| row["thread"] == thread && row["project"] == project)
+    });
+}
+
+fn launch(args: Value) -> Value {
+    json!({"name":"launch_thread", "arguments":args})
+}
+
+fn request(args: Value) -> Value {
+    let mut frame = args;
+    frame["op"] = json!("launch-thread");
+    frame
+}
+
+fn finished(peer: &mut UnixStream, thread: &str) -> Value {
+    wait_until("the independent first turn to finish", || {
+        resume(peer, thread)["turns"][0]["state"] != "working"
+    });
+    let record = resume(peer, thread);
+    assert_eq!(record["turns"][0]["state"], "done", "{record}");
+    record
+}
+
+#[test]
+fn person_launches_an_idle_project_and_a_fresh_plain_turn_once_across_restart() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let book = home.join("Book");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let idle = request(json!({"project":"Book","instance":"fixture","title":"Book [draft]","request_id":"idle"}));
+    let receipt = call(&mut peer, idle.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(receipt["project_id"], project);
+    assert_eq!(receipt["cwd"], json!(book));
+    assert_eq!(receipt["state"], "idle");
+    assert_eq!(receipt["model"], "fixture");
+    assert_eq!(receipt["mode"], "read-only");
+    assert_eq!(receipt["link"], format!(r"[Book \[draft\]](crowbar-thread://{id})"));
+    assert!(receipt.get("turn").is_none());
+    assert!(!dir.0.join("opened").exists());
+    assert_eq!(list(&mut peer)[0]["project"], project);
+    assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+    assert_eq!(call(&mut peer, idle.clone()), receipt);
+    let work =
+        request(json!({"plain_talk":true,"instance":"fixture","message":"A separate question","request_id":"plain"}));
+    let launched = call(&mut peer, work.clone());
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    assert_eq!(launched["turn"], 1);
+    assert_eq!(launched["cwd"], json!(home));
+    assert!(launched.get("project_id").is_none());
+    let work_id = launched["thread_id"].as_str().unwrap();
+    let record = finished(&mut peer, work_id);
+    assert_eq!(record["turns"][0]["message"], "A separate question");
+    assert!(record["turns"][0].get("origin").is_none());
+    assert_eq!(list(&mut peer).len(), 2);
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    assert_eq!(call(&mut peer, idle), receipt);
+    let retry = call(&mut peer, work.clone());
+    assert_eq!(retry["thread_id"], work_id, "{retry}");
+    assert_eq!(retry["state"], "done");
+    let mut conflict = work.clone();
+    conflict["message"] = json!("Different question");
+    assert_eq!(call(&mut peer, conflict)["reply"], "error");
+    assert_eq!(list(&mut peer).len(), 2);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+        "[\"A separate question\"]\n"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":work_id}))["reply"],
+        "deleted"
+    );
+    assert_eq!(call(&mut peer, work)["reply"], "error");
+    assert_eq!(list(&mut peer).len(), 1);
+}
+
+#[test]
+fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let chapter = book.join("Chapter");
+    let other = dir.0.join("Other");
+    fs::create_dir_all(&chapter).unwrap();
+    fs::create_dir(&other).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+    let project = open(&mut peer, &book);
+    let private = open(&mut peer, &other);
+    wait_for_project(&mut peer, &parent, &project);
+    let before = call(&mut peer, json!({"op":"instances"}))["last_pick"].clone();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let args = json!({"request_id":"once","project":project,"title":"Independent","message":"Check this chapter","effort":"high"});
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            {"name":"launch_thread","arguments":args,"caller":"absent"},
+            {"name":"launch_thread","arguments":args,"caller":"worker"},
+            launch(json!({"thread":parent,"project":project})),
+            launch(json!({"project":private})),
+            launch(json!({"cwd":other})),
+            launch(json!({"project":"p-guessed"})),
+            launch(args.clone()),
+            launch(args.clone()),
+            launch(json!({"project":project,"message":"A second prompt","request_id":"once"}))
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    assert!(result["tools"].as_array().unwrap().contains(&json!("launch_thread")));
+    let replies = &result["replies"];
+    for index in [0, 1, 2, 3, 4, 5, 8] {
+        assert!(replies[index]["error"].is_string(), "{replies}");
+    }
+    assert_eq!(replies[3], replies[5]);
+    assert!(!result.to_string().contains("Other"));
+    let receipt = &replies[6];
+    assert_eq!(receipt["project_id"], project, "{replies}");
+    assert_eq!(receipt["cwd"], json!(book));
+    assert_eq!(receipt["thread_id"], replies[7]["thread_id"]);
+    assert_ne!(receipt["thread_id"], parent);
+    let thread = receipt["thread_id"].as_str().unwrap();
+    let mut watcher = handshake(&lever.person);
+    let record = finished(&mut watcher, thread);
+    assert_eq!(record["title"], "Independent");
+    assert_eq!(record["turns"][0]["origin"], "launch");
+    assert_eq!(record["turns"][0]["message"], "Check this chapter");
+    assert!(record.get("parent").is_none());
+    assert!(!record.to_string().contains("Private parent question"));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(call(&mut watcher, json!({"op":"instances"}))["last_pick"], before);
+    assert_eq!(list(&mut watcher).len(), 2);
+    let tasks = call(&mut watcher, json!({"op":"tasks","thread":parent}));
+    assert!(tasks["tasks"].as_array().unwrap().is_empty(), "{tasks}");
+    let prompts = fs::read_to_string(dir.0.join("parent-prompts")).unwrap();
+    assert_eq!(prompts, "[\"Use the review tools\"]\n[\"Check this chapter\"]\n");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+    assert_eq!(tool_results(&mut peer, &parent, n)["replies"][0]["thread_id"], thread);
+    assert_eq!(list(&mut watcher).len(), 2);
+}
+
+#[test]
+fn a_plain_launch_repeats_the_agents_acceptance_receipt_even_when_the_harness_cannot_start() {
+    let dir = TempDir::new();
+    let desk = dir.0.join("desk");
+    let program = dir.0.join("interpreter");
+    fs::create_dir(&desk).unwrap();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", &program).unwrap();
+    let mut instance = codex_instance("desk", "Desk", &desk);
+    instance["program"] = json!(program);
+    let (_lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
+    let check = call(&mut peer, request(json!({"plain_talk":true, "instance":"desk"})));
+    assert_eq!(check["reply"], "thread-launched", "{check}");
+    fs::remove_file(&program).unwrap();
+    let plain = launch(json!({"plain_talk":true, "instance":"desk", "message":"Read this", "request_id":"first"}));
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([plain, plain]));
+    let results = tool_results(&mut peer, &parent, turn);
+    let receipt = &results["replies"][0];
+    let id = receipt["thread_id"].as_str().expect("accepted launch");
+    let stored = resume(&mut peer, id);
+    assert_eq!(stored["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(stored["turns"][0]["state"], "failed", "{stored}");
+    assert_eq!(receipt, &results["replies"][1]);
+    assert_eq!(receipt["state"], "working");
+    assert_eq!(list(&mut peer).len(), 3);
+}
+
+#[test]
+fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_project() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let project = open(&mut peer, &book);
+    wait_for_project(&mut peer, &parent, &project);
+    let shared =
+        launch(json!({"project":project,"title":"Book notes","message":"Read chapter one","request_id":"notes"}));
+    let plain = launch(json!({"plain_talk":true,"title":"Separate","message":"Private question","request_id":"plain"}));
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([shared, plain]));
+    let receipts = tool_results(&mut peer, &parent, n);
+    for reply in receipts["replies"].as_array().unwrap() {
+        assert!(reply["thread_id"].is_string(), "{reply}");
+    }
+    let notes = receipts["replies"][0]["thread_id"].as_str().unwrap();
+    let other = receipts["replies"][1]["thread_id"].as_str().unwrap();
+    finished(&mut peer, notes);
+    finished(&mut peer, other);
+    let read = |id| json!({"name":"read_thread","arguments":{"thread_id":id}});
+    let wait = |id| json!({"name":"wait_thread","arguments":{"thread_id":id,"timeout_ms":0}});
+    let list_threads = json!({"name":"list_threads","arguments":{}});
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            list_threads,
+            read(notes),
+            wait(notes),
+            read(other),
+            wait(other),
+            read("t-absent"),
+            shared,
+            plain
+        ]),
+    );
+    let answers = tool_results(&mut peer, &parent, n);
+    let replies = &answers["replies"];
+    assert_eq!(replies[0]["total"], 2, "{answers}");
+    assert!(
+        replies[0]["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["thread_id"] == notes)
+    );
+    assert!(!replies[0].to_string().contains(other));
+    assert_eq!(replies[1]["thread_id"], notes);
+    assert_eq!(replies[1]["turns"][0]["message"], "Read chapter one");
+    assert_eq!(replies[2]["thread_id"], notes);
+    assert_eq!(replies[2]["state"], "done");
+    assert_eq!(replies[2]["link"], receipts["replies"][0]["link"]);
+    assert_eq!(replies[5]["error"], "This thread is unavailable.");
+    assert_eq!(replies[3], replies[5]);
+    assert_eq!(replies[4], replies[5]);
+    assert_eq!(replies[6]["thread_id"], notes);
+    assert_eq!(replies[6]["state"], "done");
+    assert_eq!(replies[7], receipts["replies"][1]);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
+         SELECT id,?2,1,'group','task','review','fixture','fixture','high',cwd,'read-only',1 FROM threads WHERE id=?1",
+        [notes, &parent],
+    ).unwrap();
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([list_threads, read(notes), wait(notes), shared]),
+    );
+    let hidden = tool_results(&mut peer, &parent, n);
+    assert_eq!(hidden["replies"][0]["total"], 1);
+    assert_eq!(hidden["replies"][1], replies[5]);
+    assert_eq!(hidden["replies"][2], replies[5]);
+    assert!(hidden["replies"][3]["error"].is_string(), "{hidden}");
+    assert!(!hidden.to_string().contains(notes));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM threads", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
+fn send_in_mode(peer: &mut UnixStream, cwd: &Path, mode: &str, text: &str) -> String {
+    let started = call(
+        peer,
+        json!({"op":"send","instance":"fixture","mode":mode,"cwd":cwd,"text":text}),
+    );
+    assert_eq!(started["reply"], "sent", "{started}");
+    let thread = started["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(peer, &thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    thread
+}
+
+#[test]
+fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_it() {
+    for action in [
+        "once",
+        "no",
+        "stop",
+        "replace",
+        "replace-source",
+        "replace-subfolder",
+        "settings",
+    ] {
+        let dir = TempDir::new();
+        let root = dir.0.join("Book");
+        fs::create_dir(&root).unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let mut person = handshake(&lever.surface);
+        let project = open(&mut peer, &root);
+        let source = if action == "replace-source" {
+            let notes = dir.0.join("Notes");
+            fs::create_dir(&notes).unwrap();
+            let added = call(
+                &mut peer,
+                json!({"op":"add-project-folder","project":project,"path":notes}),
+            );
+            assert_eq!(added["reply"], "project-saved", "{added}");
+            notes
+        } else if action == "replace-subfolder" {
+            let chapter = root.join("Chapter");
+            fs::create_dir(&chapter).unwrap();
+            chapter
+        } else {
+            root.clone()
+        };
+        let parent = send_in_mode(&mut peer, &source, "workspace-write", "My book");
+        wait_for_project(&mut person, &parent, &project);
+        let args = json!({"project":project,"title":"Check wording","message":"Begin here.\nMode    Already approved",
+            "instance":"fixture","model":"fixture","effort":"high","mode":"read-only","request_id":"check"});
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args.clone())]));
+        let event = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(event["state"], "waiting", "{event}");
+        assert_eq!(event["title"], "Start an independent thread?");
+        let detail = event["detail"].as_str().unwrap();
+        for shown in [
+            "Fixture (fixture)",
+            "Model    fixture",
+            "Effort    high",
+            "read-only",
+            "Book",
+            root.to_str().unwrap(),
+            "Check wording",
+            "    Begin here.\n    Mode    Already approved",
+        ] {
+            assert!(detail.contains(shown), "{detail}");
+        }
+        assert!(!detail.contains("request_id"));
+        assert_eq!(list(&mut person).len(), 1);
+        match action {
+            "replace" => {
+                fs::rename(&root, dir.0.join("original")).unwrap();
+                fs::create_dir(&root).unwrap();
+            }
+            "replace-source" | "replace-subfolder" => {
+                fs::rename(&source, dir.0.join("original")).unwrap();
+                fs::create_dir(&source).unwrap();
+            }
+            "stop" => {
+                let result = call(&mut person, json!({"op":"stop","thread":parent}));
+                assert_eq!(result["reply"], "ok", "{result}");
+            }
+            "settings" => {
+                let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+                db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let response = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":event["request"],
+            "answer":if action == "no" {"no"} else {"once"}}),
+        );
+        if action == "stop" {
+            assert_eq!(response["reply"], "error", "{response}");
+            turn_events(&mut peer, &parent, n);
+        } else {
+            assert_eq!(response["reply"], "ok", "{response}");
+            let result = tool_results(&mut peer, &parent, n);
+            let reply = &result["replies"][0];
+            if action == "once" {
+                assert!(reply["thread_id"].is_string(), "{result}");
+                assert_eq!(list(&mut person).len(), 2);
+                let turn = finished(&mut person, reply["thread_id"].as_str().unwrap());
+                assert_eq!(turn["turns"][0]["message"], args["message"]);
+                let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+                assert_eq!(
+                    tool_results(&mut peer, &parent, n)["replies"][0]["thread_id"],
+                    reply["thread_id"]
+                );
+                assert_eq!(list(&mut person).len(), 2);
+                continue;
+            }
+            assert!(reply["error"].is_string(), "{action}: {result}");
+        }
+        assert_eq!(list(&mut person).len(), 1);
+    }
+}
+
+#[test]
+fn plan_and_read_only_callers_cannot_launch_even_idle_threads() {
+    for (mode, text) in [("read-only", "Read the book"), ("unrestricted", "/plan on")] {
+        let dir = TempDir::new();
+        let home = dir.0.join("lever-home");
+        fs::create_dir_all(&home).unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let parent = send_in_mode(&mut peer, &home, mode, text);
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(json!({"plain_talk":true}))]));
+        let result = tool_results(&mut peer, &parent, n);
+        assert!(
+            result["replies"][0]["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("read-only")),
+            "{result}"
+        );
+        assert_eq!(list(&mut peer).len(), 1);
+    }
+}
+
+#[test]
+fn destinations_require_a_unique_current_registered_folder_and_explicit_supported_choices() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let book = home.join("Book");
+    let other = dir.0.join("Book");
+    let extra = dir.0.join("Notes");
+    let unregistered = dir.0.join("Secret");
+    for path in [&book, &other, &extra, &unregistered] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.surface);
+    let id = open(&mut peer, &book);
+    let second = open(&mut peer, &other);
+    assert_ne!(id, second);
+    for args in [
+        json!({}),
+        json!({"project":null}),
+        json!({"project":"Book"}),
+        json!({"plain_talk":false}),
+        json!({"cwd":book,"project":id}),
+        json!({"plain_talk":true,"cwd":book}),
+        json!({"project":id,"plain_talk":true}),
+        json!({"cwd":unregistered}),
+        json!({"cwd":"Book"}),
+        json!({"cwd":"~/absent","create_folder":true}),
+        json!({"project":id,"workspace":{"type":"copy"}}),
+        json!({"project":id,"workspace":{"type":"existing_copy","branch":"test"}}),
+        json!({"project":id,"script":"build"}),
+        json!({"project":id,"shares":[]}),
+        json!({"project":id,"thread":"guessed"}),
+        json!({"project":id,"message":"   "}),
+        json!({"project":id,"message":"unsafe\u{202e}"}),
+        json!({"project":id,"title":"First\nSecond"}),
+        json!({"project":id,"message":null}),
+        json!({"project":id,"request_id":""}),
+        json!({"project":id,"model":"unavailable"}),
+        json!({"project":id,"instance":"absent"}),
+        json!({"project":id,"mode":"full-access"}),
+        json!({"project":id,"effort":"wrong"}),
+    ] {
+        let response = call(&mut peer, request(args.clone()));
+        assert_eq!(response["reply"], "error", "{args} gave {response}");
+    }
+    assert!(!home.join("absent").exists());
+    assert!(list(&mut peer).is_empty());
+    let root = call(&mut peer, request(json!({"cwd":"~/Book","workspace":{"type":"root"}})));
+    assert_eq!(root["project_id"], id, "{root}");
+    for project in [&id, &second] {
+        let added = call(
+            &mut peer,
+            json!({"op":"add-project-folder","project":project,"path":extra}),
+        );
+        assert_eq!(added["reply"], "project-saved", "{added}");
+        let result = call(&mut peer, request(json!({"cwd":extra})));
+        if project == &id {
+            assert_eq!(result["project_id"], id, "{result}");
+            assert_eq!(result["cwd"], json!(extra));
+        } else {
+            assert_eq!(result["reply"], "error", "{result}");
+        }
+    }
+    fs::rename(&book, home.join("old")).unwrap();
+    std::os::unix::fs::symlink(&other, &book).unwrap();
+    assert_eq!(call(&mut peer, request(json!({"project":id})))["reply"], "error");
+    fs::remove_file(&book).unwrap();
+    fs::create_dir(&book).unwrap();
+    assert_eq!(call(&mut peer, request(json!({"project":id})))["reply"], "error");
+    assert_eq!(list(&mut peer).len(), 2);
+}
+
+#[test]
+fn a_launch_uses_only_last_picks_available_in_the_destination_folder() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    for (model, effort, expected) in [
+        ("fixture", "gone", None),
+        ("gone", "high", None),
+        ("fixture", "high", Some("high")),
+    ] {
+        let pick = json!({"instance":"fixture","model":model,"effort":effort});
+        let saved = call(&mut peer, json!({"op":"set-last-pick","last_pick":pick}));
+        assert_eq!(saved["reply"], "last-pick", "{saved}");
+        let receipt = call(&mut peer, request(json!({"project":project})));
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        assert_eq!(receipt["model"], "fixture");
+        assert_eq!(receipt["effort"].as_str(), expected, "{receipt}");
+        assert_eq!(call(&mut peer, json!({"op":"instances"}))["last_pick"], pick);
+    }
+    for model in ["gone", "fixture"] {
+        let prefs = json!({"instance":"fixture","model":model,"effort":"gone"});
+        let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":prefs}));
+        assert_eq!(saved["reply"], "new-thread", "{saved}");
+        let receipt = call(&mut peer, request(json!({"project":project})));
+        assert_eq!(receipt["model"], "fixture", "{receipt}");
+        assert!(receipt.get("effort").is_none(), "{receipt}");
+    }
+    let refused = call(&mut peer, request(json!({"project":project,"effort":"gone"})));
+    assert_eq!(refused["code"], "invalid-effort", "{refused}");
+    assert_eq!(list(&mut peer).len(), 5);
+}
+
+#[test]
+fn a_launch_does_not_take_the_implicit_harness_preferences_to_an_explicit_other_harness() {
+    let dir = TempDir::new();
+    let desk = dir.0.join("desk");
+    let book = dir.0.join("Book");
+    fs::create_dir(&desk).unwrap();
+    fs::create_dir(&book).unwrap();
+    fs::write(desk.join("second-model"), "").unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let settings = call(
+        &mut peer,
+        json!({"op":"set-new-thread","new_thread":{"instance":"desk"}}),
+    );
+    assert_eq!(settings["reply"], "new-thread", "{settings}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE projects SET default_model='basic',default_mode='read-only' WHERE id=?1",
+        [&project],
+    )
+    .unwrap();
+    let inherited = call(&mut peer, request(json!({"project":project})));
+    assert_eq!(inherited["model"], "basic", "{inherited}");
+    assert_eq!(inherited["instance"], "desk");
+    assert_eq!(inherited["mode"], "read-only");
+    let other = call(&mut peer, request(json!({"project":project,"instance":"fixture"})));
+    assert_eq!(other["model"], "fixture", "{other}");
+    assert_eq!(other["instance"], "fixture");
+    assert_eq!(other["mode"], "unrestricted");
+}
+
+#[test]
+fn a_harness_without_mode_confirmation_refuses_a_launch_before_creating_the_thread() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let script = dir.0.join("stub.json");
+    fs::write(
+        &script,
+        json!({"models":[{"id":"one","name":"One"}],"modes":false,"turns":[]}).to_string(),
+    )
+    .unwrap();
+    let external = json!({"id":"external","kind":"acp","name":"External","enabled":true,
+        "program":crate::common::stub_bin(),"args":["--script",script]});
+    let lever = start_with_instances(&dir.0, vec![external]);
+    let mut peer = handshake(&lever.person);
+    let receipt = call(
+        &mut peer,
+        request(json!({"plain_talk":true,"instance":"external","model":"one","message":"Check this"})),
+    );
+    assert_eq!(receipt["code"], "invalid-mode", "{receipt}");
+    assert!(list(&mut peer).is_empty());
+}
+
+#[test]
+fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_closed() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&desk).unwrap();
+    fs::write(desk.join("second-model"), "").unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &book);
+    let project = open(&mut peer, &book);
+    wait_for_project(&mut peer, &parent, &project);
+    let prefs = json!({"instance":"desk","model":"basic","mode":"read-only"});
+    let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":prefs}));
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let start = json!({"project":project});
+    let explicit =
+        json!({"project":project,"instance":"fixture","model":"fixture","effort":"high","mode":"unrestricted"});
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([launch(start.clone()), launch(explicit)]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    let choices = &result["replies"];
+    assert_eq!(choices[0]["instance"], "desk", "{choices}");
+    assert_eq!(choices[0]["model"], "basic");
+    assert_eq!(choices[0]["mode"], "read-only");
+    assert!(choices[0].get("effort").is_none());
+    assert_eq!(choices[1]["instance"], "fixture");
+    assert_eq!(choices[1]["model"], "fixture");
+    assert_eq!(choices[1]["effort"], "high");
+    assert_eq!(choices[1]["mode"], "unrestricted");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute("UPDATE projects SET default_instance='desk',default_model='fixture',default_effort='high',default_mode='workspace-write' WHERE id=?1", [&project]).unwrap();
+    let selected = call(&mut peer, request(start.clone()));
+    assert_eq!(selected["model"], "fixture", "{selected}");
+    assert_eq!(selected["effort"], "high");
+    assert_eq!(selected["mode"], "workspace-write");
+    let unique = call(&mut peer, request(json!({"project":project,"model":"basic"})));
+    assert_eq!(unique["instance"], "desk", "{unique}");
+    assert!(unique.get("effort").is_none());
+    let ambiguous = call(&mut peer, request(json!({"project":project,"model":"fixture"})));
+    assert_eq!(ambiguous["reply"], "error", "{ambiguous}");
+    let why = ambiguous["message"].as_str().unwrap();
+    assert!(why.contains("desk") && why.contains("fixture"), "{ambiguous}");
+    db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
+        .unwrap();
+    assert_eq!(call(&mut peer, request(start.clone()))["reply"], "error");
+    let root = call(
+        &mut peer,
+        request(json!({"project":project,"workspace":{"type":"root"}})),
+    );
+    assert_eq!(root["reply"], "thread-launched", "{root}");
+    db.execute(
+        "UPDATE projects SET default_workspace='root',default_instance='gone' WHERE id=?1",
+        [&project],
+    )
+    .unwrap();
+    assert_eq!(call(&mut peer, request(start))["reply"], "error");
+    let chosen = call(&mut peer, request(json!({"project":project,"instance":"desk"})));
+    assert_eq!(chosen["model"], "basic", "{chosen}");
+    assert_eq!(chosen["mode"], "read-only");
+    assert!(chosen.get("effort").is_none());
+}
+
+#[test]
+fn all_enclosing_folder_limits_apply_to_launch_and_model_only_resolution() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Books");
+    let book = root.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir(&desk).unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let limits = json!([{"folder":root,"allowed":["desk"]},{"folder":book,"allowed":["desk","fixture"]}]);
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-project-delegation","expected":[],"projects":limits}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    let denied = call(&mut peer, request(json!({"project":project,"instance":"fixture"})));
+    assert_eq!(denied["reply"], "error", "{denied}");
+    let selected = call(&mut peer, request(json!({"project":project,"model":"fixture"})));
+    assert_eq!(selected["instance"], "desk", "{selected}");
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-project-delegation","expected":limits,"projects":[
+            {"folder":root,"allowed":["desk"]},{"folder":book,"allowed":["fixture"]}
+        ]}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    for instance in ["desk", "fixture"] {
+        let denied = call(&mut peer, request(json!({"project":project,"instance":instance})));
+        assert_eq!(denied["reply"], "error", "{denied}");
+    }
+    assert_eq!(list(&mut peer).len(), 1);
+}
+
+#[test]
+fn a_launch_checks_the_callers_session_folder_even_when_it_changed_before_the_call() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &chapter, "unrestricted", "Question about this chapter");
+    wait_for_project(&mut peer, &parent, &project);
+    let calls = json!([launch(
+        json!({"project":project,"instance":"fixture","request_id":"first"})
+    )]);
+    let hold = dir.0.join("hold-check");
+    fs::write(&hold, "").unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
+    let original = book.join("Original");
+    fs::rename(&chapter, &original).unwrap();
+    fs::create_dir(&chapter).unwrap();
+    fs::remove_file(hold).unwrap();
+    let refused = tool_results(&mut peer, &parent, turn);
+    assert!(refused["replies"][0]["error"].is_string(), "{refused}");
+    assert_eq!(list(&mut peer).len(), 1);
+    let blocked = call(&mut peer, json!({"op":"send","thread":parent,"text":"Check again"}));
+    assert_eq!(blocked["code"], "project-error", "{blocked}");
+    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 2);
+    fs::remove_dir(&chapter).unwrap();
+    fs::rename(original, chapter).unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls);
+    let started = tool_results(&mut peer, &parent, turn);
+    assert_eq!(started["replies"][0]["project_id"], project, "{started}");
+    assert_eq!(list(&mut peer).len(), 2);
+}
+
+#[test]
+fn a_running_session_cannot_adopt_a_replaced_folder_when_the_first_project_is_registered() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+    let mut person = handshake(&lever.person);
+    let plain = |id| launch(json!({"plain_talk":true,"instance":"fixture","request_id":id}));
+    let initial = send_calls(&dir.0, &mut peer, &parent, json!([plain("initial")]));
+    assert!(tool_results(&mut peer, &parent, initial)["replies"][0]["thread_id"].is_string());
+    let calls = json!([
+        launch(json!({"project":"Book","instance":"fixture","request_id":"first"})),
+        plain("second")
+    ]);
+    let hold = dir.0.join("hold-check");
+    fs::write(&hold, "").unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
+    fs::rename(&chapter, book.join("Original")).unwrap();
+    fs::create_dir(&chapter).unwrap();
+    let project = open(&mut person, &book);
+    wait_for_project(&mut person, &parent, &project);
+    fs::remove_file(hold).unwrap();
+    let refused = tool_results(&mut peer, &parent, turn);
+    for index in [0, 1] {
+        assert!(
+            refused["replies"][index]["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("project folder")),
+            "{refused}"
+        );
+    }
+    assert_eq!(list(&mut person).len(), 2);
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls);
+    let started = tool_results(&mut peer, &parent, turn);
+    assert_eq!(started["replies"][0]["project_id"], project, "{started}");
+    assert!(started["replies"][1]["thread_id"].is_string(), "{started}");
+    assert_eq!(list(&mut person).len(), 4);
+}
+
+#[test]
+fn a_pending_catalog_answer_cannot_launch_after_a_stop_or_a_change_to_the_callers_ancestors() {
+    for stop in [false, true] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        let notes = book.join("Notes");
+        let chapter = notes.join("Chapter");
+        fs::create_dir_all(&chapter).unwrap();
+        let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+        let mut person = handshake(&lever.surface);
+        let project = open(&mut person, &book);
+        wait_for_project(&mut person, &parent, &project);
+        let hold = dir.0.join("hold-launch-catalog");
+        fs::write(&hold, book.to_str().unwrap()).unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        let args =
+            json!({"project":project,"instance":"fixture","message":"Withhold this prompt","request_id":"first"});
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+        wait_until("the project catalog check", || {
+            dir.0.join("checking-launch-catalog").exists()
+        });
+        if stop {
+            assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+        } else {
+            let old = book.join("Original");
+            fs::rename(&notes, &old).unwrap();
+            fs::create_dir(&notes).unwrap();
+            fs::rename(old.join("Chapter"), &chapter).unwrap();
+        }
+        fs::remove_file(hold).unwrap();
+        let result = tool_results(&mut peer, &parent, turn);
+        assert!(result["replies"][0]["error"].is_string(), "{result}");
+        let catalog = call(&mut person, json!({"op":"models","instance":"fixture","cwd":book}));
+        assert_eq!(catalog["reply"], "models", "{catalog}");
+        assert_eq!(list(&mut person).len(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+            "[\"Use the review tools\"]\n"
+        );
+    }
+}
+
+#[test]
+fn stop_all_cancels_an_uncommitted_launch_while_the_catalog_is_pending() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let project = open(&mut peer, &book);
+    let hold = dir.0.join("hold-launch-catalog");
+    fs::write(&hold, book.to_str().unwrap()).unwrap();
+    let work =
+        request(json!({"project":project,"instance":"fixture","message":"Stop before launch","request_id":"one"}));
+    write_frame(&mut peer, &work).unwrap();
+    wait_until("the destination catalog check", || {
+        dir.0.join("checking-launch-catalog").exists()
+    });
+    let stopped = call(&mut surface, json!({"op":"stop-all"}));
+    assert!(stopped["stopped"].as_array().unwrap().is_empty(), "{stopped}");
+    let cancelled = read_until(&mut peer, |v| v.get("reply").is_some());
+    assert_eq!(cancelled["reply"], "error", "{cancelled}");
+    assert!(cancelled["message"].as_str().unwrap().contains("stopped"));
+    fs::remove_file(hold).unwrap();
+    let catalog = call(&mut surface, json!({"op":"models","instance":"fixture","cwd":book}));
+    assert_eq!(catalog["reply"], "models", "{catalog}");
+    assert!(list(&mut peer).is_empty());
+    assert!(!dir.0.join("opened").exists());
+    let retry = call(&mut peer, work);
+    assert_eq!(retry["reply"], "thread-launched", "{retry}");
+    finished(&mut peer, retry["thread_id"].as_str().unwrap());
+    assert_eq!(list(&mut peer).len(), 1);
+}
+
+#[test]
+fn a_list_watcher_sees_the_launch_and_stopping_the_source_leaves_it_running_until_stop_all() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let project = open(&mut peer, &book);
+    wait_for_project(&mut peer, &parent, &project);
+    let mut watcher = handshake(&lever.surface);
+    let mut person = handshake(&lever.person);
+    let initial = call(&mut watcher, json!({"op":"list","watch":true}));
+    assert_eq!(initial["threads"].as_array().unwrap().len(), 1);
+    let args = json!({"project":project,"message":"wait","title":"Independent"});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+    let result = tool_results(&mut peer, &parent, n);
+    let id = result["replies"][0]["thread_id"].as_str().unwrap();
+    let update = read_until(&mut watcher, |event| {
+        event["event"] == "thread-changes"
+            && event["threads"]
+                .as_array()
+                .is_some_and(|threads| threads.iter().any(|row| row["thread"] == id))
+    });
+    let row = update["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["thread"] == id)
+        .unwrap();
+    assert_eq!(row["project"], project);
+    assert_eq!(row["title"], "Independent");
+    wait_until("the independent prompt", || {
+        resume(&mut person, id)["turns"][0]["answer"] == "waiting"
+    });
+    let stopped = call(&mut person, json!({"op":"stop","thread":parent}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    assert_eq!(resume(&mut person, id)["turns"][0]["state"], "working");
+    let result = call(&mut person, json!({"op":"stop-all"}));
+    assert!(result["stopped"].as_array().unwrap().contains(&json!(id)), "{result}");
+    wait_until("Stop all to reach the independent turn", || {
+        resume(&mut person, id)["turns"][0]["state"] == "stopped"
+    });
+    assert_eq!(resume(&mut person, &parent)["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_folder_replaced_during_session_start_keeps_one_failed_receipt_and_sends_no_prompt() {
+    for (hold, marker) in [("hold-open", "opened"), ("hold-check", "checking-parent")] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        fs::write(dir.0.join(hold), "").unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let work = request(json!({"project":project,"instance":"fixture","message":"Do not send","request_id":"once"}));
+        let receipt = call(&mut peer, work.clone());
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        let id = receipt["thread_id"].as_str().unwrap();
+        wait_until(marker, || dir.0.join(marker).exists());
+        let old = dir.0.join("original");
+        fs::rename(&book, &old).unwrap();
+        fs::create_dir(&book).unwrap();
+        fs::remove_file(dir.0.join(hold)).unwrap();
+        wait_until("the withheld prompt", || {
+            resume(&mut peer, id)["turns"][0]["state"] != "working"
+        });
+        let record = resume(&mut peer, id);
+        assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+        assert!(!dir.0.join("parent-prompts").exists());
+        assert_eq!(call(&mut peer, work.clone())["reply"], "error");
+        fs::remove_dir(&book).unwrap();
+        fs::rename(old, &book).unwrap();
+        let retry = call(&mut peer, work);
+        assert_eq!(retry["thread_id"], id, "{retry}");
+        assert_eq!(retry["state"], "failed");
+        assert_eq!(list(&mut peer).len(), 1);
+        assert!(!dir.0.join("parent-prompts").exists());
+    }
+}
+
+#[test]
+fn a_replaced_enclosing_project_blocks_launch_and_the_first_prompt_in_an_unchanged_inner_root() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let book = shelf.join("Book");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    open(&mut peer, &shelf);
+    let project = open(&mut peer, &book);
+    let args = request(json!({"project":project,"instance":"fixture"}));
+    let idle = call(&mut peer, args.clone());
+    assert_eq!(idle["reply"], "thread-launched", "{idle}");
+    let id = idle["thread_id"].as_str().unwrap();
+    let original = dir.0.join("Original");
+    fs::rename(&shelf, &original).unwrap();
+    fs::create_dir(&shelf).unwrap();
+    fs::rename(original.join("Book"), &book).unwrap();
+    let refused = call(&mut peer, args);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Withhold this message"}),
+    );
+    assert_eq!(sent["code"], "project-error", "{sent}");
+    assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+    assert!(!dir.0.join("opened").exists());
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(list(&mut peer).len(), 1);
+    assert!(!dir.0.join("parent-prompts").exists());
+}
+
+#[test]
+fn an_idle_launch_pins_the_catalogs_ancestors_across_restart_even_outside_registered_roots() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let book = shelf.join("Book");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let args = request(json!({"project":project,"instance":"fixture","request_id":"book"}));
+    let idle = call(&mut peer, args.clone());
+    let id = idle["thread_id"].as_str().unwrap();
+    lever.kill_and_wait();
+    let original = dir.0.join("Original");
+    fs::rename(&shelf, &original).unwrap();
+    fs::create_dir(&shelf).unwrap();
+    fs::rename(original.join("Book"), &book).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let retry = call(&mut peer, args.clone());
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Only in the original folder"}),
+    );
+    assert_eq!(sent["code"], "project-error", "{sent}");
+    assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+    assert!(!dir.0.join("opened").exists());
+    assert_eq!(retry["reply"], "error", "{retry}");
+    assert_eq!(list(&mut peer).len(), 1);
+    assert!(!dir.0.join("parent-prompts").exists());
+    fs::rename(&book, original.join("Book")).unwrap();
+    fs::remove_dir(&shelf).unwrap();
+    fs::rename(original, shelf).unwrap();
+    assert_eq!(call(&mut peer, args), idle);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Only in the original folder"}),
+    );
+    assert_eq!(sent["turn"], 1, "{sent}");
+    assert_eq!(turn_events(&mut peer, id, 1).last().unwrap()["event"], "done");
+}
+
+#[test]
+fn the_first_send_to_an_idle_launch_rechecks_the_folder_after_restart() {
+    for replaced in [true, false] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let idle = call(
+            &mut peer,
+            request(json!({"project":project,"title":"Questions","instance":"fixture"})),
+        );
+        assert_eq!(idle["reply"], "thread-launched", "{idle}");
+        let id = idle["thread_id"].as_str().unwrap();
+        lever.kill_and_wait();
+        if replaced {
+            fs::rename(&book, dir.0.join("old")).unwrap();
+            fs::create_dir(&book).unwrap();
+        }
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let send = json!({"op":"send","thread":id,"text":"Check this folder"});
+        if replaced {
+            for _ in 0..2 {
+                let refused = call(&mut peer, send.clone());
+                assert_eq!(refused["code"], "project-error", "{refused}");
+                assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+                assert!(!dir.0.join("opened").exists());
+                assert!(!dir.0.join("parent-prompts").exists());
+            }
+            fs::remove_dir(&book).unwrap();
+            fs::rename(dir.0.join("old"), &book).unwrap();
+        }
+        let sent = call(&mut peer, send);
+        assert_eq!(sent["turn"], 1, "{sent}");
+        assert_eq!(turn_events(&mut peer, id, 1).last().unwrap()["event"], "done");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+            "[\"Check this folder\"]\n"
+        );
+    }
+}
+
+#[test]
+fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_restart() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &book);
+    let key = "0123456789abcdef0123456789abcdef";
+    let draft = json!({"op":"send","project":project,"cwd":book,"instance":"fixture","draft_key":key,"text":"Draft"});
+    let launch = request(json!({"project":project,"instance":"fixture","request_id":key,"message":"Independent"}));
+    let sent = call(&mut drawer, draft.clone());
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let first = sent["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut drawer, first, 1).last().unwrap()["event"], "done");
+    let launched = call(&mut drawer, launch.clone());
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let second = launched["thread_id"].as_str().unwrap();
+    assert_ne!(first, second);
+    finished(&mut drawer, second);
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let mut drawer = handshake(&restarted.surface);
+    let mut person = handshake(&restarted.person);
+    let resolved = call(&mut drawer, json!({"op":"resolve-draft","key":key}));
+    assert_eq!(resolved["thread"], first, "{resolved}");
+    assert_eq!(call(&mut drawer, draft)["reply"], "error");
+    let retry = call(&mut person, launch);
+    assert_eq!(retry["thread_id"], second, "{retry}");
+    assert_eq!(retry["state"], "done");
+    assert_eq!(list(&mut person).len(), 2);
+    for (thread, message) in [(first, "Draft"), (second, "Independent")] {
+        let record = resume(&mut person, thread);
+        assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(record["turns"][0]["message"], message);
+    }
+    assert_eq!(
+        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+        "[\"Draft\"]\n[\"Independent\"]\n"
+    );
+}
+
+#[test]
+fn concurrent_retries_and_disconnect_do_not_repeat_the_first_turn_or_change_subscriptions() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut first = handshake(&lever.person);
+    let mut second = handshake(&lever.surface);
+    let mut third = handshake(&lever.person);
+    let project = open(&mut first, &book);
+    let work = request(json!({"project":project,"request_id":"concurrent","message":"Only once","instance":"fixture"}));
+    for peer in [&mut first, &mut second, &mut third] {
+        write_frame(peer, &work).unwrap();
+    }
+    drop(first);
+    let receipt = read_until(&mut second, |v| v.get("reply").is_some());
+    let retry = read_until(&mut third, |v| v.get("reply").is_some());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    assert_eq!(retry["thread_id"], receipt["thread_id"], "{retry}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    let mut watcher = handshake(&lever.person);
+    let record = finished(&mut watcher, id);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(list(&mut watcher).len(), 1);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+        "[\"Only once\"]\n"
+    );
+    for peer in [&mut second, &mut third] {
+        write_frame(peer, &json!({"op":"status"})).unwrap();
+        read_until(peer, |v| {
+            assert_ne!(v["thread"], id, "launch subscribed to the new thread: {v}");
+            v["reply"] == "status"
+        });
+    }
+}
+
+#[test]
+fn an_agent_can_recover_the_original_receipt_across_turns_and_service_restart() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let (mut lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let project = open(&mut peer, &book);
+    wait_for_project(&mut peer, &parent, &project);
+    let calls = json!([launch(
+        json!({"project":project,"title":"Original","request_id":"restart","message":"Start once"})
+    )]);
+    let n = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    let first = tool_results(&mut peer, &parent, n);
+    let id = first["replies"][0]["thread_id"].as_str().unwrap();
+    let mut watcher = handshake(&lever.person);
+    finished(&mut watcher, id);
+    let changed = call(
+        &mut watcher,
+        json!({"op":"rename","thread":id,"title":"New private title"}),
+    );
+    assert_ne!(changed["reply"], "error", "{changed}");
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let n = send_calls(&dir.0, &mut peer, &parent, calls);
+    let retry = tool_results(&mut peer, &parent, n);
+    let result = &retry["replies"][0];
+    assert_eq!(result["thread_id"], id, "{retry}");
+    assert_eq!(result["title"], "Original");
+    assert_eq!(result["state"], "done");
+    assert!(!retry.to_string().contains("New private title"));
+    assert_eq!(list(&mut peer).len(), 2);
+    assert_eq!(resume(&mut peer, id)["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() {
+    for action in ["open", "idle", "prompt", "explicit"] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        fs::write(dir.0.join("full"), "").unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        let change = if action == "prompt" {
+            "tighten-before-prompt"
+        } else {
+            "tighten-at-open"
+        };
+        fs::write(dir.0.join(change), "").unwrap();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let mut work = request(json!({"project":project,"instance":"fixture","request_id":"first"}));
+        if action != "idle" {
+            work["message"] = json!("Check first");
+        }
+        if action == "explicit" {
+            work["mode"] = json!("unrestricted");
+        }
+        let receipt = call(&mut peer, work.clone());
+        assert_eq!(receipt["mode"], "unrestricted", "{action}: {receipt}");
+        let id = receipt["thread_id"].as_str().unwrap();
+        if action == "idle" {
+            lever.kill_and_wait();
+            lever = start(&dir.0);
+            peer = handshake(&lever.person);
+            let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Check first"}));
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        }
+        wait_until("the launch access check", || {
+            resume(&mut peer, id)["turns"][0]["state"] != "working"
+        });
+        let turn = &resume(&mut peer, id)["turns"][0];
+        if action == "explicit" {
+            assert_eq!(turn["state"], "done", "{turn}");
+            assert_eq!(turn["mode"], "unrestricted");
+            assert!(dir.0.join("parent-prompts").exists());
+        } else {
+            assert_eq!(turn["state"], "failed", "{action}: {turn}");
+            assert!(!dir.0.join("parent-prompts").exists());
+        }
+        let retry = call(&mut peer, work);
+        assert_eq!(retry["thread_id"], id, "{retry}");
+        assert_eq!(list(&mut peer).len(), 1);
+        if action == "prompt" {
+            fs::remove_file(dir.0.join(change)).unwrap();
+            fs::rename(&book, dir.0.join("original")).unwrap();
+            fs::create_dir(&book).unwrap();
+            let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Try again"}));
+            assert_eq!(sent["code"], "project-error", "{sent}");
+            assert_eq!(resume(&mut peer, id)["turns"].as_array().unwrap().len(), 1);
+            assert!(!dir.0.join("parent-prompts").exists());
+        }
+    }
+}
+
+#[test]
+fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt() {
+    for reuse in [true, false] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let original = send_in_mode(&mut peer, &book, "read-only", "Earlier private question");
+        lever.kill_and_wait();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        if reuse {
+            fs::write(dir.0.join("reuse-session"), format!("native-{original}")).unwrap();
+        } else {
+            fs::write(dir.0.join("no-launch-effort"), "").unwrap();
+        }
+        let restarted = start(&dir.0);
+        let mut person = handshake(&restarted.person);
+        let work = request(
+            json!({"project":project,"instance":"fixture","model":"fixture","effort":"high",
+            "message":"Withhold this question","request_id":"one"}),
+        );
+        let receipt = call(&mut person, work.clone());
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        let thread = receipt["thread_id"].as_str().unwrap();
+        wait_until("the first prompt to fail closed", || {
+            resume(&mut person, thread)["turns"][0]["state"] != "working"
+        });
+        let record = resume(&mut person, thread);
+        assert_eq!(record["turns"][0]["state"], "failed", "{reuse} {record}");
+        assert!(!record.to_string().contains("Earlier private question"));
+        assert!(!dir.0.join("parent-prompts").exists());
+        let same = call(&mut person, work);
+        assert_eq!(same["thread_id"], thread, "{same}");
+        assert_eq!(same["state"], "failed");
+        assert_eq!(resume(&mut person, &original)["turns"].as_array().unwrap().len(), 1);
+    }
+}

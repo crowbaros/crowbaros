@@ -853,7 +853,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 emit(out, &tool_msg);
                 if matches!(
                     tool.as_str(),
-                    "review_targets" | "delegate" | "cancel_task" | "task_result"
+                    "review_targets" | "delegate" | "cancel_task" | "task_result" | "launch_thread"
                 ) {
                     callback(ctx, "PreToolUse", input);
                 }

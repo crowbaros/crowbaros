@@ -1420,7 +1420,7 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
     );
     words_keep_their_wire_form(
         TurnOrigin::KNOWN,
-        &["harness", "wait", "task-result", "review", "research"],
+        &["harness", "wait", "launch", "task-result", "review", "research"],
     );
     assert_eq!(
         task_result_heading("Review results for turn 23.\nData"),

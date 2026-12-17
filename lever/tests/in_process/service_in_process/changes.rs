@@ -606,7 +606,7 @@ fn an_incomplete_folder_catalog_never_allows_a_partial_list_of_project_boundarie
     h.wait_for_prompt(1);
     let db = Connection::open(h.state.0.join("lever.db")).unwrap();
     db.execute_batch(
-        "INSERT INTO projects VALUES ('p-other','Other');
+        "INSERT INTO projects(id,name) VALUES ('p-other','Other');
         WITH RECURSIVE folders(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM folders WHERE n<4095)
         INSERT INTO project_folders SELECT 'p-other','/other/'||n,'folder-'||n,n=1 FROM folders;",
     )
@@ -634,7 +634,7 @@ fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
     h.finish(1, TurnOutcome::Done);
     let mut db = Connection::open(h.state.0.join("lever.db")).unwrap();
     let tx = db.transaction().unwrap();
-    tx.execute("INSERT INTO projects VALUES ('p-other','Other')", [])
+    tx.execute("INSERT INTO projects(id,name) VALUES ('p-other','Other')", [])
         .unwrap();
     for n in 0..258 {
         let folder = h.root.0.join(format!("folder-{n:03}"));

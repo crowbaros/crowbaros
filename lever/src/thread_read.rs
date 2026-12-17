@@ -1259,6 +1259,16 @@ mod tests {
                 .unwrap();
         }
         act.is_new = true;
+        act.harness_call_id = "independent";
+        act.title = Some("mcp__crowbar__launch_thread");
+        act.detail = Some("Private launch message");
+        store.upsert_act(&act, 202).unwrap();
+        act.is_new = false;
+        act.title = Some("Completed tool");
+        act.detail = Some("Private receipt");
+        store.upsert_act(&act, 203).unwrap();
+        act.harness_call_id = "reused";
+        act.is_new = true;
         act.title = Some("Run tests");
         act.detail = Some("All passed");
         store.upsert_act(&act, 203).unwrap();
@@ -1695,7 +1705,7 @@ mod tests {
         ts.store.archive_thread("t-2", true).unwrap();
         let db = rusqlite::Connection::open(&ts.path).unwrap();
         db.execute_batch(
-            "INSERT INTO projects VALUES ('p-one','Book');
+            "INSERT INTO projects (id, name) VALUES ('p-one','Book');
             UPDATE threads SET project_id='p-one', project_state='matched';",
         )
         .unwrap();

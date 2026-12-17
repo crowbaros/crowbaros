@@ -1,6 +1,6 @@
 mod copies;
 
-use super::{HistoryAccess, Store, ThreadSummary};
+use super::{HistoryAccess, ProjectStart, Store, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
 use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
@@ -218,10 +218,20 @@ impl Store {
         let Some(id) = requested else {
             return candidates(&self.conn, folders).map(crate::store::ThreadProject::Matched);
         };
-        if let Some(root) = folders.first()
+        self.chosen_project(id, folders.first(), true)
+    }
+
+    pub(super) fn chosen_project(
+        &self,
+        id: &str,
+        folder: Option<&Folder>,
+        primary: bool,
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        if let Some(root) = folder
             && self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_folders WHERE project=?1 AND main AND path=?2 AND identity=?3)",
-                params![id, root.path, root.identity],
+                "SELECT EXISTS(SELECT 1 FROM project_folders
+                 WHERE project=?1 AND path=?2 AND identity=?3 AND (main OR NOT ?4))",
+                params![id, root.path, root.identity, primary],
                 |row| row.get::<_, bool>(0),
             )?
         {
@@ -283,6 +293,75 @@ impl Store {
     pub(crate) fn agent_project_folders(&self, thread: &str) -> Result<BTreeSet<String>, ProjectError> {
         Membership::read(&self.conn, thread)?.check_agent_choice()?;
         saved_working_folders(&self.conn)
+    }
+
+    pub(crate) fn launch_project(
+        &self,
+        project: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<ProjectStart, ProjectError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT p.id,p.name,f.path,f.identity,p.default_instance,p.default_model,p.default_effort,
+                    p.default_mode,p.default_workspace
+             FROM projects p JOIN project_folders f ON p.id=f.project
+             WHERE ((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
+                    AND f.main=1) OR f.path=?2 LIMIT 2",
+        )?;
+        let mut rows = query.query(params![project, path])?;
+        let Some(row) = rows.next()? else {
+            return Err(ProjectError::Invalid(
+                "Choose an existing project or one of its registered folders.".into(),
+            ));
+        };
+        let start = ProjectStart {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            folder: Folder {
+                path: row.get(2)?,
+                identity: row.get(3)?,
+            },
+            defaults: crowbar_protocol::lever::NewThreadStart {
+                instance: row.get(4)?,
+                model: row.get(5)?,
+                effort: row.get(6)?,
+                mode: row.get(7)?,
+            },
+            workspace: row.get(8)?,
+        };
+        if rows.next()?.is_some() {
+            return Err(ProjectError::Invalid(
+                "Several projects match. Choose one by its project ID.".into(),
+            ));
+        }
+        Ok(start)
+    }
+
+    pub(crate) fn verified_project(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+    ) -> Result<Option<String>, ProjectError> {
+        if folders.first().is_none_or(|folder| folder.path != cwd) {
+            return Ok(None);
+        }
+        let Some((id, state)) = self.stored_project(thread, cwd)? else {
+            return Ok(None);
+        };
+        let current = candidates(&self.conn, folders)?;
+        Ok((current.contains(&id) && (state == "chosen" || current.len() == 1)).then_some(id))
+    }
+
+    pub(crate) fn stored_project(&self, thread: &str, cwd: &str) -> Result<Option<(String, String)>, ProjectError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project_id,project_state FROM threads WHERE id=?1 AND cwd=?2 AND archived=0
+             AND project_id IS NOT NULL AND project_choices IS NULL AND project_state IN ('chosen','matched')",
+                params![thread, cwd],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?)
     }
 
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {

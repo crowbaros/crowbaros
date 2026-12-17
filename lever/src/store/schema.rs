@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 31;
+pub(super) const SCHEMA_VERSION: u32 = 32;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -566,6 +566,36 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS folders_by_path ON project_folders(path);",
         )
         .map_err(|e| format!("could not prepare turn changes: {e}"))?;
+    for column in ["default_instance", "default_model", "default_effort", "default_mode"] {
+        ensure_column(&migration, "projects", column, "TEXT")?;
+    }
+    ensure_column(
+        &migration,
+        "projects",
+        "default_workspace",
+        "TEXT NOT NULL DEFAULT 'root' CHECK(default_workspace IN ('root','copy'))",
+    )?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS thread_launches (
+                 thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+                 source TEXT,
+                 source_turn INTEGER,
+                 folder_identity TEXT NOT NULL,
+                 folder_fingerprint BLOB NOT NULL,
+                 configured_access INTEGER NOT NULL,
+                 receipt TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS launch_requests (
+                 caller TEXT NOT NULL,
+                 request_id TEXT NOT NULL,
+                 digest BLOB NOT NULL,
+                 thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+                 PRIMARY KEY(caller,request_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS launch_target ON launch_requests(thread);",
+        )
+        .map_err(|e| format!("could not prepare independent launches: {e}"))?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(

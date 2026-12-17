@@ -200,6 +200,13 @@ pub(super) fn request_detail(
         return (Some(parts.join("\n")), Some(path));
     }
     let input = fields.raw_input.as_ref();
+    if fields
+        .title
+        .as_deref()
+        .is_some_and(|name| name.strip_prefix(TOOL_PREFIX).unwrap_or(name) == mcp::TOOL_LAUNCH_THREAD)
+    {
+        return (input.map(mcp::launch_request_detail), None);
+    }
     let text = |name: &str| {
         input
             .and_then(|v| v.get(name))

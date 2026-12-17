@@ -22,9 +22,9 @@ use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LIST_HARNESSES,
-    TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION,
-    TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT,
+    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LAUNCH_THREAD,
+    TOOL_LIST_HARNESSES, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
+    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT,
     TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SET_WAIT, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_WAIT, TOOL_WAIT_THREAD,
     TOOL_ZOOM,
 };
@@ -160,6 +160,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_SET_WAIT
             | TOOL_END_WAIT
             | TOOL_MAKE_PROJECT
+            | TOOL_LAUNCH_THREAD
             | TOOL_DELEGATE
             | TOOL_CANCEL_TASK
             | TOOL_RUN_AS_ROOT
@@ -172,17 +173,122 @@ fn call_timeout(tool: &str) -> Duration {
     }
 }
 
-pub(crate) const REVIEW_TOOLS: &[&str] = &[TOOL_REVIEW_TARGETS, TOOL_DELEGATE, TOOL_TASK_RESULT, TOOL_CANCEL_TASK];
+pub(crate) const MAIN_TOOLS: &[&str] = &[
+    TOOL_REVIEW_TARGETS,
+    TOOL_DELEGATE,
+    TOOL_TASK_RESULT,
+    TOOL_CANCEL_TASK,
+    TOOL_LAUNCH_THREAD,
+];
+
+pub(crate) fn is_main_tool(tool: &str) -> bool {
+    MAIN_TOOLS.contains(&tool)
+}
+
+pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
+
+pub(crate) fn parse_launch(input: &Value) -> Option<crowbar_protocol::lever::LaunchThread> {
+    if input.as_object()?.values().any(Value::is_null) {
+        return None;
+    }
+    serde_json::from_value(input.clone()).ok()
+}
+
+pub(crate) fn unsafe_launch_character(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+pub(crate) fn safe_launch_message(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text
+            .chars()
+            .any(|ch| !matches!(ch, '\n' | '\t') && unsafe_launch_character(ch))
+}
+
+pub(crate) fn launch_request_detail(input: &Value) -> String {
+    let invalid = "These launch choices are incomplete or unsupported.";
+    let Some(args) = parse_launch(input) else {
+        return invalid.into();
+    };
+    let destination = match (&args.project, &args.cwd, args.plain_talk) {
+        (Some(name), None, false) => format!("Project    {name}"),
+        (None, Some(cwd), false) => format!("Folder    {cwd}"),
+        (None, None, true) => "No project    Home folder".into(),
+        _ => return invalid.into(),
+    };
+    if args.create_folder || args.workspace.as_ref().is_some_and(|w| w.kind != "root") {
+        return invalid.into();
+    }
+    let mut lines = vec!["Request an independent thread".to_string(), destination];
+    for (label, value) in [
+        ("Harness", args.instance),
+        ("Model", args.model),
+        ("Effort", args.effort),
+        ("Mode", args.mode),
+        ("Title", args.title),
+    ] {
+        if let Some(value) = value {
+            lines.push(format!("{label}    {value}"));
+        }
+    }
+    if lines.iter().any(|line| line.contains(unsafe_launch_character))
+        || args
+            .message
+            .as_deref()
+            .is_some_and(|message| !safe_launch_message(message))
+    {
+        return invalid.into();
+    }
+    lines.push("Lever checks the destination and resolves omitted choices before launch.".into());
+    lines.push(args.message.map_or_else(
+        || "Leave the new thread idle.".into(),
+        |s| format!("First message\n    {}", s.replace('\n', "\n    ")),
+    ));
+    let detail = lines.join("\n");
+    if detail.len() > 16 * 1024 || crate::fulcrum::strip_share_fences(&detail) != detail {
+        return invalid.into();
+    }
+    detail
+}
+
+pub(crate) fn launch_tool_definition() -> Value {
+    let choice = json!({"type":"string","minLength":1});
+    json!({
+        "name": TOOL_LAUNCH_THREAD,
+        "description": "Start an independent thread. Choose this project by ID or unique name, cwd for a registered folder, or plain_talk for No project at home. It starts fresh with destination preferences and Lever Settings. Give exact instance and Model IDs to carry a Model. Omit message to start idle. Reuse a request ID only for an identical retry. For No project, working confirms acceptance only. Give the person the link. No history, shares, allowances, assignment or automatic return.",
+        "inputSchema": {
+            "type":"object", "additionalProperties":false,
+            "properties": {
+                "project":choice,
+                "cwd":choice,
+                "plain_talk":{"type":"boolean"},
+                "create_folder":{"type":"boolean","const":false},
+                "workspace":{"type":"object","additionalProperties":false,"properties":{"type":{"type":"string","const":"root"}},"required":["type"]},
+                "title":{"type":"string","minLength":1,"maxLength":80},
+                "message":choice,
+                "instance":choice,
+                "model":choice,
+                "effort":choice,
+                "mode":choice,
+                "request_id":{"type":"string","minLength":1,"maxLength":128}
+            }
+        }
+    })
+}
 
 pub(crate) fn is_review_tool(tool: &str) -> bool {
-    REVIEW_TOOLS.contains(&tool)
+    tool != TOOL_LAUNCH_THREAD && is_main_tool(tool)
 }
 
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
+    if title == LAUNCH_APPROVAL_TITLE {
+        return true;
+    }
     let lower = title.trim().to_ascii_lowercase();
     [TOOL_READ_THREAD, TOOL_LIST_THREADS, TOOL_WAIT_THREAD]
         .iter()
-        .chain(REVIEW_TOOLS)
+        .chain(MAIN_TOOLS)
         .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool))
 }
 
@@ -268,7 +374,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
             .collect()
     });
-    is_review_tool(name) || NAMES.contains(name)
+    is_main_tool(name) || NAMES.contains(name)
 }
 
 /// What a call to one of the OS actions Lever serves shows the person: its
@@ -1192,7 +1298,7 @@ fn serve_input(
                     continue;
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let meta_session = if is_review_tool(tool_name) {
+                let meta_session = if is_main_tool(tool_name) {
                     extra_meta_session_key.and_then(|key| {
                         let meta = params.get("_meta")?;
                         let key = if let Some(key) = key.strip_prefix(REVIEW_META_KEY) {
@@ -1276,12 +1382,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn review_tools_require_the_adapters_own_caller_field() {
+    fn the_launch_tool_explains_what_a_no_project_receipt_confirms() {
+        let definition = launch_tool_definition();
+        let description = definition["description"].as_str().unwrap();
+        assert!(description.contains("No project"));
+        assert!(description.contains("acceptance only"));
+    }
+
+    #[test]
+    fn a_native_launch_card_cannot_reorder_choices_or_embed_control_sequences() {
+        let invalid = launch_request_detail(&json!({}));
+        for request in [
+            json!({"project":"Book\u{202e}","mode":"unrestricted"}),
+            json!({"plain_talk":true,"message":"Check\u{1b}[2J"}),
+            json!({"plain_talk":true,"message":"Check\u{2066}"}),
+            json!({"plain_talk":true,"mode":null}),
+        ] {
+            assert_eq!(launch_request_detail(&request), invalid);
+        }
+        let detail = launch_request_detail(&json!({"plain_talk":true,"message":"First line\nMode    Fake"}));
+        assert!(detail.ends_with("    First line\n    Mode    Fake"));
+    }
+
+    #[test]
+    fn main_tools_require_the_adapters_own_caller_field() {
         let input = [
             "review_targets",
             "delegate",
             "task_result",
             "cancel_task",
+            "launch_thread",
             "read_thread",
         ]
         .into_iter()
@@ -1310,7 +1440,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(seen, [None, None, None, None, Some("main".into())]);
+        assert_eq!(seen, [None, None, None, None, None, Some("main".into())]);
     }
 
     #[test]
@@ -1337,7 +1467,7 @@ mod tests {
             json!({"antigravity.google/conversation_id":"worker","antigravity.google/root_conversation_id":"main"}),
             json!({"antigravity.google/root_conversation_id":"main","sessionId":"main","session_id":"worker"}),
         ];
-        for tool in ["review_targets", "delegate", "task_result", "cancel_task"] {
+        for &tool in MAIN_TOOLS {
             let input = metadata
                 .iter()
                 .map(|meta| {
@@ -1404,9 +1534,9 @@ mod tests {
     }
 
     #[test]
-    fn review_tools_are_reserved_and_only_listed_for_eligible_harnesses() {
+    fn main_tools_are_reserved_and_only_listed_for_eligible_harnesses() {
         let shared = tool_definitions();
-        for tool in ["review_targets", "delegate", "task_result", "cancel_task"] {
+        for &tool in MAIN_TOOLS {
             assert!(is_builtin_tool(tool), "{tool}");
             assert!(!shared.as_array().unwrap().iter().any(|t| t["name"] == tool));
             let reads = matches!(tool, "review_targets" | "task_result");

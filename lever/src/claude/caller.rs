@@ -10,7 +10,7 @@ const PROMPT: &str = "lever-prompt";
 const CALL: &str = "lever-delegation";
 
 pub(super) fn hooks() -> Value {
-    let names = mcp::REVIEW_TOOLS.join("|");
+    let names = mcp::MAIN_TOOLS.join("|");
     json!({
         "UserPromptSubmit":[{"hookCallbackIds":[PROMPT]}],
         "PreToolUse":[{"matcher":format!("^{MCP_TOOL_PREFIX}({names})$"),"hookCallbackIds":[CALL]}]
@@ -114,7 +114,7 @@ impl ParentCalls {
             let Some(tool) = block["name"]
                 .as_str()
                 .and_then(crowbar_mcp_tool_name)
-                .filter(|t| mcp::is_review_tool(t))
+                .filter(|t| mcp::is_main_tool(t))
             else {
                 continue;
             };
@@ -200,7 +200,7 @@ impl ParentCalls {
         let tool = req["tool_name"]
             .as_str()
             .and_then(crowbar_mcp_tool_name)
-            .filter(|name| mcp::is_review_tool(name));
+            .filter(|name| mcp::is_main_tool(name));
         let id = req["tool_use_id"].as_str();
         let ids = [id, req["toolUseID"].as_str()];
         if tool.is_none() && !ids.into_iter().flatten().any(|key| self.calls.contains_key(key)) {

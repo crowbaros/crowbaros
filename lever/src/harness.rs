@@ -117,6 +117,14 @@ pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
     exclude_tmpdir: false,
 };
 
+#[derive(Clone)]
+pub struct LaunchSession {
+    pub mode: String,
+    pub configured_access: bool,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSession {
     pub cwd: String,
@@ -420,7 +428,7 @@ pub enum HarnessEvent {
         mode: String,
         configured: String,
     },
-    TaskAccessReady {
+    PromptAccessReady {
         thread_id: String,
         session_id: String,
         turn: u64,
@@ -770,6 +778,10 @@ pub trait Harness {
         true
     }
 
+    fn is_planning(&self) -> bool {
+        false
+    }
+
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         None
     }
@@ -810,9 +822,9 @@ pub trait Harness {
         true
     }
 
-    fn prepare_access(&mut self, _mode: &str) {}
+    fn prepare_access(&mut self, _mode: &str, _launch: Option<LaunchSession>) {}
 
-    fn prepare_task_access(&mut self, _turn: u64) -> std::task::Poll<()> {
+    fn prepare_prompt_access(&mut self, _turn: u64) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
     }
 

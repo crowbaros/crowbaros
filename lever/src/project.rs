@@ -73,7 +73,7 @@ pub(crate) fn validate_name(raw: &str) -> Result<&str, ProjectError> {
     Ok(trimmed)
 }
 
-fn expand_tilde_candidate(candidate: &str, home: &Path, label: &str) -> Result<PathBuf, ProjectError> {
+pub(crate) fn expand_tilde_candidate(candidate: &str, home: &Path, label: &str) -> Result<PathBuf, ProjectError> {
     if candidate.is_empty() {
         return Err(ProjectError::Invalid(format!("{label} must not be empty.")));
     }
