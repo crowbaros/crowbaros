@@ -74,17 +74,22 @@ impl AgentSurface {
             .gap(px(4.))
             .border_1()
             .border_color(transparent_black())
-            .rounded(px(style::RADIUS_S))
+            .when(open, |d| d.rounded_t(px(style::RADIUS_M)).bg(rgb(style::hover_fill(p))))
+            .when(!open, |d| d.rounded(px(style::RADIUS_S)))
             .px(px(5.))
             .py(px(2.))
             .text_size(px(style::SMALL))
             .line_height(px(18.))
             .text_color(rgb(p.text))
             .cursor_pointer()
-            .focus(move |s| s.border_color(rgb(p.focus)))
+            .focus_visible(move |s| s.border_color(rgb(p.focus)))
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .child(self.thread_control(id))
-            .child(div().flex_none().pt(px(3.)).child(disclosure_icon(open, p.muted)))
+            .child(div().flex_none().pt(px(1.)).child(icon(
+                if open { "chevron-down" } else { "chevron-right" },
+                p.text,
+                16.,
+            )))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
@@ -258,16 +263,24 @@ impl AgentSurface {
             .find(|t| t.turn == view.turn)
             .and_then(|t| t.message.lines().map(str::trim).find(|line| !line.is_empty()))
             .map(|line| line.chars().take(256).collect::<String>());
+        let note = |text| {
+            div()
+                .border_t_1()
+                .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
+                .pt(px(20.))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
         let content = match &view.files {
-            ChangeRead::Loading => div().text_color(rgb(p.muted)).child("Loading file changes…"),
-            ChangeRead::Unavailable => div().text_color(rgb(p.muted)).child(if summary.files == 0 {
+            ChangeRead::Loading => note("Loading file changes…"),
+            ChangeRead::Unavailable => note(if summary.files == 0 {
                 "Lever couldn’t compare the files for this turn."
             } else {
                 "The saved list couldn’t be opened. Return to the thread and try again."
             }),
-            ChangeRead::Ready(files) if files.is_empty() => div()
-                .text_color(rgb(p.muted))
-                .child("The project files were the same at the start and end of this turn."),
+            ChangeRead::Ready(files) if files.is_empty() => {
+                note("The project files were the same at the start and end of this turn.")
+            }
             ChangeRead::Ready(files) => self.changed_files(view, files, sel, p, window, cx),
         };
         div()
@@ -305,17 +318,17 @@ impl AgentSurface {
                             .child(self.change_navigation(state, view, p, window, cx).flex_none()),
                     )
                     .when_some(prompt, |d, text| {
-                        d.child(div().text_color(rgb(p.muted)).text_ellipsis().child(text))
+                        d.child(div().text_color(rgb(p.muted)).text_ellipsis().child(format!("“{text}”")))
                     }),
             )
             .child(content)
-            .when(summary.files > 0, |d| {
+            .when(matches!(&view.files, ChangeRead::Ready(files) if !files.is_empty()), |d| {
                 d.child(
                     div()
                         .text_size(px(style::SMALL))
                         .line_height(px(18.))
                         .text_color(rgb(p.muted))
-                        .child("Includes edits by anyone during this turn."),
+                        .child("This compares the start and end of the turn. It can include edits by you or other apps."),
                 )
             })
     }
@@ -341,7 +354,7 @@ impl AgentSurface {
         for (index, file) in files.iter().enumerate() {
             let index = index as u32;
             let (kind, color) = match file.kind {
-                ChangeKind::Modified => ("Modified", p.muted),
+                ChangeKind::Modified => ("Modified", style::mix(p.text, style::accent_ink(p), 0.44)),
                 ChangeKind::Added => ("Added", p.success()),
                 ChangeKind::Deleted => ("Deleted", p.danger()),
             };
@@ -372,13 +385,18 @@ impl AgentSurface {
                 .when_some(extra, |d, description| {
                     d.child(div().text_color(rgb(p.muted)).child(description))
                 });
-            let status = div().flex_none().text_color(rgb(color)).child(kind);
+            let status = div()
+                .flex_none()
+                .text_color(rgb(crowbar_theme::ensure_contrast(color, style::hover_fill(p), 4.5)))
+                .child(kind);
+            let diff = view.diff.as_ref().filter(|(open, _)| *open == index);
             let mut row = div()
                 .w_full()
                 .min_w_0()
-                .border_t_1()
-                .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
-                .py(px(4.));
+                .when(diff.is_none(), |d| {
+                    d.border_t_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
+                })
+                .py(px(if diff.is_some() { 10. } else { 4. }));
             if extra.is_some() {
                 let id = if file.detail == ChangeDetail::Binary {
                     "change-binary"
@@ -393,7 +411,7 @@ impl AgentSurface {
                             .flex()
                             .items_start()
                             .py(px(6.))
-                            .pl(px(26.))
+                            .pl(px(30.))
                             .pr(px(6.))
                             .gap(px(8.))
                             .child(self.thread_control(format!("{id}:{turn}:{index}")))
@@ -403,7 +421,6 @@ impl AgentSurface {
                 );
                 continue;
             }
-            let diff = view.diff.as_ref().filter(|(open, _)| *open == index);
             let action = ThreadAction::Changes {
                 thread: view.thread.clone(),
                 turn,
@@ -419,19 +436,20 @@ impl AgentSurface {
                     .child(status),
             );
             if let Some((_, read)) = diff {
+                let body = div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .border_t_1()
+                    .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
+                    .rounded_b(px(style::RADIUS_M))
+                    .bg(rgb(style::block_fill(p)));
                 row = row.child(match read {
-                    ChangeRead::Loading => div().child("Loading diff…"),
-                    ChangeRead::Unavailable => div().child("Diff unavailable"),
+                    ChangeRead::Loading => body.p(px(10.)).child("Loading diff…"),
+                    ChangeRead::Unavailable => body.p(px(10.)).child("Diff unavailable"),
                     ChangeRead::Ready(text) => {
                         let id = format!("change-diff:{turn}:{index}");
-                        div()
-                            .relative()
-                            .w_full()
-                            .min_w_0()
-                            .p(px(10.))
-                            .mb(px(6.))
-                            .rounded(px(style::RADIUS_M))
-                            .bg(rgb(style::block_fill(p)))
+                        body.p(px(10.))
                             .font_family("IBM Plex Mono")
                             .text_size(px(style::UI))
                             .line_height(px(20.))
