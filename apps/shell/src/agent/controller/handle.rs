@@ -746,8 +746,9 @@ impl AgentController {
                 return effects;
             }
             AgentIntent::ListShown => {
-                self.in_hand.history.settle(&mut self.project.saved);
-                effects.push(AgentEffect::NotifyDrawer);
+                if self.in_hand.history.settle(&mut self.project.saved) {
+                    effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                }
                 return effects;
             }
             AgentIntent::RememberPlace { thread, place } => {
@@ -758,7 +759,9 @@ impl AgentController {
             }
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
-                self.in_hand.history.settle(&mut self.project.saved);
+                if self.in_hand.history.settle(&mut self.project.saved) {
+                    effects.push(AgentEffect::SyncAgentView);
+                }
                 self.reset_ephemeral_drawer_ui();
                 if !self.state.working() {
                     self.in_hand.review.check(&self.state, &mut effects);

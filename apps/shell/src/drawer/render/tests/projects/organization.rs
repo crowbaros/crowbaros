@@ -472,6 +472,17 @@ fn opening_a_thread_beside_the_list_keeps_project_headings_in_place_until_the_li
     };
     click_drawer_control(&view, win, "project-heading:one");
     click_drawer_control(&view, win, "project-heading:two");
+    let published = |win: &mut VisualTestContext| {
+        model.read_with(win, |m, _| {
+            m.agent_view
+                .lock()
+                .unwrap()
+                .projects
+                .iter()
+                .map(|p| p.id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
     let (one, two) = (top(win, "one"), top(win, "two"));
     assert!(one < two);
     assert!(control_bounds(&view, win, "thread:t-0").is_some());
@@ -499,6 +510,7 @@ fn opening_a_thread_beside_the_list_keeps_project_headings_in_place_until_the_li
     });
     win.run_until_parked();
     assert!(top(win, "two") < top(win, "one"));
+    assert_eq!(published(win), ["two", "one"]);
 
     win.simulate_resize(size(px(360.), px(800.)));
     win.simulate_keystrokes("ctrl-l");
@@ -507,6 +519,7 @@ fn opening_a_thread_beside_the_list_keeps_project_headings_in_place_until_the_li
     assert!(control_bounds(&view, win, "project-heading:one").is_none());
     win.simulate_keystrokes("ctrl-l");
     assert!(top(win, "one") < top(win, "two"));
+    assert_eq!(published(win), ["one", "two"]);
 }
 
 fn wide_project_menu(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {

@@ -51,14 +51,15 @@ impl DrawerHistory {
         self.visits.insert(0, id.into());
     }
 
-    pub(crate) fn settle(&mut self, projects: &mut Arc<[ProjectSummary]>) {
+    pub(crate) fn settle(&mut self, projects: &mut Arc<[ProjectSummary]>) -> bool {
         if self.visits.is_empty() {
-            return;
+            return false;
         }
         self.take_visits();
         if self.manual.is_none() {
             self.order(Arc::make_mut(projects));
         }
+        true
     }
 
     pub(crate) fn by_recent_use(&mut self, projects: &mut Arc<[ProjectSummary]>) {
