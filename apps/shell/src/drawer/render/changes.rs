@@ -1,4 +1,6 @@
-use super::super::selection::{BlockKind, SelectableSegmentSpec, SelectionRenderCtx};
+mod diff;
+
+use super::super::selection::SelectionRenderCtx;
 use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary};
@@ -15,38 +17,6 @@ pub(super) fn label(summary: ChangeSummary) -> String {
     } else {
         count
     }
-}
-
-fn diff_text(scope: String, text: &str, sel: &SelectionRenderCtx<'_>, p: Palette) -> AnyElement {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let ink =
-        |color| HighlightStyle::color(rgb(crowbar_theme::ensure_contrast(color, style::block_fill(p), 4.5)).into());
-    let (added, deleted, hunk) = (ink(p.success()), ink(p.danger()), ink(p.muted));
-    let mut start = 0;
-    let accents = text.split_inclusive('\n').filter_map(|line| {
-        let range = start..start + line.len();
-        start = range.end;
-        let tone = match line.as_bytes().first()? {
-            b'+' => added,
-            b'-' => deleted,
-            b'@' => hunk,
-            _ => return None,
-        };
-        Some((range, tone))
-    });
-    sel.selectable(SelectableSegmentSpec {
-        block_kind: BlockKind::CodeLine {
-            block_id: scope.clone(),
-            language: Some("diff".into()),
-        },
-        scope,
-        text: StyledText::new(text.to_owned()).with_highlights(accents),
-        display_text: text.to_owned(),
-        spans: Vec::new(),
-        join_plain: "".into(),
-        join_markdown: "".into(),
-        links: Vec::new(),
-    })
 }
 
 impl AgentSurface {
@@ -449,13 +419,8 @@ impl AgentSurface {
                     ChangeRead::Unavailable => body.p(px(10.)).child("Diff unavailable"),
                     ChangeRead::Ready(text) => {
                         let id = format!("change-diff:{turn}:{index}");
-                        body.p(px(10.))
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(style::UI))
-                            .line_height(px(20.))
-                            .text_color(rgb(p.text))
-                            .child(self.thread_control(id.clone()))
-                            .child(diff_text(id, text, sel, p))
+                        body.child(self.thread_control(id.clone()))
+                            .child(diff::render(&id, text, sel, p))
                     }
                 });
             }

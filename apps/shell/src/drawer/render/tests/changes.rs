@@ -124,11 +124,19 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     );
     view.read_with(win, |v, cx| {
         let frame = v.quotes.last_frame.borrow();
-        let segment = frame.scope_segments("change-diff:1:0")[0];
-        assert_eq!(segment.display_text, diff.strip_suffix('\n').unwrap());
+        let segments = frame.scope_segments("change-diff:1:0");
+        assert_eq!(segments[0].display_text, "Line 1");
+        assert_eq!(segments[1].display_text, "-");
+        assert_eq!(segments[2].display_text, "before");
+        assert_eq!(segments[3].display_text, "+");
+        let segment = segments[4];
+        assert_eq!(
+            segment.display_text,
+            "after [a link to a different thread](crowbar-thread://child)"
+        );
         let rects = selection_rects(&segment.layout, 0..segment.display_text.len());
         assert!(
-            rects.len() > 3 && rects.iter().all(|r| r.left() >= px(0.) && r.right() <= px(360.)),
+            rects.len() > 1 && rects.iter().all(|r| r.left() > px(36.) && r.right() <= px(360.)),
             "{rects:?}"
         );
         let agent = &v.model.read(cx).agent;
@@ -157,6 +165,46 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
                 .scope_segments("change-diff:1:0")
                 .is_empty()
         );
+    });
+}
+
+#[gpui::test]
+fn a_large_comparison_stays_selectable_as_one_wrapped_block(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"message":"Edit","state":"done","changes":{"files":1,"incomplete":false}}
+        ]}),
+    );
+    click_drawer_control(&view, win, "change-view");
+    receive(
+        &view,
+        win,
+        json!({"reply":"changes","thread":"parent","turn":1,"files":[
+            {"path":"chapter.txt","kind":"added","detail":"text"}
+        ]}),
+    );
+    click_drawer_control(&view, win, "change-file:1:0");
+    let diff = format!(
+        "@@ -0,0 +1,300 @@\n{}",
+        "+A new chapter about the ferry and its midnight crossing.\n".repeat(300)
+    );
+    receive(
+        &view,
+        win,
+        json!({"reply":"changes","thread":"parent","turn":1,"file":0,"diff":diff}),
+    );
+    view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segments = frame.scope_segments("change-diff:1:0");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].display_text, diff.strip_suffix('\n').unwrap());
+        let rects = selection_rects(&segments[0].layout, 0..segments[0].display_text.len());
+        assert!(rects.len() > 301 && rects.iter().all(|r| r.left() >= px(0.) && r.right() <= px(360.)));
     });
 }
 
