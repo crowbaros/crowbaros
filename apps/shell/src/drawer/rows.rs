@@ -712,6 +712,12 @@ pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<Me
 /// Fork in a menu of `thread`: the reply it forks through, or what to do
 /// before it can be taken.
 pub(crate) fn fork_label(thread: &ThreadSummary, reply: Option<u64>) -> String {
+    if thread.archived {
+        return "Fork · Restore first".into();
+    }
+    if thread.parent.is_some() {
+        return "Fork · Not for a child thread".into();
+    }
     if thread.side.as_ref().is_some_and(|side| !side.independent) {
         return "Fork · Make independent first".into();
     }

@@ -1063,7 +1063,8 @@ historical behavior evidence, not a current Fedora workflow.
   right-click it and choose **Branch from here**. An attached Side offers
   neither until it is made independent, and its Fork reads **Make
   independent first**. A thread whose project Lever cannot decide reads
-  **Choose project first**.
+  **Choose project first**, an archived thread reads **Restore first**,
+  and a child thread reads **Not for a child thread**.
 - The new thread opens with an empty message box in the same project or
   in **No project**. Follow **From** to the exact message and the link
   under it to return. The source keeps its draft, pending requests,
