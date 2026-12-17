@@ -1543,6 +1543,72 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
 }
 
 #[test]
+fn the_main_claude_session_can_send_to_and_stop_codex_but_its_native_helper_cannot() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let log = dir.0.join("claude.log");
+    let script = crate::common::write_script(&dir.0, &json!({"version":"2.1.345"}));
+    let claude =
+        crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, Some(&log));
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let chapter = send_in_mode(&mut peer, &book, "unrestricted", "Chapter");
+    wait_for_project(&mut peer, &chapter, &project);
+    let send = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"send_thread","arguments":{"thread_id":chapter,"message":"wait"}});
+    let stop = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"stop_thread","arguments":{"thread_id":chapter}});
+    crate::common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.345","rules":[{
+            "contains":"Manage this chapter","steps":[
+                {"step":"subagent","task_id":"helper","tool_use_id":"native","description":"Review","prompt":"Check","steps":[
+                    send("helper-send"), stop("helper-stop")
+                ]},
+                send("main-send"), stop("main-stop"), {"step":"text","text":"Finished."}
+            ]
+        }]}),
+    );
+    let first = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude","cwd":book,"mode":"full-access","text":"Index"}),
+    );
+    assert_eq!(first["reply"], "sent", "{first}");
+    let parent = first["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
+    wait_for_project(&mut peer, parent, &project);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Manage this chapter"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, parent, 2);
+    let calls: Vec<_> = crate::common::live_log_entries(&log)
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["helper-send", false],
+            ["helper-stop", false],
+            ["main-send", true],
+            ["main-stop", true]
+        ]),
+        "{events:?}"
+    );
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    wait_until("the chapter to stop", || {
+        resume(&mut peer, &chapter)["turns"][1]["state"] == "stopped"
+    });
+    let record = resume(&mut peer, &chapter);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(record["turns"][1]["message"], "wait");
+}
+
+#[test]
 fn queued_work_rechecks_the_live_claude_folder_for_sessions_opened_before_registration() {
     for replace in [false, true] {
         let dir = TempDir::new();
