@@ -2002,9 +2002,7 @@ fn build_service_with_fulcrum(
     (svc, handle, log, db_path)
 }
 
-/// Waits for Lever's off-loop `CaptureWorker` wake pipe and drains completed
-/// captures through `Service::on_capture_ready`.
-fn wait_capture(svc: &mut Service, log: &mut Log) -> crowbar_lever::service::Effects {
+fn capture_ready(svc: &Service, timeout_ms: i32) -> bool {
     let fd = svc
         .capture_worker_fd()
         .expect("capture worker fd must be active for Wayland captures");
@@ -2013,9 +2011,15 @@ fn wait_capture(svc: &mut Service, log: &mut Log) -> crowbar_lever::service::Eff
         events: libc::POLLIN,
         revents: 0,
     }];
-    let ready = crowbar_lever::sys::poll(&mut pfd, 5000).expect("poll capture worker fd");
+    let ready = crowbar_lever::sys::poll(&mut pfd, timeout_ms).expect("poll capture worker fd");
+    ready > 0 && pfd[0].revents & libc::POLLIN != 0
+}
+
+/// Waits for Lever's off-loop `CaptureWorker` wake pipe and drains completed
+/// captures through `Service::on_capture_ready`.
+fn wait_capture(svc: &mut Service, log: &mut Log) -> crowbar_lever::service::Effects {
     assert!(
-        ready > 0 && pfd[0].revents & libc::POLLIN != 0,
+        capture_ready(svc, 5000),
         "timed out waiting for off-loop capture worker"
     );
     svc.on_capture_ready(log)
