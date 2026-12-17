@@ -154,15 +154,17 @@ fn unavailable() -> ProjectError {
     ProjectError::Filesystem("The project could not be read completely.".into())
 }
 
+fn is_text(text: &str) -> bool {
+    !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 fn utf8_tail(bytes: &[u8]) -> Option<usize> {
-    if bytes.contains(&0) {
-        return None;
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(_) => Some(0),
-        Err(e) if e.error_len().is_none() => Some(bytes.len() - e.valid_up_to()),
-        Err(_) => None,
-    }
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
+    is_text(text).then_some(bytes.len() - text.len())
 }
 
 impl Scan<'_> {
@@ -293,14 +295,17 @@ impl Scan<'_> {
         self.read += bytes.len();
         file.read_exact(&mut bytes)?;
         let mut tail = utf8_tail(&bytes);
-        if tail.is_some() && len <= MAX_TEXT_FILE && len <= MAX_TEXT - self.text {
+        if let Some(carry) = tail
+            && len <= MAX_TEXT_FILE
+            && len <= MAX_TEXT - self.text
+        {
             let start = bytes.len();
             self.read += len - start;
             bytes.reserve_exact(len - start);
             bytes.resize(len, 0);
             file.read_exact(&mut bytes[start..])?;
             bytes = match String::from_utf8(bytes) {
-                Ok(text) if !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) => {
+                Ok(text) if is_text(&text[start - carry..]) => {
                     self.text += len;
                     return Ok(Contents::Text(text));
                 }

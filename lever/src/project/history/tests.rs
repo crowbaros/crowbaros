@@ -286,6 +286,17 @@ fn streamed_files_distinguish_binary_data_after_a_text_header_from_split_unicode
     assert_eq!(binary.files[0].0.detail, ChangeDetail::Binary);
     assert!(binary.files[0].1.is_none());
     fs::remove_file(p.root.join("image.bin")).unwrap();
+    let before = p.capture();
+    let mut bytes = vec![b'x'; MAX_TEXT_FILE + 1];
+    bytes[4095..4097].copy_from_slice("\u{85}".as_bytes());
+    p.write("map.bin", bytes);
+    let control = compare(before, p.capture());
+    assert_eq!(control.files[0].0.detail, ChangeDetail::Binary);
+    assert!(!control.incomplete);
+    fs::remove_file(p.root.join("map.bin")).unwrap();
+    let paragraph = "船".repeat(1500);
+    p.write("page", &paragraph);
+    assert_eq!(p.capture().files[Path::new("page")].text(), Some(paragraph.as_str()));
     let pages = "船".repeat(MAX_TEXT_FILE / 3 + 1);
     p.write("pages", &pages);
     let snapshot = p.capture();
