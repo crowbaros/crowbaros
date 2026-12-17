@@ -106,6 +106,10 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
         json!({"op":"update-project","project":id,"expected_revision":gone["revision"],"name":"Mixed","scripts":[]}),
     );
     assert_eq!(mixed["code"], "refused", "{mixed}");
+    assert_eq!(
+        mixed["message"],
+        "The project, folder or access changed. Check the destination and try again."
+    );
     save(
         &mut peer,
         json!({"op":"update-project","project":id,"name":"Shelved","pinned":false,"icon":"pencil"}),
