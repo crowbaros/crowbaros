@@ -101,10 +101,11 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
     assert_eq!(gone["exists_on_disk"], false);
     assert_eq!(gone["is_git_repo"], false);
     assert_eq!(gone["pinned"], true);
-    assert_eq!(
-        ask_lever(&mut peer, json!({"op":"update-project","project":id,"scripts":[]}))["reply"],
-        "error"
+    let mixed = ask_lever(
+        &mut peer,
+        json!({"op":"update-project","project":id,"expected_revision":gone["revision"],"name":"Mixed","scripts":[]}),
     );
+    assert_eq!(mixed["code"], "refused", "{mixed}");
     save(
         &mut peer,
         json!({"op":"update-project","project":id,"name":"Shelved","pinned":false,"icon":"pencil"}),

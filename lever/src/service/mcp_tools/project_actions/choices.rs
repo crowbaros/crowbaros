@@ -142,12 +142,12 @@ impl PendingProjectAction {
                 let Operation::Update(change) = &self.operation else {
                     return Err(refused(UNAVAILABLE));
                 };
-                let label_check_skipped = self.caller.thread().is_none()
+                let labels_need_no_folder = self.caller.thread().is_none()
                     || (change.name.is_none() && change.pinned.is_none() && change.icon.is_none());
                 if change.trusted_setup.as_ref().is_none_or(Vec::is_empty)
                     && crate::service::starts::only_resets(&current.defaults, &next.defaults)
                     && change.scripts.is_none()
-                    && label_check_skipped
+                    && labels_need_no_folder
                 {
                     return Ok(());
                 }

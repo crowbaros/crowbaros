@@ -332,6 +332,7 @@ impl Service {
         if job.source.is_none()
             && job.rules.is_none()
             && job.targets.is_empty()
+            && job.grants.is_empty()
             && matches!(pending.plan, Plan::Edit { .. })
         {
             return pending.apply(peer, self, &CheckedActions::default());

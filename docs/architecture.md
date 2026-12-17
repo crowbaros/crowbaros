@@ -1024,8 +1024,9 @@ today from the deliveries that establish these guarantees.
 - **Project labels belong to Lever.** The person and surface sockets
   change a project's name, pin and icon by stable ID through the same
   [`update-project`](../lever/README.md#list-projects-and-update-project)
-  operation. The person's label edits skip the folder check, so a
-  missing folder never blocks them. Schema 39 adds the icon. Only the person
+  operation. The person's label edits skip the folder check when sent
+  without actions, setup trust or new starting choices, so a missing
+  folder never blocks them. Schema 39 adds the icon. Only the person
   chooses it, and the revision leaves it out. A label change leaves
   folder identity, membership and access intact. Refresh the label on
   an open draft without replacing its destination.
