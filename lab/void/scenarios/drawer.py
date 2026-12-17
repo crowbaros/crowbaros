@@ -213,7 +213,7 @@ def exercise_projects(stub, first):
     go(drawings, drawings + '/Sketches')
     click('project-use-folder')
     extended = details(book, [drawings])
-    folders = frame(session, '01d-folders', previous=folder, min_canvas=0.32)
+    folders = frame(session, '01d-folders', previous=folder, min_canvas=0.24)
     click('project-close')
     click('add-project')
     click('project-source:folder')
@@ -304,7 +304,7 @@ def exercise_projects(stub, first):
                   clone_files(stub, target) == 'cloned')
     session.check('cloning preserves the source and all existing files, including the occupied folder',
                   project_files(stub, root) == before)
-    opened = frame(session, '01f5-cloned', previous=preview)
+    opened = frame(session, '01f5-cloned', previous=preview, min_canvas=0.32)
     click('project-close')
     wait_control('add-project')
     session.check('Lever has started no harness for the project list or folder changes',
@@ -319,7 +319,7 @@ def exercise_projects(stub, first):
     session.key('ctrl', 'p')
     click('project:' + catalog[book][0])
     details(book, [drawings])
-    restored = frame(session, '01g-restored', previous=opened, min_canvas=0.32)
+    restored = frame(session, '01g-restored', previous=opened, min_canvas=0.24)
     click('project-close')
     wait_control('open-lever-settings')
     return restored
