@@ -2668,7 +2668,7 @@ impl Service {
             }
         }
         Ok(PreparedTurn {
-            launch: self.first_launch_prompt(origin, &target, parsed.requested_mode.is_some())?,
+            launch: self.first_launch_prompt(origin, &target, request)?,
             origin,
             request,
             target,
@@ -3219,7 +3219,10 @@ impl Service {
         }
         let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
         if harness_start.is_ok() {
-            let folder = launch.as_ref().map(|start| start.fingerprint).or(request.catalog_folder);
+            let folder = launch
+                .as_ref()
+                .map(|start| start.fingerprint)
+                .or(request.catalog_folder);
             self.note_starting_session_folder(&target.thread_id, folder);
         }
         self.turns.begin_working_turn(

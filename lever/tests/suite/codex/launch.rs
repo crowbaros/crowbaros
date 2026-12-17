@@ -580,13 +580,20 @@ fn a_launch_checks_the_callers_session_folder_even_when_it_changed_before_the_ca
     let calls = json!([launch(
         json!({"project":project,"instance":"fixture","request_id":"first"})
     )]);
+    let hold = dir.0.join("hold-check");
+    fs::write(&hold, "").unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
     let original = book.join("Original");
     fs::rename(&chapter, &original).unwrap();
     fs::create_dir(&chapter).unwrap();
-    let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    fs::remove_file(hold).unwrap();
     let refused = tool_results(&mut peer, &parent, turn);
     assert!(refused["replies"][0]["error"].is_string(), "{refused}");
     assert_eq!(list(&mut peer).len(), 1);
+    let blocked = call(&mut peer, json!({"op":"send","thread":parent,"text":"Check again"}));
+    assert_eq!(blocked["code"], "project-error", "{blocked}");
+    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 2);
     fs::remove_dir(&chapter).unwrap();
     fs::rename(original, chapter).unwrap();
     let turn = send_calls(&dir.0, &mut peer, &parent, calls);
@@ -770,9 +777,9 @@ fn a_replaced_enclosing_project_blocks_launch_and_the_first_prompt_in_an_unchang
         &mut peer,
         json!({"op":"send","thread":id,"text":"Withhold this message"}),
     );
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let events = turn_events(&mut peer, id, 1);
-    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(sent["code"], "project-error", "{sent}");
+    assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+    assert!(!dir.0.join("opened").exists());
     assert_eq!(refused["reply"], "error", "{refused}");
     assert_eq!(list(&mut peer).len(), 1);
     assert!(!dir.0.join("parent-prompts").exists());
@@ -803,9 +810,9 @@ fn an_idle_launch_pins_the_catalogs_ancestors_across_restart_even_outside_regist
         &mut peer,
         json!({"op":"send","thread":id,"text":"Only in the original folder"}),
     );
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let events = turn_events(&mut peer, id, 1);
-    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(sent["code"], "project-error", "{sent}");
+    assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+    assert!(!dir.0.join("opened").exists());
     assert_eq!(retry["reply"], "error", "{retry}");
     assert_eq!(list(&mut peer).len(), 1);
     assert!(!dir.0.join("parent-prompts").exists());
@@ -813,6 +820,12 @@ fn an_idle_launch_pins_the_catalogs_ancestors_across_restart_even_outside_regist
     fs::remove_dir(&shelf).unwrap();
     fs::rename(original, shelf).unwrap();
     assert_eq!(call(&mut peer, args), idle);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Only in the original folder"}),
+    );
+    assert_eq!(sent["turn"], 1, "{sent}");
+    assert_eq!(turn_events(&mut peer, id, 1).last().unwrap()["event"], "done");
 }
 
 #[test]
@@ -838,22 +851,25 @@ fn the_first_send_to_an_idle_launch_rechecks_the_folder_after_restart() {
         }
         let lever = start(&dir.0);
         let mut peer = handshake(&lever.person);
-        let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Check this folder"}));
-        assert_eq!(sent["reply"], "sent", "{sent}");
-        let events = turn_events(&mut peer, id, 1);
-        assert_eq!(
-            events.last().unwrap()["event"],
-            if replaced { "failed" } else { "done" },
-            "{events:?}"
-        );
-        assert_eq!(dir.0.join("parent-prompts").exists(), !replaced);
+        let send = json!({"op":"send","thread":id,"text":"Check this folder"});
         if replaced {
-            let again = call(&mut peer, json!({"op":"send","thread":id,"text":"Check again"}));
-            assert_eq!(again["reply"], "sent", "{again}");
-            let events = turn_events(&mut peer, id, 2);
-            assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
-            assert!(!dir.0.join("parent-prompts").exists());
+            for _ in 0..2 {
+                let refused = call(&mut peer, send.clone());
+                assert_eq!(refused["code"], "project-error", "{refused}");
+                assert!(resume(&mut peer, id)["turns"].as_array().unwrap().is_empty());
+                assert!(!dir.0.join("opened").exists());
+                assert!(!dir.0.join("parent-prompts").exists());
+            }
+            fs::remove_dir(&book).unwrap();
+            fs::rename(dir.0.join("old"), &book).unwrap();
         }
+        let sent = call(&mut peer, send);
+        assert_eq!(sent["turn"], 1, "{sent}");
+        assert_eq!(turn_events(&mut peer, id, 1).last().unwrap()["event"], "done");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+            "[\"Check this folder\"]\n"
+        );
     }
 }
 
@@ -1027,9 +1043,8 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
             fs::rename(&book, dir.0.join("original")).unwrap();
             fs::create_dir(&book).unwrap();
             let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Try again"}));
-            assert_eq!(sent["reply"], "sent", "{sent}");
-            let events = turn_events(&mut peer, id, 2);
-            assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+            assert_eq!(sent["code"], "project-error", "{sent}");
+            assert_eq!(resume(&mut peer, id)["turns"].as_array().unwrap().len(), 1);
             assert!(!dir.0.join("parent-prompts").exists());
         }
     }

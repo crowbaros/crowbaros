@@ -11,7 +11,7 @@ impl Service {
         &self,
         origin: SendOrigin<'_>,
         target: &SendTarget,
-        chose_mode: bool,
+        request: &SendRequest,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
         let (fingerprint, revision, configured_access) = match origin {
             SendOrigin::Launch { record, revision } => (
@@ -31,10 +31,16 @@ impl Service {
                 (
                     folder.fingerprint,
                     self.review_folders(target.cwd.clone()).revision,
-                    folder.configured_access && !chose_mode,
+                    folder.configured_access && request.mode.is_none(),
                 )
             }
         };
+        if request.catalog_folder.is_some_and(|checked| checked != fingerprint) {
+            return Err(error_outcome(
+                ErrorCode::ProjectError,
+                "The launch folder changed. Restore the original folder before sending the first message.",
+            ));
+        }
         let model = target
             .desired_model
             .clone()
@@ -162,6 +168,7 @@ impl Service {
         let record = self.recorded();
         let expected = &chosen.session;
         let correct_folder = chosen.revision == folders.revision
+            && self.session_catalog_folder(thread) == Some(chosen.fingerprint)
             && record
                 .pending_launch_folder(thread, &chosen.cwd, instance, &expected.mode)
                 .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
