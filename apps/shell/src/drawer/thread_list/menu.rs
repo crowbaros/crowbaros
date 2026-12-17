@@ -276,7 +276,16 @@ impl AgentSurface {
         if let Some(menu) = &mut self.thread_menu {
             menu.query = Some(String::new());
             menu.from_row = from_row;
-            menu.row = Some(0);
+        }
+        self.first_command(cx);
+    }
+
+    fn first_command(&mut self, cx: &mut Context<Self>) {
+        let first = self
+            .menu_entries(cx)
+            .and_then(|(groups, _)| step_row(&groups.concat(), None, true));
+        if let Some(menu) = &mut self.thread_menu {
+            menu.row = first;
         }
     }
 
@@ -423,19 +432,19 @@ impl AgentSurface {
             match key {
                 "backspace" => {
                     query.pop();
-                    menu.row = Some(0);
+                    self.first_command(cx);
                 }
                 "space" => {
                     if query.len() < 32 {
                         query.push(' ');
-                        menu.row = Some(0);
+                        self.first_command(cx);
                     }
                     cx.notify();
                     return true;
                 }
                 key if key.len() == 1 && query.len() < 32 => {
                     query.push_str(key);
-                    menu.row = Some(0);
+                    self.first_command(cx);
                 }
                 "escape" if menu.from_row => {
                     self.dismiss_row_menu(window, cx);

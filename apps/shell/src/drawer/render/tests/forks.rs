@@ -152,7 +152,7 @@ fn ctrl_k_filters_commands_and_pins_the_displayed_reply_even_if_work_finishes(cx
 #[gpui::test]
 fn a_first_reply_is_required_in_both_menus_and_escape_returns_to_the_composer(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", None);
-    win.simulate_keystrokes("ctrl-k f enter");
+    win.simulate_keystrokes("ctrl-k f o r k enter");
     win.run_until_parked();
     check_action(win, "Fork · No completed reply", false);
     win.simulate_keystrokes("escape");
@@ -715,4 +715,25 @@ fn the_more_button_keeps_its_tip_off_the_open_header_menu(cx: &mut TestAppContex
         assert!(v.model.read(cx).agent.render_snapshot().header_menu);
     });
     assert!(!tip(win));
+}
+
+#[gpui::test]
+fn ctrl_k_starts_on_the_first_command_it_can_take(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", None);
+    let row = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.thread_menu.as_ref().and_then(|m| m.row));
+    win.simulate_keystrokes("ctrl-k");
+    win.run_until_parked();
+    check_action(win, "Fork · No completed reply", false);
+    assert_eq!(row(win), Some(1));
+    win.simulate_keystrokes("o");
+    win.run_until_parked();
+    check_action(win, "Copy thread", true);
+    assert_eq!(row(win), Some(1));
+    win.simulate_keystrokes("backspace f");
+    win.run_until_parked();
+    check_action(win, "Copy folder path", true);
+    assert_eq!(row(win), Some(1));
+    win.simulate_keystrokes("o r k");
+    win.run_until_parked();
+    assert_eq!(row(win), None);
 }
