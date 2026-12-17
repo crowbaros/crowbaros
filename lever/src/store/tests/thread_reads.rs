@@ -69,6 +69,7 @@ fn reading_turns_skips_other_threads_on_new_and_reopened_stores() {
         )
         .unwrap();
     assert_eq!(read_thread(&store).1, steps);
+    assert_eq!(steps, 0);
 
     let path = store.path().to_owned();
     store

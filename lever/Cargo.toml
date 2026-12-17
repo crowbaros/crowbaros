@@ -41,13 +41,12 @@ sha2 = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }
 
 [dev-dependencies]
-rusqlite = { version = "0.40", features = ["trace"] }
 crowbar-agent = { path = "client" }
 crowbar-lever = { path = ".", features = ["test-support"] }
 crowbar-protocol = { path = "../libs/crowbar-protocol", features = ["test-support"] }
 
 [features]
-test-support = []
+test-support = ["rusqlite/trace"]
 
 [lints]
 workspace = true
