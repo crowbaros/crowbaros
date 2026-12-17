@@ -1216,7 +1216,7 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
 }
 
 pub(super) fn project_list() -> Vec<AgentEvent> {
-    use crowbar_protocol::lever::{PendingRequest, ProjectSummary, RequestLink};
+    use crowbar_protocol::lever::{PendingRequest, ProjectIcon, ProjectSummary, RequestLink};
 
     let project = |id: &str, name: &str, path: &str| ProjectSummary {
         pinned: false,
@@ -1228,9 +1228,12 @@ pub(super) fn project_list() -> Vec<AgentEvent> {
         folder_identities: Default::default(),
         start: Default::default(),
     };
-    let book = project("book", "Manuscript", "Writing/Manuscript");
+    let mut book = project("book", "Manuscript", "Writing/Manuscript");
+    book.icon = ProjectIcon::Pencil;
+    book.pinned = true;
     let old = project("old", "Manuscript", "Archive/Manuscript");
-    let photos = project("photos", "Photographs from the Pacific Northwest", "Pictures/Northwest");
+    let mut photos = project("photos", "Photographs from the Pacific Northwest", "Pictures/Northwest");
+    photos.icon = ProjectIcon::Image;
     let checking = |id: &str, title: &str, folder: &ProjectSummary, question: &str| {
         let mut row = summary(id, title, &folder.primary, "waiting", 30, 0);
         row.project = Some(folder.id.clone());
@@ -1259,7 +1262,7 @@ pub(super) fn project_list() -> Vec<AgentEvent> {
     let mut finished = summary("t-map", "A map for chapter six", &old.primary, "done", 600, 0);
     finished.project = Some(old.id.clone());
     finished.unread = true;
-    let threads = vec![
+    let mut threads = vec![
         working,
         checking(
             "t-notes",
@@ -1284,6 +1287,28 @@ pub(super) fn project_list() -> Vec<AgentEvent> {
             0,
         ),
     ];
+    for (index, title) in [
+        "Review the bridge scene",
+        "Compare two chapter openings",
+        "Arrange the illustrations",
+        "An index of character names",
+        "Organize the bibliography",
+        "First outline",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = summary(
+            &format!("t-chapter-{index}"),
+            title,
+            &book.primary,
+            "done",
+            3600 * (index as i64 + 1),
+            0,
+        );
+        row.project = Some(book.id.clone());
+        threads.push(row);
+    }
     vec![
         connected(None),
         home(),
