@@ -111,8 +111,8 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
         .flex_col()
         .px(px(6.))
         .pb(px(6.))
-        .text_size(px(style::SMALL))
-        .line_height(px(18.))
+        .text_size(px(style::UI))
+        .line_height(px(19.))
         .text_color(rgb(p.text))
         .font_family("IBM Plex Mono");
     let lines = text.lines().take(MAX_ROWS + 1).collect::<Vec<_>>();
@@ -141,7 +141,7 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
         let (sign, content) = line.split_at(1);
         let block = style::block_fill(p);
         let background = tone.map_or(block, |color| style::mix(block, color, 0.10));
-        let ink = crowbar_theme::ensure_contrast(tone.unwrap_or(p.muted), background, 6.);
+        let ink = crowbar_theme::ensure_contrast(tone.unwrap_or(p.muted), background, 7.);
         let highlight = tone.and_then(|color| {
             let range = replacement(&lines, index)?;
             let fill = style::mix(block, color, 0.38);
