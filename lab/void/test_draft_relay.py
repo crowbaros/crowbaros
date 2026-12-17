@@ -120,6 +120,24 @@ class DraftJourney(unittest.TestCase):
         drafts.restart_shell(session, connected=False)
         session.key.assert_called_once_with('meta_l', 'spc')
 
+    def test_the_quote_must_be_visible_before_the_shortcut_opens_the_draft(self):
+        stub = Mock()
+        session = stub.session
+        session.ask_framed.return_value = {'reply': 'ok'}
+        session.region.side_effect = [b'wallpaper', b'wallpaper', b'quote']
+
+        def wait(_name, probe):
+            self.assertFalse(probe())
+            session.key.assert_not_called()
+            self.assertTrue(probe())
+
+        session.wait.side_effect = wait
+        session.key.side_effect = InterruptedError
+        with self.assertRaises(InterruptedError):
+            drafts.stage(stub, 'draft:1', '/work/note')
+        session.key.assert_called_once_with('ctrl', 'ret')
+        self.assertEqual(session.region.call_count, 3)
+
     def test_only_drafts_uses_the_drawer_build_and_the_recovery_scenario(self):
         with patch.object(desktop_check, 'run_drawer') as run:
             desktop_check.ONLY['drafts']('session', 'build')

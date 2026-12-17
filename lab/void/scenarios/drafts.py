@@ -118,11 +118,14 @@ def harnesses(stub):
 
 def stage(stub, first, note):
     session = stub.session
+    card = (480, 330, 320, 80)
+    before = session.region('before-quote', *card)
     accepted = session.ask_framed('/run/crowbar-quote/socket',
                                   {'op': 'submit', 'text': SOURCE, 'metadata': {
                                       'app': 'com.crowbaros.Editor', 'title': 'Chapter',
                                       'file_path': note, 'line_start': 1}}, user=stub.person)
     session.check('the Quote popover accepts an excerpt', accepted['reply'] == 'ok')
+    session.wait('the Quote popover is visible', lambda: session.region('quote-ready', *card) != before)
     session.key('ctrl', 'ret')
     session.wait('the excerpt is staged on the project draft',
                  lambda: archive(session)['quotes'].get(first))
