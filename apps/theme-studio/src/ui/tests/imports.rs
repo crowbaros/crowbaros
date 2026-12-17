@@ -67,7 +67,7 @@ fn preview_an_omarchy_palette_then_edit_save_and_reopen_without_changing_the_des
     let paths = AppearancePaths::from(&store);
     cx.update(init);
     let (studio, cx) = window(cx, store.clone(), None);
-    click(cx, "Import Omarchy…");
+    click(cx, "Import colors…");
     choose(cx, None);
     cx.update(|_, cx| assert!(studio.read(cx).design.is_none()));
     keys(cx, "ctrl-p");
@@ -144,5 +144,101 @@ fn compact_palette_import_is_keyboard_accessible_and_the_report_scrolls(cx: &mut
     cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < start.y));
     keys(cx, "ctrl-s");
     assert!(drafts::open_draft(&(&store).into(), "estuary").is_ok());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn a_base16_file_opens_as_an_editable_preview_and_keeps_its_identity_after_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let file = dir.path().join("scheme.YML");
+    fs::write(
+        &file,
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base16/light.yml"),
+    )
+    .unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    click(cx, "Import colors…");
+    choose(cx, Some(&file));
+    let tree = assert_window_tree(cx);
+    for (label, value) in [
+        ("Source", "Base16 · Linen"),
+        ("Credits", "Weaver's Guild"),
+        ("Inferred", "ANSI"),
+        ("Skipped", "description"),
+        ("Export", "permission"),
+    ] {
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.starts_with(label) && c.name.contains(value)),
+            "missing {label}"
+        );
+    }
+    cx.update(|w, cx| {
+        let view = studio.read(cx);
+        assert!(view.draft.is_dirty());
+        assert!(view.name.read(cx).focus_handle(cx).is_focused(w));
+        let design = view.design.as_ref().unwrap();
+        assert_eq!(design.name, "Linen");
+        assert_eq!(design.variant, crowbar_theme::Appearance::Light);
+        assert_eq!(design.colors().inks().number, 0x8e4708);
+        assert!(design.pictures().is_empty());
+        assert!(design.id().is_none());
+    });
+    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+    fs::remove_file(file).unwrap();
+    keys(cx, "ctrl-a b a y ctrl-s");
+    let saved = drafts::open_draft(&paths, "bay").unwrap();
+    assert_eq!(saved.import_report().unwrap().rows()[0].1, "Base16 · Linen");
+    keys(cx, "ctrl-n ctrl-b home enter");
+    cx.update(|_, cx| {
+        let loaded = studio.read(cx).design.as_ref().unwrap();
+        assert_eq!(loaded.colors(), saved.colors());
+        assert_eq!(loaded.import_report(), saved.import_report());
+    });
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn compact_base16_import_keeps_unsaved_work_until_a_valid_palette_opens(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("night.yaml");
+    fs::write(
+        &file,
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base16/invalid.yaml"),
+    )
+    .unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    keys(cx, "ctrl-n b a y ctrl-p enter");
+    assert!(!cx.did_prompt_for_paths());
+    keys(cx, "ctrl-p tab enter");
+    choose(cx, Some(&file));
+    cx.update(|_, cx| {
+        let view = studio.read(cx);
+        assert!(view.error && view.message.contains("base0F"));
+        assert_eq!(view.design.as_ref().unwrap().name, "bay");
+        assert!(view.draft.is_dirty());
+    });
+    fs::write(
+        &file,
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base16/dark.yaml"),
+    )
+    .unwrap();
+    keys(cx, "ctrl-p tab enter");
+    choose(cx, Some(&file));
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|c| c.name.contains("Base16 · Night Ferry"))
+    );
+    keys(cx, "shift-pagedown shift-pagedown ctrl-s");
+    let saved = drafts::open_draft(&(&store).into(), "night-ferry").unwrap();
+    assert_eq!(saved.colors().ansi[15], 0xffffff);
     assert!(store.saved_appearance().unwrap().is_none());
 }

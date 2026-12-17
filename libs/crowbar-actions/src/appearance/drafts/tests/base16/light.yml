@@ -1,0 +1,23 @@
+---
+system: base16
+name: "Linen"
+author: 'Weaver''s Guild'
+variant: light
+description: A study in blue
+palette:
+  base00: '#fffbef'
+  base01: "#f8f2e3"
+  base02: "#e4decb"
+  base03: "#716d60"
+  base04: "#595449"
+  base05: "#38362e"
+  base06: "#24221c"
+  base07: "#10100c"
+  base08: "#a42842"
+  base09: "#8e4708"
+  base0A: "#745b0b"
+  base0B: "#366519"
+  base0C: "#006769"
+  base0D: "#265897"
+  base0E: "#784199"
+  base0F: "#794733"

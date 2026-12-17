@@ -1348,7 +1348,7 @@ crowbar theme create "Sea Mist copy" --from sea-mist
 
 - `theme create NAME` starts blank, with `--from ID` to duplicate a
   catalog design, with `--image PATH` to study a picture, or with
-  [`--import omarchy PATH`](#import-local-colors) for a palette. Use an
+  [`--import FORMAT PATH`](#import-local-colors) for a palette. Use an
   unused name of up to 80 UTF-8 bytes including an ASCII letter or
   digit. No path separators, consecutive periods or control characters.
   A rename keeps the initial ID, so another draft cannot use that ID
@@ -1384,18 +1384,26 @@ A draft recreated under the same ID can start over at revision 1.
 #### Import local colors
 
 ```sh
+crowbar theme create "Night Ferry" --import base16 ./night.yaml --json
+crowbar theme drafts --colors night-ferry --json
 crowbar theme create "Estuary" --import omarchy ./estuary/colors.toml --json
 crowbar theme drafts --colors estuary --json
 crowbar theme drafts --wallpapers estuary --json
 ```
 
-Choose a local folder or its `colors.toml`. In JSON, use
-`{"name":"Estuary","import":{"format":"omarchy","path":"/themes/estuary"}}`.
-Choose only one of `import`, `image` and `from`. No scripts run. See the
-[format limits and mappings](../../docs/appearance/theme-spec.md#omarchy-import).
+Choose one local source. The JSON form takes absolute paths.
 
-The action saves revision 1 with private copies of the pictures.
-An absent `backgrounds/` folder is fine. Check `import.source`,
+- For [Base16](../../docs/appearance/theme-spec.md#base16-import), use
+  `{"name":"Night Ferry","import":{"format":"base16","path":"/themes/night.yaml"}}`.
+  Supply a single scheme with all sixteen colors. The original scheme
+  name stays in the credit when you rename the draft.
+- For [Omarchy](../../docs/appearance/theme-spec.md#omarchy-import), use
+  `{"name":"Estuary","import":{"format":"omarchy","path":"/themes/estuary"}}`.
+  Choose the folder or its `colors.toml`. The draft includes private
+  copies of compatible pictures. An absent `backgrounds/` folder is fine.
+
+Choose only one of `import`, `image` and `from`. No scripts run.
+The action saves revision 1. Check `import.source`,
 `credits`, `inferred`, `skipped` and `export` in the result. Edits and
 both detail queries keep that report. In a detail query look under
 `drafts[0].import`. Pages of draft summaries omit it. Picture names

@@ -1098,6 +1098,7 @@ class Desktop(BuildFixture):
         section = guide.read_text().split('## Importing colors\n', 1)[1].split('\n## ', 1)[0]
         commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme [^`]+)`', section)]
         self.assertEqual(commands, [
+            ['crowbar', 'theme', 'create', '$name', '--import', 'base16', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
             ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
         ])

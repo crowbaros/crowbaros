@@ -507,7 +507,7 @@ impl Studio {
         self.brief_notice = None;
         self.message = match job {
             Job::Picture(..) => "Reading picture…",
-            Job::Import(_) => "Reading palette and wallpapers…",
+            Job::Import(_) => "Reading colors…",
             Job::ReviewInstall(_) => "Checking theme…",
             Job::Install(_) => "Installing theme…",
             Job::Versions(_) | Job::ReviewUpdate(..) => "Checking release…",
@@ -853,7 +853,7 @@ impl Studio {
         match start {
             Start::Blank => self.set_design(Artwork::blank(), false, w, cx),
             Start::Duplicate(id) => self.run_job(Job::Duplicate(id), w, cx),
-            Start::Import => self.pick_file("Import colors.toml", StudioControl::Import, Job::Import, w, cx),
+            Start::Import => self.pick_file("Import colors", StudioControl::Import, Job::Import, w, cx),
             Start::Open(id) => self.run_job(Job::Open(id), w, cx),
         }
     }

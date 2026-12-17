@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Palette, backgrounds, invalid, local};
-use crowbar_theme::{
-    Appearance, ThemeColors, color::Rgb, contrast_ratio, extract, mix, parse_hex, relative_luminance,
-    validation::public_label_issue,
-};
+use crowbar_theme::{Appearance, ThemeColors, color::Rgb, extract, mix, validation::public_label_issue};
 use std::path::Path;
 
-const FILE: &str = "colors.toml";
+pub(super) const FILE: &str = "colors.toml";
 const ANSI: [&str; 16] = [
     "background",
     "red",
@@ -65,29 +62,14 @@ fn parse(bytes: &[u8]) -> Result<toml::Table, ActionError> {
 fn label(table: &mut toml::Table, key: &str) -> Result<Option<String>, ActionError> {
     table
         .remove(key)
-        .map(|value| {
-            let text = value.as_str().ok_or_else(malformed)?;
-            if public_label_issue(text).is_some() {
-                return Err(ActionError::invalid_input(
-                    "Use palette names and credits without paths, addresses or control characters.",
-                ));
-            }
-            Ok(text.trim().to_owned())
-        })
+        .map(|value| super::label(value.as_str().ok_or_else(malformed)?))
         .transpose()
 }
 
 fn color(table: &mut toml::Table, key: &str) -> Result<Option<u32>, ActionError> {
     table
         .remove(key)
-        .map(|value| {
-            let text = value.as_str().ok_or_else(malformed)?;
-            let invalid = || ActionError::invalid_input(format!("Use a six-digit hex color for {key}."));
-            if public_label_issue(text).is_some() {
-                return Err(invalid());
-            }
-            parse_hex(text).map_err(|_| invalid())
-        })
+        .map(|value| super::rgb(key, value.as_str().ok_or_else(malformed)?))
         .transpose()
 }
 
@@ -129,14 +111,7 @@ fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appea
     let tone = match label(table, "mode")?.as_deref() {
         Some("light") => Appearance::Light,
         Some("dark") => Appearance::Dark,
-        None => {
-            inferred.push("Tone".to_owned());
-            if relative_luminance(canvas) < relative_luminance(text) {
-                Appearance::Dark
-            } else {
-                Appearance::Light
-            }
-        }
+        None => super::tone(canvas, text, inferred),
         _ => return Err(malformed()),
     };
     let accent = if let Some(value) = color(table, "accent")? {
@@ -149,11 +124,7 @@ fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appea
     colors.canvas = canvas;
     colors.text = text;
     colors.accent = accent;
-    colors.on_accent = if contrast_ratio(accent, 0) > contrast_ratio(accent, 0xffffff) {
-        0
-    } else {
-        0xffffff
-    };
+    colors.on_accent = super::on_accent(accent);
     colors.focus = accent;
     colors.surface = color(table, "lighter_background")?.unwrap_or_else(|| {
         inferred.push("Surface".into());

@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Palette, invalid, label, local, on_accent, rgb};
+use crowbar_theme::{Appearance, ThemeColors, color::Rgb, details::Details};
+use std::{collections::BTreeMap, path::Path};
+
+fn malformed() -> ActionError {
+    ActionError::invalid_input("Choose one Base16 YAML scheme with a name and all colors from base00 to base0F.")
+}
+
+fn scalar(value: &str) -> Result<String, ActionError> {
+    let (text, rest) = if value.starts_with('"') {
+        let mut input = serde_json::Deserializer::from_str(value).into_iter::<String>();
+        let text = input.next().ok_or_else(malformed)?.map_err(|_| malformed())?;
+        (text, &value[input.byte_offset()..])
+    } else if let Some(mut tail) = value.strip_prefix('\'') {
+        let mut text = String::new();
+        loop {
+            let (part, next) = tail.split_once('\'').ok_or_else(malformed)?;
+            text.push_str(part);
+            let Some(more) = next.strip_prefix('\'') else {
+                break (text, next);
+            };
+            text.push('\'');
+            tail = more;
+        }
+    } else {
+        let plain = value
+            .split_once(" #")
+            .map_or(value, |(text, _)| text)
+            .trim_end_matches(' ');
+        if plain.is_empty()
+            || plain.starts_with(['!', '&', '*', '|', '>', '[', ']', '{', '}', '%', '@', '#', '\x60', ','])
+            || plain.contains(": ")
+            || plain.ends_with(':')
+            || plain.starts_with("- ")
+            || plain.starts_with("? ")
+            || matches!(plain, "-" | "?" | "~" | "null" | "Null" | "NULL")
+        {
+            return Err(malformed());
+        }
+        return Ok(plain.to_owned());
+    };
+    if !rest.is_empty() && !comment(rest) {
+        return Err(malformed());
+    }
+    Ok(text)
+}
+
+fn marker(line: &str, token: &str) -> bool {
+    line.strip_prefix(token)
+        .is_some_and(|rest| rest.is_empty() || comment(rest))
+}
+
+fn comment(rest: &str) -> bool {
+    rest.starts_with(' ') && rest.trim_start_matches(' ').starts_with('#')
+}
+
+fn field(row: &str) -> Result<(&str, &str), ActionError> {
+    let (key, value) = row.split_once(':').ok_or_else(malformed)?;
+    let key = key.trim_end_matches(' ');
+    if key.is_empty()
+        || key.len() > MAX_KEY
+        || !key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        || (!value.is_empty() && !value.starts_with(' '))
+    {
+        return Err(malformed());
+    }
+    Ok((key, value.trim_start_matches(' ')))
+}
+
+fn color_key(key: &str) -> bool {
+    key.starts_with("base") && key.len() == 6
+}
+
+fn fields(bytes: &[u8]) -> Result<BTreeMap<String, String>, ActionError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| malformed())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.trim_start().starts_with("#!")
+        || text
+            .lines()
+            .any(|line| line.contains(char::is_control) || line.contains(['\u{2028}', '\u{2029}']))
+    {
+        return Err(malformed());
+    }
+    let mut lines = text
+        .lines()
+        .map(|line| line.trim_end_matches(' '))
+        .filter(|line| !line.is_empty() && !line.trim_start_matches(' ').starts_with('#'))
+        .peekable();
+    lines.next_if(|line| marker(line, "---"));
+    let mut fields = BTreeMap::new();
+    let mut in_palette = false;
+    let mut color_depth = None;
+    while let Some(line) = lines.next() {
+        if marker(line, "...") && lines.peek().is_none() {
+            break;
+        }
+        if fields.len() >= MAX_FIELDS {
+            return Err(malformed());
+        }
+        let row = line.trim_start_matches(' ');
+        let depth = line.len() - row.len();
+        let (key, value) = field(row)?;
+        if depth == 0 {
+            in_palette = key == "palette";
+        } else if !in_palette || !color_key(key) {
+            return Err(malformed());
+        }
+        let key = if color_key(key) {
+            if *color_depth.get_or_insert(depth) != depth {
+                return Err(malformed());
+            }
+            format!("base{}", key[4..].to_ascii_uppercase())
+        } else {
+            key.to_owned()
+        };
+        let value = if key == "palette" {
+            if !value.is_empty() && !value.starts_with('#') {
+                return Err(malformed());
+            }
+            String::new()
+        } else {
+            scalar(value)?
+        };
+        if fields.insert(key, value).is_some() {
+            return Err(malformed());
+        }
+    }
+    if fields.remove("palette").is_some() && color_depth == Some(0) {
+        return Err(malformed());
+    }
+    Ok(fields)
+}
+
+fn convert(base: [u32; 16]) -> ThemeColors {
+    let ink = |index: usize| Some(Rgb::from_color(base[index]));
+    ThemeColors {
+        canvas: base[0],
+        surface: base[1],
+        surface_elevated: base[2],
+        text: base[5],
+        muted: base[4],
+        line: base[3],
+        accent: base[0xd],
+        on_accent: on_accent(base[0xd]),
+        focus: base[0xc],
+        danger: base[8],
+        warning: base[0xa],
+        success: base[0xb],
+        ansi: [0, 8, 0xb, 0xa, 0xd, 0xe, 0xc, 6, 3, 8, 0xb, 0xa, 0xd, 0xe, 0xc, 7].map(|i| base[i]),
+        details: Details {
+            selection: ink(2),
+            comment: ink(3),
+            keyword: ink(0xe),
+            string: ink(0xb),
+            number: ink(9),
+            punctuation: ink(0xf),
+            ..Details::LINKED
+        },
+    }
+}
+
+pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
+    let path = local(path)?;
+    let root = path.parent().ok_or_else(invalid)?;
+    let file = Path::new(path.file_name().ok_or_else(invalid)?);
+    let (_, bytes) = super::read(root, file, MAX_PALETTE).map_err(|_| {
+        ActionError::invalid_input(
+            "Choose a regular Base16 YAML file up to 256 KiB, without links or executable permissions.",
+        )
+    })?;
+    let mut fields = fields(&bytes)?;
+    if fields.remove("system").is_some_and(|system| system != "base16") {
+        return Err(malformed());
+    }
+    let name = match (fields.remove("scheme"), fields.remove("name")) {
+        (Some(name), None) | (None, Some(name)) => label(&name)?,
+        _ => return Err(malformed()),
+    };
+    let mut credits = vec![name.clone()];
+    for key in ["author", "credits", "license"] {
+        if let Some(text) = fields.remove(key) {
+            credits.push(label(&text)?);
+        }
+    }
+    let mut source = format!("Base16 · {name}");
+    if credits.len() == 1 {
+        source.push_str(" · No credit supplied");
+    }
+    let mut base = [0; 16];
+    for (i, color) in base.iter_mut().enumerate() {
+        let key = format!("base{i:02X}");
+        let text = fields
+            .remove(&key)
+            .ok_or_else(|| ActionError::invalid_input(format!("The Base16 scheme needs {key}.")))?;
+        *color = rgb(&key, &text)?;
+    }
+    if fields.keys().any(|key| color_key(key)) {
+        return Err(malformed());
+    }
+    let mut inferred = Vec::new();
+    let tone = match fields.remove("variant").as_deref() {
+        Some("dark") => Appearance::Dark,
+        Some("light") => Appearance::Light,
+        None => super::tone(base[0], base[5], &mut inferred),
+        _ => return Err(malformed()),
+    };
+    inferred.push("Elevated, Line, Accent, On accent, Focus, Hover, Pressed, Danger, Warning, Success, Punctuation and ANSI colors".into());
+    Ok(Palette {
+        source,
+        name,
+        credits: credits.join(" · "),
+        tone,
+        colors: convert(base),
+        inferred,
+        skipped: fields.into_keys().collect(),
+        pictures: Vec::new(),
+    })
+}
