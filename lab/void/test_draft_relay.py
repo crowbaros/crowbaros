@@ -62,6 +62,31 @@ class DraftRelay(unittest.TestCase):
                 finally:
                     relay.terminate()
 
+    def test_a_saved_move_loses_its_acknowledgement_but_no_earlier_event(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            (root / 'cut').write_text('move')
+            drawer, downstream = socket.socketpair()
+            lever, upstream = socket.socketpair()
+            with drawer, downstream, lever, upstream:
+                lever.settimeout(2)
+                drawer.settimeout(2)
+                worker = threading.Thread(target=draft_relay.forward, args=(root, downstream, upstream), daemon=True)
+                worker.start()
+                request = {'op': 'move-to-project', 'thread': 'one', 'turns': 1}
+                send(drawer, request)
+                self.assertEqual(draft_relay.frame(lever)[1], request)
+                event = {'event': 'threads'}
+                send(lever, event)
+                self.assertEqual(draft_relay.frame(drawer)[1], event)
+                send(lever, {'reply': 'project-saved', 'project': 'two'})
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                downstream.close()
+                self.assertEqual(drawer.recv(1), b'')
+                self.assertEqual(json.loads((root / 'paused').read_text()), {'when': 'move', 'thread': 'one', 'key': None})
+                self.assertEqual(json.loads((root / 'events').read_text()), {'op': 'move-to-project', 'thread': 'one'})
+
     def test_each_cut_forwards_exactly_the_expected_frames(self):
         for when in ('unsent', 'before', 'after'):
             with self.subTest(when=when), tempfile.TemporaryDirectory() as path:

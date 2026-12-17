@@ -1,0 +1,94 @@
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from unittest.mock import Mock, patch
+
+import desktop_check
+from scenarios import project_moves as moves
+import stub_model
+
+
+class ProjectMoves(unittest.TestCase):
+    def test_a_folder_instruction_must_come_from_the_harness_even_if_the_prompt_quotes_it(self):
+        script = {'rules': [
+            {'match': 'location', 'match_system': 'Folder guidance', 'reply': 'Matched'},
+            {'match': 'location', 'reply': 'Missing'},
+        ]}
+        message = {'role': 'user', 'content': 'Find the location. Folder guidance'}
+        body = {'messages': [message], 'tools': [{}]}
+        self.assertEqual(stub_model.decide_response(script, body)['text'], 'Missing')
+        body['messages'].insert(0, {'role': 'system', 'content': 'Folder guidance'})
+        self.assertEqual(stub_model.decide_response(script, body)['text'], 'Matched')
+
+    def test_the_short_route_runs_only_the_scripted_drawer_check(self):
+        with patch.object(desktop_check, 'run_drawer') as drawer:
+            desktop_check.ONLY['project-moves']('guest', 'built')
+        drawer.assert_called_once_with('guest', 'built', moves)
+
+    def test_only_the_right_folder_guidance_permits_a_working_directory_probe(self):
+        for prompt, expected in moves.PROBES.items():
+            for instructions in ([], [expected], list(moves.GUIDANCE), ['Different folder']):
+                with self.subTest(prompt=prompt, instructions=instructions):
+                    body = {'tools': [{}], 'messages': [{'role': 'system', 'content': ' '.join(instructions)},
+                                                        {'role': 'user', 'content': prompt}]}
+                    response = stub_model.decide_response({'rules': moves.rules()}, body)
+                    if instructions == [expected]:
+                        self.assertEqual(response['name'], 'shell')
+                        self.assertIn('pwd', response['arguments'])
+                    else:
+                        self.assertEqual(response['kind'], 'text')
+
+    def test_fresh_and_moved_probes_require_the_right_history_and_actual_working_folder(self):
+        calls = [{'has_tools': True, 'prompt': moves.FRESH + ' ' + moves.LINE, 'decision': decision,
+                  'forbidden_hit_count': 0, 'tool_output': output}
+                 for decision, output in [('tool_call', None), ('text', '/work/Edition\n')]]
+        self.assertTrue(moves.verified(calls, moves.FRESH, '/work/Edition'))
+        self.assertFalse(moves.verified(calls, moves.FRESH, '/work'))
+        self.assertFalse(moves.verified(calls * 2, moves.FRESH, '/work/Edition'))
+        calls[0]['forbidden_hit_count'] = 1
+        self.assertFalse(moves.verified(calls, moves.FRESH, '/work/Edition'))
+        for call in calls:
+            call['prompt'] = moves.CONTINUE
+        self.assertFalse(moves.verified(calls, moves.CONTINUE, '/work/Edition'))
+        calls[0]['forbidden_hit_count'] = 2
+        self.assertTrue(moves.verified(calls, moves.CONTINUE, '/work/Edition'))
+
+    def test_the_interrupted_move_requires_an_unchanged_set_of_threads_and_turn_counts(self):
+        rows = [{'thread': moves.BOOK, 'turns': 1}, {'thread': 'observer', 'turns': 3}]
+        expected = moves.saved_turns(rows)
+        self.assertEqual(moves.saved_turns(rows[::-1]), expected)
+        self.assertNotEqual(moves.saved_turns(rows + [rows[0]]), expected)
+        self.assertNotEqual(moves.saved_turns([rows[0], dict(rows[1], turns=4)]), expected)
+        self.assertNotEqual(moves.saved_turns([rows[0], dict(rows[1], thread='duplicate')]), expected)
+
+    def test_the_fixture_has_one_saved_thread_and_uses_existing_project_registration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Mock(home=tmp, person='person', tmp=tmp)
+            stub.session.wait.side_effect = lambda _, probe: self.assertTrue(probe())
+            stub.session.python.side_effect = lambda code, person: exec(code, {})
+            state = Path(tmp) / '.local/state/crowbaros/lever'
+            state.mkdir(parents=True)
+            with closing(sqlite3.connect(state / 'lever.sqlite')) as db:
+                db.executescript('''
+                    CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,model);
+                    CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);
+                ''')
+                projects = []
+
+                def reply(request):
+                    if request['op'] == 'open-project':
+                        projects.append({'primary': request['path'], 'id': f'p-{len(projects)}'})
+                        return {'reply': 'project-saved'}
+                    return {'reply': request['op'], 'projects': projects}
+
+                stub.lever_surface.side_effect = reply
+                source, dest, ids = moves.seed(stub)
+                self.assertNotEqual(ids[source], ids[dest])
+                for folder, marker in [(source, moves.FIRST), (dest, moves.SECOND)]:
+                    self.assertIn(marker, (Path(folder) / 'AGENTS.md').read_text())
+                    self.assertTrue((Path(folder) / 'Pages').is_dir())
+                rows = db.execute('SELECT id,cwd,answer FROM threads JOIN turns ON id=thread_id').fetchall()
+                self.assertEqual(rows, [(moves.BOOK, source + '/Pages', moves.SOURCE)])

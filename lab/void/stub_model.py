@@ -196,11 +196,11 @@ def _render(template, *, model, prompt, tool_output):
     )
 
 
-def _match_rule(script, *, model, prompt, tool_output, has_tools, default_tool_id):
+def _match_rule(script, *, model, system_text, prompt, tool_output, has_tools, default_tool_id):
     matched = None
     for rule in script.get("rules", []):
         needle = rule.get("match")
-        if needle is None or needle in prompt:
+        if (needle is None or needle in prompt) and rule.get("match_system", "") in system_text:
             matched = rule
             break
 
@@ -266,6 +266,7 @@ def decide_response(script, body):
     return _match_rule(
         script,
         model=model,
+        system_text=system_text,
         prompt=prompt,
         tool_output=tool_output,
         has_tools=has_tools,
@@ -286,6 +287,7 @@ def decide_anthropic_response(script, body, default_tool_id="toolu_stub_1"):
     return _match_rule(
         script,
         model=model,
+        system_text=system_text,
         prompt=prompt,
         tool_output=tool_output,
         has_tools=has_tools,

@@ -33,12 +33,18 @@ def interrupt(root, when, key, thread):
 
 def forward(root, drawer, lever):
     attempt = None
+    moving = None
     while True:
         for source in select.select([drawer, lever], [], [])[0]:
             packet, data = frame(source)
             if source is drawer:
                 if data.get('op') == 'resolve-draft':
                     record(root, {'op': 'resolve-draft', 'key': data['key']})
+                if data.get('op') == 'move-to-project':
+                    record(root, {'op': 'move-to-project', 'thread': data['thread']})
+                    if (root / 'cut').exists() and (root / 'cut').read_text().strip() == 'move':
+                        (root / 'cut').unlink()
+                        moving = data['thread']
                 if data.get('op') == 'send':
                     key = data.get('draft_key')
                     record(root, {'op': 'send', 'key': key})
@@ -50,6 +56,9 @@ def forward(root, drawer, lever):
                             return
                         attempt = when, key
                 lever.sendall(packet)
+            elif moving and data.get('reply') == 'project-saved':
+                interrupt(root, 'move', None, moving)
+                return
             elif attempt and data.get('reply') == 'sent':
                 when, key = attempt
                 if when == 'after':
