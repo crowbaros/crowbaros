@@ -3363,8 +3363,10 @@ the other project IDs in `shared` when changing the registration.
 A changed path or identity requires the affected threads to be idle.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
-It applies the same wait, grant and handoff rules as a move. The reply
-is `project-saved` with the original project ID. A missing subfolder
+It applies the same wait, grant and handoff rules as a move. An idle
+thread can take its first message in the newly confirmed folder. Its
+original launch key stays reserved and cannot replay work there.
+The reply is `project-saved` with the original project ID. A missing subfolder
 still needs attention before a turn can start. Browse saved history
 even when the folder is unavailable. A stale or conflicting choice
 returns `project-error`.

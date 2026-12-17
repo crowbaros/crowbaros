@@ -44,6 +44,46 @@ fn finished(peer: &mut UnixStream, thread: &str) -> Value {
 }
 
 #[test]
+fn changing_a_replaced_folder_retires_the_idle_launch_without_replaying_its_first_send() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &book);
+    let launch = request(json!({"project":project,"instance":"fixture","request_id":"idle"}));
+    let receipt = call(&mut person, launch.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    let inspect = json!({"op":"list-dirs","path":book,"exact":true});
+    let original = call(&mut person, inspect.clone());
+    fs::rename(&book, dir.0.join("Previous")).unwrap();
+    fs::create_dir(&book).unwrap();
+    let replacement = call(&mut person, inspect);
+    assert_ne!(original["identity"], replacement["identity"]);
+    let saved = call(
+        &mut person,
+        json!({
+            "op":"recover-project-folder","project":project,"path":book,"identity":original["identity"],
+            "action":{"kind":"change","path":book,"identity":replacement["identity"]}
+        }),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    assert_eq!(call(&mut person, launch)["reply"], "error");
+    assert!(resume(&mut person, id)["turns"].as_array().unwrap().is_empty());
+    let sent = call(
+        &mut person,
+        json!({"op":"send","thread":id,"text":"Read the replacement"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let record = finished(&mut person, id);
+    assert_eq!(record["cwd"], json!(book));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(record["turns"][0]["message"], "Read the replacement");
+    assert_eq!(list(&mut person).len(), 1);
+}
+
+#[test]
 fn person_launches_an_idle_project_and_a_fresh_plain_turn_once_across_restart() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");
