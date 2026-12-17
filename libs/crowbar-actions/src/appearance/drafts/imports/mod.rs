@@ -38,6 +38,26 @@ pub struct ImportSource {
     pub path: PathBuf,
 }
 
+impl ImportSource {
+    /// Select a reader for one file chosen in Theme Studio.
+    pub fn from_file(path: PathBuf) -> Result<Self, ActionError> {
+        let format = if path.ends_with(omarchy::FILE) {
+            ImportFormat::Omarchy
+        } else if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+        {
+            ImportFormat::Base16
+        } else {
+            return Err(ActionError::invalid_input(
+                "Choose an Omarchy colors.toml or a Base16 .yaml or .yml file.",
+            ));
+        };
+        Ok(Self { format, path })
+    }
+}
+
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
     let fields = serde_json::Map::deserialize(d)?;
     if fields.get("format").is_some_and(|v| !v.is_string()) {

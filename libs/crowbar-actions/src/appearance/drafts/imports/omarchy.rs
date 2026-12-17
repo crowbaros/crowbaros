@@ -4,7 +4,7 @@ use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Palette, backgrounds,
 use crowbar_theme::{Appearance, ThemeColors, color::Rgb, extract, mix, validation::public_label_issue};
 use std::path::Path;
 
-const FILE: &str = "colors.toml";
+pub(super) const FILE: &str = "colors.toml";
 const ANSI: [&str; 16] = [
     "background",
     "red",
