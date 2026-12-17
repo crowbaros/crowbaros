@@ -50,7 +50,7 @@ use std::{
     time::Duration,
 };
 
-use agent::{AgentController, AgentIntent, AgentViewSnapshot};
+use agent::{AgentIntent, AgentViewSnapshot};
 use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
@@ -253,8 +253,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::SendNotSent(message) => {
-                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SendNotSent { message }));
+            Event::SendNotSent { draft_key, message } => {
+                let effects = model.update(cx, |m, _| {
+                    m.agent.handle_intent(AgentIntent::SendNotSent { draft_key, message })
+                });
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -544,9 +546,8 @@ fn run() -> anyhow::Result<()> {
             None
         });
 
-    let agent_tx = agent::start_from_env(tx.carrying());
-    let agent_configured = agent_tx.is_some();
-    let agent_controller = AgentController::new(agent_configured);
+    let (agent_controller, agent_tx) = agent::start_from_env(tx.carrying());
+    let on_exit = agent_tx.clone();
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
         state: agent_controller.state().clone(),
         ..Default::default()
@@ -720,15 +721,19 @@ fn run() -> anyhow::Result<()> {
         .detach();
     });
 
+    if let Some(sender) = on_exit {
+        sender.flush_drafts();
+    }
     log::info!("SHELL exits: it quit, or has no layer left to draw");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::agent::AgentController;
     use super::{
-        AgentController, AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient,
-        apply_appearance, events, theme, theme_catalog, tick,
+        AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient, apply_appearance,
+        events, theme, theme_catalog, tick,
     };
     use gpui::AppContext;
     use std::io::ErrorKind;

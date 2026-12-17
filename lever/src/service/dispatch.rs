@@ -103,6 +103,14 @@ impl Service {
     ) -> wire::RequestOutcome {
         self.peers.request_sender = Some(sender);
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
+        if !is_person
+            && !is_tool
+            && value["op"] == "send"
+            && outcome.reply.as_ref().is_some_and(wire::ReplyFrame::is_error)
+            && let Some(key) = value.get("draft_key").and_then(|key| decode::draft_key(key).ok())
+        {
+            outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(key)));
+        }
         self.peers.request_sender = None;
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
@@ -221,6 +229,14 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
+        if (is_person || from_thread)
+            && matches!(
+                request,
+                ClientRequest::Send { draft_key: Some(_), .. } | ClientRequest::ResolveDraft { .. }
+            )
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
+        }
         if matches!(
             request,
             ClientRequest::CreateProjectCopy(_) | ClientRequest::ProjectCopies(_) | ClientRequest::CancelProjectCopy(_)
@@ -343,6 +359,7 @@ impl Service {
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
+            ClientRequest::ResolveDraft { key } => self.resolve_draft(key),
             ClientRequest::Send { .. }
             | ClientRequest::Resume { .. }
             | ClientRequest::Models { .. }
@@ -537,7 +554,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "remove-instance-secret"
         | "set-new-thread"
         | "terminal-text" => is_person,
-        "notified" | "review-parent" | "review-evidence" | "recheck" => !is_person,
+        "notified" | "review-parent" | "review-evidence" | "recheck" | "resolve-draft" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
     }

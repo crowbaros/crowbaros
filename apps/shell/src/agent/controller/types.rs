@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+mod drafts;
+
+pub(crate) use drafts::{DraftArchive, Submission};
+
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
@@ -286,10 +291,11 @@ pub(crate) enum ThreadAction {
 }
 
 /// Provenance metadata for a quote captured outside the current thread.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct QuoteSource {
     pub(crate) app_id: Option<String>,
     pub(crate) title: Option<String>,
+    #[serde(skip)]
     pub(crate) window_id: Option<String>,
     pub(crate) workspace: Option<u32>,
     pub(crate) url: Option<String>,
@@ -508,19 +514,19 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 /// One PNG image staged inside a quote card or composer draft before sending to Lever.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedImage {
     pub(crate) id: u64,
     pub(crate) mime_type: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) label: Option<String>,
-    pub(crate) data_base64: String,
+    pub(crate) data_base64: std::sync::Arc<str>,
     pub(crate) source_path: Option<String>,
 }
 
 /// One local document staged in the composer attachment strip before sending to Lever.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedDocument {
     pub(crate) id: u64,
     pub(crate) name: String,
@@ -570,7 +576,7 @@ pub(crate) struct GlobalQuoteInput {
 }
 
 /// One quoted excerpt paired with an optional comment, staged above the message box.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedQuote {
     pub(crate) id: u64,
     pub(crate) preview: String,
@@ -583,9 +589,8 @@ pub(crate) struct StagedQuote {
 }
 
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UnsentThreadDraft {
-    pub(crate) destination_chosen: bool,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
     pub(crate) effort: Option<String>,
     pub(crate) mode: Option<String>,
@@ -815,6 +820,7 @@ pub(crate) enum AgentIntent {
     /// A send the share worker held back from Lever, because the person
     /// stopped the Agent's hands or Fulcrum would not give them back.
     SendNotSent {
+        draft_key: Option<String>,
         message: String,
     },
     /// Stage a new quoted excerpt with an optional comment above the message box.
@@ -883,6 +889,7 @@ pub(crate) enum RootOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEffect {
     CloneRepository(super::super::types::CloneJob),
+    SaveDrafts(std::sync::Arc<DraftArchive>),
     SendLeverCommand(AgentCommand),
     /// Grants a human-verified Share in Fulcrum.
     GrantShare(ShareGrant),

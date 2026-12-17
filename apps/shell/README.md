@@ -916,7 +916,8 @@ historical behavior evidence, not a current Fedora workflow.
   title is named in. The drawer offers `add-project`, `project:<id>` for a
   known project and `choose-project` for an uncertain thread. A project
   heading has `project-heading:<id>` and `new-thread-in:<id>`, with
-  `project-details:<id>` when expanded. A draft has `draft-destination`.
+  `project-details:<id>` when expanded. Each unsent row keeps its
+  `draft:<number>` control across restarts. An open draft has `draft-destination`.
   The destination picker offers `destination:<id>` and `destination:none`.
   The project picker adds `project-source:new`, `project-source:folder`,
   `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
@@ -977,7 +978,26 @@ historical behavior evidence, not a current Fedora workflow.
   project. A terminal thread keeps its terminal's working directory.
   Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
-  Shift+Tab move among controls; Enter activates the focused control.
+  Shift+Tab move among controls. Enter activates the focused control.
+- A new thread reuses an empty draft at that destination. Once you type
+  a message, stage a quote or attach a file, **Threads** keeps a separate
+  **Draft** row for it. You can have several in the same project. Open a
+  row to keep typing, even with the harness turned off. A draft waits
+  for you to send it. A queued message already belongs to a thread.
+- After the shell or Lever restarts, the drawer restores the list or
+  draft you left open. Each draft keeps its destination, text, quotes,
+  attachments, harness and explicit Model, mode and effort choices.
+  A Model you leave to the harness can follow the folder's defaults.
+  If a choice is unavailable, choose another or return when it is available.
+- If the connection breaks on the first send, the drawer checks with
+  Lever. Until the check finishes, that draft keeps its destination.
+  You can still edit it or start a separate draft in another project.
+  A saved message opens in its thread if you stayed on that draft.
+  Text and attachments you added while waiting remain there for your
+  next message. If Lever received nothing, the draft stays ready for you
+  to send again. Recovery never sends a message or grants access.
+  If the drawer reports it cannot save drafts, keep the shell open and
+  check local storage before restarting.
 - A thread's waits that outlast their turn, and its schedules, are listed
   just above the message box, under a line that counts them and those held
   (`waits`), which folds the list away.

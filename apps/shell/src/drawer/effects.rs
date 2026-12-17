@@ -47,6 +47,7 @@ pub(crate) fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ShellEffect {
     CloneRepository(agent::types::CloneJob),
+    SaveDrafts(std::sync::Arc<agent::controller::DraftArchive>),
     SendLeverCommand(agent::types::AgentCommand),
     GrantShare(agent::ShareGrant),
     RevokeShare {
@@ -120,6 +121,7 @@ pub(super) enum RoutedEffect {
 pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
         AgentEffect::CloneRepository(job) => RoutedEffect::Shell(Box::new(ShellEffect::CloneRepository(job))),
+        AgentEffect::SaveDrafts(drafts) => RoutedEffect::Shell(Box::new(ShellEffect::SaveDrafts(drafts))),
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
         AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
         AgentEffect::RevokeShare {
@@ -282,8 +284,15 @@ const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was
 
 /// Tells the controller a queued send never reached Lever, so the composer
 /// stops waiting and the person can send it again.
-fn not_sent(tx: &crate::events::Sender, message: &str) {
-    let _ = tx.send(crate::events::Event::SendNotSent(message.to_string()));
+fn not_sent(tx: &crate::events::Sender, command: &agent::types::AgentCommand, message: &str) {
+    let draft_key = match command {
+        agent::types::AgentCommand::Send { draft_key, .. } => draft_key.clone(),
+        _ => None,
+    };
+    let _ = tx.send(crate::events::Event::SendNotSent {
+        draft_key,
+        message: message.to_owned(),
+    });
 }
 
 /// Executes one shell-level (non-drawer-view) effect. Returns `true` when
@@ -304,6 +313,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                     .read(cx)
                     .tx
                     .send(agent::AgentEvent::CloneFinished(job, Err(error)).into());
+            }
+            false
+        }
+        ShellEffect::SaveDrafts(drafts) => {
+            if let Some(tx) = &model.read(cx).agent_tx {
+                tx.save_drafts(drafts);
             }
             false
         }
@@ -415,13 +430,13 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             };
             enqueue_share_work(move || {
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                    return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                 }
                 if !apply_grants(&compositor, &tx, &grants) {
                     return;
                 }
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                    return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                 }
                 if let Some(agent_tx) = agent_tx {
                     agent_tx.dispatch(command);
@@ -437,7 +452,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             };
             enqueue_share_work(move || {
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                    return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                 }
                 // Apply share grants before resuming hands so a grant failure leaves hands stopped.
                 if !apply_grants(&compositor, &tx, &grants) {
@@ -447,17 +462,21 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 let resumed = {
                     let mut resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                        return not_sent(&tx, STOPPED_BEFORE_SEND);
+                        return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                     }
                     *resumed_epoch = epoch;
                     compositor.resume_agent()
                 };
                 if let Err(err) = resumed {
                     log::warn!("Resume agent hands before send failed: {err}");
-                    return not_sent(&tx, &format!("Could not give the Agent its hands back: {err}"));
+                    return not_sent(
+                        &tx,
+                        &command,
+                        &format!("Could not give the Agent its hands back: {err}"),
+                    );
                 }
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                    return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                 }
                 if let Some(agent_tx) = agent_tx {
                     agent_tx.dispatch(command);

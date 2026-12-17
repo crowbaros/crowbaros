@@ -285,6 +285,53 @@ fn upgrading_a_version_28_store_keeps_project_copies_and_adds_the_catalog() {
 }
 
 #[test]
+fn upgrading_a_version_29_store_keeps_the_catalog_and_copies_and_adds_draft_receipts() {
+    let dir = TempDir::new();
+    let cwd = dir.0.to_str().unwrap();
+    {
+        let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+        read_catalog(&mut svc, &handle, &mut log, cwd, "alpha", "high");
+        drop(svc);
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch(
+            "DROP TABLE draft_sends;
+             UPDATE meta SET value = '29' WHERE key = 'schema_version';
+             INSERT INTO projects (id, name) VALUES ('p-book', 'Book');
+             INSERT INTO project_copies (id,project,request_key,request,source_identity,branch,details)
+             VALUES ('copy-1','p-book','chapter','{}','book','first-chapter','{}');",
+        )
+        .unwrap();
+    }
+    let key = "b".repeat(32);
+    for expected_receipts in [0, 1] {
+        let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let (version, branch, receipts): (u32, String, i64) = db
+            .query_row(
+                "SELECT CAST(value AS INTEGER),branch,(SELECT count(*) FROM draft_sends)
+                 FROM meta, project_copies WHERE key = 'schema_version' AND id = 'copy-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert!(version >= 30);
+        assert_eq!(branch, "first-chapter");
+        assert_eq!(receipts, expected_receipts);
+        let models = json!({"op":"models","cwd":cwd});
+        let efforts = json!({"op":"efforts","cwd":cwd,"model":"alpha"});
+        let resolve = json!({"op":"resolve-draft","key":key});
+        let mut reply = |op| svc.handle_request(1, false, false, op, &mut log).reply.unwrap();
+        assert_eq!(reply(&models)["default"], "alpha");
+        assert_eq!(reply(&efforts)["efforts"][0]["id"], "high");
+        assert_eq!(
+            reply(&resolve),
+            json!({"reply":"draft-resolved","key":key,"thread":null})
+        );
+        assert_eq!(handle.spawns(), 0);
+    }
+}
+
+#[test]
 fn upgrading_a_version_27_store_is_repeatable_and_invalid_catalogs_are_misses() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.db");

@@ -43,14 +43,6 @@ impl AgentState {
         self.effort.as_deref()
     }
 
-    pub(crate) fn pending_model(&self) -> Option<&str> {
-        self.pending_model.as_deref()
-    }
-
-    pub(crate) fn pending_effort(&self) -> Option<&str> {
-        self.pending_effort.as_deref()
-    }
-
     pub(crate) fn offer_unsupported(&self) -> bool {
         self.offer_unsupported
     }

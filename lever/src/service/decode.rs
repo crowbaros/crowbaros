@@ -54,6 +54,7 @@ pub(super) struct ReviewCaller {
 pub(super) struct SendRequest {
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
+    pub(super) draft_key: Option<String>,
     pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
     pub(super) recheck: Option<String>,
@@ -75,6 +76,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            draft_key: None,
             project: None,
             thread: Some(thread.to_string()),
             text: text.to_string(),
@@ -105,6 +107,7 @@ impl SendRequest {
         Ok(Self {
             catalog_folder: None,
             retry_folders: None,
+            draft_key: None,
             recheck: None,
             project: None,
             thread: Some(thread.to_string()),
@@ -126,6 +129,7 @@ impl SendRequest {
 impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
+            draft_key: request.draft_key,
             project: match request.project {
                 Some(crate::store::ThreadProject::Chosen(id)) => Some(id),
                 _ => None,
@@ -172,6 +176,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadText { .. }
+        | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
@@ -489,6 +494,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::ReadTurns { thread, before }
         }
         "read-text" => read_text(value)?,
+        "resolve-draft" => ClientRequest::ResolveDraft {
+            key: draft_key(&value["key"])?,
+        },
         "send" => send(value)?.into(),
         "stop" => ClientRequest::Stop {
             thread: thread(value)?,
@@ -932,6 +940,13 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
+pub(super) fn draft_key(value: &Value) -> Decoded<String> {
+    match value.as_str() {
+        Some(key) if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(key.to_owned()),
+        _ => refused("Expected a draft key of 32 hexadecimal digits."),
+    }
+}
+
 fn send(value: &Value) -> Decoded<SendRequest> {
     let images = send_images(value)?;
     let documents = send_documents(value)?;
@@ -966,9 +981,18 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     };
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let shares = send_shares(value)?;
+    let draft_key = value
+        .get("draft_key")
+        .filter(|v| !v.is_null())
+        .map(draft_key)
+        .transpose()?;
+    if draft_key.is_some() && thread.is_some() {
+        return refused("Use a draft key only for the first message.");
+    }
     Ok(SendRequest {
         catalog_folder: None,
         retry_folders: None,
+        draft_key,
         recheck: None,
         project: project.map(crate::store::ThreadProject::Chosen),
         thread,
@@ -1159,6 +1183,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                draft_key: None,
                 project: None,
                 thread: some("t-1"),
                 text: "hello".into(),
@@ -1193,7 +1218,9 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
             },
+            ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                draft_key: Some("a".repeat(32)),
                 project: some("p-book"),
                 thread: None,
                 text: "hello".into(),
@@ -1547,6 +1574,16 @@ mod tests {
             ops_the_wire_defines(),
             "this test writes a request of every kind the wire defines"
         );
+    }
+
+    #[test]
+    fn an_explicit_null_draft_key_means_an_ordinary_send() {
+        let frame = json!({"op":"send", "thread":"t-one", "text":"Continue", "draft_key":null});
+        assert!(matches!(
+            request("send", &frame),
+            Ok(ClientRequest::Send { draft_key: None, .. })
+        ));
+        assert!(request("resolve-draft", &json!({"op":"resolve-draft","key":null})).is_err());
     }
 
     #[test]

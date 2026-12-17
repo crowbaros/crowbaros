@@ -21,6 +21,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) checking_start: bool,
+    pub(crate) checking_receipt: bool,
+    pub(crate) can_change_destination: bool,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
     pub(crate) removed_quotes: usize,
@@ -100,11 +102,17 @@ impl AgentController {
             checking_review: self.in_hand.review.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
+            checking_receipt: self.composer.checking_receipt,
+            can_change_destination: self.can_change_destination(),
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
-            attachment_notice: self.composer.attachment_notice.clone(),
+            attachment_notice: if self.composer.save_failed {
+                Some("Drafts could not be saved. Keep the shell open and check local storage.".into())
+            } else {
+                self.composer.attachment_notice.clone()
+            },
             draft_threads: self.composer.draft_thread_ids(),
             unsent_threads: self.composer.unsent_threads.clone(),
             active_unsent: self.composer.active_unsent.clone(),

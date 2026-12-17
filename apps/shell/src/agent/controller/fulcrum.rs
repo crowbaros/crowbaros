@@ -31,7 +31,7 @@ impl AgentController {
     }
 
     /// `thread`'s title, or an empty one where it has none yet.
-    fn thread_title(&self, thread: &str) -> String {
+    pub(super) fn thread_title(&self, thread: &str) -> String {
         let listed = self
             .state
             .threads()

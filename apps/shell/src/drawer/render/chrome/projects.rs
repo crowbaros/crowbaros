@@ -259,7 +259,7 @@ impl AgentSurface {
                     "draft-destination",
                     "",
                     ThreadAction::FindDestination { new_thread: false },
-                    !state.is_busy() && !proj.saving,
+                    controller.can_change_destination,
                     p,
                     cx,
                 )

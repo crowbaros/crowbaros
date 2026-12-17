@@ -237,7 +237,7 @@ pub(crate) fn normalize_image_bytes(
         width,
         height,
         label: Some(label),
-        data_base64,
+        data_base64: data_base64.into(),
         source_path,
     })
 }

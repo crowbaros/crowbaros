@@ -43,6 +43,13 @@ Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)
 stages a path or selection in the project, draft or thread you choose.
 The drawer can return to the source window or the thread's Agent workspace.
 
+The drawer keeps several **Draft** rows, even in one project. The shell
+restores their text, staged quotes and attachments, destination and choices
+after a restart. They remain editable without a harness. On reconnect
+the drawer [checks an interrupted first send](../../lever/README.md#resolve-draft)
+before the person can try again. The [draft check](../../lab/void/README.md#review-draft-recovery)
+exercises both sides of the acknowledgement.
+
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
 without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
 cover current work, clean local Git revisions, exclusions and failed

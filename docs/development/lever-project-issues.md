@@ -41,7 +41,7 @@ matter when splitting the proposal into issues.
 | --- | --- | --- |
 | [#1319](https://github.com/crowbaros/crowbaros/issues/1319) **1a. Open a folder and return to its project** | Existing thread records and folder picker | Create a folder or open an existing one. Add a second root. Reopen through an alias without duplicates. Preserve two projects with identical names. Restart with an empty project and one with only archived history. Associate known subfolders, suggest repository roots and offer a choice for ambiguous terminal work. Repeat the migration without changes to files or thread IDs. [Walkthrough and timings](lever-projects-2026-12-16.md) · [Folder recovery and contrast](lever-project-recovery-2026-12-16.md). |
 | [#1320](https://github.com/crowbaros/crowbaros/issues/1320) **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. [Walkthrough and timing](lever-project-starts-2026-12-16.md). |
-| [#1321](https://github.com/crowbaros/crowbaros/issues/1321) **1c. Keep several drafts through a restart** | 1b | Type in two drafts in the same project and one outside it. Include a quote, attachment and distinct choices. Restart the shell and Lever. Restore each draft exactly once. Disconnect just before and just after send acknowledgement. Reconcile the first turn without duplicating work or reviving a share. |
+| [#1321](https://github.com/crowbaros/crowbaros/issues/1321) **1c. Keep several drafts through a restart** | 1b | Type in two drafts in the same project and one outside it. Include a quote, attachment and distinct choices. Restart the shell and Lever. Restore each draft exactly once. Disconnect just before and just after send acknowledgement. Reconcile the first turn without duplicating work or reviving a share. [Draft recovery walkthrough](lever-project-drafts-2026-12-16.md). |
 | [#1322](https://github.com/crowbaros/crowbaros/issues/1322) **1d. Reach a request in folded work** | 1b | Group threads by project with compact rows, keyboard navigation and a global waiting count. Open the right request even when two threads use the same request ID. Withdraw it during navigation. Preserve the previous draft, reading position and focus. Share request identity and navigation with [L23](lever-issues.md#l23-go-from-the-agents-mark-to-a-waiting-child). |
 | [#1323](https://github.com/crowbaros/crowbaros/issues/1323) **1e. Enforce project history boundaries** | 1a | Exercise the person's list and the Agent's list and direct reads with two projects, overlapping folders and two unrelated threads without projects. Prevent disclosure through a guessed ID or stale link. Verify deliberate cross-project references and existing authorized task returns. Include these checks when enabling membership for Agent reads. [History walkthrough](lever-project-history-2026-12-16.md) and [folder and tool checks](lever-project-history-recheck-2026-12-16.md). |
 
@@ -53,6 +53,8 @@ harnesses different choices by directory. Record what each actually
 received, including whether a first message arrived at all.
 The [drawer check](../../lab/void/README.md#review-a-drawer-change)
 exercises the folder and first-turn paths with a local scripted Model.
+Run the [draft recovery check](../../lab/void/README.md#review-draft-recovery)
+separately for the restarts and interrupted sends in steps 5–7.
 
 1. Summon the Agent on a fresh desktop. Ask an ordinary question without
    choosing a project. Check where it ran.
@@ -74,8 +76,12 @@ exercises the folder and first-turn paths with a local scripted Model.
    and check **No project** and the home Models. Start a terminal thread
    at home and another in a CrowbarOS subfolder. Check that only the
    second belongs to CrowbarOS and keeps the exact subfolder.
-5. Switch to **Manuscript**, an ordinary folder. Ask a question there
-   and return to CrowbarOS. Verify both projects' selection and history.
+5. Prepare two drafts in the repository. Give them different harnesses,
+   Models and efforts. Add a quote and a document to one. Type a third
+   at home before the home Models arrive. Switch to **Manuscript**, an
+   ordinary folder. Ask a question there and return to CrowbarOS. Check
+   both projects' selection and history and three distinct **Draft** rows.
+   Reuse an empty draft without changing any started one.
    Run the [history check](../../lab/void/README.md#review-project-history)
    with two unrelated questions at home. Compare the person's rows with
    the Agent's count, titles, excerpts and direct reads. Paste one selected
@@ -85,15 +91,27 @@ exercises the folder and first-turn paths with a local scripted Model.
    source. Check that the verified parent still gets its assigned answer
    and that neither side can browse through the assignment. Repeat with
    search and Side when they land.
-6. Continue typing in the draft. Check the first keystroke, text, staged
-   material and destination.
-7. Fold CrowbarOS. Have a thread ask a question. Find it from the
+6. Hide and summon the drawer, pop it out and dock it. Type one letter
+   on each return. Turn off the harnesses. Restart Lever and the shell.
+   Read and edit all three drafts. Verify each appears once and keeps
+   its first keystroke, destination, choices and staged material. Turn
+   on just the first harness. Trying the other draft must leave it
+   editable. Check that no message was queued or sent.
+7. At home, stage a clipboard allowance and interrupt the first send
+   before delivery. Check that the draft remains and the allowance ends.
+   Edit it, send again and disconnect just before the acknowledgement
+   reaches the drawer. Restart the shell while disconnected. Reconnect,
+   then repeat with a fresh message and disconnect just after the
+   acknowledgement. Check one saved turn and one prompt per delivered
+   message, both untouched project drafts and no restored share or root
+   allowance. The home thread must use a compatible Model.
+8. Fold CrowbarOS. Have a thread ask a question. Find it from the
    summary, answer it and return. Only that request receives the answer.
-8. Restart Lever and the desktop. Recover the same projects, threads,
+9. Restart Lever and the desktop. Recover the same projects, threads,
    drafts and reading positions. Inspect interrupted work without replay.
-9. Repeat the essential paths using only the keyboard. Check accessible
-   names, focus order, escape and return. Include a folded heading's **+**.
-10. Repeat in narrow, wide and popped-out layouts in light and dark
+10. Repeat the essential paths using only the keyboard. Check accessible
+    names, focus order, escape and return. Include a folded heading's **+**.
+11. Repeat in narrow, wide and popped-out layouts in light and dark
     themes. Include the [scale and timing checks](#evidence-for-each-delivery).
 
 ## 2. The project drawer

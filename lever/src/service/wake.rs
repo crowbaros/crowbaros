@@ -145,7 +145,12 @@ impl Service {
             let outcome = match check {
                 ProjectCheck::Destination {
                     client, request, cwd, ..
-                } => self.checked_destination(client, *request, &cwd, result.destination, log),
+                } => {
+                    let key = request.draft_key();
+                    let mut outcome = self.checked_destination(client, *request, &cwd, result.destination, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
+                    outcome
+                }
                 ProjectCheck::Automatic { start, .. } => {
                     starts.push((start, result.destination));
                     continue;

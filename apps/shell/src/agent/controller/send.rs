@@ -5,23 +5,22 @@ use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
 impl AgentController {
-    pub(super) fn take_sent_quotes(&mut self, thread: &str) -> Option<(String, Vec<u64>)> {
-        let submitted_quotes = self.composer.submitted_quotes.take();
-        if let Some((key, ids)) = &submitted_quotes
+    pub(super) fn acknowledge_message(&mut self, thread: &str, open: bool) -> Option<String> {
+        if let Some(submission) = &self.composer.submitted
             && let Some(source) = self
                 .composer
                 .quotes
-                .get(key)
+                .get(&submission.owner)
                 .into_iter()
                 .flatten()
                 .rev()
-                .filter(|quote| ids.contains(&quote.id))
+                .filter(|quote| submission.quotes.contains(&quote.id))
                 .filter_map(|quote| quote.source.as_ref())
                 .find(|source| source.is_native_document())
         {
             self.desktop.remember_source(thread, source);
         }
-        submitted_quotes
+        self.composer.acknowledge(thread, open)
     }
 
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
@@ -339,11 +338,32 @@ impl AgentController {
         }
     }
 
+    pub(super) fn request_receipt(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = self.composer.pending_key()
+            && self.composer.waiting_for_save.is_none()
+            && !self.composer.checking_receipt
+            && self.state.connected()
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
+                key: key.to_owned(),
+            }));
+            self.composer.checking_receipt = true;
+        }
+    }
+
     pub(super) fn checking_start(&self) -> bool {
         self.fetches.checking_start()
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.composer.pending_key().is_some() {
+            if self.state.connected() && !self.state.sending() && !self.composer.checking_receipt {
+                self.state.clear_error();
+                self.request_receipt(effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+            }
+            return;
+        }
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
         let is_slash_command = !matches!(slash::typed(trimmed), slash::Typed::Words);
@@ -486,6 +506,9 @@ impl AgentController {
             );
             return;
         }
+        if thread.is_none() && is_slash_command {
+            self.composer.save_unsent_text(&self.state, &query);
+        }
         self.state.begin_sending();
         let (mode, model, effort) = if thread.is_none() {
             (
@@ -505,14 +528,16 @@ impl AgentController {
         let (shares, grants_before_send, route_via_share_worker) =
             self.shares.take_for_send(&self.state, &self.desktop, thread.as_deref());
 
-        let quote_ids: Vec<u64> = staged_quotes.iter().map(|q| q.id).collect();
-        let image_ids: Vec<u64> = staged_images.iter().map(|img| img.id).collect();
-        let document_ids: Vec<u64> = staged_documents.iter().map(|doc| doc.id).collect();
-        self.composer.submitted = Some((key.clone(), query));
-        self.composer.submitted_quotes = (!quote_ids.is_empty()).then_some((key.clone(), quote_ids));
+        let draft_key = self.composer.next_key(&key);
+        let submission = Submission {
+            key: draft_key.clone(),
+            owner: key,
+            text: query,
+            quotes: staged_quotes.iter().map(|q| q.id).collect(),
+            images: staged_images.iter().map(|img| img.id).collect(),
+            documents: staged_documents.iter().map(|doc| doc.id).collect(),
+        };
         self.composer.forget_removed_quotes();
-        self.composer.submitted_images = (!image_ids.is_empty()).then_some((key.clone(), image_ids));
-        self.composer.submitted_documents = (!document_ids.is_empty()).then_some((key, document_ids));
         self.composer.attachment_notice = None;
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
@@ -525,6 +550,7 @@ impl AgentController {
             AgentCommand::Recheck { thread, task, text }
         } else {
             AgentCommand::Send {
+                draft_key,
                 project: self.state.draft_project().cloned().map(Box::new),
                 thread,
                 instance,
@@ -537,21 +563,22 @@ impl AgentController {
                 documents,
             }
         };
-        if self.state.hands_stopped() {
+        let effect = if self.state.hands_stopped() {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.
             self.stop_unconfirmed = false;
-            effects.push(AgentEffect::ResumeAndSend {
+            AgentEffect::ResumeAndSend {
                 grants: grants_before_send,
                 command: cmd,
-            });
+            }
         } else if route_via_share_worker {
-            effects.push(AgentEffect::SendWithShare {
+            AgentEffect::SendWithShare {
                 grants: grants_before_send,
                 command: cmd,
-            });
+            }
         } else {
-            effects.push(AgentEffect::SendLeverCommand(cmd));
-        }
+            AgentEffect::SendLeverCommand(cmd)
+        };
+        self.composer.submit(submission, effect, effects);
         effects.push(AgentEffect::NotifyDrawer);
     }
 

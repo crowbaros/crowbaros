@@ -3172,6 +3172,12 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
+- The drawer can include a fresh `draft_key` of 32 hexadecimal digits on
+  a first message. Lever commits that key with the thread and its first
+  turn. A key already settled cannot start another turn. A refusal
+  names the key in `request` so an unrelated error cannot interrupt
+  the send. After a refusal or a lost reply, the drawer uses
+  [`resolve-draft`](#resolve-draft).
 - `project` is an optional saved project ID for a new thread only.
   Include its absolute primary path in `cwd`. Lever checks the folder's
   identity and saves the project, working directory and first turn
@@ -3303,6 +3309,28 @@ Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `sub
 `project-error`, `invalid-model`, `invalid-mode`, `invalid-effort`,
 `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
+
+#### `resolve-draft`
+
+Only the drawer can settle a first send. It asks about the key saved
+before the attempt, even if Lever or the drawer restarted.
+
+```json
+{"op":"resolve-draft","key":"0123456789abcdef0123456789abcdef"}
+```
+
+Lever returns the same key and the result of the attempt.
+
+```json
+{"reply":"draft-resolved","key":"0123456789abcdef0123456789abcdef","thread":"t-01a2b3c4d5e6"}
+```
+
+The thread ID means Lever saved the message. A `null` thread means
+Lever recorded that the attempt did not commit. Either answer closes
+the key against late delivery, including a pending folder check.
+Repeating the lookup returns the same answer. A storage error leaves
+the outcome unknown. Retry the lookup before allowing a fresh send.
+The lookup starts no harness, sends no prompt and grants no access.
 
 #### `unqueue`
 
@@ -3960,6 +3988,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   person's answer), and the starting mode. Its `meta` table keeps the schema's
   version; Lever does not open a database whose version is newer than its own,
   or that it cannot read, and leaves it as it is.
+  `draft_sends` keeps only the drawer's first-send key and the resulting
+  thread ID or `NULL`. The receipt survives thread deletion so that a
+  delayed send cannot recreate the thread. Unsent drafts stay with the shell.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning
