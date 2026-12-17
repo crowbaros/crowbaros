@@ -100,7 +100,7 @@ fn compact(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: Palette) ->
         };
         Some((range, tone))
     });
-    div().px(px(10.)).child(segment(sel, scope, text, "", accents))
+    div().p(px(6.)).child(segment(sel, scope, text, "", accents))
 }
 
 pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: Palette) -> Div {
@@ -109,9 +109,10 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
         .min_w_0()
         .flex()
         .flex_col()
-        .py(px(8.))
-        .text_size(px(style::UI))
-        .line_height(px(20.))
+        .px(px(6.))
+        .pb(px(6.))
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
         .text_color(rgb(p.text))
         .font_family("IBM Plex Mono");
     let lines = text.lines().take(MAX_ROWS + 1).collect::<Vec<_>>();
@@ -127,8 +128,8 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 let label = location(line);
                 body = body.child(
                     div()
-                        .px(px(12.))
-                        .py(px(4.))
+                        .px(px(6.))
+                        .py(px(7.))
                         .font(style::face())
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.muted))
@@ -140,10 +141,10 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
         let (sign, content) = line.split_at(1);
         let block = style::block_fill(p);
         let background = tone.map_or(block, |color| style::mix(block, color, 0.10));
-        let ink = crowbar_theme::ensure_contrast(tone.unwrap_or(p.muted), background, 4.5);
+        let ink = crowbar_theme::ensure_contrast(tone.unwrap_or(p.muted), background, 6.);
         let highlight = tone.and_then(|color| {
             let range = replacement(&lines, index)?;
-            let fill = style::mix(block, color, 0.28);
+            let fill = style::mix(block, color, 0.38);
             Some((
                 range,
                 HighlightStyle {
@@ -159,8 +160,8 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 .items_start()
                 .w_full()
                 .min_w_0()
-                .px(px(12.))
-                .py(px(3.))
+                .px(px(6.))
+                .py(px(4.))
                 .min_h(px(26.))
                 .bg(rgb(background))
                 .text_color(rgb(crowbar_theme::ensure_contrast(p.text, background, 4.5)))
