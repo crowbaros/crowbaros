@@ -1059,7 +1059,8 @@ historical behavior evidence, not a current Fedora workflow.
   reply. You can fork while the Agent works on a later turn. Before the
   first reply finishes, there is no reply to fork from. To start at an
   earlier reply, a question or a follow-up, open **…** on that message or
-  right-click it and choose **Branch from here**.
+  right-click it and choose **Branch from here**. An attached Side offers
+  neither until it is made independent.
 - The new thread opens with an empty message box in the same project or
   in **No project**. Follow **From** to the exact message and the link
   under it to return. The source keeps its draft, pending requests,
