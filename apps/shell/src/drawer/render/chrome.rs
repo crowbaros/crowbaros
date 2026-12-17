@@ -73,6 +73,12 @@ fn chosen(
         }))
 }
 
+/// Whether a thread's header has room for Fork, Act as root and Make a
+/// project as buttons of their own, not in a menu under More.
+pub(super) fn header_shows_actions(layout: Layout, beside_parent: bool, width: f32) -> bool {
+    layout == Layout::Split && !beside_parent && width >= 520.
+}
+
 /// Why one of the header's further actions cannot be taken now.
 pub(super) fn header_action_off(connected: bool) -> &'static str {
     if connected {
@@ -443,7 +449,8 @@ impl AgentSurface {
             .beside_parent()
             .filter(|_| view == View::Thread)
             .map(str::to_owned);
-        let split = layout == Layout::Split && back_to.is_none();
+        let beside_parent = back_to.is_some();
+        let split = layout == Layout::Split && !beside_parent;
         let titled = matches!(view, View::Thread | View::Form);
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -623,7 +630,7 @@ impl AgentSurface {
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        let show_actions = split && width >= 520.;
+        let show_actions = header_shows_actions(layout, beside_parent, width);
         if in_thread && show_actions {
             let can_root = state.connected();
             let why_not = header_action_off(state.connected());
@@ -921,6 +928,18 @@ impl AgentSurface {
         if keys.from_more.get() {
             window.focus(&keys.more, cx);
         } else {
+            self.focus_composer(window, cx);
+        }
+    }
+
+    /// Closes a header menu the header now shows as buttons of their own,
+    /// with the keyboard on the composer if it was in the menu.
+    pub(super) fn fold_header_menu(&mut self, keys: &HeaderMenuFocus, window: &mut Window, cx: &mut Context<Self>) {
+        let in_menu = keys.item_focused(window);
+        if self.model.read(cx).agent.header_menu_open() {
+            self.action(ThreadAction::HeaderMenu, window, cx);
+        }
+        if in_menu {
             self.focus_composer(window, cx);
         }
     }

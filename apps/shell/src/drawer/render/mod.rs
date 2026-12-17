@@ -231,6 +231,16 @@ impl Render for AgentSurface {
         } else {
             style::layout_for(viewport_width)
         };
+        let header_layout = if split { Layout::Split } else { layout };
+        let inline_actions = chrome::header_shows_actions(
+            header_layout,
+            view == View::Thread && state.beside_parent().is_some(),
+            main_width,
+        );
+        if controller.header_menu && inline_actions {
+            let keys = header_keys.clone();
+            cx.defer_in(window, move |this, w, cx| this.fold_header_menu(&keys, w, cx));
+        }
         let column = main_width.min(style::COLUMN_MAX);
         let changes = controller
             .changes
@@ -755,7 +765,7 @@ impl Render for AgentSurface {
                 HeaderContext {
                     beside: parent.is_some(),
                     width: main_width,
-                    layout: if split { Layout::Split } else { layout },
+                    layout: header_layout,
                     view,
                     mark: mark(),
                     palette: p,
@@ -1458,7 +1468,10 @@ impl Render for AgentSurface {
             )
             .children(self.selection_pill(state, p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
-            .children(self.header_menu_layer(&controller, &header_keys, p, cx))
+            .children(
+                self.header_menu_layer(&controller, &header_keys, p, cx)
+                    .filter(|_| !inline_actions),
+            )
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(self.request_layer(&controller, p, window, cx))

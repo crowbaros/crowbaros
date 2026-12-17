@@ -947,3 +947,24 @@ fn a_row_or_message_menu_replaces_the_header_menu(cx: &mut TestAppContext) {
         win.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn a_header_menu_closes_when_the_drawer_widens_to_show_its_actions(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    focus_more(&view, win);
+    assert_eq!(press(win, "enter").as_deref(), Some("Fork · Through reply 2"));
+    win.simulate_resize(size(px(1100.), px(860.)));
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(!header_menu_open(&view, win));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let roots = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Act as root"))
+        .map(|(_, n)| n.role())
+        .collect::<Vec<_>>();
+    assert_eq!(roots, [Role::Button]);
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
