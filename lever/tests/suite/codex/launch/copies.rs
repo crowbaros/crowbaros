@@ -252,6 +252,73 @@ fn existing_copy_requires_the_project_exact_path_both_identities_and_no_other_ow
 }
 
 #[test]
+fn a_direct_thread_can_undo_a_move_until_another_thread_claims_the_copy() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let copy = prepared(&mut peer, &project);
+    let path = copy_path(&copy);
+    let direct = send_in_mode(&mut peer, path, "read-only", "Read draft");
+    let from = json!({"project":null,"cwd":path});
+    let to = json!({"project":null,"cwd":dir.0});
+    let movement = json!({"op":"move-to-project","thread":direct,"turns":1,"from":from,"to":to});
+    let undo = json!({"op":"move-to-project","thread":direct,"turns":1,"from":to,"to":from});
+    let moved = call(&mut peer, movement.clone());
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+    let restored = call(&mut peer, undo.clone());
+    assert_eq!(restored["reply"], "project-saved", "{restored}");
+    let record = resume(&mut peer, &direct);
+    assert_eq!(record["cwd"], json!(path));
+    assert!(record.get("copy_id").is_none());
+    assert_eq!(call(&mut peer, movement)["reply"], "project-saved");
+    let claim = request(json!({"project":project,"workspace":{"type":"existing_copy","id":copy["id"]}}));
+    let claimed = call(&mut peer, claim);
+    assert_eq!(claimed["copy_id"], copy["id"], "{claimed}");
+    let alias = dir.0.join("Alias");
+    symlink(path, &alias).unwrap();
+    fs::create_dir(path.join("Notes")).unwrap();
+    for cwd in [path, &alias, &alias.join("Notes")] {
+        let mut denied = undo.clone();
+        denied["to"]["cwd"] = json!(cwd);
+        assert_eq!(call(&mut peer, denied)["code"], "project-error");
+    }
+    assert_eq!(resume(&mut peer, &direct)["cwd"], json!(dir.0));
+}
+
+#[test]
+fn project_folder_recovery_cannot_move_a_project_inside_a_claimed_copy() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    let edition = dir.0.join("Edition");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&edition).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let id = open(&mut peer, &root);
+    let project = open(&mut peer, &edition);
+    let direct = send_in_mode(&mut peer, &edition, "read-only", "Read edition");
+    wait_for_project(&mut peer, &direct, &project);
+    let copy = prepared(&mut peer, &id);
+    let path = copy_path(&copy);
+    let launch = request(json!({"project":id,"workspace":{"type":"existing_copy","id":copy["id"]}}));
+    assert_eq!(call(&mut peer, launch)["copy_id"], copy["id"]);
+    let nested = path.join("Notes");
+    fs::create_dir(&nested).unwrap();
+    let identity = |path: &Path| crowbar_protocol::lever::DirectoryIdentity::from(&fs::metadata(path).unwrap());
+    for target in [path, &nested] {
+        let change = json!({"op":"recover-project-folder","project":project,
+            "path":edition,"identity":identity(&edition),
+            "action":{"kind":"change","path":target,"identity":identity(target)}});
+        let refused = call(&mut peer, change);
+        assert_eq!(refused["code"], "project-error", "{refused}");
+        assert_eq!(resume(&mut peer, &direct)["cwd"], json!(edition));
+    }
+}
+
+#[test]
 fn moving_out_of_a_managed_copy_releases_it_and_undo_requires_the_same_available_copy() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");

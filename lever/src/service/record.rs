@@ -1021,10 +1021,11 @@ impl<'a> Recorder<'a> {
     pub(super) fn recover_project_folder(
         &self,
         request: &crowbar_protocol::lever::RecoverProjectFolder,
-        folder: &Folder,
+        recovered: &crate::project::RecoveredFolder,
         threads: &[crate::store::RecoveredThread],
     ) -> Result<Vec<WaitRecord>, ProjectError> {
-        self.store.recover_project_folder(request, folder, threads, unix_now())
+        self.store
+            .recover_project_folder(request, recovered, threads, unix_now())
     }
 
     pub(super) fn move_to_project(

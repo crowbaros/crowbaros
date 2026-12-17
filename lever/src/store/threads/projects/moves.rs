@@ -18,16 +18,8 @@ fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
 }
 
 impl Store {
-    fn copy_path(&self, cwd: &str) -> Result<bool, ProjectError> {
-        let state = self
-            .path()
-            .parent()
-            .ok_or_else(|| ProjectError::Storage("Cannot find the copies folder.".into()))?;
-        Ok(Path::new(cwd).starts_with(std::path::absolute(state)?.join("copies")))
-    }
-
     pub(crate) fn copy_for_move(&self, request: &MoveToProject) -> Result<Option<Box<CopyReturn>>, ProjectError> {
-        if !self.copy_path(&request.to.cwd)? {
+        if request.to.project.is_none() || !Path::new(&request.to.cwd).starts_with(self.copies_directory()?) {
             return Ok(None);
         }
         let unavailable = || ProjectError::Filesystem("The original copy changed or is already in use.".into());
@@ -60,7 +52,7 @@ impl Store {
         if copy.working.identity != identity || copy.working.path != request.to.cwd {
             return Err(unavailable());
         }
-        let other_folders = self.other_working_folders(&copy)?.ok_or_else(unavailable)?;
+        let other_folders = self.other_working_folders(&copy, None)?.ok_or_else(unavailable)?;
         Ok(Some(Box::new(CopyReturn {
             copy,
             fingerprint,
@@ -122,6 +114,7 @@ impl Store {
                 "The thread or project changed. Review the destination again.".into(),
             ));
         }
+        self.check_direct_folder(folders)?;
         let copy_id = if let Some(checked) = returning {
             let current = self.copy_for_move(request)?;
             if current.is_none_or(|current| {
@@ -135,13 +128,6 @@ impl Store {
             }
             Some(&checked.copy.id)
         } else {
-            if let Some(folder) = folders.first()
-                && self.copy_path(&folder.path)?
-            {
-                return Err(ProjectError::Filesystem(
-                    "Choose a folder outside the managed copies.".into(),
-                ));
-            }
             if let Some(id) = &request.to.project
                 && !candidates(&tx, folders)?.contains(id)
             {
@@ -232,11 +218,12 @@ impl Store {
     pub(crate) fn recover_project_folder(
         &self,
         request: &RecoverProjectFolder,
-        folder: &Folder,
+        recovered: &RecoveredFolder,
         threads: &[RecoveredThread],
         now: i64,
     ) -> Result<Vec<WaitRecord>, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
+        let folder = &recovered.folder;
         let owners = tx
             .prepare("SELECT project FROM project_folders WHERE path=?1 AND identity=?2 ORDER BY project")?
             .query_map(params![request.path, request.identity.0], |row| row.get::<_, String>(0))?
@@ -248,6 +235,7 @@ impl Store {
         }
         let mut held = Vec::new();
         if !folder.matches_saved(request) {
+            self.check_direct_folder(std::iter::once(folder).chain(&recovered.enclosing))?;
             let mut reviewed = request.shared.clone();
             reviewed.push(request.project.clone());
             reviewed.sort();

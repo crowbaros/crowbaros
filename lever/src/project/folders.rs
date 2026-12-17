@@ -19,6 +19,7 @@ pub(crate) struct Folder {
 
 pub(crate) struct RecoveredFolder {
     pub(crate) folder: Folder,
+    pub(crate) enclosing: Vec<Folder>,
     pub(crate) working: BTreeMap<String, PathBuf>,
 }
 
@@ -265,6 +266,10 @@ impl Folder {
         Ok(folder)
     }
 
+    fn enclosing(&self) -> Result<Vec<Self>, ProjectError> {
+        Path::new(&self.path).ancestors().skip(1).map(Self::inspect).collect()
+    }
+
     pub(crate) fn ancestors(cwd: &str) -> Vec<Self> {
         let path = Path::new(cwd);
         if !path.is_absolute() {
@@ -391,11 +396,7 @@ impl ProjectTarget {
         if expected.is_some_and(|path| path != Path::new(&folder.path)) {
             return Err(ProjectError::needs_choice());
         }
-        let enclosing = Path::new(&folder.path)
-            .ancestors()
-            .skip(1)
-            .map(Folder::inspect)
-            .collect::<Result<_, _>>()?;
+        let enclosing = folder.enclosing()?;
         Ok(PreparedProject {
             maker,
             cwd: text.to_owned(),
@@ -544,7 +545,15 @@ impl FolderJob {
                         working.insert(cwd, resolved);
                     }
                 }
-                CheckedFolders::Recovered(request, RecoveredFolder { folder, working })
+                let enclosing = folder.enclosing()?;
+                CheckedFolders::Recovered(
+                    request,
+                    RecoveredFolder {
+                        folder,
+                        enclosing,
+                        working,
+                    },
+                )
             }
             Self::Move(request, reserved, returning) => {
                 let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;

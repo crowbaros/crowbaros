@@ -71,9 +71,7 @@ impl Service {
             thread.session = self.project_session(&thread.id, &meta);
             thread.turn = meta.latest_turn;
         }
-        let held = self
-            .record()
-            .recover_project_folder(&request, &recovered.folder, &threads)?;
+        let held = self.record().recover_project_folder(&request, recovered, &threads)?;
         let mut broadcasts = self.moved_waits(&held);
         for thread in threads {
             broadcasts.extend(self.moved_thread(&thread.id, thread.turn, thread.cwd, log));
