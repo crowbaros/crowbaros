@@ -122,7 +122,6 @@ impl AgentSurface {
         } else {
             ("Changes", "Review file changes by turn", "file-diff")
         };
-        let tone = if open { style::accent_ink(p) } else { p.text };
         Some(
             self.button("change-view", "", ThreadAction::ChangeView, true, p, cx)
                 .flex_none()
@@ -130,20 +129,21 @@ impl AgentSurface {
                 .justify_center()
                 .aria_label(title)
                 .aria_expanded(open)
-                .text_color(rgb(tone))
+                .text_color(rgb(p.text))
                 .bg(rgb(style::block_fill(p)))
+                .when(open, |b| b.bg(rgb(style::mix(p.canvas, p.focus, 0.09))))
                 .border_color(rgb(style::mix(p.canvas, p.line, 0.4)))
                 .focus(|s| s)
                 .focus_visible(move |s| s.border_color(rgb(p.focus)))
                 .when(state.task_parent().is_none(), |button| {
                     button
-                        .w(px(112.))
-                        .when(!open, |b| b.child(icon(glyph, tone, 15.).mr(px(6.))))
+                        .w(px(128.))
+                        .child(icon(glyph, p.text, 15.).mr(px(6.)))
                         .child(title)
                 })
                 .when(state.task_parent().is_some(), |button| {
                     button
-                        .child(icon(glyph, tone, 15.))
+                        .child(icon(glyph, p.text, 15.))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
                 })
                 .when(open, |button| button.aria_keyshortcuts("Escape")),
