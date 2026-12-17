@@ -429,6 +429,9 @@ pub(crate) fn review_activity<'a>(
 impl ThreadRow {
     pub(crate) fn with_reviews(mut self, activity: Option<&ReviewActivity>, updated: i64, now: i64) -> Self {
         let Some(a) = activity else { return self };
+        if self.stand == Stand::Queued && (a.waiting > 0 || a.working > 0) {
+            self.prepend_note("Queued");
+        }
         if a.waiting > 0 {
             self.stand = Stand::Waiting;
         } else if a.working > 0 && self.stand != Stand::Waiting {
@@ -467,12 +470,16 @@ impl ThreadRow {
         if matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Draft;
         } else {
-            self.notes = Some(match self.notes.take() {
-                Some(existing) => format!("Draft  ·  {existing}"),
-                None => "Draft".to_string(),
-            });
+            self.prepend_note("Draft");
         }
         self
+    }
+
+    fn prepend_note(&mut self, note: &str) {
+        self.notes = Some(match self.notes.take() {
+            Some(existing) => format!("{note}  ·  {existing}"),
+            None => note.to_string(),
+        });
     }
 
     /// The row's name in the tree: everything the row shows, in words, with
@@ -756,6 +763,13 @@ mod tests {
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Queued);
         assert!(view.name().contains("1 review failed"));
+        for (children, stand) in [(&entries[..1], Stand::Working), (&entries[..2], Stand::Waiting)] {
+            let activity = review_activity(children, &drafts);
+            let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
+            assert_eq!(view.stand, stand);
+            assert!(view.notes.as_deref().unwrap().contains("Queued"), "{}", view.name());
+            assert!(view.name().contains("1 subagent"));
+        }
         parent.working = false;
         parent.queued = false;
         let mut mixed = entries;

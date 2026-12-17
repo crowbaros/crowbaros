@@ -865,13 +865,21 @@ impl AgentSurface {
                     .text_color(rgb(stand_color(&stand, p)))
                     .child(label),
             );
-        } else if !show_requests && !expanded && !group.threads.is_empty() {
+        } else if group.activity.links.is_empty() && !expanded && !group.threads.is_empty() {
+            let count = group.threads.len();
+            let unit = if count == 1 { "thread" } else { "threads" };
             line = line.child(
                 div()
+                    .id(SharedString::from(format!(
+                        "project-count:{}",
+                        group.id.unwrap_or("none")
+                    )))
+                    .role(Role::Label)
+                    .aria_label(format!("{count} {unit}"))
                     .flex_none()
                     .text_size(px(style::META))
                     .text_color(rgb(p.muted))
-                    .child(group.threads.len().to_string()),
+                    .child(count.to_string()),
             );
         }
         if let Some(project) = group.project {
