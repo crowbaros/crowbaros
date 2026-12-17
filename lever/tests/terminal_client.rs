@@ -1899,6 +1899,26 @@ fn a_terminal_refreshes_project_choices_after_refusal_and_waits_for_another_line
     assert_eq!(next["text"], "second");
     assert_eq!(next["expected_start"]["model"], "writer");
     assert_eq!(next["model"], "reader");
+    for code in ["invalid-model", "invalid-effort", "invalid-mode", "project-error"] {
+        write_framed(
+            &mut lever,
+            &json!({"reply":"error","code":code,"message":"Check the project."}),
+        );
+        writeln!(input, "check again").unwrap();
+        let refresh = read_framed(&mut lever);
+        assert_eq!(refresh["op"], "models", "{code}: {refresh}");
+        write_framed(
+            &mut lever,
+            &json!({"reply":"error","code":"project-error","message":"The folder is offline."}),
+        );
+        client.wait_for_err("The folder is offline.");
+        writeln!(input, "ready {code}").unwrap();
+        assert_eq!(read_framed(&mut lever)["op"], "models");
+        write_framed(&mut lever, &models("reader"));
+        let send = read_framed(&mut lever);
+        assert_eq!(send["text"], format!("ready {code}"));
+        assert_eq!(send["expected_start"]["model"], "reader");
+    }
     write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":1}));
     write_framed(&mut lever, &json!({"event":"done","thread":"t-1","turn":1}));
     drop(input);

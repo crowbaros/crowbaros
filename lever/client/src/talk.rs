@@ -171,7 +171,14 @@ fn turn(
             } else {
                 Ended::Failed
             },
-            selection: if thread.is_none() && *code == ErrorCode::ProjectError {
+            selection: if thread.is_none()
+                && matches!(
+                    code,
+                    ErrorCode::ProjectError
+                        | ErrorCode::InvalidModel
+                        | ErrorCode::InvalidEffort
+                        | ErrorCode::InvalidMode
+                ) {
                 NextSelection::RefreshProject
             } else {
                 NextSelection::Keep
@@ -1067,6 +1074,7 @@ pub(crate) fn repl(
     } else if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)? {
         return Ok(ended);
     }
+    let mut refresh_project = false;
     loop {
         if prompted {
             eprint!("> ");
@@ -1213,16 +1221,19 @@ pub(crate) fn repl(
         if line.trim().is_empty() {
             continue;
         }
+        if refresh_project && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
+        {
+            if ended != Ended::Failed {
+                return Ok(ended);
+            }
+            last = ended;
+            continue;
+        }
         let outcome = turn(lever, &mut thread, &selection, &line, &mut activity)?;
         last = outcome.ended;
-        match outcome.selection {
-            NextSelection::Keep => {}
-            NextSelection::Clear => selection = Selection::default(),
-            NextSelection::RefreshProject => {
-                if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)? {
-                    return Ok(ended);
-                }
-            }
+        refresh_project = matches!(outcome.selection, NextSelection::RefreshProject);
+        if matches!(outcome.selection, NextSelection::Clear) {
+            selection = Selection::default();
         }
     }
 }
