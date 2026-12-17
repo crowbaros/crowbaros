@@ -242,7 +242,9 @@ doesn't find Side threads in a general search of the project.
 **Branch from here** lets the person choose a particular message
 instead. Both leave the original thread and its draft in place.
 Starting an independent thread, even at another thread's request, gives
-the originating thread no power to stop it. Within a project the Agent
+the originating thread no power to stop it. Within a project, a main
+thread can send to or stop an independent thread through the same checks,
+with the person's approval outside Full access. Within a project the Agent
 can wait for an independent thread to finish its turn or need the person,
 then point back to that thread.
 
