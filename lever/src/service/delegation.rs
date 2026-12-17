@@ -542,7 +542,7 @@ impl Service {
         };
         let parent = (!source.independent).then_some(source.thread.as_str());
         let directory = self.review_directory(parent, &session.cwd, result)?;
-        if self.models_dir(instance, Some(&session.cwd)) != default_cwd()
+        if session.cwd != default_cwd()
             && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
         {
             return Err(refused("The review session is no longer in the checked folder."));

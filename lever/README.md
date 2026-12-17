@@ -3274,8 +3274,8 @@ first queued message against the same folder. Opening an unrelated
 project leaves the queue alone. Each message keeps its own folder
 check, including a retry queued behind another message. A message
 queued before Lever could check the folder stays queued if the folder
-becomes part of a project. Take it back with `unqueue`, check the destination
-and send it again.
+becomes part of a project. Take it back with `unqueue`, check the
+destination and send it again.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one
