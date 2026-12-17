@@ -318,6 +318,7 @@ impl Service {
         }
         let source = if let Some((thread, cwd)) = pending.caller.thread() {
             Some(LaunchCallerFolder {
+                thread: thread.to_owned(),
                 cwd: cwd.into(),
                 process: self
                     .thread_harness(thread)
