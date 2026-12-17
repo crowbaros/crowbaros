@@ -3493,8 +3493,10 @@ list or diff leaves the corresponding field out. Only the person can read
 these records, while the thread is in its original project and outside
 the archive. Deleting the turn removes its comparison.
 
-Lever skips links, Git metadata, ignored, sensitive and generated files,
-its own state and other projects nested inside the folder. Local ignore
+At both ends of the turn Lever resolves the working folder, including
+any alias, and checks the registered project folder's path and identity.
+Inside the project it skips links, Git metadata, ignored, sensitive and
+generated files, its own state and other nested projects. Local ignore
 rules also apply to tracked files because capture never reads the index.
 Workers have time and size limits. Each scan has half a second and can
 visit 16,384 entries and read 96 MiB. A turn can keep up to 128 changed
