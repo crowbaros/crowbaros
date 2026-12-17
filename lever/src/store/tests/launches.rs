@@ -471,7 +471,7 @@ fn upgrade_launch_schema(version: u32) {
         state: ThreadState::Idle,
         turn: None,
     };
-    let project_baseline = (version >= 32).then_some("workspace-write");
+    let project_baseline = (version >= 33).then_some("workspace-write");
     store
         .begin_launch(
             LaunchRecord {
@@ -491,7 +491,7 @@ fn upgrade_launch_schema(version: u32) {
             .execute_batch("ALTER TABLE thread_launches DROP COLUMN project_baseline;")
             .unwrap();
     }
-    if version < 33 {
+    if version < 34 {
         store
             .conn
             .execute_batch("ALTER TABLE queued DROP COLUMN requires_caller;")
