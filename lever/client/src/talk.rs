@@ -640,7 +640,13 @@ fn watch(
             if (only_requests
                 || matches!(
                     origin,
-                    Some(TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Review | TurnOrigin::Research)
+                    Some(
+                        TurnOrigin::Harness
+                            | TurnOrigin::TaskResult
+                            | TurnOrigin::Review
+                            | TurnOrigin::Research
+                            | TurnOrigin::Launch
+                    )
                 ))
                 && (turn.is_none() || ended.is_some())
             {

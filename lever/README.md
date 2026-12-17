@@ -3177,8 +3177,8 @@ first message, `turn`. A working receipt records acceptance. Lever
 checks the actual session before delivering the first message, even
 for a thread created idle. Replacing the working folder or one of its
 ancestors blocks delivery and retries, including after a restart.
-An Agent's first message has `"origin":"launch"`. Copied transcripts,
-titles and handoffs label it **Agent launch**. History, Shares and
+An Agent's first message has `"origin":"launch"`. The terminal,
+copied transcripts, titles and handoffs label it **Agent launch**. History, Shares and
 allowances stay behind.
 
 Use the same `request_id` and fields to retry after a disconnect or
@@ -3187,8 +3187,10 @@ and surface share a separate key space. Drawer draft keys belong only
 to [first sends](#resolve-draft). An identical launch retry returns
 the original link and starting choices. The person and an Agent with
 current access to the same project also get the state of the launch turn.
-For **No project**, the Agent gets the original receipt. The link grants
-no permission to list, read or wait for the other thread.
+For **No project**, the Agent gets the same acceptance receipt on
+the first call and each retry, even if the harness fails to start.
+The person can see the outcome in the thread. The link grants no
+permission to list, read or wait for the other thread.
 A conflicting key, changed destination or unavailable thread cannot
 start another copy of the work. To start different work use a fresh key.
 
