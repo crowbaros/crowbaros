@@ -423,7 +423,7 @@ impl Service {
                 }
                 if !super::requests::can_record_scope(&detail)
                     || self.mcp.confirmations.contains_key(&peer_id)
-                    || self.mcp.actions.contains_key(&peer_id)
+                    || self.pending_thread_calls().any(|other| other == peer_id)
                 {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }

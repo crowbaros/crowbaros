@@ -411,6 +411,37 @@ fn steering_has_a_deadline_and_an_unconfirmed_message_is_never_replayed() {
 }
 
 #[test]
+fn waiting_for_the_harness_keeps_the_callers_slot_until_the_steer_is_settled() {
+    let mut pair = Pair::new("full-access");
+    assert!(pair.begin(&pair.send("steer")).is_none());
+    let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+        unreachable!()
+    };
+    let stop = pair.stop();
+    let another = pair.begin(&stop).expect("the first call is still waiting");
+    assert_eq!(another["ok"], false);
+    assert!(another["text"].as_str().unwrap().contains("busy"));
+    for peer in TOOL + 1..TOOL + 16 {
+        assert!(
+            pair.service
+                .handle_request_from(peer, false, true, Some(pair.peer), &stop, &mut pair.log)
+                .reply
+                .is_none()
+        );
+    }
+    let over = pair
+        .service
+        .handle_request_from(TOOL + 16, false, true, Some(pair.peer), &stop, &mut pair.log);
+    assert!(over.reply.unwrap()["text"].as_str().unwrap().contains("busy"));
+    pair.harness
+        .push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    let outcome = pair.service.on_harness_readable(&mut pair.log);
+    assert_eq!(outcome.replies.len(), 1);
+    assert_eq!(result(&outcome.replies[0].message)["delivered"], "steered");
+    assert!(pair.begin(&stop).is_none());
+}
+
+#[test]
 fn a_refused_steer_has_one_result_even_if_the_harness_also_reports_uncertainty() {
     for expired in [false, true] {
         let mut pair = Pair::new("full-access");

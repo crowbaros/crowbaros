@@ -227,7 +227,7 @@ impl Service {
     fn check_launch(&mut self, peer: u64, launch: PendingLaunch) -> RequestOutcome {
         if self.mcp.launches.len() >= MAX_LAUNCHES
             || self.mcp.launches.contains_key(&peer)
-            || self.mcp.actions.contains_key(&peer)
+            || self.pending_thread_calls().any(|other| other == peer)
             || self.mcp.confirmations.contains_key(&peer)
         {
             return refused("Other launches are still being checked. Try again shortly.");
