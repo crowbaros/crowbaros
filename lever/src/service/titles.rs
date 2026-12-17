@@ -529,7 +529,7 @@ impl Service {
     /// line of the message. OpenCode titles its own sessions, and is not
     /// asked.
     pub(super) fn ask_for_first_title(&mut self, thread: &str, at: FirstTitleAt, log: &mut Log) -> Vec<Broadcast> {
-        if !self.titles.auto || !matches!(self.recorded().review_thread(thread), Ok(None)) {
+        if !self.titles.auto || !matches!(self.recorded().read_only_thread(thread), Ok(None)) {
             return Vec::new();
         }
         let timing = self
@@ -1051,6 +1051,7 @@ mod tests {
         ThreadRecord {
             copy: None,
             project: None,
+            side: None,
             parent: None,
             id: "t-1".into(),
             title: title.into(),

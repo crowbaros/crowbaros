@@ -2497,6 +2497,7 @@ Both tools require a live main turn in OpenCode, Codex or Claude Code
 with caller verification. A subagent, an attached reviewer, a Plan or
 read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
+A reviewer's thread and a Side, attached or promoted, are never destinations.
 A thread ID, a link or two threads without a project give no authority.
 An independent launch gives its caller no extra control or history access.
 The first send to an idle launch still checks the original folder and the

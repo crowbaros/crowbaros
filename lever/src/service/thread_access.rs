@@ -140,7 +140,7 @@ impl ThreadPermit {
             && service.instance_config(&self.instance.id) == Some(&self.instance)
             && !record.being_deleted(&self.target)
             && !record.stop_pending(Some(&self.target))
-            && record.review_thread(&self.target).is_ok_and(|r| r.is_none())
+            && record.read_only_thread(&self.target).is_ok_and(|r| r.is_none())
             && service.review_slot(&self.target).is_none()
             && !service.session_change_pending(&self.target)
             && service.pending_share_alias(&self.target) == self.alias

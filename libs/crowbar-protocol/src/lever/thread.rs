@@ -20,6 +20,33 @@ pub const PROMOTION_EXPLANATION: &str = "Work here and in attached threads will 
     The parent keeps the original task and can still receive its result once.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SideContext {
+    Checking,
+    Handoff,
+    Native,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideOrigin {
+    pub thread: String,
+    pub turn: u64,
+    pub independent: bool,
+    pub context: SideContext,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideSource {
+    pub thread: String,
+    pub cwd: String,
+    pub project: Option<String>,
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
@@ -215,6 +242,8 @@ pub struct ThreadSummary {
     pub project_choices: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Box<TaskParent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Box<SideOrigin>>,
     #[serde(default)]
     pub archived: bool,
     pub thread: String,
@@ -896,6 +925,8 @@ pub struct ResumedWire {
     pub suggestion: Option<PromptSuggestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Box<TaskParent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Box<SideOrigin>>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

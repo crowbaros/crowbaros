@@ -356,6 +356,20 @@ pub struct ImportedTurn {
     pub origin: Option<TurnOrigin>,
 }
 
+#[derive(Debug)]
+pub struct NativeFork {
+    pub session: String,
+    pub continuation_key: String,
+    pub turns: Vec<ForkTurn>,
+}
+
+#[derive(Debug)]
+pub struct ForkTurn {
+    pub reference: String,
+    pub message: String,
+    pub answer: String,
+}
+
 /// Harness-agnostic history read when opening an externally-started thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionHistory {
@@ -829,6 +843,12 @@ pub trait Harness {
     }
 
     fn prepare_access(&mut self, _mode: &str, _launch: Option<LaunchSession>) {}
+
+    fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
+
+    fn forked_session(&self, _session: &str) -> bool {
+        false
+    }
 
     fn prepare_prompt_access(&mut self, _check: PromptCheck) -> std::task::Poll<()> {
         std::task::Poll::Ready(())

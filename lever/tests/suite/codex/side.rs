@@ -1,0 +1,243 @@
+use super::*;
+
+fn request(parent: &str, key: usize, text: &str) -> Value {
+    json!({"op":"ask-side","source":{"thread":parent,"instance":"fixture","cwd":"/tmp",
+        "model":"fixture","effort":"high","project":null},"draft_key":format!("{key:032x}"),"text":text})
+}
+
+fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
+    std::fs::write(dir.join("with-forks"), "").unwrap();
+    let (lever, _, parent) = review_parent(dir);
+    let peer = handshake(&lever.surface);
+    (lever, peer, parent)
+}
+
+fn ask(peer: &mut UnixStream, parent: &str, key: usize, text: &str) -> String {
+    let reply = call(peer, request(parent, key, text));
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    assert_eq!(reply["turn"], 1);
+    reply["thread"].as_str().unwrap().into()
+}
+
+fn history(dir: &Path, thread: &str) -> Vec<Value> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(format!("native-{thread}.json"))).unwrap()).unwrap()
+}
+
+#[test]
+fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
+    let dir = TempDir::new();
+    let (mut lever, mut drawer, parent) = setup(&dir.0);
+    let before = resume(&mut drawer, &parent);
+    let child = ask(&mut drawer, &parent, 1, "Why?");
+    let events = turn_events(&mut drawer, &child, 1);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    let saved = resume(&mut drawer, &child);
+    assert_eq!(
+        saved["side"],
+        json!({"thread":parent,"turn":1,"independent":false,"context":"native"}),
+        "{saved}"
+    );
+    assert!(saved.get("parent").is_none());
+    assert_eq!(saved["mode"], "read-only+never");
+    for field in ["cwd", "instance", "model", "effort"] {
+        assert_eq!(saved[field], before[field], "{field}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Why?\n");
+    let forked = history(&dir.0, &child);
+    assert_eq!(forked.len(), 2);
+    assert_eq!(forked[0], history(&dir.0, &parent)[0]);
+    assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
+    assert_eq!(
+        call(&mut drawer, json!({"op":"tasks","thread":parent}))["tasks"],
+        json!([])
+    );
+    assert_eq!(call(&mut drawer, request(&parent, 1, "Why?"))["code"], "refused");
+    drop(drawer);
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    assert_eq!(
+        call(&mut drawer, json!({"op":"resolve-draft","key":format!("{:032x}",1)}))["thread"],
+        child
+    );
+    assert_eq!(resume(&mut drawer, &child)["side"], saved["side"]);
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Follow up"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut drawer, &child, 2);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Why?\nFollow up\n"
+    );
+    assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
+}
+
+fn wait_for_text(peer: &mut UnixStream, thread: &str) {
+    read_until(peer, |v| {
+        v["thread"] == thread && v["event"] == "text" && v["text"] == "waiting"
+    });
+}
+
+fn stop(peer: &mut UnixStream, thread: &str) {
+    let reply = call(peer, json!({"op":"stop","thread":thread}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    crate::common::wait_until("the stopped turn", || {
+        resume(peer, thread)["turns"].as_array().unwrap().last().unwrap()["state"] == "stopped"
+    });
+}
+
+#[test]
+fn a_side_question_during_work_gets_a_snapshot_and_stop_follows_attachment() {
+    let dir = TempDir::new();
+    let (mut lever, mut drawer, parent) = setup(&dir.0);
+    let mut main = handshake(&lever.person);
+    send(&mut main, Some(&parent), "wait");
+    wait_for_text(&mut main, &parent);
+    let one = ask(&mut drawer, &parent, 1, "wait");
+    wait_for_text(&mut drawer, &one);
+    let saved = resume(&mut drawer, &one);
+    assert_eq!(saved["side"]["context"], "handoff");
+    assert_eq!(saved["side"]["turn"], 2);
+    assert_eq!(saved["turns"][0]["message"], "wait");
+    let prompt = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
+    assert!(prompt.starts_with("<thread-history>"), "{prompt}");
+    assert!(
+        prompt.contains("Private parent question") && prompt.contains("answered"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Turn 2 (working)") && prompt.contains("Agent: waiting"),
+        "{prompt}"
+    );
+    assert!(prompt.ends_with("</thread-history>\n\nwait\n"), "{prompt}");
+    let two = ask(&mut drawer, &parent, 2, "wait");
+    wait_for_text(&mut drawer, &two);
+    stop(&mut drawer, &one);
+    assert_eq!(resume(&mut main, &parent)["turns"][1]["state"], "working");
+    assert_eq!(resume(&mut drawer, &two)["turns"][0]["state"], "working");
+    let three = ask(&mut drawer, &parent, 3, "wait");
+    wait_for_text(&mut drawer, &three);
+    assert_eq!(
+        call(&mut drawer, json!({"op":"promote-side","thread":three,"parent":one}))["code"],
+        "refused"
+    );
+    let promotion = call(&mut drawer, json!({"op":"promote-side","thread":three,"parent":parent}));
+    assert_eq!(promotion["reply"], "ok", "{promotion}");
+    stop(&mut main, &parent);
+    crate::common::wait_until("the attached Side to stop", || {
+        resume(&mut drawer, &two)["turns"][0]["state"] == "stopped"
+    });
+    let record = resume(&mut drawer, &three);
+    assert_eq!(record["turns"][0]["state"], "working");
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["side"]["independent"], true);
+    stop(&mut drawer, &three);
+    drop(drawer);
+    drop(main);
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    for thread in [&one, &two, &three] {
+        let saved = resume(&mut drawer, thread);
+        assert_eq!(saved["side"]["thread"], parent);
+        assert_eq!(saved["side"]["independent"], thread == &three);
+        assert_eq!(saved["turns"][0]["state"], "stopped");
+    }
+    assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
+    for marker in [
+        "foreign-text",
+        "foreign-turn",
+        "foreign-folder",
+        "foreign-source",
+        "unsupported-fork",
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut drawer, parent) = setup(&dir.0);
+        std::fs::write(dir.0.join(marker), "").unwrap();
+        let child = ask(&mut drawer, &parent, 1, "Explain");
+        let events = turn_events(&mut drawer, &child, 1);
+        assert_eq!(text_of(&events), "answered", "{marker} {events:?}");
+        let saved = resume(&mut drawer, &child);
+        assert_eq!(saved["side"]["context"], "handoff", "{marker}");
+        assert_eq!(saved["mode"], "read-only+never");
+        let prompt = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
+        assert!(prompt.contains("Private parent question") && prompt.contains("answered"));
+        assert!(prompt.ends_with("</thread-history>\n\nExplain\n"));
+        assert!(!prompt.contains("unverified"));
+        assert!(
+            std::fs::read_to_string(dir.0.join("review-sessions"))
+                .unwrap()
+                .ends_with("thread/start\n")
+        );
+    }
+}
+
+#[test]
+fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() {
+    for marker in [
+        "attached",
+        "alias",
+        "has-goal",
+        "unknown-origin",
+        "different-model",
+        "different-effort",
+        "extra-network",
+        "writable",
+        "active-tool",
+        "required-approval",
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut drawer, parent) = setup(&dir.0);
+        std::fs::write(dir.0.join(marker), "").unwrap();
+        let child = ask(&mut drawer, &parent, 1, "Withheld question");
+        let events = turn_events(&mut drawer, &child, 1);
+        assert!(
+            matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
+            "{marker} {events:?}"
+        );
+        assert!(!dir.0.join("reviews").exists(), "{marker}");
+        assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
+    let dir = TempDir::new();
+    let (lever, mut drawer, parent) = setup(&dir.0);
+    let mut person = handshake(&lever.person);
+    let ask = request(&parent, 1, "Question");
+    assert_eq!(call(&mut person, ask.clone())["code"], "unsupported");
+    for key in ["mode", "shares", "context", "images", "documents", "project"] {
+        let mut bad = ask.clone();
+        bad[key] = json!("unexpected");
+        let reply = call(&mut drawer, bad);
+        assert_eq!(reply["code"], "invalid-request", "{key} {reply}");
+    }
+    for key in ["cwd", "instance", "model", "effort", "project"] {
+        let mut bad = ask.clone();
+        bad["source"][key] = json!("outdated");
+        let reply = call(&mut drawer, bad);
+        assert_eq!(reply["code"], "refused", "{key} {reply}");
+        assert_eq!(reply["request"], ask["draft_key"]);
+    }
+    assert!(!dir.0.join("review-opened").exists());
+    let child = call(&mut drawer, ask)["thread"].as_str().unwrap().to_owned();
+    turn_events(&mut drawer, &child, 1);
+    for mut request in [
+        json!({"op":"send","mode":"danger-full-access+never","text":"Wider"}),
+        json!({"op":"send","text":"Another","model":"other"}),
+        json!({"op":"send","text":"Another","effort":"low"}),
+        json!({"op":"send","cwd":"/","text":"Another"}),
+    ] {
+        request["thread"] = json!(child);
+        let reply = call(&mut drawer, request);
+        assert_eq!(reply["reply"], "error", "{reply}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Question\n");
+}

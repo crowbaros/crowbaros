@@ -108,6 +108,13 @@ impl Codex {
             _ => {}
         }
         if let Some(error) = error {
+            if matches!(task, Pending::ForkScope | Pending::ForkTurns)
+                || matches!(task, Pending::Open)
+                    && self.protocol.fork.is_some()
+                    && matches!(error["code"].as_i64(), Some(-32602..=-32601))
+            {
+                return self.open(None);
+            }
             let msg = error["message"].as_str().unwrap_or_default();
             if matches!(task, Pending::Open) && msg.contains("already has an active writer") {
                 return Err("Close this session in the other Codex client, then send again. If the Codex daemon still holds it, wait for it to release the session.".into());
@@ -186,6 +193,29 @@ impl Codex {
             Pending::Requirements(access) => {
                 self.checked_access(*access, &result)?;
             }
+            Pending::ForkScope => {
+                let Some(fork) = &self.protocol.fork else { return Ok(()) };
+                if let Some(params) = fork::history_query(fork, &self.protocol.cwd, &result) {
+                    self.call("thread/turns/list", params, Pending::ForkTurns);
+                } else {
+                    self.open(None)?;
+                }
+            }
+            Pending::ForkTurns => {
+                let Some(fork) = &self.protocol.fork else { return Ok(()) };
+                let last = result["data"]
+                    .as_array()
+                    .and_then(|turns| fork::verified_boundary(fork, turns));
+                self.open(last)?;
+            }
+            Pending::ForkGoal(opened) => {
+                if result.get("goal") != Some(&Value::Null) {
+                    return Err(
+                        "Codex could not confirm an independent fork without a goal. No message was sent.".into(),
+                    );
+                }
+                self.verify_opened(*opened)?;
+            }
             Pending::Scope => {
                 let p = &mut self.protocol;
                 let rows = result["data"]
@@ -206,7 +236,7 @@ impl Codex {
                 if matches!(p.work, Some(Work::History)) {
                     self.history_page(None);
                 } else {
-                    self.open()?;
+                    self.open(None)?;
                 }
             }
             Pending::History => {
@@ -229,20 +259,15 @@ impl Codex {
                 self.finish_control(text);
             }
             Pending::Open => {
-                if let Some(review) = &self.protocol.review {
-                    review.verify(&result)?;
-                    let sid = required(&result["thread"], "id")?;
-                    if self.protocol.loading.as_deref().is_some_and(|old| old != sid) {
-                        return Err("Codex resumed a different review session.".into());
-                    }
-                    self.protocol.loading = Some(sid.into());
+                if let Some(fork) = &self.protocol.fork {
+                    let sid = fork::verify(fork, &self.protocol.cwd, &result)?;
                     self.call(
-                        "mcpServerStatus/list",
+                        "thread/goal/get",
                         json!({"threadId":sid}),
-                        Pending::ReviewTools(Box::new(result)),
+                        Pending::ForkGoal(Box::new(result)),
                     );
                 } else {
-                    self.ready(&result)?;
+                    self.verify_opened(result)?;
                 }
             }
             Pending::ReviewTools(opened) => {
@@ -262,6 +287,25 @@ impl Codex {
             | Pending::Unsubscribe => {}
         }
         Ok(())
+    }
+
+    fn verify_opened(&mut self, result: Value) -> Result<(), String> {
+        if let Some(review) = &self.protocol.review {
+            review.verify(&result)?;
+            let sid = required(&result["thread"], "id")?;
+            if self.protocol.loading.as_deref().is_some_and(|old| old != sid) {
+                return Err("Codex resumed a different review session.".into());
+            }
+            self.protocol.loading = Some(sid.into());
+            self.call(
+                "mcpServerStatus/list",
+                json!({"threadId":sid}),
+                Pending::ReviewTools(Box::new(result)),
+            );
+            Ok(())
+        } else {
+            self.ready(&result)
+        }
     }
 
     fn bind_turn(&mut self, id: &str) {
@@ -727,8 +771,18 @@ impl Codex {
                     self.submit()?;
                 } else if p.loading.is_some() {
                     self.scope();
+                } else if let Some(fork) = &p.fork
+                    && p.account.as_deref() == Some(fork.continuation_key.as_str())
+                {
+                    let source = fork.session.clone();
+                    self.call(
+                        "thread/list",
+                        json!({"includedThreadIds":[source],
+                        "sourceKinds":["cli","appServer","vscode"],"currentAccountOnly":true,"modelProviders":[]}),
+                        Pending::ForkScope,
+                    );
                 } else {
-                    self.open()?;
+                    self.open(None)?;
                 }
             }
             _ => {}
@@ -736,13 +790,24 @@ impl Codex {
         Ok(())
     }
 
-    fn open(&mut self) -> Result<(), String> {
+    fn open(&mut self, last_turn: Option<&str>) -> Result<(), String> {
         let p = &mut self.protocol;
         let Some(Work::Open { servers, .. }) = &p.work else {
             return Ok(());
         };
+        if last_turn.is_none() {
+            p.fork = None;
+        }
         let mut params = json!({"cwd":p.cwd});
-        let method = if let Some(sid) = &p.loading {
+        let method = if let (Some(fork), Some(last)) = (&p.fork, last_turn) {
+            params["threadId"] = json!(fork.session);
+            params["lastTurnId"] = json!(last);
+            params["attachToSource"] = json!(false);
+            params["deferGoalContinuation"] = json!(true);
+            params["ephemeral"] = json!(false);
+            params["excludeTurns"] = json!(false);
+            "thread/fork"
+        } else if let Some(sid) = &p.loading {
             params["threadId"] = json!(sid);
             params["excludeTurns"] = json!(true);
             "thread/resume"
@@ -802,7 +867,10 @@ impl Codex {
         if p.loading.as_deref().is_some_and(|old| old != sid) {
             return Err("Codex resumed a different session.".into());
         }
-        let method = if p.loading.is_some() {
+        p.forked = p.fork.take().is_some();
+        let method = if p.forked {
+            "thread/fork"
+        } else if p.loading.is_some() {
             "thread/resume"
         } else {
             "thread/start"

@@ -2,6 +2,7 @@ mod access;
 mod discovery;
 mod events;
 mod extras;
+mod fork;
 mod requests;
 mod review;
 mod setup;
@@ -116,6 +117,8 @@ struct Protocol {
     cwd: String,
     session: Option<String>,
     loading: Option<String>,
+    fork: Option<crate::harness::NativeFork>,
+    forked: bool,
     model: Option<String>,
     effort: Option<EffortSelector>,
     mode: String,
@@ -188,6 +191,9 @@ enum Pending {
     Config,
     Requirements(Box<Access>),
     Scope,
+    ForkScope,
+    ForkTurns,
+    ForkGoal(Box<Value>),
     Open,
     ReviewTools(Box<Value>),
     History,
@@ -266,6 +272,7 @@ impl Protocol {
         let thread_id = self.thread.clone();
         let message = message.to_string();
         self.loading = None;
+        self.fork = None;
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
                 cwd,
@@ -480,8 +487,18 @@ impl Harness for Codex {
     fn allows_fresh_fallback(&self) -> bool {
         false
     }
+    fn prepare_fork(&mut self, history: Option<crate::harness::NativeFork>) {
+        self.protocol.fork = history;
+    }
+    fn forked_session(&self, session: &str) -> bool {
+        self.protocol.forked && self.protocol.session.as_deref() == Some(session)
+    }
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
         let p = &mut self.protocol;
+        p.forked = false;
+        if existing.is_some() || self.unsaved {
+            p.fork = None;
+        }
         tid.clone_into(&mut p.thread);
         cwd.clone_into(&mut p.cwd);
         p.work = Some(Work::Open {
@@ -532,6 +549,7 @@ impl Harness for Codex {
         self.protocol.launch = None;
         self.protocol.checked_prompt = None;
         self.protocol.loading = None;
+        self.protocol.fork = None;
         self.protocol.extras = Extras::default();
     }
     fn cancel_suggestion(&mut self) {

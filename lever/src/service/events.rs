@@ -538,10 +538,11 @@ impl Service {
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
-        let protected = self
-            .turns
-            .working_turn(thread_id)
-            .is_some_and(|active| active.task_context.is_some() || active.launch.is_some());
+        let protected = self.review_slot(thread_id).is_some()
+            || self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.task_context.is_some() || active.launch.is_some());
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id)
             || (protected && !self.task_session_available(scope_instance, thread_id, session_id))
         {
@@ -562,7 +563,7 @@ impl Service {
 
         if self.review_slot(thread_id).is_some()
             && let Some(active) = self.turns.working_turn(thread_id)
-            && !active.from_person
+            && (!active.from_person || !matches!(self.recorded().side_origin(thread_id), Ok(None)))
             && let Some(expected) = &active.existing_session_id
             && (afresh || expected != session_id)
         {

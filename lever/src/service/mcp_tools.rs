@@ -215,7 +215,7 @@ impl Service {
             && self
                 .thread_harness(thread)
                 .is_some_and(|h| h.review_calls_ready() == std::task::Poll::Ready(true))
-            && matches!(self.recorded().review_thread(thread), Ok(None))
+            && matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over

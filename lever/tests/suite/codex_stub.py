@@ -16,7 +16,10 @@ cli = (home / "session_index.jsonl").exists()
 sid = "native-cli" if cli else f"native-{owner}"
 if owner and (home / "reuse-session").exists():
     sid = (home / "reuse-session").read_text()
-turn = 0
+forks = (home / "with-forks").exists() and owner and not cli
+history = home / (sid + ".json")
+turns = json.loads(history.read_text()) if forks and history.exists() else []
+turn = len(turns)
 ready = False
 review = "agents.enabled=false" in sys.argv
 if review:
@@ -91,6 +94,11 @@ def council_summary(text):
 
 
 def done(text, status="completed"):
+    if forks:
+        turns.append({"id": str(turn), "status": status, "items": [
+            {"type": "userMessage", "content": prompt},
+            {"type": "agentMessage", "text": text}]})
+        history.write_text(json.dumps(turns))
     if text:
         emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=text)
         for _ in range(2):
@@ -226,6 +234,14 @@ for line in sys.stdin:
             (home / "checking-review").touch()
             while (home / "hold-review").exists():
                 time.sleep(.01)
+    elif method == "thread/turns/list" and forks:
+        assert params["sortDirection"] == "asc" and params["itemsView"] == "full"
+        saved = json.loads((home / (params["threadId"] + ".json")).read_text())
+        if (home / "foreign-turn").exists():
+            saved[0]["id"] = "different"
+        if (home / "foreign-text").exists():
+            saved[0]["items"][1]["text"] = "unverified"
+        result = {"data": saved, "nextCursor": None}
     elif method == "thread/turns/list":
         (home / "history-read").touch()
         assert cli and params["threadId"] == sid and params["sortDirection"] == "asc"
@@ -257,13 +273,26 @@ for line in sys.stdin:
                 send(id=i, result={"data": [{"id": sid, "cwd": "/tmp", "source": "cli",
                                              "name": "In a terminal", "updatedAt": 200 if (home/"new-turn").exists() else 100}]})
             continue
+        if forks and params["includedThreadIds"] != [sid]:
+            assert params["currentAccountOnly"]
+            [source] = params["includedThreadIds"]
+            scope = {"id": source, "source": "appServer", "cwd": "/tmp", "ephemeral": False}
+            if (home / "foreign-folder").exists():
+                scope["cwd"] = "/other"
+            if (home / "foreign-source").exists():
+                scope["source"] = "unknown"
+            send(id=i, result={"data": [scope]})
+            continue
         assert params["currentAccountOnly"] and params["includedThreadIds"] == [sid]
         assert "vscode" in params["sourceKinds"]
         if cli:
             send(id=i, result={"data": [{"id": sid, "source": "cli"}]})
             continue
         result = {"data": [] if (home / "missing").exists() else [{"id": sid, "source": "vscode", "originator": "crowbar_lever"}]}
-    elif method in ("thread/start", "thread/resume"):
+    elif method == "thread/goal/get":
+        assert forks and params["threadId"] == sid
+        result = {"goal": {"objective": "unexpected"} if (home / "has-goal").exists() else None}
+    elif method in ("thread/start", "thread/resume", "thread/fork"):
         cwd = params["cwd"]
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
@@ -298,6 +327,27 @@ for line in sys.stdin:
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": sandbox}
+        if method == "thread/fork":
+            assert forks and not params["attachToSource"] and params["deferGoalContinuation"]
+            assert not params["ephemeral"] and not params["excludeTurns"]
+            assert params["threadId"] != sid
+            if (home / "unsupported-fork").exists():
+                send(id=i, error={"code": -32601, "message": "Unsupported"})
+                continue
+            source = params["threadId"]
+            saved = json.loads((home / (source + ".json")).read_text())
+            turn = int(params["lastTurnId"])
+            turns = saved[:turn]
+            history.write_text(json.dumps(turns))
+            result["thread"].update({"turns": turns, "forkedFromId": source, "source": "appServer", "ephemeral": False})
+            if (home / "unknown-origin").exists():
+                del result["thread"]["source"]
+            if (home / "attached").exists():
+                result["thread"]["attachedToThreadId"] = source
+            if (home / "alias").exists():
+                result["thread"]["id"] = source
+            if (home / "overshoot").exists():
+                result["thread"]["turns"] = saved
         if review and (home / "different-model").exists():
             result["model"] = "other"
         if review and (home / "different-effort").exists():
@@ -328,6 +378,7 @@ for line in sys.stdin:
                 with (home / "parent-prompts").open("a") as output:
                     print(json.dumps([block["text"] for block in params["input"] if block["type"] == "text"]), file=output)
         turn += 1
+        prompt = params["input"]
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
         if review:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
@@ -420,7 +471,7 @@ for line in sys.stdin:
                 emit("turn/plan/updated", turnId=str(turn), explanation="Next steps",
                      plan=[{"step": "Read", "status": "completed"}, {"step": "Check", "status": status}])
             done("planned")
-        elif text == "wait":
+        elif text == "wait" or (review and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):

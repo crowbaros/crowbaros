@@ -47,7 +47,7 @@ impl Service {
                 Err(err) => error_outcome(ErrorCode::StorageError, &err),
             };
         };
-        if self.request_from_thread() && !matches!(self.recorded().review_thread(thread_id), Ok(None)) {
+        if self.request_from_thread() && !matches!(self.recorded().read_only_thread(thread_id), Ok(None)) {
             return error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the person can answer a request in a child.",

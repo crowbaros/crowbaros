@@ -3,6 +3,7 @@
 mod launches;
 mod projects;
 mod reviews;
+mod sides;
 
 use super::Store;
 use super::records::*;
@@ -124,11 +125,16 @@ const REVIEW_THREADS: &str = "WITH reviews AS (
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
+    SELECT s.child FROM roots r JOIN thread_sides s ON s.parent=r.id
+     WHERE NOT s.independent AND (r.turn IS NULL OR r.turn=(SELECT MAX(turn_number) FROM turns WHERE thread_id=r.id))
+    UNION
     SELECT t.child_thread FROM roots r JOIN task_groups g ON g.parent_thread=r.id
       JOIN tasks t ON t.group_id=g.id
      WHERE t.child_thread IS NOT NULL
        AND (r.turn IS NULL OR (g.parent_turn=r.turn AND t.ended_at IS NULL))
        AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+    UNION
+    SELECT s.child FROM branch b JOIN thread_sides s ON s.parent=b.child WHERE NOT s.independent
     UNION
     SELECT t.child_thread FROM branch b JOIN task_groups g ON g.parent_thread=b.child
       JOIN tasks t ON t.group_id=g.id
@@ -2365,8 +2371,10 @@ impl Store {
                         COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
-                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source
+                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
+                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context
                  FROM threads t
+                 LEFT JOIN thread_sides s ON s.child=t.id
                  LEFT JOIN promotions p ON p.child_thread=t.id
                  LEFT JOIN tasks a ON p.child_thread IS NULL AND a.child_thread=t.id AND a.child_turn=(
                      SELECT MAX(child_turn) FROM tasks WHERE child_thread=t.id
@@ -2398,6 +2406,7 @@ impl Store {
                     project_choices: r
                         .get::<_, Option<String>>("project_choices")?
                         .map_or_default(|ids| ids.split(',').map(str::to_string).collect()),
+                    side: sides::origin(r)?,
                     parent: r
                         .get::<_, Option<String>>("parent_thread")?
                         .map(|_| task_parent(r))
@@ -2847,6 +2856,7 @@ impl Store {
             copy: header.copy,
             project: header.project,
             parent: self.task_parent(thread_id)?,
+            side: self.side_origin(thread_id)?,
             id: header.id,
             title: header.title,
             cwd: header.cwd,

@@ -67,7 +67,7 @@ impl Service {
             && record.latest_turn(thread) == Ok(Some((turn, TurnState::Done, None)))
             && record.archived(thread) == Ok(false)
             && matches!(record.meta(thread), Ok(Some(meta)) if !meta.has_pending_move())
-            && matches!(record.review_thread(thread), Ok(None))
+            && matches!(record.read_only_thread(thread), Ok(None))
             && record.review_count(thread, None) == Ok(0)
     }
 

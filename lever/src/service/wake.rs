@@ -222,6 +222,11 @@ impl Service {
                     let _ = checked.set(result.scope);
                     continue;
                 }
+                ProjectCheck::Side { request, folders } => {
+                    let mut outcome = self.launch_side(&request, &folders, &result, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(request.draft_key)));
+                    outcome
+                }
                 ProjectCheck::Assign {
                     request,
                     folders,

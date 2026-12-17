@@ -211,6 +211,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::OpenRequest { .. }
+        | ClientRequest::AskSide(_)
+        | ClientRequest::SideParent { .. }
+        | ClientRequest::PromoteSide { .. }
         | ClientRequest::ReviewParent { .. }
         | ClientRequest::Promote { .. }
         | ClientRequest::ReviewEvidence { .. }
@@ -505,6 +508,28 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Choose a waiting request.");
             }
             ClientRequest::OpenRequest { link }
+        }
+        "ask-side" => {
+            let Ok(ClientRequest::AskSide(request)) = serde_json::from_value(value.clone()) else {
+                return refused("Ask in Side with a source and text only.");
+            };
+            draft_key(&value["draft_key"])?;
+            if request.text.trim().is_empty() || request.source.thread.is_empty() {
+                return refused("Choose a parent and enter a question for Side.");
+            }
+            ClientRequest::AskSide(request)
+        }
+        "side-parent" => ClientRequest::SideParent { thread: thread(value)? },
+        "promote-side" => {
+            let Some(parent) =
+                filled(value, "parent").filter(|_| value.as_object().is_some_and(|fields| fields.len() == 3))
+            else {
+                return refused("Confirm the Side thread and its parent.");
+            };
+            ClientRequest::PromoteSide {
+                thread: thread(value)?,
+                parent: parent.into(),
+            }
         }
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
         "promote" => {
@@ -1254,6 +1279,23 @@ mod tests {
                     share: true,
                 },
             },
+            ClientRequest::AskSide(crowbar_protocol::lever::AskSide {
+                source: crowbar_protocol::lever::SideSource {
+                    thread: thread(),
+                    cwd: "/tmp".into(),
+                    project: None,
+                    instance: "fixture".into(),
+                    model: "fixture".into(),
+                    effort: "high".into(),
+                },
+                text: "Why?".into(),
+                draft_key: "1".repeat(32),
+            }),
+            ClientRequest::PromoteSide {
+                thread: thread(),
+                parent: "source".into(),
+            },
+            ClientRequest::SideParent { thread: thread() },
             ClientRequest::ReviewParent { thread: thread() },
             ClientRequest::Promote {
                 thread: thread(),

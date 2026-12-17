@@ -182,6 +182,7 @@ const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
      WHERE t.archived=0
        AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
+       AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0)
 )
 SELECT t.id, c.project FROM eligible c, eligible t
  WHERE c.id=?1 AND (c.id=t.id OR (c.project=t.project AND c.project<>''
