@@ -302,7 +302,7 @@ pub(super) fn render(view: &LeverSettingsView, window: &mut Window, cx: &mut Con
         } else if projects.checking {
             "Checking choices in this folder…"
         } else {
-            "A choice in the drawer takes priority. Existing threads keep their settings."
+            "Saving a Model, Effort or Mode also saves the harness. A choice in the drawer takes priority. Existing threads keep their settings."
         };
         body = body.child(message("project-priority", note.into(), palette.muted));
     }

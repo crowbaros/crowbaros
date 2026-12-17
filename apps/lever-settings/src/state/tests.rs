@@ -2853,6 +2853,58 @@ fn a_hidden_global_model_gives_way_to_the_folder_default_but_a_saved_project_mod
 }
 
 #[test]
+fn saving_a_project_choice_keeps_its_harness_when_the_last_pick_changes() {
+    use projects::{Field, Projects, resolved};
+    let backend = FakeBackend::with_defaults();
+    for (field, choice) in [
+        (Field::Model, "openai/gpt-5"),
+        (Field::Effort, "high"),
+        (Field::Mode, "ask-first"),
+    ] {
+        let mut snapshot = backend.instances().unwrap();
+        let mut other = snapshot.instances[0].clone();
+        other.config.id = "other".into();
+        snapshot.instances.push(other);
+        let mut page = Projects::default();
+        page.replace(Ok(vec![book("draft")]));
+        let save = page.edit(&snapshot, field, Some(choice.into())).unwrap();
+        page.saved(save, Ok(()));
+        snapshot.last_pick.instance = Some("other".into());
+        assert_eq!(snapshot.default_instance(), Some("other"));
+        let row = page.current().unwrap();
+        assert_eq!(row.start.instance.as_deref(), Some("opencode"));
+        assert_eq!(resolved(field, row, &snapshot, None).unwrap().0, choice);
+    }
+}
+
+#[test]
+fn changing_a_project_harness_with_dependent_choices_requires_an_explicit_reset() {
+    use projects::{Field, Projects};
+    let backend = FakeBackend::with_defaults();
+    let snapshot = backend.instances().unwrap();
+    let mut row = book("draft");
+    row.start.instance = Some("other".into());
+    row.start.mode = Some("ask-first".into());
+    let mut page = Projects::default();
+    page.replace(Ok(vec![row.clone()]));
+    for target in [Some("opencode".into()), None] {
+        assert!(page.edit(&snapshot, Field::Harness, target.clone()).is_none());
+        assert!(
+            page.problem(&snapshot)
+                .is_some_and(|e| e.contains("Reset") && e.contains("Mode"))
+        );
+        assert_eq!(page.current(), Some(&row));
+        let reset = page.edit(&snapshot, Field::Mode, None).unwrap();
+        page.saved(reset, Ok(()));
+        let change = page.edit(&snapshot, Field::Harness, target.clone()).unwrap();
+        page.saved(change, Ok(()));
+        assert_eq!(page.current().unwrap().start.instance, target);
+        assert!(page.current().unwrap().start.mode.is_none());
+        page.replace(Ok(vec![row.clone()]));
+    }
+}
+
+#[test]
 fn a_project_reset_affects_one_choice_and_restores_its_source_only_after_confirmation() {
     use crowbar_protocol::lever::StartSource;
     use projects::{Field, Projects, resolved};
@@ -2901,6 +2953,7 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         let result = save.run(&backend);
         page.saved(save, result);
         assert!(page.choices.is_some());
+        project.start.instance = Some("opencode".into());
         project.start.effort = Some("high".into());
         project.start.mode = Some("ask-first".into());
         page.replace(Ok(vec![project.clone()]));
@@ -2939,6 +2992,18 @@ fn project_limits_use_every_enclosing_folder_and_compare_access_in_the_selected_
         limits(&snapshot, &row),
         "Delegation to opencode is blocked by /work · /work/draft. You can still start your own thread."
     );
+    let mut linked = row.clone();
+    linked.folders = vec!["/linked/Notes/Part".into()];
+    snapshot.project_delegation.push(ProjectDelegation {
+        folder: "/linked/Notes".into(),
+        allowed: Default::default(),
+    });
+    let note = limits(&snapshot, &linked);
+    assert!(
+        note.contains("blocked under /work · /work/draft · /linked/Notes"),
+        "{note}"
+    );
+    assert!(!note.contains("/work/draft/Book/inside"));
     assert!(!permits_mode(&snapshot, &snapshot.instances[0], None, "full-access"));
     snapshot.instances[0].config.kind = HarnessKind::Codex;
     snapshot.new_thread.instance = Some("opencode".into());

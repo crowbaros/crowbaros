@@ -2323,6 +2323,16 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
     window.run_until_parked();
     assert_eq!(focus_name(window), "Project Model");
     assert!(description(window, "Project Model").starts_with("This project"));
+    assert!(description(window, "Project Harness").starts_with("This project"));
+    click(window, Role::ComboBox, "Project Harness");
+    click(window, Role::ListBoxOption, "Use Lever Settings");
+    assert!(
+        assert_window_tree(window)
+            .controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("Reset") && c.name.contains("Model") && !c.hidden)
+    );
+    click(window, Role::ComboBox, "Project Model");
     view.read_with(window, |v, _| {
         assert_eq!(
             v.projects.current().unwrap().start.model.as_deref(),
@@ -2330,7 +2340,7 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
         );
         assert!(v.projects.items[0].start.is_empty());
     });
-    window.simulate_keystrokes("enter tab enter");
+    window.simulate_keystrokes("tab enter");
     window.run_until_parked();
     assert_eq!(focus_name(window), "Project Model");
     assert_eq!(description(window, "Project Model"), "Lever Settings");

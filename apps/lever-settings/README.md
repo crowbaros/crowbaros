@@ -153,7 +153,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Model, Effort or Mode menu to look up its choices. Checking can start a
   harness probe. It sends no message to a Model.
   Choose a harness, Model, Effort or Mode to save it just for this
-  project. **Use Lever Settings** in the same menu resets that choice.
+  project. Choosing a Model, Effort or Mode also saves the harness
+  that offers it. **Use Lever Settings** in the same menu resets that
+  choice. Reset the other project choices before switching harnesses.
   An explicit choice in a draft takes priority. Existing threads keep
   their own choices. If a saved choice is unavailable, choose another
   value or reset it. A project cannot switch on a harness, widen access,

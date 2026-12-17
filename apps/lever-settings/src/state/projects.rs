@@ -91,8 +91,10 @@ fn available(instance: &HarnessInstanceStatus) -> bool {
     instance.config.enabled && instance.state != InstanceState::Off
 }
 
-fn same_model(before: &ProjectStart, after: &ProjectStart) -> bool {
-    before.instance == after.instance && before.model == after.model
+fn same_model(before: &ProjectStart, after: &ProjectStart, choices: Option<&Choices>) -> bool {
+    let checked = choices.and_then(|c| c.offer.instance.as_deref());
+    before.model == after.model
+        && (before.instance == after.instance || before.instance.is_none() && after.instance.as_deref() == checked)
 }
 
 impl Projects {
@@ -146,7 +148,7 @@ impl Projects {
             if self.current().zip(next).is_some_and(|(before, after)| {
                 before.primary == after.primary
                     && before.folder_identities.get(&before.primary) == after.folder_identities.get(&after.primary)
-                    && same_model(&before.start, &after.start)
+                    && same_model(&before.start, &after.start, self.choices.as_ref())
             }) {
                 self.cancel_pending();
             } else {
@@ -205,6 +207,26 @@ impl Projects {
         }
         let expected = project.start.clone();
         let reset = value.is_none();
+        if field == Field::Harness
+            && (reset || expected.instance.as_deref().or(snapshot.default_instance()) != value.as_deref())
+        {
+            let overrides: Vec<_> = [Field::Model, Field::Effort, Field::Mode]
+                .into_iter()
+                .filter(|field| field.value(&expected).is_some())
+                .map(Field::label)
+                .collect();
+            if !overrides.is_empty() {
+                self.cancel_pending();
+                self.error = Some(format!(
+                    "Reset {} in this project before changing the harness.",
+                    overrides.join(", ")
+                ));
+                return None;
+            }
+        }
+        if field != Field::Harness && !reset && project.start.instance.is_none() {
+            project.start.instance = Some(snapshot.default_instance()?.to_owned());
+        }
         field.change(&mut project.start, value);
         let change = SetProjectStart {
             project: project.id.clone(),
@@ -249,7 +271,7 @@ impl Projects {
             .iter_mut()
             .find(|p| p.id == save.change.project && p.start == save.change.expected)
         {
-            if !same_model(&row.start, &save.change.start) {
+            if !same_model(&row.start, &save.change.start, self.choices.as_ref()) {
                 self.choices = None;
             }
             row.start = save.change.start;
@@ -369,7 +391,11 @@ pub(crate) fn limits(snapshot: &InstancesSnapshot, project: &ProjectSummary) -> 
         reasons.push("Lever Settings".to_string());
     }
     for rule in &snapshot.project_delegation {
-        if Path::new(&project.primary).starts_with(&rule.folder) && !rule.allowed.contains(id) {
+        if !rule.allowed.contains(id)
+            && std::iter::once(&project.primary)
+                .chain(&project.folders)
+                .any(|folder| Path::new(folder).starts_with(&rule.folder))
+        {
             reasons.push(rule.folder.clone());
         }
     }
@@ -379,10 +405,12 @@ pub(crate) fn limits(snapshot: &InstancesSnapshot, project: &ProjectSummary) -> 
             snapshot.delegation.when.label()
         );
     }
-    format!(
-        "Delegation to {id} is blocked by {}. You can still start your own thread.",
-        reasons.join(" · ")
-    )
+    let reason = if !project.folders.is_empty() && !snapshot.delegation.disabled.contains(id) {
+        format!("under {}", reasons.join(" · "))
+    } else {
+        format!("by {}", reasons.join(" · "))
+    };
+    format!("Delegation to {id} is blocked {reason}. You can still start your own thread.")
 }
 
 pub(crate) fn resolved<'a>(
