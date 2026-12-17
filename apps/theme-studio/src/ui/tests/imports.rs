@@ -456,6 +456,11 @@ fn a_bad_ghostty_index_keeps_unsaved_work_open_until_a_valid_palette_is_chosen(c
     choose(cx, Some(&file));
     let tree = assert_window_tree(cx);
     assert!(tree.controls.iter().any(|c| c.name.contains("Ghostty · Sand Dollar")));
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.name.contains("ANSI 0, 4, 7, 12 from palette"))
+    );
     assert!(tree.controls.iter().any(|c| c.name.contains("ANSI 1–3")));
     let offset = cx.update(|_, cx| studio.read(cx).editor_scroll.offset());
     keys(cx, "shift-pagedown shift-pagedown");

@@ -169,9 +169,20 @@ impl<'a> Theme<'a> {
         if self.colors.contains_key("selection-background") {
             desktop.push_str(" · Selection → Line and Selection");
         }
-        let mut terminal = "Palette 0–15 → ANSI 0–15. Selection text follows Text for contrast.".to_owned();
+        let slots = ranges(self.slots.range(..16).map(|(&i, _)| i));
+        let mut terminal = if slots.is_empty() {
+            "ANSI 0–15 from Natural.".to_owned()
+        } else {
+            format!("ANSI {slots} from palette.")
+        };
+        terminal.push_str(" Selection text follows Text for contrast.");
         if let Some(value) = selected_text {
-            let _ = write!(terminal, " Original selection text {}.", hex(value));
+            let source = match self.colors.get("selection-foreground").copied() {
+                Some("cell-foreground") => "cell-foreground ≈",
+                Some("cell-background") => "cell-background ≈",
+                _ => "selection text",
+            };
+            let _ = write!(terminal, " Original {source} {}.", hex(value));
         }
         Mapping { desktop, terminal }
     }
@@ -225,7 +236,9 @@ impl<'a> Theme<'a> {
                 "cell-background" => canvas,
                 _ => return rgb(key, value).map(Some),
             };
-            inferred.push(format!("{key} from {value}"));
+            if key != "selection-foreground" {
+                inferred.push(format!("{key} from {value}"));
+            }
             Ok(Some(color))
         };
         let cursor = cell("cursor-color")?;
@@ -235,9 +248,15 @@ impl<'a> Theme<'a> {
         if selected_text.is_some() {
             self.skipped.insert("selection-foreground");
         }
-        let accent = cursor.unwrap_or_else(|| {
-            inferred.push("Accent".into());
-            self.slots.get(&4).copied().unwrap_or(text)
+        let accent = cursor.unwrap_or_else(|| match self.slots.get(&4) {
+            Some(&blue) => {
+                inferred.push("Accent from slot 4".into());
+                blue
+            }
+            None => {
+                inferred.push("Accent from Text".into());
+                text
+            }
         });
         let mut colors = extract::palette_from_accent(accent, tone);
         colors.canvas = canvas;
@@ -250,7 +269,13 @@ impl<'a> Theme<'a> {
         });
         colors.surface = mix(canvas, text, 0.06);
         colors.surface_elevated = mix(colors.surface, text, 0.06);
-        colors.muted = self.slots.get(&8).copied().unwrap_or_else(|| mix(canvas, text, 0.68));
+        colors.muted = if let Some(&muted) = self.slots.get(&8) {
+            inferred.push("Muted from slot 8".into());
+            muted
+        } else {
+            inferred.push("Muted from Canvas and Text".into());
+            mix(canvas, text, 0.68)
+        };
         colors.line = selection.unwrap_or_else(|| {
             inferred.push("Line and Selection".into());
             mix(canvas, text, 0.4)
@@ -262,8 +287,10 @@ impl<'a> Theme<'a> {
         colors.danger = colors.ansi[1];
         colors.success = colors.ansi[2];
         colors.warning = colors.ansi[3];
-        inferred
-            .push("Surface, Elevated, Muted, Focus, Danger, Warning, Success, Hover, Pressed and syntax colors".into());
+        inferred.push(
+            "Surface, Elevated, Focus from Accent, Danger from slot 1, Success from slot 2, Warning from slot 3".into(),
+        );
+        inferred.push("Hover, Pressed and syntax colors".into());
         let missing = ranges((0..16).filter(|i| !self.slots.contains_key(i)));
         if !missing.is_empty() {
             inferred.push(format!("ANSI {missing}"));

@@ -424,22 +424,28 @@ inline comments on colors and script headers are unsupported.
 | `palette` | Map indices 0 through 15 directly to ANSI slots, in any order |
 
 For cursor and selection settings, `cell-foreground` and `cell-background`
-use Text and Canvas as approximations. The report lists these under
-**Inferred**. Explicit cursor text, desktop Selection and supplied ANSI
-slots start as **Custom**. Editing Accent leaves those values alone.
+use Text and Canvas as approximations. The report lists applied cell
+references under **Inferred**. For `selection-foreground`, **Terminal**
+shows the reference and an approximate color. **Skipped** names the
+setting. Explicit cursor text, desktop Selection and supplied ANSI slots
+start as **Custom**. Editing Accent leaves those values alone.
 
 Use [Ghostty palette indices](https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/config/Config.zig#L786-L802)
 from 0 through 255. For example, `palette = 12=#97c5ff` sets bright blue.
-Use unsigned decimal digits or the prefixes `0x`, `0o` and `0b` for hex,
-octal and binary. Repeating an index, even as `12` and `0x0c`, stops the
-import. So does an invalid index, a malformed color or a repeated color
-setting. Check colors at indices 16 through 255 and report those slots
-as skipped, grouping consecutive indices or giving a count for long lists.
+Use unsigned decimal digits or the lowercase prefixes `0x`, `0o` and
+`0b` for hex, octal and binary. Omit digit separators.
+Repeating an index, even as `12` and `0x0c`, stops the import. So does
+an invalid index, a malformed color or a repeated color setting. Check
+colors at indices 16 through 255 and report those slots as skipped,
+grouping consecutive indices or giving a count for long lists.
 
-Fill missing ANSI slots from the Natural study for the accent and tone.
-List those indices under **Inferred**. Danger, Success and Warning start
-with slots 1, 2 and 3. Muted uses slot 8 when supplied. The reader infers
-the other surfaces, linked fills and syntax colors.
+List imported indices under **Terminal**. Fill missing ANSI slots from
+the Natural study for the accent and tone and list those indices under
+**Inferred**. If no slots from 0 through 15 were supplied, **Terminal**
+identifies Natural as the source. Danger, Success and Warning start
+with slots 1, 2 and 3. Muted uses slot 8 when supplied, otherwise a mix
+of Canvas and Text. Focus starts with Accent. The reader infers the
+other surfaces, linked fills and syntax colors.
 
 For attribution use `# Name:` or `# Theme:`, `# Author:`, `# Credits:`
 and `# License:` headers, or the settings `name`, `author`, `credits`

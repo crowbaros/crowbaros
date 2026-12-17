@@ -39,7 +39,20 @@ fn ghostty_keeps_the_indexed_palette_and_cursor_in_a_private_copy() {
     );
     assert_eq!(report["export"], "private-pictures");
     assert!(report["mapping"]["desktop"].as_str().unwrap().contains("Cursor"));
-    assert!(report["mapping"]["terminal"].as_str().unwrap().contains("#eff7ff"));
+    assert_eq!(
+        report["mapping"]["terminal"],
+        "ANSI 0–15 from palette. Selection text follows Text for contrast. Original selection text #eff7ff."
+    );
+    let inferred = report["inferred"].as_str().unwrap();
+    for role in [
+        "Muted from slot 8",
+        "Focus from Accent",
+        "Danger from slot 1",
+        "Success from slot 2",
+        "Warning from slot 3",
+    ] {
+        assert!(inferred.contains(role), "{role}");
+    }
     for name in ["command", "config-file", "237", "selection-foreground"] {
         assert!(report["skipped"].as_str().unwrap().contains(name), "{name}");
     }
@@ -107,7 +120,18 @@ fn the_ghostty_picker_fills_missing_roles_without_reordering_the_palette() {
     let report = serde_json::to_value(&scheme.2).unwrap();
     assert_eq!(report["source"], "Ghostty · Sand Dollar · No credit supplied");
     assert_eq!(report["credits"], "Sand Dollar");
-    for role in ["Tone", "Accent", "On accent", "Selection", "ANSI"] {
+    assert_eq!(
+        report["mapping"]["terminal"],
+        "ANSI 0, 4, 7, 12 from palette. Selection text follows Text for contrast."
+    );
+    for role in [
+        "Tone",
+        "Accent from slot 4",
+        "On accent",
+        "Selection",
+        "Muted from Canvas and Text",
+        "ANSI",
+    ] {
         assert!(report["inferred"].as_str().unwrap().contains(role), "{role}");
     }
     let reversed = SHELL
@@ -176,8 +200,27 @@ fn ghostty_accepts_all_256_slots_and_bounds_every_other_setting_and_the_file() {
     assert_eq!(sparse.name, "Signal");
     let report = serde_json::to_value(sparse.import_report().unwrap()).unwrap();
     assert_eq!(report["source"], "Ghostty · Signal · No credit supplied");
+    assert!(report["inferred"].as_str().unwrap().contains("Accent from Text"));
     assert_eq!(report["credits"], "Ghostty");
     assert!(report["inferred"].as_str().unwrap().contains("ANSI 0–15"));
+    assert_eq!(
+        report["mapping"]["terminal"],
+        "ANSI 0–15 from Natural. Selection text follows Text for contrast."
+    );
+    let extra = load(&format!("{source}palette = 255=#334455")).unwrap();
+    let extra = serde_json::to_value(extra.import_report().unwrap()).unwrap();
+    assert_eq!(extra["mapping"], report["mapping"]);
+    assert_eq!(extra["skipped"], "palette 255");
+    let mut mixed = format!("{source}selection-foreground = cell-foreground\n");
+    for i in [0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15] {
+        writeln!(mixed, "palette = {i}=#112233").unwrap();
+    }
+    let mixed = load(&mixed).unwrap();
+    let mixed = serde_json::to_value(mixed.import_report().unwrap()).unwrap();
+    assert_eq!(
+        mixed["mapping"]["terminal"],
+        "ANSI 0–1, 3–4, 6–7, 9–10, 12–13, 15 from palette. Selection text follows Text for contrast. Original cell-foreground ≈ #ffffff."
+    );
     for i in 0..=255 {
         writeln!(source, "palette = {i}=#{i:06x}").unwrap();
     }
@@ -229,6 +272,11 @@ fn ghostty_cell_references_use_the_plain_cell_and_skipped_settings_only_report_n
             .contains("cursor-text from cell-background")
     );
     assert_eq!(report["skipped"], "keybind, selection-foreground");
+    assert!(!report["inferred"].as_str().unwrap().contains("selection-foreground"));
+    assert_eq!(
+        report["mapping"]["terminal"],
+        "ANSI 0, 4, 7, 12 from palette. Selection text follows Text for contrast. Original cell-background ≈ #f7f2e9."
+    );
     assert!(!report.to_string().contains("unused"));
 }
 

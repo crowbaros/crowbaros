@@ -104,7 +104,9 @@ Keep the credits and check permission before sharing the colors.
 
 Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P).
 Open a local `.ghostty` or `.conf` file or a theme without a filename
-extension. Try [Harbor Light](../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty)
+extension. For other filenames, such as `Theme 2.0`, use the
+[CLI](../../libs/crowbar-actions/README.md#import-local-colors) with
+`--import ghostty`. Try [Harbor Light](../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty)
 to see all sixteen terminal colors. Studio opens an unsaved draft and
 leaves Ghostty and your desktop alone.
 
@@ -115,12 +117,14 @@ leaves Ghostty and your desktop alone.
    Renaming the draft preserves the credit.
 2. Scroll or press Shift+Page Down to read the
    [import report](docs/assets/ghostty-report.webp). **Desktop** shows
-   where the cursor and selection colors went. **Terminal** shows the
-   original selection text color when supplied. CrowbarOS adjusts Text
-   for readability on the selection background. **Skipped** lists
-   ignored settings and palette entries above 15. For a
+   where the cursor and selection colors went. **Terminal** lists the
+   ANSI slots supplied by the file. For a
    [partial palette](docs/assets/ghostty-light.webp), **Inferred** lists
-   the ANSI slots Studio filled in.
+   the slots Studio filled in and explains how it chose status colors.
+   **Terminal** also shows the original selection text color or an
+   estimate for a cell reference. CrowbarOS adjusts Text for readability
+   on the selection background. **Skipped** lists ignored settings and
+   palette entries above 15.
 3. Choose **Edit colors** (Ctrl+E). In Harbor Light, the
    [cursor color](docs/assets/ghostty-cursor.webp) supplies Accent.
    Press Ctrl+G, then End and Up three times to reach
