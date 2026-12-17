@@ -1099,6 +1099,7 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
     let session = |id: &str, title: &str| {
         json!({
             "session_id": id,
+            "updated_at": "2026-04-10T12:00:00Z",
             "cwd": "/tmp",
             "title": title,
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]

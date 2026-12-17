@@ -1098,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn the_thread_list_goes_out_again_after_the_events_that_change_it_and_says_when_work_finished() {
+    fn the_thread_list_tracks_events_that_can_change_it_and_says_when_work_finished() {
         fn event(frame: Value) -> EventFrame {
             let event: WireEvent = serde_json::from_value(frame).unwrap();
             assert_ne!(event, WireEvent::Unknown, "the wire contract names this event");
@@ -1160,7 +1160,7 @@ mod tests {
                 false,
                 false,
             ),
-            (event(json!({ "event": "instances" })), false, false),
+            (event(json!({ "event": "instances" })), true, false),
             (event(json!({ "event": "activity" })), false, false),
         ] {
             assert_eq!(changes_thread_list(&frame), changes, "{frame:?}");
