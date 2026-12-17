@@ -23,10 +23,17 @@ fn capture(svc: &mut Service, log: &mut Log, fulcrum: &FakeShareFulcrum, cwd: &T
         send["cwd"] = json!(cwd.0);
         send["shares"][0]["share_thread"] = json!(key);
     }
-    let idle = svc.wait_poll_fds().len();
     let outcome = svc.handle_request(4, false, false, &send, log);
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
-    finish_checks(svc, log, idle);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture_ready(svc, 1) {
+        let wake = svc.on_wake(log);
+        assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+        assert!(
+            Instant::now() < deadline,
+            "missing capture after the project folder check"
+        );
+    }
 }
 
 #[test]
@@ -134,6 +141,7 @@ fn a_captured_project_send_preserves_its_single_image_and_accepts_stop_and_disco
         let book = TempDir::new();
         let (mut svc, handle, mut log, fulcrum) = capture_service(&dir, &book);
         let caller = Caller::start(&mut svc, &handle, &mut log, &book);
+        std::fs::write(book.0.join("chapter"), "A new paragraph.").unwrap();
         finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
         stop_with_hourly_wait(&mut svc, &mut log, &dir.0.join("lever.db"), &caller.thread);
         capture(&mut svc, &mut log, &fulcrum, &book, Some(&caller.thread));
@@ -150,6 +158,17 @@ fn a_captured_project_send_preserves_its_single_image_and_accepts_stop_and_disco
                 assert!(
                     matches!(handle.take_calls().as_slice(), [RecordedCall::SendPrompt { turn: 2, images, text, .. }] if images.len() == 1 && text == "Look at this.")
                 );
+                let changes = svc
+                    .handle_request(
+                        5,
+                        true,
+                        false,
+                        &json!({"op":"read-changes","thread":caller.thread,"turn":1}),
+                        &mut log,
+                    )
+                    .reply
+                    .unwrap();
+                assert_eq!(changes["files"][0]["path"], "chapter", "{changes}");
                 assert_ne!(first_wait_held(&mut svc, &mut log), "stop");
                 continue;
             }
