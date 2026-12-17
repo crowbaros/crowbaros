@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-mod base16;
 mod omarchy;
+mod scheme;
 
 use super::{Draft, PICTURE_LIMIT, Picture, storage};
 use crate::ActionError;
@@ -29,6 +29,7 @@ const MAX_DETAIL: usize = MAX_FIELDS * (MAX_KEY + 2) + 256;
 pub enum ImportFormat {
     Omarchy,
     Base16,
+    Base24,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,7 +125,8 @@ struct Palette {
 pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
     let palette = match source.format {
         ImportFormat::Omarchy => omarchy::read(&source.path)?,
-        ImportFormat::Base16 => base16::read(&source.path)?,
+        ImportFormat::Base16 => scheme::read(&source.path, scheme::System::Base16)?,
+        ImportFormat::Base24 => scheme::read(&source.path, scheme::System::Base24)?,
     };
     let report = ImportReport {
         source: palette.source,

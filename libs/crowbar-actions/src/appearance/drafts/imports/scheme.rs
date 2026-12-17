@@ -5,7 +5,7 @@ use crowbar_theme::{Appearance, ThemeColors, color::Rgb, details::Details};
 use std::{collections::BTreeMap, path::Path};
 
 fn malformed() -> ActionError {
-    ActionError::invalid_input("Choose one Base16 YAML scheme with a name and all colors from base00 to base0F.")
+    ActionError::invalid_input("Choose one Base16 or Base24 YAML scheme with a name and a complete palette.")
 }
 
 fn scalar(value: &str) -> Result<String, ActionError> {
@@ -135,9 +135,25 @@ fn fields(bytes: &[u8]) -> Result<BTreeMap<String, String>, ActionError> {
     Ok(fields)
 }
 
-fn convert(base: [u32; 16]) -> ThemeColors {
+fn colors<const N: usize>(
+    fields: &mut BTreeMap<String, String>,
+    system: &str,
+    start: usize,
+) -> Result<[u32; N], ActionError> {
+    let mut values = [0; N];
+    for (i, color) in values.iter_mut().enumerate() {
+        let key = format!("base{:02X}", start + i);
+        let text = fields
+            .remove(&key)
+            .ok_or_else(|| ActionError::invalid_input(format!("The {system} scheme needs {key}.")))?;
+        *color = rgb(&key, &text)?;
+    }
+    Ok(values)
+}
+
+fn convert(base: [u32; 16], extended: Option<[u32; 8]>) -> ThemeColors {
     let ink = |index: usize| Some(Rgb::from_color(base[index]));
-    ThemeColors {
+    let mut palette = ThemeColors {
         canvas: base[0],
         surface: base[1],
         surface_elevated: base[2],
@@ -160,20 +176,36 @@ fn convert(base: [u32; 16]) -> ThemeColors {
             punctuation: ink(0xf),
             ..Details::LINKED
         },
+    };
+    if let Some([elevated, ink, red, yellow, green, cyan, blue, magenta]) = extended {
+        palette.surface_elevated = elevated;
+        palette.on_accent = ink;
+        palette.focus = base[6];
+        palette.ansi[7] = base[5];
+        palette.ansi[9..15].copy_from_slice(&[red, green, yellow, blue, magenta, cyan]);
     }
+    palette
 }
 
-pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum System {
+    Base16,
+    Base24,
+}
+
+pub(super) fn read(path: &Path, system: System) -> Result<Palette, ActionError> {
     let path = local(path)?;
     let root = path.parent().ok_or_else(invalid)?;
     let file = Path::new(path.file_name().ok_or_else(invalid)?);
     let (_, bytes) = super::read(root, file, MAX_PALETTE).map_err(|_| {
-        ActionError::invalid_input(
-            "Choose a regular Base16 YAML file up to 256 KiB, without links or executable permissions.",
-        )
+        ActionError::invalid_input("Choose a regular YAML file up to 256 KiB, without links or executable permissions.")
     })?;
     let mut fields = fields(&bytes)?;
-    if fields.remove("system").is_some_and(|system| system != "base16") {
+    let title = match system {
+        System::Base16 => "Base16",
+        System::Base24 => "Base24",
+    };
+    if fields.remove("system").is_some_and(|s| s != title.to_ascii_lowercase()) {
         return Err(malformed());
     }
     let name = match (fields.remove("scheme"), fields.remove("name")) {
@@ -186,18 +218,15 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
             credits.push(label(&text)?);
         }
     }
-    let mut source = format!("Base16 · {name}");
+    let mut source = format!("{title} · {name}");
     if credits.len() == 1 {
         source.push_str(" · No credit supplied");
     }
-    let mut base = [0; 16];
-    for (i, color) in base.iter_mut().enumerate() {
-        let key = format!("base{i:02X}");
-        let text = fields
-            .remove(&key)
-            .ok_or_else(|| ActionError::invalid_input(format!("The Base16 scheme needs {key}.")))?;
-        *color = rgb(&key, &text)?;
-    }
+    let base = colors(&mut fields, title, 0)?;
+    let extended = match system {
+        System::Base16 => None,
+        System::Base24 => Some(colors(&mut fields, title, 16)?),
+    };
     if fields.keys().any(|key| color_key(key)) {
         return Err(malformed());
     }
@@ -214,7 +243,7 @@ pub(super) fn read(path: &Path) -> Result<Palette, ActionError> {
         name,
         credits: credits.join(" · "),
         tone,
-        colors: convert(base),
+        colors: convert(base, extended),
         inferred,
         skipped: fields.into_keys().collect(),
         pictures: Vec::new(),

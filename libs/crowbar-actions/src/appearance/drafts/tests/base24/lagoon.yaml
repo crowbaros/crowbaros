@@ -1,0 +1,30 @@
+system: base24
+name: Blue Lagoon
+author: 'Reef Studio'
+license: CC-BY-4.0
+description: A study in tropical blues
+palette:
+  base00: "#152531"
+  base01: "#223849"
+  base02: "#3a5e71"
+  base03: "#829bad"
+  base04: "#aac5d5"
+  base05: "#d5e7ee"
+  base06: "#e9f8fa"
+  base07: "#ffffff"
+  base08: "#ee766f"
+  base09: "#ffae74"
+  base0A: "#e4bf60"
+  base0B: "#76cc95"
+  base0C: "#6ac7ce"
+  base0D: "#71b9ed"
+  base0E: "#bea1e6"
+  base0F: "#de9c83"
+  base10: "#0e1b27"
+  base11: "#061017"
+  base12: "#ff948a"
+  base13: "#ffda81"
+  base14: "#9ce8b2"
+  base15: "#97eef1"
+  base16: "#9bd4ff"
+  base17: "#dfc1ff"

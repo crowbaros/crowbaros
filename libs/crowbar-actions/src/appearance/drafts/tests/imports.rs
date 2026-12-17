@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod base16;
+mod base24;
 
 use super::*;
 use crate::appearance::{
