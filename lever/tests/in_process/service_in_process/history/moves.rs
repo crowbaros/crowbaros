@@ -459,6 +459,20 @@ fn a_side_keeps_its_folder_and_its_parent_moves_once_the_side_is_independent() {
 }
 
 #[test]
+fn an_archived_side_does_not_hold_its_parent_in_place() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let (caller, target) = (h.caller.clone(), h.target.clone());
+    h.attach_side(&caller, &target);
+    h.db.execute("UPDATE threads SET archived=1 WHERE id=?1", [&caller])
+        .unwrap();
+    h.project(request.clone());
+    assert_eq!(h.cwd_of(&target), request["to"]["cwd"].as_str().unwrap());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_running_or_unconfirmed_project_action_blocks_a_move() {
     let mut h = History::start();
     let request = h.move_request();

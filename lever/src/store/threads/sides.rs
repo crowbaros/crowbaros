@@ -51,7 +51,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM thread_sides s JOIN threads c ON c.id=s.child
-                 WHERE s.parent=?1 AND NOT s.independent AND c.archived=0)",
+                 WHERE s.parent=?1 AND s.independent=0 AND c.archived=0)",
                 [parent],
                 |r| r.get(0),
             )

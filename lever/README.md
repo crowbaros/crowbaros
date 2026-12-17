@@ -3441,7 +3441,8 @@ the other project IDs in `shared` when changing the registration.
 
 A changed path or identity requires the affected threads to be idle.
 Child and Side threads keep their own saved paths and are not updated.
-An attached Side doesn’t block recovery of its parent.
+An attached Side doesn’t block recovery of its parent. It stays in its
+old folder and can't send again; archive it or make it independent.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
 It applies the same wait, grant and handoff rules as a move. Tasks
