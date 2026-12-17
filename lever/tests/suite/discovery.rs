@@ -62,7 +62,7 @@ fn a_listing_that_writes_to_the_store_it_watches_does_not_start_the_harness_agai
     let initial = read_frame(&mut watcher).unwrap();
     if initial["threads"].as_array().is_none_or(Vec::is_empty) {
         read_until(&mut watcher, |f| {
-            f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
+            f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
         });
     }
 
@@ -85,7 +85,10 @@ fn a_listing_that_writes_to_the_store_it_watches_does_not_start_the_harness_agai
     }));
     write_sessions_file(&sessions_file, &sessions);
     read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
+        f["event"] == "thread-changes"
+            && f["threads"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["title"] == "Also by hand"))
     });
 
     lever.signal(libc::SIGTERM);
@@ -131,7 +134,7 @@ fn a_session_written_while_a_follow_up_lists_is_still_found(before_answer: bool)
         .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Late"))
     {
         read_until(&mut watcher, |f| {
-            f["event"] == "threads"
+            f["event"] == "thread-changes"
                 && f["threads"]
                     .as_array()
                     .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Late"))
@@ -194,7 +197,7 @@ fn a_session_written_while_the_running_harness_lists_is_still_found_at(listing: 
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
     write_sessions_file(&sessions_file, &json!([session("ses_first", "First")]));
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Late"))
@@ -261,7 +264,7 @@ fn a_new_store_is_not_listed_until_whoever_made_it_has_set_it_up() {
     );
 
     read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
+        f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
     let after = set_up.elapsed();
     assert!(
@@ -324,7 +327,7 @@ fn a_session_appears_while_its_store_keeps_changing() {
     };
     let started = Instant::now();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
+        f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
     let took = started.elapsed();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -367,7 +370,7 @@ fn the_list_watch_places_an_incoming_terminal_session_without_reading_its_messag
         }]),
     );
     let update = read_until(&mut peer, |f| {
-        f["event"] == "threads" && f["threads"][0]["project"] == project
+        f["event"] == "thread-changes" && f["threads"][0]["project"] == project
     });
     let row = &update["threads"][0];
     assert_eq!(row["cwd"], cwd.to_str().unwrap());
@@ -490,7 +493,7 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     );
 
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
+        f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
     });
     let threads = pushed["threads"].as_array().unwrap();
     let pushed_blob = serde_json::to_string(&pushed).unwrap();
@@ -522,13 +525,13 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     updated_sessions[0]["updated_at"] = json!("2026-04-10T12:05:00Z");
     write_sessions_file(&sessions_file, &updated_sessions);
     let renamed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"].as_array().is_some_and(|ts| {
                 ts.iter()
                     .any(|t| t["thread"] == term1_id && t["title"] == "Terminal renamed")
             })
     });
-    assert!(renamed["threads"].as_array().unwrap().len() == 2);
+    assert_eq!(renamed["threads"].as_array().unwrap().len(), 1);
 
     let record = resume(&mut peer, &term1_id);
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -645,7 +648,7 @@ fn external_session_sent_directly_before_resume_imports_history_first() {
     );
 
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
+        f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
 
@@ -702,7 +705,7 @@ fn one_discovered_thread(dir: &Path, extra_script: Value, history: Value) -> (Ru
         }]),
     );
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
+        f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
     (lever, tid, rpc_log)
@@ -950,12 +953,14 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
     );
 
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Started in terminal"))
     });
-    let threads = pushed["threads"].as_array().unwrap();
+    assert_eq!(pushed["threads"].as_array().unwrap().len(), 1);
+    let listed = ask_lever(&mut watcher, json!({"op":"list","watch":true}));
+    let threads = listed["threads"].as_array().unwrap();
     assert_eq!(
         threads.len(),
         2,
@@ -1010,7 +1015,7 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     );
 
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
+        f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
 
@@ -1073,7 +1078,7 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     );
 
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Fresh session"))
@@ -1121,7 +1126,7 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
         initial
     } else {
         read_until(&mut watcher, |f| {
-            f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
+            f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
         })
     };
     let id_of = |title: &str| {
@@ -1153,7 +1158,7 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
     sessions.as_array_mut().unwrap().push(session("ses_new", "New"));
     write_sessions_file(&sessions_file, &sessions);
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "New"))
@@ -1230,7 +1235,7 @@ fn a_session_lever_opened_to_read_the_models_is_never_a_thread() {
         ]),
     );
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
@@ -1279,7 +1284,7 @@ fn an_opened_hand_started_thread_keeps_its_mode_and_the_persons_chosen_effort() 
         initial
     } else {
         read_until(&mut watcher, |f| {
-            f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
+            f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 2)
         })
     };
     let id_of = |title: &str| {
@@ -1365,7 +1370,7 @@ fn a_running_harness_that_never_answers_a_listing_does_not_stall_discovery() {
         }]),
     );
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
@@ -1419,7 +1424,7 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         ]),
     );
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Real"))
@@ -1440,7 +1445,7 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         ]),
     );
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Quiet"))
@@ -1539,7 +1544,7 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
         .execute_batch("DROP TRIGGER refused")
         .unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
@@ -1620,7 +1625,7 @@ fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_ti
         .execute_batch("DROP TRIGGER refused")
         .unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"].as_array().is_some_and(|ts| {
                 ts.iter()
                     .any(|t| t["thread"] == tid.as_str() && t["title"] == "Renamed by hand")
@@ -1677,7 +1682,7 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
         .execute_batch("ALTER TABLE quiet_sessions_away RENAME TO quiet_sessions")
         .unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
@@ -1739,7 +1744,7 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
         .execute_batch("ALTER TABLE quiet_sessions_away RENAME TO quiet_sessions")
         .unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
@@ -1804,7 +1809,7 @@ fn discovery_that_could_not_read_levers_database_waits_through_a_failed_listing(
         .execute_batch("ALTER TABLE quiet_sessions_away RENAME TO quiet_sessions")
         .unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
@@ -1954,7 +1959,7 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     assert_eq!(listed["reply"], "list");
     if !lists(&listed, "At the first target") {
         read_until(&mut watcher, |f| {
-            f["event"] == "threads" && lists(f, "At the first target")
+            f["event"] == "thread-changes" && lists(f, "At the first target")
         });
     }
 
@@ -1962,7 +1967,7 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     std::os::unix::fs::symlink(second.join("real.db"), &relinked).unwrap();
     std::fs::rename(&relinked, &link).unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads" && lists(f, "Already at the new target")
+        f["event"] == "thread-changes" && lists(f, "Already at the new target")
     });
     write_sessions_file(
         &second.join("real.db"),
@@ -1978,7 +1983,7 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     );
 
     read_until(&mut watcher, |f| {
-        f["event"] == "threads" && lists(f, "Through the new target")
+        f["event"] == "thread-changes" && lists(f, "Through the new target")
     });
 
     lever.signal(libc::SIGTERM);
@@ -2040,7 +2045,7 @@ fn missing_store_directory_is_promoted_when_created_later() {
     );
 
     let pushed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Created later"))
@@ -2117,7 +2122,7 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     });
     assert_eq!(updated["thread"], tid);
     let listed = read_until(&mut watcher, |f| {
-        f["event"] == "threads"
+        f["event"] == "thread-changes"
             && f["threads"]
                 .as_array()
                 .is_some_and(|ts| ts.len() == 1 && ts[0]["thread"] == tid && ts[0]["cwd"] == expected_str)

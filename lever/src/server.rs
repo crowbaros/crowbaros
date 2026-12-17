@@ -7,7 +7,7 @@ pub use crate::channel::Deadlines;
 pub use crate::service::{DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET};
 
 use crate::cgroup::CgroupManager;
-use crate::channel::{Broadcast, Channel, Effects, EventFrame, Peer, PeerReply};
+use crate::channel::{Broadcast, Channel, Effects, EventFrame, MissedList, Peer, PeerReply};
 use crate::factory::{ALL_HARNESS_SPECS, ProductionHarnessFactory};
 use crate::keyring::{Keyring, KeyringSignal, SecretServiceKeyring};
 use crate::log::{Event, Log};
@@ -246,19 +246,30 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
     if broadcasts.is_empty() {
         return;
     }
-    let list_changed = broadcasts.iter().any(|b| changes_thread_list(&b.message));
-    let snapshot = if list_changed && peers.iter().any(|p| p.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)) {
-        service.thread_list_event().map(|mut snapshot| {
-            if let EventFrame::Event(WireEvent::Threads { finished, .. }) = &mut snapshot {
-                *finished = broadcasts.iter().any(|b| finishes_work(&b.message));
-            }
-            snapshot
-        })
+    let changes: Vec<_> = broadcasts.iter().filter(|b| changes_thread_list(&b.message)).collect();
+    let watches = |p: &Peer| p.is_subscribed(service::THREAD_LIST_SUBSCRIPTION);
+    let finished = changes.iter().any(|b| finishes_work(&b.message));
+    let watching = peers.iter().any(|p| watches(p) && p.missed_list.is_none());
+    let update = if changes.is_empty() {
+        Ok(None)
     } else {
-        None
+        service.thread_list_changes(&changes, finished, watching)
     };
+    let missed = peers
+        .iter()
+        .filter(|p| watches(p))
+        .filter_map(|p| p.missed_list)
+        .reduce(|a, b| MissedList {
+            finished: a.finished || b.finished,
+        });
+    let catch_up = missed
+        .map(|m| service.thread_list_snapshot(m.finished || finished))
+        .transpose();
+    for error in [&update, &catch_up].into_iter().filter_map(|r| r.as_ref().err()) {
+        let _ = log.write(Event::Error, error);
+    }
     let seqs: Vec<u64> = broadcasts.iter().map(|_| service.next_event_seq()).collect();
-    let snapshot_seq = if snapshot.is_some() {
+    let list_seq = if matches!(update, Ok(Some(_))) || matches!(catch_up, Ok(Some(_))) {
         service.next_event_seq()
     } else {
         0
@@ -274,16 +285,26 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
                     EventFrame::Event(WireEvent::Instances(instances)) if !peer.is_person() => {
                         peer.queue_event(&Service::instances_event_for_surface(instances), seq);
                     }
-                    message => peer.queue_event(message, seq),
+                    message => {
+                        peer.queue_event(message, seq);
+                    }
                 }
                 queued = true;
             }
         }
-        if peer.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)
-            && let Some(snapshot) = &snapshot
-        {
-            peer.queue_event(snapshot, snapshot_seq);
-            queued = true;
+        if watches(peer) {
+            let (event, finished) = match peer.missed_list {
+                Some(missed) => (&catch_up, finished || missed.finished),
+                None => (&update, finished),
+            };
+            match event {
+                Ok(Some(event)) => {
+                    peer.missed_list = (!peer.queue_event(event, list_seq)).then_some(MissedList { finished });
+                    queued = true;
+                }
+                Err(_) => peer.missed_list = Some(MissedList { finished }),
+                Ok(None) => {}
+            }
         }
         // Defer dropping unwriteable peers to the next loop turn so queued incoming requests run first.
         if queued && !(peer.on_writable() && peer.keeps_up(log)) {

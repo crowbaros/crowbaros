@@ -1502,7 +1502,7 @@ impl Service {
     }
 
     pub(super) fn handle_list(&self, watch: bool, archived: bool) -> RequestOutcome {
-        match self.thread_summaries(watch || archived) {
+        match self.thread_summaries(watch || archived, None) {
             Ok(threads) => RequestOutcome {
                 reply: Some(WireReply::List { threads }.into()),
                 subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
@@ -1512,10 +1512,14 @@ impl Service {
         }
     }
 
-    /// The thread list as a `list` reply and a `threads` event carry it,
+    /// The summaries in a thread list or a list update,
     /// with the archived threads or without them.
-    fn thread_summaries(&self, with_archived: bool) -> Result<Vec<ThreadSummary>, String> {
-        let threads = self.recorded().threads()?;
+    pub(super) fn thread_summaries(
+        &self,
+        with_archived: bool,
+        changed: Option<&HashSet<String>>,
+    ) -> Result<Vec<ThreadSummary>, String> {
+        let threads = self.recorded().threads(changed)?;
         Ok(threads
             .iter()
             .filter(|t| with_archived || !t.archived)
@@ -1526,18 +1530,6 @@ impl Service {
                 summary
             })
             .collect())
-    }
-
-    /// A list watch is a metadata-only subscription; it never starts the harness.
-    pub(super) fn thread_list_frame(&self) -> Option<EventFrame> {
-        let threads = self.thread_summaries(true).ok()?;
-        Some(
-            WireEvent::Threads {
-                threads,
-                finished: false,
-            }
-            .into(),
-        )
     }
 
     fn handle_resume(

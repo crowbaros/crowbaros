@@ -192,7 +192,11 @@ fn watched_research(surface: &mut UnixStream, parent: &str, child: &str, expecte
     write_frame(surface, &json!({"op":"tasks","thread":parent})).unwrap();
     let mut latest = None;
     let page = read_until(surface, |frame| {
-        if frame["event"] == "threads" {
+        if frame["event"] == "thread-changes"
+            && frame["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|t| t["thread"] == child))
+        {
             latest = Some(frame.clone());
         }
         frame.get("reply").is_some()

@@ -4,7 +4,7 @@ use super::super::types::{
     Turn, TurnState, calm_turn_error, unix_now,
 };
 use super::AgentState;
-use crowbar_protocol::lever::{InstanceState, TurnOrigin};
+use crowbar_protocol::lever::{InstanceState, ThreadSummary, TurnOrigin};
 
 impl AgentState {
     pub(crate) fn sign_in_launched(&self) -> bool {
@@ -58,43 +58,64 @@ impl AgentState {
         changed || self.mark != before
     }
 
+    fn update_threads(
+        &mut self,
+        threads: Vec<ThreadSummary>,
+        removed: Option<Vec<String>>,
+        finished: bool,
+        drawer_up: bool,
+    ) -> bool {
+        let updated: std::collections::HashMap<_, _> = threads.iter().map(|t| (t.thread.as_str(), t.working)).collect();
+        let ended = self
+            .threads
+            .iter()
+            .any(|old| old.working && updated.get(old.thread.as_str()) == Some(&false));
+        if let Some(selected) = threads
+            .iter()
+            .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
+        {
+            self.thread_instance.parent = selected.parent.clone();
+            self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
+            if !selected.cwd.is_empty() {
+                self.set_cwd(Some(selected.cwd.clone()));
+            }
+            if selected.model.is_some() {
+                self.model = selected.model.clone();
+            }
+            if selected.instance.is_some() && self.thread_instance.as_deref() != selected.instance.as_deref() {
+                let prev_active = self.active_instance().map(str::to_string);
+                self.thread_instance.set_target(selected.instance.clone());
+                self.thread_commands = None;
+                self.reset_catalog_for_instance_switch(prev_active);
+            }
+            if selected.harness_name.is_some() {
+                self.thread_harness_name = selected.harness_name.clone();
+            }
+        }
+        if let Some(removed) = removed {
+            let removed: std::collections::HashSet<_> = removed.into_iter().collect();
+            self.threads
+                .retain(|t| !removed.contains(&t.thread) && !updated.contains_key(t.thread.as_str()));
+            self.threads.extend(threads);
+            self.threads.sort_by_key(|t| std::cmp::Reverse((t.updated, t.order)));
+        } else {
+            self.threads = threads;
+        }
+        self.list_received = true;
+        if (finished || ended) && !drawer_up && !self.threads.iter().any(|t| t.working || t.waiting) {
+            self.thread_mark = Mark::Done;
+        }
+        true
+    }
+
     fn apply_event(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
         match event {
-            AgentEvent::Threads { threads, finished } => {
-                let ended = self
-                    .threads
-                    .iter()
-                    .any(|old| old.working && threads.iter().any(|t| t.thread == old.thread && !t.working));
-                let busy = threads.iter().any(|t| t.working || t.waiting);
-                if let Some(selected) = threads
-                    .iter()
-                    .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
-                {
-                    self.thread_instance.parent = selected.parent.clone();
-                    self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
-                    if !selected.cwd.is_empty() {
-                        self.set_cwd(Some(selected.cwd.clone()));
-                    }
-                    if selected.model.is_some() {
-                        self.model = selected.model.clone();
-                    }
-                    if selected.instance.is_some() && self.thread_instance.as_deref() != selected.instance.as_deref() {
-                        let prev_active = self.active_instance().map(str::to_string);
-                        self.thread_instance.set_target(selected.instance.clone());
-                        self.thread_commands = None;
-                        self.reset_catalog_for_instance_switch(prev_active);
-                    }
-                    if selected.harness_name.is_some() {
-                        self.thread_harness_name = selected.harness_name.clone();
-                    }
-                }
-                self.threads = threads;
-                self.list_received = true;
-                if !busy && (finished || ended) && !drawer_up {
-                    self.thread_mark = Mark::Done;
-                }
-                true
-            }
+            AgentEvent::Threads { threads, finished } => self.update_threads(threads, None, finished, drawer_up),
+            AgentEvent::ThreadChanges {
+                threads,
+                removed,
+                finished,
+            } => self.update_threads(threads, Some(removed), finished, drawer_up),
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
             AgentEvent::ReviewEvidence { .. } | AgentEvent::DraftStorage { .. } | AgentEvent::DraftResolved { .. } => {

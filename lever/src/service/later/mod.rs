@@ -132,7 +132,7 @@ impl Service {
     /// whose target harness instance is now runnable.
     pub(super) fn rearm_threads_for_runnable_instances(&mut self) {
         self.rearm_later_waits_for_runnable_instances();
-        let Ok(threads) = self.recorded().threads() else {
+        let Ok(threads) = self.recorded().threads(None) else {
             return;
         };
         for thread in threads {

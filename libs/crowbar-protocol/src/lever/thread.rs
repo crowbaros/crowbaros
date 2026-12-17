@@ -167,9 +167,11 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
-/// One thread summary entry in a `list` reply or `threads` event.
+/// One entry in a thread list or a list update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
+    #[serde(default)]
+    pub order: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

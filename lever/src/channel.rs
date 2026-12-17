@@ -213,12 +213,18 @@ pub struct Peer {
     /// Lever found it could send this peer nothing more.
     lost: bool,
     subscriptions: HashSet<String>,
+    pub(crate) missed_list: Option<MissedList>,
     handshaked: bool,
     closing: bool,
     closed_logged: bool,
     connected: Instant,
     frame_since: Option<Instant>,
     stalled_since: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MissedList {
+    pub(crate) finished: bool,
 }
 
 impl Peer {
@@ -251,6 +257,7 @@ impl Peer {
             input_ended: false,
             lost: false,
             subscriptions: HashSet::new(),
+            missed_list: None,
             handshaked: false,
             closing: false,
             closed_logged: false,
@@ -335,7 +342,7 @@ impl Peer {
 
     /// Queues an event of a thread this peer watches, with the `seq` Lever
     /// gave it.
-    pub fn queue_event<T: Serialize>(&mut self, event: &T, seq: u64) {
+    pub fn queue_event<T: Serialize>(&mut self, event: &T, seq: u64) -> bool {
         if let Some(length) = self.queue(&Sequenced { event, seq }) {
             while self
                 .longest_events
@@ -346,6 +353,9 @@ impl Peer {
             }
             self.longest_events.push_back((length, self.queued));
             self.events_waiting += length;
+            true
+        } else {
+            false
         }
     }
 

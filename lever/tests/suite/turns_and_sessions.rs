@@ -784,6 +784,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "closed",
                 "deleted",
                 "threads",
+                "thread-changes",
                 "act",
                 "activity",
                 "commands",
@@ -1147,7 +1148,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         write_frame(&mut peer, &json!({"op":op,"thread":thread_id})).unwrap();
         loop {
             let v = record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
-            if v["event"] == "threads" && seen_replies.contains_key(reply) && seen_events.contains_key(reply) {
+            if v["event"] == "thread-changes" && seen_replies.contains_key(reply) && seen_events.contains_key(reply) {
                 break;
             }
         }
@@ -1216,6 +1217,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         }
         record(reply, &mut seen_replies, &mut seen_events);
     }
+    record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     assert_eq!(seen_reply_names, doc_replies);
@@ -2923,7 +2925,7 @@ fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
     assert!(event["seq"].as_u64().unwrap() > newest["seq"].as_u64().unwrap());
     assert!(!event.to_string().contains("Private"));
     let update = read_frame(&mut watcher).unwrap();
-    assert_eq!(update["event"], "threads");
+    assert_eq!(update["event"], "thread-changes");
     assert!(!update.to_string().contains("Private"));
     assert!(!update.to_string().contains("tasks"));
     drop(parent);
@@ -2934,4 +2936,96 @@ fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
         json!([event["task"]])
     );
     lever.kill_and_wait();
+}
+
+#[test]
+fn one_thread_change_sends_one_summary_to_each_watcher_and_deletion_sends_only_the_id() {
+    let dir = TempDir::new();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<500)
+         INSERT INTO threads (id,title,cwd,created_at,updated_at,archived)
+         SELECT 'book-' || n,'Book','/tmp',1,2,n%5=0 FROM numbers;
+         INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+         SELECT id,1,'Question','Answer','done',1,2 FROM threads;",
+    )
+    .unwrap();
+    let mut watchers = [handshake(&lever.person), handshake(&lever.surface)];
+    for peer in &mut watchers {
+        let list = ask_lever(peer, json!({"op":"list","watch":true}));
+        assert_eq!(list["threads"].as_array().unwrap().len(), 500);
+        assert_eq!(list["threads"][0]["thread"], "book-500");
+    }
+    let mut writer = handshake(&lever.person);
+    for op in ["mark-unread", "seen", "archive", "delete"] {
+        let reply = ask_lever(&mut writer, json!({"op":op,"thread":"book-27"}));
+        assert!(
+            matches!(reply["reply"].as_str(), Some("ok" | "archived" | "deleted")),
+            "{reply}"
+        );
+        let [one, two] = watchers.each_mut().map(|peer| read_frame(peer).unwrap());
+        assert_eq!(one, two);
+        let rows = one["threads"].as_array().unwrap();
+        assert_eq!(rows.len(), usize::from(op != "delete"));
+        assert_eq!(one["event"], "thread-changes");
+        if op == "delete" {
+            assert_eq!(one["removed"], json!(["book-27"]));
+        } else {
+            assert_eq!(rows[0]["thread"], "book-27");
+            assert_eq!(rows[0]["unread"] == true, op == "mark-unread");
+            assert_eq!(rows[0]["archived"], op == "archive");
+        }
+    }
+    let mut again = handshake(&lever.surface);
+    let fresh = ask_lever(&mut again, json!({"op":"list","watch":true}));
+    let rows = fresh["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 499);
+    assert!(!rows.iter().any(|t| t["thread"] == "book-27"));
+    lever.kill_and_wait();
+}
+
+fn list_after_a_missed_change() -> Value {
+    let dir = TempDir::new();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    seed_task_history(&lever);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let mut watchers = [handshake(&lever.person), handshake(&lever.surface)];
+    for peer in &mut watchers {
+        assert_eq!(ask_lever(peer, json!({"op":"list","watch":true}))["reply"], "list");
+    }
+    let mut writer = handshake(&lever.person);
+    db.execute_batch("ALTER TABLE promotions RENAME TO missing_promotions")
+        .unwrap();
+    assert_eq!(
+        ask_lever(&mut writer, json!({"op":"mark-unread","thread":"parent"}))["reply"],
+        "ok"
+    );
+    assert_eq!(ask_lever(&mut writer, json!({"op":"status"}))["reply"], "status");
+    db.execute_batch("ALTER TABLE missing_promotions RENAME TO promotions")
+        .unwrap();
+    let mut current = handshake(&lever.surface);
+    assert_eq!(
+        ask_lever(&mut current, json!({"op":"list","watch":true}))["reply"],
+        "list"
+    );
+    assert_eq!(
+        ask_lever(&mut writer, json!({"op":"mark-unread","thread":"child"}))["reply"],
+        "ok"
+    );
+    let [one, two] = watchers.each_mut().map(|peer| read_frame(peer).unwrap());
+    assert_eq!(one["event"], "threads");
+    assert_eq!(one, two);
+    let change = read_frame(&mut current).unwrap();
+    assert_eq!(change["event"], "thread-changes");
+    assert_eq!(change["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(change["threads"][0]["thread"], "child");
+    let mut again = handshake(&lever.surface);
+    let fresh = ask_lever(&mut again, json!({"op":"list","watch":true}));
+    let rows = fresh["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(one["threads"], fresh["threads"]);
+    assert_eq!(rows.iter().filter(|row| row["unread"] == true).count(), 2);
+    lever.kill_and_wait();
+    one
 }

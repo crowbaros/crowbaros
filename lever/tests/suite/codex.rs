@@ -657,7 +657,7 @@ fn terminal_history_is_read_without_resuming_and_first_continuation_requires_a_c
     let mut list = call(&mut peer, json!({"op":"list","watch":true}));
     if list["threads"].as_array().is_none_or(Vec::is_empty) {
         list = read_until(&mut peer, |v| {
-            v["event"] == "threads" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
+            v["event"] == "thread-changes" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
         });
     }
     assert_eq!(list["threads"].as_array().unwrap().len(), 1, "{list}");
@@ -719,7 +719,7 @@ fn discovered_history_is_bound_to_the_listing_workspace_across_restarts() {
     let mut list = call(&mut peer, json!({"op":"list","watch":true}));
     if list["threads"].as_array().is_none_or(Vec::is_empty) {
         list = read_until(&mut peer, |v| {
-            v["event"] == "threads" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
+            v["event"] == "thread-changes" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
         });
     }
     let tid = list["threads"][0]["thread"].as_str().unwrap();
@@ -964,7 +964,7 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
     let mut list = call(&mut peer, json!({"op":"list","watch":true}));
     if list["threads"].as_array().is_none_or(Vec::is_empty) {
         list = read_until(&mut peer, |v| {
-            v["event"] == "threads" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
+            v["event"] == "thread-changes" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
         });
     }
     let tid = list["threads"][0]["thread"].as_str().unwrap();

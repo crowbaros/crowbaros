@@ -2286,6 +2286,34 @@ impl Store {
         Ok(changed > 0)
     }
 
+    pub(crate) fn take_list_changes(&self) -> Result<HashSet<String>, String> {
+        let failed = |e| format!("could not read thread list changes: {e}");
+        self.conn
+            .prepare("DELETE FROM changed_threads RETURNING id")
+            .map_err(failed)?
+            .query_map([], |r| r.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn changed_threads(&self, ids: &HashSet<String>) -> Result<Vec<ThreadSummary>, String> {
+        let ids = serde_json::to_string(ids).map_err(|e| e.to_string())?;
+        self.thread_summaries(
+            "t.id IN (
+                SELECT value FROM json_each(?1)
+                UNION
+                SELECT child.child_thread FROM tasks live
+                JOIN task_groups parent ON parent.id=live.group_id
+                JOIN tasks child ON child.group_id=live.group_id
+                WHERE live.ended_at IS NULL AND parent.kind='research' AND parent.delivery='collecting'
+                  AND parent.parent_thread IN (SELECT value FROM json_each(?1))
+                  AND child.child_thread IS NOT NULL
+             )",
+            params![ids, -1, 0],
+        )
+    }
+
     pub fn list_threads(&self) -> Result<Vec<ThreadSummary>, String> {
         self.thread_summaries("1", params![-1, 0])
     }
@@ -2293,8 +2321,7 @@ impl Store {
     pub(super) fn prepare_thread_summaries(&self, filter: &str) -> Result<rusqlite::Statement<'_>, String> {
         self.conn
             .prepare(&format!(
-                "{REVIEW_THREADS}
-                 SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
+                "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
                         (SELECT COUNT(*) FROM turns WHERE thread_id = t.id), \
                         (SELECT state FROM turns WHERE thread_id = t.id ORDER BY turn_number DESC LIMIT 1), \
                         EXISTS (SELECT 1 FROM requests WHERE thread_id = t.id AND state = 'waiting'), \
@@ -2302,8 +2329,18 @@ impl Store {
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
                         t.harness_instance, t.harness_name, t.unread, \
-                        r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent, t.project_id, t.project_choices \
-                 FROM threads t LEFT JOIN reviews r ON r.child_thread=t.id \
+                        COALESCE(p.parent_thread,g.parent_thread) AS parent_thread,
+                        COALESCE(p.parent_turn,g.parent_turn) AS parent_turn,
+                        COALESCE(p.group_id,a.group_id) AS group_id,
+                        COALESCE(p.task_id,a.id) AS task_id,
+                        COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
+                        t.project_id, t.project_choices, t.rowid AS list_order
+                 FROM threads t
+                 LEFT JOIN promotions p ON p.child_thread=t.id
+                 LEFT JOIN tasks a ON p.child_thread IS NULL AND a.child_thread=t.id AND a.child_turn=(
+                     SELECT MAX(child_turn) FROM tasks WHERE child_thread=t.id
+                 )
+                 LEFT JOIN task_groups g ON g.id=a.group_id
                  WHERE {filter} \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
                  LIMIT ? OFFSET ?"
@@ -2322,6 +2359,7 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    order: r.get("list_order")?,
                     project: r.get("project_id")?,
                     project_choices: r
                         .get::<_, Option<String>>("project_choices")?

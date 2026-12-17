@@ -1719,7 +1719,7 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let found_on_b = loop {
         let ev = read_frame(&mut watcher).unwrap();
-        if ev["event"] == "threads"
+        if ev["event"] == "thread-changes"
             && let Some(arr) = ev["threads"].as_array()
             && arr
                 .iter()
@@ -1855,7 +1855,7 @@ fn antigravity_discovers_a_terminal_session_in_its_own_folder_and_continues_it_a
         .unwrap(),
     );
     let update = read_until(&mut peer, |f| {
-        f["event"] == "threads" && f["threads"][0]["instance"] == "work"
+        f["event"] == "thread-changes" && f["threads"][0]["instance"] == "work"
     });
     assert_eq!(update["threads"].as_array().unwrap().len(), 1);
     let summary = &update["threads"][0];

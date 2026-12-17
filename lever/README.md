@@ -1858,7 +1858,7 @@ its source. Give a [review](#review) or a [research task](#research).
 For research, both the summary and the child’s `parent` link carry
 `"kind":"research"`. An omitted `kind` means `review`. While research is
 active, the first `tasks` page for the parent carries `parent_activity`.
-The active child’s entry in `list` and watched `threads` events carries
+The active child’s entry in `list` and thread list updates carries
 the same value in `parent.activity`. It is `working`, `waiting-for-person`
 or `waiting-for-research`. Lever omits the status for a task whose
 automatic return Stop suppressed, even after the parent resumes work.
@@ -2739,7 +2739,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"list","threads":[{"thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"turns":1,"state":"done","working":false,"waiting":false,"mode":"ask-first"}]}
+{"reply":"list","threads":[{"thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"order":1,"turns":1,"state":"done","working":false,"waiting":false,"mode":"ask-first"}]}
 ```
 
 - `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
@@ -2761,17 +2761,30 @@ Reply:
 
 A `list` request with `watch: true` also subscribes this connection to metadata
 updates for **all** threads, including archived threads so their work can drive
-the Mark. The reply is the initial snapshot; later `threads` events replace it:
+the Mark. The reply is the complete list. Each entry has an `archived` boolean
+and an `order` number that breaks ties in `updated`.
+
+A `thread-changes` event carries only the affected summaries and the IDs
+of threads to remove. It can cover several events at once.
+
+```json
+{"event":"thread-changes","threads":[],"removed":["t-01a2b3c4d5e6"],"finished":false}
+```
+
+Remove the IDs in `removed` and replace or insert each summary by `thread`.
+Keep the list in descending order by `updated`, then by `order`. If an
+update could not be sent, a `threads` event with `threads` and `finished`
+replaces the entire list on the next successful update. Watch again after
+reconnecting to receive a fresh list.
 
 ```json
 {"event":"threads","threads":[],"finished":false}
 ```
 
-Entries have an `archived` boolean. The array has the same newest-first order
-and fields as `list`. `finished` says a turn ended in this update. The service
-sends snapshots on lifecycle/title changes, not every text token. This watch
-never starts a harness and does not subscribe to thread contents. `resume`
-still reads and subscribes to one full record.
+In both events `finished` says a turn or subagent ended. Lever sends updates
+on lifecycle and title changes and when project membership changes. It
+does not send one for each piece of text. Watching never starts a harness
+or subscribes to thread contents. Use `resume` for one thread's record.
 
 #### `archive` and `delete`
 
