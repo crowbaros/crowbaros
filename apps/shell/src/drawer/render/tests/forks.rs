@@ -441,19 +441,97 @@ fn choosing_a_thread_menu_item_by_mouse_keeps_the_keyboard_in_the_drawer(cx: &mu
     check_action(win, "Fork · Through reply 2", true);
 }
 
+fn header_menu_open(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> bool {
+    view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot().header_menu)
+}
+
+fn focus_more(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    win.update(|w, cx| {
+        let more = view.read(cx).header_keys().unwrap().more.clone();
+        w.focus(&more, cx);
+    });
+    win.run_until_parked();
+    assert_eq!(focused_label(win).as_deref(), Some("More for this thread"));
+}
+
+fn press(win: &mut VisualTestContext, keys: &str) -> Option<String> {
+    win.simulate_keystrokes(keys);
+    win.run_until_parked();
+    focused_label(win)
+}
+
 #[gpui::test]
 fn the_keyboard_opens_the_header_menu_and_forks_from_it(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
-    activate(win, "More for this thread");
+    focus_more(&view, win);
+    assert_eq!(press(win, "enter").as_deref(), Some("Fork · Through reply 2"));
+    assert!(header_menu_open(&view, win));
     view.read_with(win, |v, cx| {
-        assert!(v.model.read(cx).agent.render_snapshot().header_menu);
         assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
     });
-    activate(win, "Fork · Through reply 2");
-    view.read_with(win, |v, cx| {
-        assert!(!v.model.read(cx).agent.render_snapshot().header_menu);
-    });
+    assert_eq!(press(win, "enter").as_deref(), Some("More for this thread"));
+    assert!(!header_menu_open(&view, win));
     check_fork(&view, win, 2, json!("reply"));
+}
+
+#[gpui::test]
+fn one_tab_or_down_reaches_the_header_menu_and_the_keys_stay_in_it(cx: &mut TestAppContext) {
+    for reply in [Some(2), None] {
+        let items: &[&str] = if reply.is_some() {
+            &["Fork · Through reply 2", "Act as root"]
+        } else {
+            &["Act as root"]
+        };
+        for (next, back) in [("tab", "shift-tab"), ("down", "up")] {
+            let (view, win) = drawer(cx, 360., "source", reply);
+            click_drawer_control(&view, win, "thread-more");
+            assert!(header_menu_open(&view, win));
+            press(win, "escape");
+            assert!(!header_menu_open(&view, win));
+            assert_eq!(focused_label(win).as_deref(), Some("More for this thread"));
+
+            click_drawer_control(&view, win, "thread-more");
+            for item in items.iter().chain([&items[0]]) {
+                assert_eq!(press(win, next).as_deref(), Some(*item), "{next} {reply:?}");
+            }
+            assert_eq!(press(win, back).as_deref(), items.last().copied(), "{back} {reply:?}");
+            assert!(header_menu_open(&view, win));
+            assert_eq!(press(win, "escape").as_deref(), Some("More for this thread"));
+            assert!(!header_menu_open(&view, win));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_leaves_the_header_menu_for_more_or_the_composer_and_a_refused_fork_for_the_composer(
+    cx: &mut TestAppContext,
+) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    focus_more(&view, win);
+    press(win, "enter");
+    assert_eq!(press(win, "down").as_deref(), Some("Act as root"));
+    assert_eq!(press(win, "enter").as_deref(), Some("More for this thread"));
+    assert!(!header_menu_open(&view, win));
+
+    assert_eq!(press(win, "enter").as_deref(), Some("Fork · Through reply 2"));
+    assert_eq!(press(win, "enter").as_deref(), Some("More for this thread"));
+    receive(
+        &view,
+        win,
+        json!({"reply":"error","code":"invalid-request","request":format!("{:032x}",12),"message":"Choose a saved message."}),
+    );
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().error(), Some("Choose a saved message."));
+    });
+    assert!(!header_menu_open(&view, win));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+
+    click_drawer_control(&view, win, "thread-more");
+    assert_eq!(press(win, "tab").as_deref(), Some("Fork · Through reply 2"));
+    assert_eq!(press(win, "tab").as_deref(), Some("Act as root"));
+    press(win, "enter");
+    assert!(!header_menu_open(&view, win));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
 }
 
 #[gpui::test]

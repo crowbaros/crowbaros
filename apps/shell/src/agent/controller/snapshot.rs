@@ -91,6 +91,10 @@ impl AgentController {
         self.in_hand.forks.folders_for(&self.state).is_some()
     }
 
+    pub(crate) fn header_menu_open(&self) -> bool {
+        self.unfolded.header_menu
+    }
+
     pub(crate) fn forking(&self) -> bool {
         self.in_hand.forks.pending()
     }

@@ -54,7 +54,7 @@ mod side;
 mod tests;
 mod turn;
 
-use super::reading::NEWEST_HEIGHT;
+use super::{focus::HeaderMenuFocus, reading::NEWEST_HEIGHT};
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
@@ -79,6 +79,7 @@ use quotes::{
 };
 pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands, quote_preview};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
+use std::rc::Rc;
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
 use turn::{
@@ -101,6 +102,10 @@ fn top_fade(p: Palette) -> Div {
 }
 
 impl AgentSurface {
+    fn header_keys(&self) -> Option<Rc<HeaderMenuFocus>> {
+        self.scroll.header_menu.clone()
+    }
+
     fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if forward {
             Window::focus_next
@@ -121,6 +126,11 @@ impl AgentSurface {
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.clear_selection_frame_for_render();
+        let header_keys = self
+            .scroll
+            .header_menu
+            .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
+            .clone();
         let (p, mark_asset, controller, agent_view, mut widths) = {
             let m = self.model.read(cx);
             (
@@ -749,6 +759,7 @@ impl Render for AgentSurface {
                     view,
                     mark: mark(),
                     palette: p,
+                    keys: header_keys.clone(),
                 },
                 window,
                 cx,
@@ -934,11 +945,21 @@ impl Render for AgentSurface {
             .key_context("AgentSurface")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, w, cx| {
+                if let Some(keys) = this.header_keys()
+                    && this.step_header_menu(&keys, true, w, cx)
+                {
+                    return;
+                }
                 if !this.request_key("down", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
                     this.step_focus(true, w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                if let Some(keys) = this.header_keys()
+                    && this.step_header_menu(&keys, false, w, cx)
+                {
+                    return;
+                }
                 if !this.request_key("up", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
                     this.step_focus(false, w, cx);
                 }
@@ -1062,6 +1083,13 @@ impl Render for AgentSurface {
                     if !chord && this.thread_menu_key(key, w, cx) {
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if !modifiers.modified()
+                    && let Some(keys) = this.header_keys()
+                    && this.header_menu_key(&keys, key, w, cx)
+                {
+                    cx.stop_propagation();
                     return;
                 }
                 if modifiers.control
@@ -1430,7 +1458,7 @@ impl Render for AgentSurface {
             )
             .children(self.selection_pill(state, p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
-            .children(self.header_menu_layer(&controller, p, cx))
+            .children(self.header_menu_layer(&controller, &header_keys, p, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(self.request_layer(&controller, p, window, cx))
