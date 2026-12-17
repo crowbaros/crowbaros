@@ -41,7 +41,7 @@ capability each task needs. A whole milestone need not be complete.
 
 ## Find a delivery
 
-- [1. Threads working together](#1-threads-working-together) · L01–L10, L44–L45
+- [1. Threads working together](#1-threads-working-together) · L01–L10, L44–L45, L49
 - [2. Seeing the work](#2-seeing-the-work) · L11–L12, L43
 - [3. Coordinating work](#3-coordinating-work) · L13–L18, L47
 - [4. Teams and roles](#4-teams-and-roles) · L19–L22
@@ -254,6 +254,31 @@ Keep the result prompt and shipped guidance consistent.
 - Treat both kinds of evidence as untrusted. Exercise a stopped child, a
   queued correction and a stopped parent. Preserve the person’s priority,
   one delivery and no polling.
+
+### L49. Name the reviewer for one assignment from the composer
+
+[#1403](https://github.com/crowbaros/crowbaros/issues/1403) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [L46](#l46-show-available-capacity-before-delegation) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
+
+Offer the instances, Models and efforts that `review_targets` lists for
+this folder in the `@` file picker. A chosen target is a removable choice
+in the message. The parent keeps its own harness, Model and effort.
+A target asks for one read-only review or research task. The Agent still
+writes the brief and calls `delegate` with that exact choice. A target
+grants no access, skips no confirmation and never starts a group.
+Writing work waits for [project copies](#os-prerequisites).
+
+- Resolve a target with the same list and checks as `review_targets`.
+  Refuse an unknown, disabled, stale or ambiguous name before the turn
+  starts and say why. Keep file references working and distinct in the
+  composer and the stored message.
+- With a scripted parent, one mention yields one assignment for exactly
+  the named target. A parent that substitutes another target asks first.
+  Apply the delegation setting, access limit and capacity as for a call
+  from the Agent.
+- Persist the target with the message. Exercise a retry with the same
+  key, Stop and restart. The terminal client and the drawer show the same
+  target. Describe the form in the delegation guide with one case where it
+  applies and one where it should stay idle. Leave Model choice to Hone.
 
 ## 2. Seeing the work
 
@@ -492,9 +517,9 @@ shut down. Keep reusable definitions separate from local project knowledge.
 
 ### L22. Choose a file, teammate or skill in the composer
 
-[#1069](https://github.com/crowbaros/crowbaros/issues/1069) · **Needs** [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
+[#1069](https://github.com/crowbaros/crowbaros/issues/1069) · **Needs** [L20](#l20-assemble-and-reuse-a-team-by-name), [L49](#l49-name-the-reviewer-for-one-assignment-from-the-composer) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
 
-Extend the `@` file picker with harnesses, Models, roles and teams.
+Extend the `@` targets from L49 with roles and teams.
 Distinguish removable targets from files and skills. Use `$` for skills and
 `/team` to manage the current team.
 
