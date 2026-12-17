@@ -1094,6 +1094,18 @@ impl Render for AgentSurface {
                 if needs_choice {
                     return;
                 }
+                if this.scroll.change_turn.is_some()
+                    && !this.picker_open
+                    && !this.model.read(cx).agent.share_menu_open()
+                    && this.renaming.is_none()
+                    && !modifiers.modified()
+                    && !this.input.focus_handle(cx).is_focused(w)
+                    && super::reading::scroll_by_key(&this.scroll.changes, key, px(20.))
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if key == "enter"
                     && event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.control

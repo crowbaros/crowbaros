@@ -82,6 +82,40 @@ fn file_changes_arrive_on_either_side_of_the_turn_ending_and_are_read_only_on_re
 }
 
 #[test]
+fn changes_remain_optional_and_select_the_latest_turn_with_files() {
+    let mut ctrl = controller_with_two_threads();
+    let opened = ctrl.handle_event(event(json!({"reply":"resumed","thread":"t-1","turns":[
+        {"turn":1,"message":"Write","state":"done","changes":{"files":1,"incomplete":false}},
+        {"turn":2,"message":"Edit","state":"failed","changes":{"files":2,"incomplete":true}},
+        {"turn":3,"message":"Read","state":"done","changes":{"files":0,"incomplete":false}}
+    ]})));
+    assert!(!reads(&opened, None));
+    assert!(ctrl.render_snapshot().changes.is_none());
+    let effects = act(&mut ctrl, ThreadAction::ChangeView);
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::ReadChanges {
+            turn: 2,
+            file: None,
+            ..
+        }
+    )));
+    let latest = ThreadAction::Changes {
+        thread: "t-1".to_owned(),
+        turn: 3,
+        file: None,
+    };
+    let switched = act(&mut ctrl, latest);
+    assert!(!has_command(&switched, |cmd| matches!(
+        cmd,
+        AgentCommand::ReadChanges { .. }
+    )));
+    assert!(matches!(ctrl.render_snapshot().changes.unwrap().files, ChangeRead::Ready(list) if list.is_empty()));
+    ctrl.handle_intent(AgentIntent::Dismiss);
+    assert!(ctrl.render_snapshot().changes.is_none());
+}
+
+#[test]
 fn a_late_reply_cannot_replace_a_different_file_or_reopen_a_closed_view() {
     let mut ctrl = controller_with_two_threads();
     assert!(!reads(&ctrl.handle_event(resumed()), None));

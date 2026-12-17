@@ -105,7 +105,10 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         assert!(!frame.controls.iter().any(|(id, _, _)| id.starts_with("change-diff:")));
     });
     click_drawer_control(&view, win, "change-file:1:0");
-    let diff = "@@ -1 +1 @@\n-before\n+after [a link to a different thread](crowbar-thread://child)";
+    let diff = format!(
+        "@@ -1 +1 @@\n-before\n+after [a link to a different thread](crowbar-thread://child)\n{}",
+        " context\n".repeat(100)
+    );
     receive(
         &view,
         win,
@@ -133,6 +136,15 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         assert_eq!(agent.current_draft(), "Keep this draft");
         assert!(!agent.state().sending());
     });
+    win.simulate_keystrokes("pagedown");
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(v.scroll.changes.offset().y < px(-200.));
+        assert_eq!(v.scroll.active.handle.offset(), place);
+    });
+    win.simulate_keystrokes("home");
+    win.run_until_parked();
+    view.read_with(win, |v, _| assert_eq!(v.scroll.changes.offset().y, px(0.)));
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     check_button(win, title, false);
@@ -180,7 +192,7 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
                 .controls
                 .iter()
                 .any(|(id, _, _)| id.starts_with("changes:"))
-        )
+        );
     });
     click_drawer_control(&view, win, "change-view");
     assert!(heading(win, "1 file changed"));
