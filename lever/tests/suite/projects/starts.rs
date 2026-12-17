@@ -107,7 +107,8 @@ fn an_effort_only_preference_uses_the_folder_default_and_an_ambiguous_folder_inh
     assert_eq!(saved["reply"], "project-saved", "{saved}");
     send(
         &mut peer,
-        json!({"op":"send","project":inner,"cwd":chapter,"text":"chapter","expected_start":start}),
+        json!({"op":"send","project":inner,"cwd":chapter,"text":"chapter",
+            "expected_start":{"instance":"opencode","effort":"low"}}),
         "reader low",
     );
     assert!(choices(&mut peer, &chapter).get("project_start").is_none());
@@ -311,9 +312,12 @@ fn changing_the_inherited_harness_requires_a_fresh_check_before_starting_a_proje
     let old = choices(&mut person, &book)["project_start"].clone();
     let next = json!({"op":"set-new-thread","new_thread":{"instance":"other","mode":"full-access"}});
     assert_eq!(ask_lever(&mut person, next)["reply"], "new-thread");
-    for expected in [&old, &start] {
-        let stale = json!({"op":"send","cwd":book,"project":project,"instance":"work",
+    for (expected, instance) in [(&old, Some("work")), (&start, Some("work")), (&start, None)] {
+        let mut stale = json!({"op":"send","cwd":book,"project":project,
             "expected_start":expected,"text":"Check this chapter"});
+        if let Some(id) = instance {
+            stale["instance"] = json!(id);
+        }
         let reply = ask_lever(&mut drawer, stale);
         assert_eq!(reply["code"], "project-error", "{reply}");
     }

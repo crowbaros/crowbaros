@@ -90,14 +90,10 @@ impl Service {
         let Some(expected) = &request.expected_start else {
             return Ok(ProjectStart::default());
         };
-        let project = self.project_preferences(request.project.as_ref())?;
-        let current = project.clone().for_send(self.default_instance_id().as_deref());
-        let matches_saved = **expected == project
-            && request
-                .instance
-                .as_ref()
-                .is_none_or(|id| Some(id) == current.instance.as_ref());
-        if **expected != current && !matches_saved {
+        let current = self
+            .project_preferences(request.project.as_ref())?
+            .for_send(self.default_instance_id().as_deref());
+        if **expected != current {
             return Err(changed());
         }
         Ok(current)

@@ -3340,8 +3340,8 @@ Request:
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
-  choices but no saved harness, send the default harness in the
-  snapshot's `instance` as returned by `models`. A different harness
+  choices but no saved harness, the snapshot must name the default
+  harness in `instance` as returned by `models`. A different harness
   chosen for this message belongs in the send's own `instance`.
   A mismatch with the checked preferences gives
   `project-error` so the person can check the choices and retry. If
