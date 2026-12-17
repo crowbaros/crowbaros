@@ -133,6 +133,37 @@ fn the_summary_list_and_diff_survive_a_restart_without_reopening_the_project_or_
 }
 
 #[test]
+fn a_comparison_older_than_the_resume_page_stays_available_without_a_harness() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "saved line\n").unwrap();
+    let summary = h.finish(1, TurnOutcome::Done);
+    let patch = h.patch(1, 0);
+    assert!(patch["diff"].as_str().unwrap().contains("+saved line"));
+    Connection::open(h.state.0.join("lever.db"))
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE numbers(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM numbers WHERE n < 65)
+             INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+             SELECT ?1,n,'Question','Answer','done',1,2 FROM numbers",
+            [&h.thread],
+        )
+        .unwrap();
+    let mut h = h.restart();
+    let recent = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(recent["more"], true);
+    assert_eq!(recent["turns"][0]["turn"], 2);
+    assert!(recent["turns"][0].get("changes").is_none());
+    let earlier = h.person(json!({"op":"read-turns","thread":h.thread,"before":2}));
+    assert_eq!(earlier["turns"][0]["changes"], summary);
+    assert!(earlier["turns"][0].get("files").is_none());
+    assert_eq!(h.files(1)["files"][0]["path"], "chapter");
+    assert_eq!(h.patch(1, 0), patch);
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_failed_turn_finishes_comparing_before_a_queued_turn_runs_and_stop_keeps_its_writes() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);
