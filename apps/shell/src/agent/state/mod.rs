@@ -196,6 +196,8 @@ struct NewThreadChoices {
     offline_instance: Option<String>,
     #[serde(skip)]
     project: Option<ProjectSummary>,
+    #[serde(skip)]
+    checked_hidden: Option<(String, String)>,
 }
 
 /// The shell's held state for the Agent drawer and mark.
@@ -834,6 +836,7 @@ impl AgentState {
             && self.offer_known
             && !self.offer_unsupported
             && self.models.is_empty()
+            && self.confirmed_hidden_model().is_none()
     }
 
     pub(crate) fn current_turn(&self) -> Option<u64> {
@@ -1176,7 +1179,8 @@ impl AgentState {
             return None;
         }
         if let Some(model) = self.new_thread_model()
-            && (self.offer_unsupported || !self.models.iter().any(|m| m.id == model))
+            && (self.offer_unsupported
+                || !self.models.iter().any(|m| m.id == model) && self.confirmed_hidden_model() != Some(model.as_str()))
         {
             return Some(format!(
                 "Model {model} is unavailable in this folder. Choose another Model or change the destination."
@@ -1230,6 +1234,7 @@ impl AgentState {
         CatalogScope {
             cwd: self.cwd.path.clone(),
             epoch: self.catalog_epoch,
+            hidden_project_model: self.hidden_project_model(),
         }
     }
 

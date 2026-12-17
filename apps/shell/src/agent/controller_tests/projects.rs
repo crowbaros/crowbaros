@@ -1275,6 +1275,57 @@ fn project_with_settings() -> AgentController {
 }
 
 #[test]
+fn a_hidden_project_model_must_be_available_in_this_folder_but_stays_out_of_the_picker() {
+    for (offered, only_model) in [(false, false), (true, false), (true, true)] {
+        let mut ctrl = project_with_settings();
+        let AgentEvent::Instances(mut settings) = settings_event() else {
+            unreachable!()
+        };
+        settings.instances[1].config.models.hidden = vec!["acme/large".into(), "beta/pro".into()];
+        ctrl.handle_event(AgentEvent::Instances(settings));
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+        let scope = ctrl.state().catalog_scope();
+        assert_eq!(
+            scope.hidden_project_model,
+            Some(("opencode".into(), "acme/large".into()))
+        );
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        let mut offer = sample_offer();
+        offer.instance = Some("opencode".into());
+        if !offered {
+            offer.models.retain(|model| model.id != "acme/large");
+        } else if only_model {
+            offer.models.retain(|model| model.id == "acme/large");
+        }
+        no_start(&ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(offer))));
+        let choices = ctrl.state().offer_models("opencode").unwrap();
+        if only_model {
+            assert!(choices.is_empty());
+            assert!(!ctrl.state().no_models_available());
+        } else {
+            assert_eq!(
+                choices.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ["acme/small"]
+            );
+        }
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+        let result = ctrl.handle_event(catalog(scope, effort("high")));
+        if offered {
+            assert_eq!(ctrl.state().model_label("acme/large"), "Large");
+            assert!(has_command(&result, |cmd| matches!(cmd,
+                AgentCommand::Send { project: Some(project), model: None, text, .. }
+                    if **project == with_start() && text == "Read this"
+            )));
+        } else {
+            no_start(&result);
+            assert!(ctrl.state().draft_problem().is_some_and(|e| e.contains("acme/large")));
+            assert_eq!(ctrl.current_draft(), "Read this");
+        }
+    }
+}
+
+#[test]
 fn a_project_start_is_checked_in_its_folder_and_kept_separate_from_explicit_picks() {
     let mut ctrl = project_with_settings();
     let opened = act(&mut ctrl, ThreadAction::NewInProject("one".into()));

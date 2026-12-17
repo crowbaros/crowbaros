@@ -4128,10 +4128,12 @@ fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
     let old = CatalogScope {
         cwd: Some("/work/Old".into()),
         epoch: 1,
+        hidden_project_model: None,
     };
     let current = CatalogScope {
         cwd: Some("/work/New".into()),
         epoch: 2,
+        hidden_project_model: None,
     };
     let models = |scope| AgentCommand::FetchModes {
         scope,
@@ -4182,7 +4184,7 @@ fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
         let mut models = catalog_peer(&listener);
         assert_eq!(
             read_frame(&mut models).unwrap(),
-            json!({"op":"models","cwd":"/work/Book","instance":"book"})
+            json!({"op":"models","cwd":"/work/Book","instance":"book","include_hidden":true})
         );
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
         models
@@ -4210,6 +4212,7 @@ fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
     let folder = CatalogScope {
         cwd: Some("/work/Book".into()),
         epoch: 4,
+        hidden_project_model: Some(("book".into(), "writer".into())),
     };
     let mut offered = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
@@ -4311,6 +4314,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         scope: super::types::CatalogScope {
             cwd: Some("/work/Book".into()),
             epoch: 3,
+            hidden_project_model: None,
         },
         instance: None,
         model: "acme/small".into(),

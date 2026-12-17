@@ -57,6 +57,7 @@ pub(crate) struct ResumedThread {
 pub(crate) struct CatalogScope {
     pub(crate) cwd: Option<String>,
     pub(crate) epoch: u64,
+    pub(crate) hidden_project_model: Option<(String, String)>,
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop

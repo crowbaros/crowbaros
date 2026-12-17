@@ -366,6 +366,7 @@ fn full_state() -> AgentState {
             settings: wire(json!({ "instance": "opencode", "model": "m-1", "effort": "high", "mode": "ask-first" })),
             project: None,
             offline_instance: None,
+            checked_hidden: None,
         },
         server_last_pick: wire(json!({ "instance": "opencode", "model": "m-2", "effort": "low" })),
         enabled_instance_ids: vec!["opencode".into()],

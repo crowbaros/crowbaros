@@ -493,11 +493,15 @@ pub(super) fn start_with_stream_clone(
                     refresh,
                     scope,
                 } => {
+                    let include_hidden = scope
+                        .hidden_project_model
+                        .as_ref()
+                        .is_some_and(|(id, _)| instance.as_ref() == Some(id));
                     let request = ClientRequest::Models {
                         instance,
                         cwd: scope.cwd.clone(),
                         refresh,
-                        include_hidden: false,
+                        include_hidden,
                     };
                     catalog(scope, request);
                     continue;

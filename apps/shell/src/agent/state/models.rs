@@ -197,6 +197,22 @@ impl AgentState {
         self.new_thread_model().or_else(|| self.default_model.clone())
     }
 
+    pub(super) fn hidden_project_model(&self) -> Option<(String, String)> {
+        let project = self.draft_project()?;
+        let target = self.inherited_instance(Some(&project.start))?;
+        let model = project.start.model.as_ref()?;
+        self.instances
+            .iter()
+            .find(|i| i.config.id == target && i.config.models.hidden.contains(model))
+            .map(|_| (target.to_owned(), model.clone()))
+    }
+
+    pub(super) fn confirmed_hidden_model(&self) -> Option<&str> {
+        let (instance, model) = self.new_thread.checked_hidden.as_ref()?;
+        (self.active_instance() == Some(instance.as_str()) && self.draft_project()?.start.model.as_ref() == Some(model))
+            .then_some(model.as_str())
+    }
+
     fn project_model(&self) -> Option<(&str, StartSource)> {
         self.project_defaults()?
             .model(self.active_instance()?)
@@ -608,6 +624,7 @@ impl AgentState {
     }
 
     pub(crate) fn forget_folder_catalog(&mut self) {
+        self.new_thread.checked_hidden = None;
         self.instance_offers.clear();
         self.offer_instance = None;
         self.offer_known = false;
