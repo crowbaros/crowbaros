@@ -1533,7 +1533,6 @@ impl Service {
                 summary.queued = queued.contains(&t.id);
                 if drawer && summary.waiting {
                     summary.pending = self.recorded().pending_requests(&t.id);
-                    summary.waiting = !summary.pending.is_empty();
                 }
                 summary
             })

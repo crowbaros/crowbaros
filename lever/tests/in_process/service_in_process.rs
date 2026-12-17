@@ -9929,6 +9929,20 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         &mut log,
     );
     assert!(ans_started.reply.is_none(), "answer-share capture is in flight");
+    for person in [false, true] {
+        let list = svc
+            .handle_request(3, person, false, &json!({"op": "list"}), &mut log)
+            .reply
+            .unwrap();
+        let row = list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["thread"] == tid)
+            .unwrap();
+        assert_eq!(row["waiting"], false, "person={person}");
+        assert!(row.get("pending").is_none());
+    }
     let arch_out = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid }), &mut log);
     assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
     let mut all_broadcasts = arch_out.broadcasts;

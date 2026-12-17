@@ -742,7 +742,7 @@ impl<'a> Recorded<'a> {
             }
             let has_working_turn = self.turns.has_working_turn(&thread.id);
             let has_working_subagent = self.turns.has_working_subagent(&thread.id);
-            let has_waiting_request = self.turns.has_waiting_request(&thread.id);
+            let has_waiting_request = self.waiting_on_person(&thread.id);
             self.journal
                 .overlay_thread_summary(thread, has_working_turn, has_working_subagent, has_waiting_request);
         }
