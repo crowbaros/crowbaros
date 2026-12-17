@@ -328,11 +328,9 @@ fn check_project_effort(
     offer: &Offer,
     project: &ProjectStart,
     requested: Option<&str>,
+    snapshot: &InstancesSnapshot,
 ) -> Result<bool> {
     let Some(effort) = &project.effort else { return Ok(true) };
-    let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
-        return Ok(false);
-    };
     let Some(instance) = offer
         .instance
         .as_deref()
@@ -423,19 +421,24 @@ fn hidden_choice(
 }
 
 fn check_start_choices(lever: &mut Connection, offer: &Offer, selection: &Selection<'_>) -> Result<Option<Ended>> {
-    if let Some(project) = selection.project.as_deref()
-        && !check_project_effort(lever, offer, project, selection.model)?
+    let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
+    let project = selection.project.as_deref();
+    if !has_modes && project.is_none_or(|start| start.effort.is_none()) {
+        return Ok(None);
+    }
+    let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+        return Ok(Some(Ended::Failed));
+    };
+    if let Some(project) = project
+        && !check_project_effort(lever, offer, project, selection.model, &snapshot)?
     {
         return Ok(Some(Ended::Failed));
     }
-    if offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some()) {
-        let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
-            return Ok(Some(Ended::Failed));
-        };
+    if has_modes {
         let project_mode = offer
             .instance
             .as_deref()
-            .and_then(|id| selection.project.as_ref()?.mode_for(id, snapshot.default_instance()));
+            .and_then(|id| project?.mode_for(id, snapshot.default_instance()));
         if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(offer, &snapshot, mode)) {
             return Ok(Some(Ended::Failed));
         }

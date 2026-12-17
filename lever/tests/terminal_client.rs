@@ -3709,15 +3709,33 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
 
 #[test]
 fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
-    sign_in_to_work(false);
+    sign_in_to_work(SignInChoice::Visible);
 }
 
 #[test]
 fn a_model_hidden_during_sign_in_can_still_be_used_when_chosen_explicitly() {
-    sign_in_to_work(true);
+    sign_in_to_work(SignInChoice::Explicit);
 }
 
-fn sign_in_to_work(hide_during_sign_in: bool) {
+#[test]
+fn a_project_keeps_its_model_and_effort_when_the_model_is_hidden_during_sign_in() {
+    sign_in_to_work(SignInChoice::Project);
+}
+
+#[test]
+fn hiding_every_model_during_sign_in_requires_a_choice_before_starting() {
+    sign_in_to_work(SignInChoice::Unselected);
+}
+
+enum SignInChoice {
+    Visible,
+    Explicit,
+    Project,
+    Unselected,
+}
+
+fn sign_in_to_work(choice: SignInChoice) {
+    let hide_during_sign_in = !matches!(choice, SignInChoice::Visible);
     let mut lab = Lab::empty();
     let work_cfg = lab.directory.join("work-opencode-cfg");
     let login_env_log = lab.directory.join("work-login-env.txt");
@@ -3728,9 +3746,9 @@ fn sign_in_to_work(hide_during_sign_in: bool) {
         &unsigned_script,
         serde_json::to_string(&json!({
             "no_models_when_free_disabled": true,
-            "models": [{ "id": "work/model-1", "name": "Work Model" }],
+            "models": [{ "id": "work/model-1", "name": "Work Model", "efforts": ["high"] }],
             "default_model": "work/model-1",
-            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply" }] }]
+            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply {model} {effort}" }] }]
         }))
         .unwrap(),
     )
@@ -3738,9 +3756,9 @@ fn sign_in_to_work(hide_during_sign_in: bool) {
     fs::write(
         &signed_script,
         serde_json::to_string(&json!({
-            "models": [{ "id": "work/model-1", "name": "Work Model" }],
+            "models": [{ "id": "work/model-1", "name": "Work Model", "efforts": ["high"] }],
             "default_model": "work/model-1",
-            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply" }] }]
+            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply {model} {effort}" }] }]
         }))
         .unwrap(),
     )
@@ -3819,8 +3837,29 @@ fn sign_in_to_work(hide_during_sign_in: bool) {
 
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&["--harness", "work"]);
-    if hide_during_sign_in {
+    if matches!(choice, SignInChoice::Explicit) {
         cmd.args(["--model", "work/model-1"]);
+    }
+    if matches!(choice, SignInChoice::Project) {
+        let book = lab.directory.join("Book");
+        fs::create_dir(&book).unwrap();
+        cmd.current_dir(&book);
+        assert_eq!(lab.run(&["free-models", "--harness", "work", "on"], "").status, 0);
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"open-project","path":book}));
+        let project = read_framed(&mut person)["project"].clone();
+        for request in [
+            json!({"op":"models","instance":"work","cwd":book}),
+            json!({"op":"efforts","instance":"work","cwd":book,"model":"work/model-1"}),
+            json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"work","model":"work/model-1","effort":"high"}}),
+        ] {
+            write_framed(&mut person, &request);
+            let reply = read_framed(&mut person);
+            assert_ne!(reply["reply"], "error", "{reply}");
+        }
+        assert_eq!(lab.run(&["free-models", "--harness", "work", "off"], "").status, 0);
     }
     cmd.stdin(Stdio::from(screen));
     let mut running = Running::start(cmd);
@@ -3835,13 +3874,33 @@ fn sign_in_to_work(hide_during_sign_in: bool) {
     wait_for("the prompt or a refusal after sign-in", || {
         running.err.lock().unwrap().contains("> ") || running.child.try_wait().unwrap().is_some()
     });
+    if matches!(choice, SignInChoice::Unselected) {
+        assert!(
+            running
+                .err
+                .lock()
+                .unwrap()
+                .contains("All Models for this folder are hidden.")
+        );
+        assert_eq!(running.ended(), 1);
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"list"}));
+        assert_eq!(read_framed(&mut person)["threads"], json!([]));
+        return;
+    }
     {
         let err = running.err.lock().unwrap();
         assert!(err.contains("> "), "{err}");
     }
     keys.write_all(b"hello work\n").unwrap();
     keys.flush().unwrap();
-    running.wait_for_out("signed-in-reply\n");
+    running.wait_for_out(if matches!(choice, SignInChoice::Project) {
+        "signed-in-reply work/model-1 high"
+    } else {
+        "signed-in-reply work/model-1"
+    });
     keys.write_all(&[0x04]).unwrap();
     keys.flush().unwrap();
     assert_eq!(running.ended(), 0);
