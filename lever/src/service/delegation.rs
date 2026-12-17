@@ -2,7 +2,7 @@ use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::ReviewCaller;
 use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
-use super::wire::{RequestOutcome, error_outcome};
+use super::wire::{RequestOutcome, default_cwd, error_outcome};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::project::FolderFingerprint;
@@ -355,7 +355,14 @@ impl Service {
         result: &'a ProjectResult,
     ) -> Result<CatalogDirectory<'a>, RequestOutcome> {
         let folders = match &result.destination {
-            Some(Ok(folders)) if thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders)) => {
+            Some(Ok(folders))
+                if thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
+                    && result.folder().is_none_or(|folder| {
+                        folders
+                            .first()
+                            .is_none_or(|checked| checked.path == folder.cwd && checked.identity == folder.identity)
+                    }) =>
+            {
                 Some(folders.as_slice())
             }
             None if self
@@ -535,6 +542,11 @@ impl Service {
         };
         let parent = (!source.independent).then_some(source.thread.as_str());
         let directory = self.review_directory(parent, &session.cwd, result)?;
+        if self.models_dir(instance, Some(&session.cwd)) != default_cwd()
+            && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
+        {
+            return Err(refused("The review session is no longer in the checked folder."));
+        }
         match self.review_choice(instance, &session.model, &session.effort, directory, &limits)? {
             ReviewChoice::Available(_) => Ok(()),
             ReviewChoice::Unavailable(message) => Err(refused(message)),

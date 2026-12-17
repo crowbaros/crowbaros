@@ -66,10 +66,24 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) queued: Option<String>,
 }
 
+pub(in super::super) enum DirectoryRequest {
+    Client(ClientRequest),
+    Send(SendRequest),
+}
+
+impl DirectoryRequest {
+    fn send_thread(&self) -> Option<&Option<String>> {
+        match self {
+            Self::Client(ClientRequest::Send { thread, .. }) | Self::Send(SendRequest { thread, .. }) => Some(thread),
+            Self::Client(_) => None,
+        }
+    }
+}
+
 pub(in super::super) enum ProjectCheck {
     Destination {
         client: SendClient,
-        request: Box<ClientRequest>,
+        request: Box<DirectoryRequest>,
         cwd: String,
         reserved: Vec<Folder>,
     },
@@ -420,7 +434,7 @@ impl Service {
         for pending in &mut self.instances.projects {
             if turn.is_none()
                 && let Some((Some(peer), ProjectCheck::Destination { request, .. })) = &pending.request
-                && let ClientRequest::Send { thread: target, .. } = request.as_ref()
+                && let Some(target) = request.send_thread()
                 && thread.is_none_or(|id| target.as_deref() == Some(id))
             {
                 let message = if target.is_some() {

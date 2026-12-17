@@ -5,7 +5,9 @@
 mod ops;
 mod projects;
 
-pub(super) use projects::{AutomaticStart, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ReviewFolders};
+pub(super) use projects::{
+    AutomaticStart, DirectoryRequest, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ReviewFolders,
+};
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};

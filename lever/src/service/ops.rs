@@ -4,7 +4,7 @@
 use super::catalog::CatalogSource;
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
-use super::instances::{AutomaticStart, ProjectCheck, ProjectResult, ReviewFolders};
+use super::instances::{AutomaticStart, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
@@ -1000,7 +1000,7 @@ impl Service {
                     client.peer_id,
                     ProjectCheck::Destination {
                         client,
-                        request: Box::new(request),
+                        request: Box::new(DirectoryRequest::Client(request)),
                         cwd,
                         reserved,
                     },
@@ -1013,14 +1013,17 @@ impl Service {
     pub(super) fn checked_destination(
         &mut self,
         client: SendClient,
-        request: ClientRequest,
+        request: DirectoryRequest,
         cwd: &str,
         destination: Option<Result<Vec<Folder>, ProjectError>>,
         log: &mut Log,
     ) -> RequestOutcome {
         match destination {
             Some(Ok(folders)) => {
-                let selected = selection(&request);
+                let selected = match &request {
+                    DirectoryRequest::Client(request) => selection(request),
+                    DirectoryRequest::Send(_) => None,
+                };
                 let target = if let Some((thread, instance, mode)) = selected {
                     if let Err((code, message)) =
                         self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
@@ -1030,9 +1033,9 @@ impl Service {
                     Some(thread)
                 } else {
                     match &request {
-                        ClientRequest::Send { thread, .. } => thread.as_deref(),
-                        ClientRequest::Resume { thread } => Some(thread.as_str()),
-                        _ => None,
+                        DirectoryRequest::Send(request) => request.thread.as_deref(),
+                        DirectoryRequest::Client(ClientRequest::Resume { thread }) => Some(thread.as_str()),
+                        DirectoryRequest::Client(_) => None,
                     }
                 };
                 if let Some(thread) = target {
@@ -1064,7 +1067,13 @@ impl Service {
                         return error_outcome(code, &message);
                     }
                 }
-                self.send_or_query(client, request, Some(&folders), log)
+                match request {
+                    DirectoryRequest::Client(request) => self.send_or_query(client, request, Some(&folders), log),
+                    DirectoryRequest::Send(mut request) => {
+                        request.catalog_folder = Some(FolderFingerprint::checked(&folders));
+                        self.send_from_client(client, &request, None, None, log)
+                    }
+                }
             }
             Some(Err(error)) => error_outcome(error.code(), error.message()),
             None => error_outcome(
@@ -1775,7 +1784,6 @@ impl Service {
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
             && !busy
-            && request.recheck.is_none()
             && queued_share.is_none()
             && (self.models_dir(&instance_id, Some(&meta.cwd)) != default_cwd()
                 || meta.needs_history && self.history_catalog_dir(tid).is_some_and(|dir| dir != default_cwd()))
@@ -1789,7 +1797,7 @@ impl Service {
                     client.peer_id,
                     ProjectCheck::Destination {
                         client,
-                        request: Box::new(request.clone().into()),
+                        request: Box::new(DirectoryRequest::Send(request.clone())),
                         cwd: meta.cwd,
                         reserved,
                     },

@@ -2436,7 +2436,9 @@ before listing reviewers or using their saved Models and efforts. A new
 folder at the same path needs its own offers. A reviewer's session
 updates the choices for the folder checked at assignment. Before
 sending the brief, Lever checks the folder, session and current offers
-again. A catalog entry alone cannot start a review.
+again. Recheck verifies the folder before reopening the reviewer and
+confirms the same assignment is still available and idle. A catalog
+entry alone cannot start a review.
 
 #### `list_harnesses`
 
