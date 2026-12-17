@@ -27,8 +27,9 @@ RUNS = range(1, 31)
 
 def workload(size, runs, scroll=True):
     folders, rows = drawer.fixture(size)
+    fixture = drawer.seed_script('lever.sqlite', folders, rows, long=True) if size == 'long' else rows
     return {'scenario': 'project-drawer-v1', 'size': size, 'folders': len(folders), 'threads': len(rows),
-            'fixture_sha256': hashlib.sha256(json.dumps(rows).encode()).hexdigest(),
+            'fixture_sha256': hashlib.sha256(json.dumps(fixture).encode()).hexdigest(),
             'runs': runs, 'scroll': scroll, 'display': [1280, 960]}
 
 
@@ -42,9 +43,9 @@ def summarize(report):
     if report['projects'] not in (0, work['folders']) or report['idle'] != {'harness_starts': 0, 'model_requests': 0}:
         raise ValueError('expected a complete fixture and idle navigation')
     metrics, gaps = {}, []
-    if set(report['trace']) != set(drawer.actions(scroll)):
+    if set(report['trace']) != set(drawer.actions(scroll, work['size'] == 'long')):
         raise ValueError('unexpected drawer actions')
-    for action in drawer.actions(scroll):
+    for action in drawer.actions(scroll, work['size'] == 'long'):
         samples = report['trace'][action]
         if len(samples) != runs or any(not sample['polls_ms'] for sample in samples):
             raise ValueError(f'incomplete {action} workload')
@@ -53,7 +54,7 @@ def summarize(report):
             if action == 'scroll':
                 distance = sample['distance_px']
                 if type(distance) not in (int, float) or not math.isfinite(distance) or distance <= 0:
-                    raise ValueError('expected visible upward movement of a project heading or thread row')
+                    raise ValueError('expected a visible row or heading to move in the wheel direction')
         metrics[action + '_ms'] = distribution(sample['polls_ms'][-1] for sample in samples)
     metrics['sample_interval_ms'] = distribution(gaps)
     return metrics
@@ -158,7 +159,7 @@ def main(argv=None):
         return compare_files(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
-    parser.add_argument('--size', choices=drawer.SIZES, default='small', help='small (2/20) or large (30/600)')
+    parser.add_argument('--size', choices=drawer.SIZES, default='small', help='small (2/20), large (30/600) or long (one thread of 160 turns)')
     parser.add_argument('--baseline', action='store_true', help='seed the same folders and threads without projects')
     parser.add_argument('--no-scroll', dest='scroll', action='store_false', help='measure only the keyboard paths')
     parser.add_argument('--runs', type=int, choices=RUNS, default=8, metavar='N', help='1–30 trials (default 8)')

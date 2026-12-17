@@ -222,6 +222,8 @@ Use the full desktop check for locking, two displays and recovery.
 [Measure drawer interaction times](project-timing.md) with two projects and
 20 threads or 30 projects and 600 threads. Repeat the baseline before
 comparing the list, scrolling, a new draft and its first letter.
+Use the [long thread](project-timing.md#type-and-scroll-in-a-long-thread)
+to time a key and a wheel step with 160 turns open.
 
 ### Review draft recovery
 
