@@ -237,7 +237,7 @@ impl Render for AgentSurface {
             view == View::Thread && state.beside_parent().is_some(),
             main_width,
         );
-        if controller.header_menu && inline_actions {
+        if inline_actions && (controller.header_menu || header_keys.holds_keyboard(window)) {
             let keys = header_keys.clone();
             cx.defer_in(window, move |this, w, cx| this.fold_header_menu(&keys, w, cx));
         }

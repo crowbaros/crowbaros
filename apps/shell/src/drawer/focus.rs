@@ -105,4 +105,9 @@ impl HeaderMenuFocus {
     pub(super) fn item_focused(&self, window: &Window) -> bool {
         self.items.iter().any(|item| item.is_focused(window))
     }
+
+    /// Whether the keyboard is on More or on one of the menu's items.
+    pub(super) fn holds_keyboard(&self, window: &Window) -> bool {
+        self.more.is_focused(window) || self.item_focused(window)
+    }
 }

@@ -934,13 +934,13 @@ impl AgentSurface {
     }
 
     /// Closes a header menu the header now shows as buttons of their own,
-    /// with the keyboard on the composer if it was in the menu.
+    /// with the keyboard on the composer if it was on More or in the menu.
     pub(super) fn fold_header_menu(&mut self, keys: &HeaderMenuFocus, window: &mut Window, cx: &mut Context<Self>) {
-        let in_menu = keys.item_focused(window);
+        let held = keys.holds_keyboard(window);
         if self.model.read(cx).agent.header_menu_open() {
             self.action(ThreadAction::HeaderMenu, window, cx);
         }
-        if in_menu {
+        if held {
             self.focus_composer(window, cx);
         }
     }

@@ -987,6 +987,34 @@ fn a_header_menu_closes_when_the_drawer_widens_to_show_its_actions(cx: &mut Test
 }
 
 #[gpui::test]
+fn widening_past_more_moves_the_keyboard_from_it_to_the_composer(cx: &mut TestAppContext) {
+    for escape in [false, true] {
+        let (view, win) = drawer(cx, 360., "source", Some(2));
+        click_drawer_control(&view, win, "thread-more");
+        assert!(header_menu_open(&view, win));
+        if escape {
+            press(win, "escape");
+            assert!(!header_menu_open(&view, win));
+        }
+        assert_eq!(focused_label(win).as_deref(), Some("More for this thread"), "{escape}");
+        win.simulate_resize(size(px(1100.), px(860.)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(!header_menu_open(&view, win), "{escape}");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("More for this thread")),
+            "{escape}"
+        );
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{escape}"));
+    }
+}
+
+#[gpui::test]
 fn the_more_button_says_whether_its_menu_is_open(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
     let expanded = |win: &mut VisualTestContext| {
