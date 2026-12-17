@@ -52,6 +52,7 @@ mod shares;
 mod tests;
 mod turn;
 
+use super::reading::NEWEST_HEIGHT;
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
@@ -97,6 +98,24 @@ fn top_fade(p: Palette) -> Div {
         ))
 }
 
+impl AgentSurface {
+    fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let step = if forward {
+            Window::focus_next
+        } else {
+            Window::focus_prev
+        };
+        if (!self.showing_changes() && self.scroll.active.is_list())
+            || (self.frame.borrow().parent_area.is_some() && self.scroll.beside.is_list())
+        {
+            self.scroll.pending_steps.push(step);
+            cx.notify();
+        } else {
+            step(window, cx);
+        }
+    }
+}
+
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         *self.frame.borrow_mut() = ControlFrame::default();
@@ -106,7 +125,7 @@ impl Render for AgentSurface {
             (
                 m.palette(),
                 bar_mark_asset(&m.preferences),
-                m.agent.render_snapshot(),
+                std::rc::Rc::new(m.agent.render_snapshot()),
                 m.agent_view.clone(),
                 m.drawer_columns,
             )
@@ -184,7 +203,7 @@ impl Render for AgentSurface {
         let viewport_width: f32 = window.viewport_size().width.into();
         let parent = controller
             .review_parent
-            .as_deref()
+            .as_ref()
             .filter(|_| in_thread && state.attached_parent().is_some() && viewport_width >= style::WIDE_FROM);
         if let Some(grab) = self.resize_grab {
             grab.preview(&mut widths);
@@ -209,10 +228,21 @@ impl Render for AgentSurface {
             self.scroll.change_turn = selected;
         }
         let to_bottom = changes.is_none() && std::mem::take(&mut self.scroll_to_bottom);
+        self.scroll.keyboard &= window.last_input_was_keyboard();
+        for step in self.scroll.pending_steps.drain(..) {
+            self.scroll.keyboard = true;
+            window.defer(cx, step);
+        }
+        let all = self.has_non_empty_selection() || window.is_a11y_active() || self.scroll.keyboard;
         if changes.is_none() {
-            self.scroll
-                .active
-                .prepare(in_thread.then_some(state), column, controller.place, to_bottom, window);
+            self.scroll.active.prepare(
+                in_thread.then_some(state),
+                column,
+                controller.place,
+                to_bottom,
+                all,
+                window,
+            );
         }
         let reading = if state.list_view() && !split {
             self.list_scroll()
@@ -224,7 +254,7 @@ impl Render for AgentSurface {
             let follow = self.scroll.beside.near_bottom();
             self.scroll
                 .beside
-                .prepare(Some(parent), parent_width, controller.parent_place, follow, window);
+                .prepare(Some(parent), parent_width, controller.parent_place, follow, all, window);
         }
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
@@ -233,27 +263,31 @@ impl Render for AgentSurface {
             && state.task_parent().is_some()
             && controller.pending_question.as_ref().is_some_and(|q| !q.collapsed)
             && docked_ask_visible(self.picker_open, controller.share_menu.is_some());
-        let mut body = div()
-            .w(px(column))
-            .mx_auto()
-            .px(px(style::GUTTER))
-            .pt(px(16.))
-            .pb(px(if self.picker_open {
-                8.
-            } else if controller.review_details {
-                12.
-            } else if inline_question {
-                14.
-            } else {
-                24.
-            }))
-            .flex()
-            .flex_col()
-            .gap(px(match view {
-                View::Thread => 28.,
-                View::List => 24.,
-                _ => 16.,
-            }));
+        let bottom_padding = if self.picker_open {
+            8.
+        } else if controller.review_details {
+            12.
+        } else if inline_question {
+            14.
+        } else {
+            24.
+        };
+        let column_body = move |first: bool, last: bool| {
+            div()
+                .w(px(column))
+                .mx_auto()
+                .px(px(style::GUTTER))
+                .pt(px(if first { 16. } else { 28. }))
+                .when(last, |body| body.pb(px(bottom_padding)))
+                .flex()
+                .flex_col()
+                .gap(px(match view {
+                    View::Thread => 28.,
+                    View::List => 24.,
+                    _ => 16.,
+                }))
+        };
+        let mut body = column_body(true, true);
 
         if controller.confirm_delete {
             let target = controller.delete_target.as_deref().or(state.thread());
@@ -419,41 +453,58 @@ impl Render for AgentSurface {
                     .child("Opening thread…"),
             );
         } else if !state.turns().is_empty() {
-            let sel_ctx = self.selection_render_ctx(state, &self.scroll.active.handle, p, cx);
-            let turn_view = TurnView {
-                short: window.viewport_size().height < px(560.),
-                compact: layout == Layout::Single || column < 520.,
-                now,
-                palette: p,
-                sel: &sel_ctx,
-            };
-            if let Some(before) = state.earlier_before() {
-                body = body.child(self.button(
-                    "earlier-turns",
-                    "Show earlier turns",
-                    ThreadAction::EarlierTurns,
-                    state.connected() && !state.is_busy(),
-                    p,
-                    cx,
-                ));
-                body = body.children(self.earlier_review_links(&controller, before, p, cx));
-            }
-            for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                body = body.child(self.review_group(&controller, group, p, now, cx));
-            }
-            for turn in state.turns() {
-                for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
-                    body = body.child(self.move_divider_committed(state, moved, p));
-                }
-                body = body.child(
-                    self.scroll
-                        .active
-                        .track(turn.turn, self.turn(&controller, turn, &turn_view, window, cx)),
-                );
-            }
-            if let Some(pending) = state.pending_move() {
-                body = body.child(self.move_divider_pending(state, pending, p));
-            }
+            let short = window.viewport_size().height < px(560.);
+            let controller = controller.clone();
+            body = self.scroll.active.rows(
+                self,
+                state.turns().len(),
+                window,
+                cx,
+                move |surface, range, window, cx| {
+                    let state = &controller.state;
+                    let last = range.end == state.turns().len();
+                    let mut body = column_body(range.start == 0, last);
+                    let sel_ctx = surface.selection_render_ctx(state, &surface.scroll.active.handle, p, cx);
+                    let turn_view = TurnView {
+                        short,
+                        compact: layout == Layout::Single || column < 520.,
+                        now,
+                        palette: p,
+                        sel: &sel_ctx,
+                    };
+                    if range.start == 0 {
+                        if let Some(before) = state.earlier_before() {
+                            body = body.child(surface.button(
+                                "earlier-turns",
+                                "Show earlier turns",
+                                ThreadAction::EarlierTurns,
+                                state.connected() && !state.is_busy(),
+                                p,
+                                cx,
+                            ));
+                            body = body.children(surface.earlier_review_links(&controller, before, p, cx));
+                        }
+                        for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
+                            body = body.child(surface.review_group(&controller, group, p, now, cx));
+                        }
+                    }
+                    for turn in &state.turns()[range] {
+                        for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
+                            body = body.child(surface.move_divider_committed(state, moved, p));
+                        }
+                        body = body.child(
+                            surface
+                                .scroll
+                                .active
+                                .track(turn.turn, surface.turn(&controller, turn, &turn_view, window, cx)),
+                        );
+                    }
+                    if last && let Some(pending) = state.pending_move() {
+                        body = body.child(surface.move_divider_pending(state, pending, p));
+                    }
+                    body
+                },
+            );
         } else {
             let (title, says): (&str, String) = if !state.configured() || !state.connected() {
                 (
@@ -619,13 +670,6 @@ impl Render for AgentSurface {
             );
         }
 
-        const NEWEST_HEIGHT: f32 = 68.;
-        let show_newest = in_thread
-            && changes.is_none()
-            && !to_bottom
-            && !state.turns().is_empty()
-            && !self.near_bottom()
-            && self.scroll.active.handle.bounds().size.height >= px(NEWEST_HEIGHT);
         let error = if showing_project_form {
             None
         } else {
@@ -649,6 +693,14 @@ impl Render for AgentSurface {
         self.scroll.composer_focused = composer_focused;
         let this = cx.entity().downgrade();
 
+        let showing_turns = in_thread && changes.is_none();
+        let fill_thread = !inline_question || (showing_turns && self.scroll.active.is_list());
+        let fade_top = if showing_turns {
+            self.scroll.active.fade_top
+        } else {
+            reading.offset().y < px(-1.)
+        };
+        let show_newest = showing_turns && self.scroll.active.show_newest;
         let main = div()
             .relative()
             .flex_1()
@@ -696,12 +748,13 @@ impl Render for AgentSurface {
             .child({
                 let frame = self.frame.clone();
                 div()
-                    .when(!inline_question, gpui::Styled::flex_1)
+                    .when(fill_thread, gpui::Styled::flex_1)
                     .min_h_0()
                     .overflow_hidden()
                     .relative()
                     .flex()
                     .flex_col()
+                    .when(showing_turns, |area| area.children(self.scroll.active.align()))
                     .child(
                         div()
                             .id(if changes.is_some() {
@@ -709,7 +762,7 @@ impl Render for AgentSurface {
                             } else {
                                 "agent-thread"
                             })
-                            .when(!inline_question, gpui::Styled::flex_1)
+                            .when(fill_thread, gpui::Styled::flex_1)
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&reading)
@@ -729,7 +782,7 @@ impl Render for AgentSurface {
                         .left_0()
                         .size_full(),
                     )
-                    .when(reading.offset().y < px(-1.), |area| area.child(top_fade(p)))
+                    .when(fade_top, |area| area.child(top_fade(p)))
                     .when(changes.is_some(), |area| {
                         area.child(changes::overflow(reading.clone(), p))
                     })
@@ -752,6 +805,7 @@ impl Render for AgentSurface {
                                 .child(
                                     div()
                                         .id("agent-newest")
+                                        .block_mouse_except_scroll()
                                         .relative()
                                         .h(px(style::CONTROL))
                                         .pl(px(8.))
@@ -834,12 +888,12 @@ impl Render for AgentSurface {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 if !this.request_key("down", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
-                    w.focus_next(cx);
+                    this.step_focus(true, w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Previous, w, cx| {
                 if !this.request_key("up", w, cx) && this.thread_menu.is_none() && !this.has_quote_popover() {
-                    w.focus_prev(cx);
+                    this.step_focus(false, w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
@@ -1277,7 +1331,7 @@ impl Render for AgentSurface {
                     reading: &self.scroll.beside,
                     sidebar: split,
                 };
-                root.child(self.beside(&controller, pane, p, now, cx))
+                root.child(self.beside(&controller, pane, p, now, window, cx))
             })
             .child(main)
             .children(
@@ -1371,7 +1425,7 @@ impl Render for AgentSurface {
         })
         .child({
             let frame = self.frame.clone();
-            let parent_scroll = parent.map(|_| self.scroll.beside.handle.clone());
+            let parent_scroll = parent.map(|_| self.scroll.beside.clone());
             let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
             let surface = this;
             let left = self.left;
@@ -1382,7 +1436,7 @@ impl Render for AgentSurface {
                 move |_, _, cx| {
                     let (thread_area, parent_area) = {
                         let mut f = frame.borrow_mut();
-                        f.parent_area = parent_scroll.as_ref().map(ScrollHandle::bounds);
+                        f.parent_area = parent_scroll.as_ref().map(super::reading::Reading::bounds);
                         (f.thread_area, f.parent_area)
                     };
                     let (valid, anchor_changed) = {

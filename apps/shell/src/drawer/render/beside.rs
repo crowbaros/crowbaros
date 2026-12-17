@@ -14,7 +14,7 @@ fn message(text: String, p: Palette) -> Div {
 }
 
 pub(super) struct ParentPane<'a> {
-    pub(super) parent: &'a agent::AgentState,
+    pub(super) parent: &'a std::sync::Arc<agent::AgentState>,
     pub(super) reading: &'a super::super::reading::Reading,
     pub(super) sidebar: bool,
 }
@@ -22,10 +22,11 @@ pub(super) struct ParentPane<'a> {
 impl AgentSurface {
     pub(super) fn beside(
         &self,
-        controller: &AgentRenderSnapshot,
+        controller: &std::rc::Rc<AgentRenderSnapshot>,
         pane: ParentPane<'_>,
         p: Palette,
         now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ParentPane {
@@ -33,92 +34,102 @@ impl AgentSurface {
             reading,
             sidebar,
         } = pane;
-        let sel = self.selection_render_ctx(&controller.state, &reading.handle, p, cx);
         let column = reading.width().min(px(style::COLUMN_MAX));
-        let mut body = div()
-            .w(column)
-            .mx_auto()
-            .px(px(style::GUTTER))
-            .pt(px(4.))
-            .pb(px(24.))
-            .flex()
-            .flex_col()
-            .gap(px(28.))
-            .text_size(px(style::BODY))
-            .line_height(px(style::BODY_LINE));
-        for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-            body = body.child(self.review_group(controller, group, p, now, cx));
-        }
-        for turn in parent.turns() {
-            let mut record = div().w_full().flex().flex_col().gap(px(12.));
-            let origin = if turn.from_harness {
-                Some(super::turn::harness_heading(&turn.message).into())
-            } else if turn.from_wait {
-                Some(wait_came_line(&turn.message))
-            } else {
-                None
-            };
-            if turn.from_task {
-                record = record
-                    .when(parent.turns().first().is_some_and(|t| t.turn != turn.turn), |d| {
-                        d.mt(px(-10.))
-                    })
-                    .child({
-                        let mut heading = super::turn::result_heading(&turn.message, p);
-                        if let Some(link) = controller.state.visible_parent()
-                            && controller.review_evidence.as_deref().is_some_and(|e| {
-                                e.task == link.task && e.return_turn == Some(turn.turn) && evidence::stale(e)
-                            })
-                        {
-                            heading = heading.flex_wrap().child(evidence::stale_note(p));
-                        }
-                        heading
-                    });
-            } else if let Some(origin) = origin {
-                record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
-            } else if !turn.message.is_empty() {
-                record = record.child(message(turn.message.clone(), p));
-            }
-            let activity = match &turn.state {
-                agent::TurnState::Working
-                    if turn
-                        .requests
-                        .iter()
-                        .any(|r| agent::request_view(&turn.state, r) == agent::RequestView::Waiting)
-                        || turn
-                            .share_requests
-                            .iter()
-                            .any(|r| agent::share_request_view(&turn.state, r) == agent::RequestView::Waiting) =>
-                {
-                    Some(("Waiting for you", p.warning()))
+        let body = {
+            let controller = controller.clone();
+            let parent = parent.clone();
+            reading.rows(self, parent.turns().len(), window, cx, move |surface, range, _, cx| {
+                let reading = &surface.scroll.beside;
+                let sel = surface.selection_render_ctx(&controller.state, &reading.handle, p, cx);
+
+                let mut body = div()
+                    .w(column)
+                    .mx_auto()
+                    .px(px(style::GUTTER))
+                    .pt(px(if range.start == 0 { 4. } else { 28. }))
+                    .when(range.end == parent.turns().len(), |body| body.pb(px(24.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(28.))
+                    .text_size(px(style::BODY))
+                    .line_height(px(style::BODY_LINE));
+                if range.start == 0 {
+                    for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
+                        body = body.child(surface.review_group(&controller, group, p, now, cx));
+                    }
                 }
-                agent::TurnState::Working => Some(("Working…", p.focus)),
-                agent::TurnState::Failed(_) => Some(("Failed", p.danger())),
-                agent::TurnState::Stopped => Some(("Stopped", p.muted)),
-                agent::TurnState::Interrupted => Some(("Interrupted", p.danger())),
-                agent::TurnState::Done => None,
-            };
-            if let Some((label, tone)) = activity {
-                record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
-            }
-            let mut fence = None;
-            for (index, part) in turn.answer_parts().into_iter().enumerate() {
-                record = record.child(match part {
-                    agent::AnswerPart::Text(text) => markdown_view::answer_blocks(
-                        &format!("parent-md-{}-{index}", turn.turn),
-                        markdown::answer_part(text, &mut fence),
-                        p,
-                        &self.code_view(cx),
-                        &sel,
-                    ),
-                    agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
-                });
-            }
-            for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-                record = record.child(self.review_group(controller, group, p, now, cx));
-            }
-            body = body.child(reading.track(turn.turn, record));
-        }
+                for turn in &parent.turns()[range] {
+                    let mut record = div().w_full().flex().flex_col().gap(px(12.));
+                    let origin = if turn.from_harness {
+                        Some(super::turn::harness_heading(&turn.message).into())
+                    } else if turn.from_wait {
+                        Some(wait_came_line(&turn.message))
+                    } else {
+                        None
+                    };
+                    if turn.from_task {
+                        record = record
+                            .when(parent.turns().first().is_some_and(|t| t.turn != turn.turn), |d| {
+                                d.mt(px(-10.))
+                            })
+                            .child({
+                                let mut heading = super::turn::result_heading(&turn.message, p);
+                                if let Some(link) = controller.state.visible_parent()
+                                    && controller.review_evidence.as_deref().is_some_and(|e| {
+                                        e.task == link.task && e.return_turn == Some(turn.turn) && evidence::stale(e)
+                                    })
+                                {
+                                    heading = heading.flex_wrap().child(evidence::stale_note(p));
+                                }
+                                heading
+                            });
+                    } else if let Some(origin) = origin {
+                        record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
+                    } else if !turn.message.is_empty() {
+                        record = record.child(message(turn.message.clone(), p));
+                    }
+                    let activity = match &turn.state {
+                        agent::TurnState::Working
+                            if turn
+                                .requests
+                                .iter()
+                                .any(|r| agent::request_view(&turn.state, r) == agent::RequestView::Waiting)
+                                || turn.share_requests.iter().any(|r| {
+                                    agent::share_request_view(&turn.state, r) == agent::RequestView::Waiting
+                                }) =>
+                        {
+                            Some(("Waiting for you", p.warning()))
+                        }
+                        agent::TurnState::Working => Some(("Working…", p.focus)),
+                        agent::TurnState::Failed(_) => Some(("Failed", p.danger())),
+                        agent::TurnState::Stopped => Some(("Stopped", p.muted)),
+                        agent::TurnState::Interrupted => Some(("Interrupted", p.danger())),
+                        agent::TurnState::Done => None,
+                    };
+                    if let Some((label, tone)) = activity {
+                        record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
+                    }
+                    let mut fence = None;
+                    for (index, part) in turn.answer_parts().into_iter().enumerate() {
+                        record = record.child(match part {
+                            agent::AnswerPart::Text(text) => markdown_view::answer_blocks(
+                                &format!("parent-md-{}-{index}", turn.turn),
+                                markdown::answer_part(text, &mut fence),
+                                p,
+                                &surface.code_view(cx),
+                                &sel,
+                            ),
+                            agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
+                        });
+                    }
+                    for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
+                        record = record.child(surface.review_group(&controller, group, p, now, cx));
+                    }
+                    body = body.child(reading.track(turn.turn, record));
+                }
+                body
+            })
+        };
         let title = parent
             .title()
             .filter(|s| !s.is_empty())
@@ -218,6 +229,7 @@ impl AgentSurface {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .children(reading.align())
                     .child(
                         div()
                             .id("review-parent")
@@ -227,7 +239,7 @@ impl AgentSurface {
                             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
-                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p)))
+                    .when(reading.fade_top, |area| area.child(top_fade(p)))
                     .mt(px(12.)),
             )
             .child(

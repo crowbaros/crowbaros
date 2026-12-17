@@ -1,0 +1,610 @@
+use super::review_drawer;
+use crate::{agent::wire::parse_agent_event, drawer::AgentSurface};
+use gpui::{TestAppContext, px, size};
+use serde_json::{Value, json};
+
+fn turns(numbers: std::ops::RangeInclusive<u64>) -> Vec<Value> {
+    numbers
+        .map(|n| {
+            json!({
+                "turn":n, "message":format!("Question {n}"), "state":"done",
+                "answer":format!("## Answer {n}\n\n{}", "A paragraph with **some emphasis**. ".repeat(10))
+            })
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_long_thread_builds_only_the_turns_around_the_view(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "turns":turns(1..=160)
+            }))
+            .unwrap(),
+        );
+        assert_eq!(m.agent.state().turns().len(), 160);
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(900.)));
+    win.run_until_parked();
+    for _ in 0..3 {
+        win.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        view.read_with(win, |v, _| {
+            let built = v.scroll.active.built.get();
+            assert!((1..=8).contains(&built), "built {built} turns");
+            let (_, place) = v.scroll.active.position(true).unwrap();
+            assert!(place.turn > 150, "{place:?}");
+            assert!(place.at_bottom);
+        });
+    }
+}
+
+fn wheel(view: &gpui::Entity<AgentSurface>, win: &mut gpui::VisualTestContext, up: f32) {
+    let position = view.read_with(win, |v, _| v.scroll.active.bounds().center());
+    wheel_at(win, position, up);
+}
+
+fn wheel_at(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>, up: f32) {
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(up))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    win.run_until_parked();
+}
+
+fn next_frame(win: &mut gpui::VisualTestContext) {
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn scrolling_a_long_thread_keeps_the_turn_when_earlier_pages_arrive(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","more":true,"turns":turns(31..=60)
+            }))
+            .unwrap(),
+        );
+    });
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    for _ in 0..40 {
+        if place(win).turn == 31 {
+            break;
+        }
+        wheel(&view, win, 300.);
+    }
+    wheel(&view, win, 500.);
+    let before = place(win);
+    assert_eq!(before.turn, 31);
+    assert!(before.distance > 28, "{before:?}");
+    let heading = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |v, _| {
+            v.quotes.last_frame.borrow().scope_segments("md-31")[0].bounds.top()
+        })
+    };
+    let y = heading(win);
+    super::click_drawer_control(&view, win, "earlier-turns");
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"turns", "thread":"parent", "turns":turns(1..=30)
+            }))
+            .unwrap(),
+        );
+        assert_eq!(m.agent.state().turns().len(), 60);
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    next_frame(win);
+    assert!((heading(win) - y).abs() <= px(1.), "{:?} {y:?}", heading(win));
+    wheel(&view, win, 150.);
+    assert!(place(win).turn < 31);
+    let newest = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "newest")
+            .unwrap()
+            .1
+            .center()
+    });
+    let anchor = place(win);
+    wheel_at(win, newest, 45.);
+    assert_ne!(place(win).distance, anchor.distance);
+    super::click_drawer_control(&view, win, "newest");
+    next_frame(win);
+    assert!(place(win).at_bottom);
+    assert!(place(win).turn > 50);
+}
+
+#[gpui::test]
+fn the_end_of_a_long_thread_follows_streamed_text_only_while_reading_the_end(cx: &mut TestAppContext) {
+    use crate::agent::AgentEvent;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let mut rows = turns(1..=50);
+        rows[49]["state"] = json!("working");
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","working":true,"turns":rows
+            }))
+            .unwrap(),
+        );
+    });
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(780.)));
+    win.run_until_parked();
+    let append = |win: &mut gpui::VisualTestContext| {
+        model.update(win, |m, _| {
+            m.agent.handle_event(AgentEvent::Text {
+                thread: "parent".into(),
+                turn: 50,
+                text: "\n\nMore text.".repeat(30),
+            });
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+    };
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    append(win);
+    let first = place(win);
+    assert!(first.at_bottom && first.turn == 50 && first.distance < 0, "{first:?}");
+    wheel(&view, win, 1.);
+    assert!(place(win).at_bottom);
+    wheel(&view, win, 140.);
+    let before = place(win);
+    assert!(!before.at_bottom);
+    append(win);
+    let after = place(win);
+    assert_eq!(before.turn, after.turn);
+    assert_eq!(before.distance, after.distance);
+    assert!(!after.at_bottom);
+}
+
+#[gpui::test]
+fn an_offscreen_link_is_in_the_accessibility_tree_of_a_long_thread(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let mut rows = turns(1..=40);
+        rows[0]["answer"] = json!("[Details](crowbar-thread://t-abc)");
+        for event in [
+            json!({"event":"threads","threads":[{"thread":"parent"},{"thread":"t-abc","title":"See the result"}]}),
+            json!({"reply":"resumed","thread":"parent","turns":rows}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+    view.read_with(win, |v, _| assert!(v.scroll.active.built.get() < 10));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Link
+        && node.label().is_some_and(|label| label.contains("See the result"))));
+    next_frame(win);
+    view.read_with(win, |v, _| assert!(v.scroll.active.near_bottom()));
+}
+
+#[gpui::test]
+fn a_long_thread_keeps_selected_text_when_it_scrolls_out_of_view(cx: &mut TestAppContext) {
+    use crate::drawer::selection::selection_rects;
+    use gpui::MouseButton;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","turns":turns(1..=40)
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+    let (start, end) = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.scope_segments("md-40")[0];
+        let area = selection_rects(&segment.layout, 0..segment.display_text.len())[0];
+        (
+            gpui::point(area.left() + px(1.), area.center().y),
+            gpui::point(area.right(), area.center().y),
+        )
+    });
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    next_frame(win);
+    wheel(&view, win, 1500.);
+    view.read_with(win, |v, _| {
+        assert!(!v.scroll.active.near_bottom());
+        let frame = v.quotes.last_frame.borrow();
+        let selection = v.quotes.selection.as_ref().unwrap();
+        assert_eq!(frame.extract(selection).unwrap().plain, "Answer 40");
+    });
+}
+
+#[gpui::test]
+fn keyboard_navigation_can_reach_an_earlier_link_in_a_long_thread(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let mut rows = turns(1..=40);
+        rows[0]["answer"] = json!("[Details](crowbar-thread://t-abc)");
+        for event in [
+            json!({"event":"threads","threads":[{"thread":"parent"},{"thread":"t-abc","title":"See the result"}]}),
+            json!({"reply":"resumed","thread":"parent","turns":rows}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    view.read_with(win, |v, _| {
+        assert!(
+            !crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "thread-link:t-abc")
+        );
+    });
+    win.update(|w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("shift-tab").unwrap(), cx);
+        w.simulate_next_frame(cx);
+        assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+    });
+    win.run_until_parked();
+    for _ in 0..3 {
+        next_frame(win);
+    }
+    view.read_with(win, |v, _| {
+        assert!(
+            crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "thread-link:t-abc")
+        );
+    });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, focused) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(focused.role(), gpui::Role::Link);
+    assert!(focused.label().unwrap().contains("See the result"));
+}
+
+#[gpui::test]
+fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppContext) {
+    use crate::agent::{AgentIntent, ReadingPlace, ThreadAction};
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let rows = turns(1..=80);
+        let remember = |thread: &str, turn| AgentIntent::RememberPlace {
+            thread: thread.into(),
+            place: ReadingPlace {
+                offset: 0,
+                turn,
+                distance: -20,
+                height: 100,
+                at_bottom: false,
+                composer: false,
+            },
+        };
+        m.agent.handle_intent(remember("parent", 24));
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"child","turns":rows,
+                "parent":{"thread":"parent","turn":24,"group":"check","task":"test"}
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":rows}
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_intent(remember("child", 55));
+        assert_eq!(m.agent.render_snapshot().parent_place.unwrap().turn, 24);
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1600., false, cx));
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.run_until_parked();
+    next_frame(win);
+    for width in [1280., 1450.] {
+        win.simulate_resize(size(px(width), px(840.)));
+        win.run_until_parked();
+        next_frame(win);
+        view.read_with(win, |v, _| {
+            for (reading, expected) in [(&v.scroll.active, 55), (&v.scroll.beside, 24)] {
+                let (_, place) = reading.position(false).unwrap();
+                assert_eq!(place.turn, expected, "{place:?}");
+                assert!(
+                    (place.distance as f32 / place.height as f32 + 0.2).abs() < 0.02,
+                    "{place:?}"
+                );
+                assert!((1..=12).contains(&reading.built.get()));
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn an_assignment_link_reaches_a_turn_in_an_earlier_page(cx: &mut TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction};
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::OpenAssignment {
+            thread: "child".into(),
+            turn: 12,
+        }));
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"child", "more":true, "turns":turns(65..=128),
+                "parent":{"thread":"parent","turn":3,"group":"check","task":"test"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(m.agent.render_snapshot().place.unwrap().turn, 12);
+    });
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+    next_frame(win);
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"turns", "thread":"child", "turns":turns(1..=64)
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    next_frame(win);
+    view.read_with(win, |v, _| {
+        let (_, place) = v.scroll.active.position(false).unwrap();
+        assert_eq!(place.turn, 12, "{place:?}");
+        assert_eq!(place.distance, 8);
+        assert!(v.scroll.active.built.get() < 10);
+    });
+}
+
+#[gpui::test]
+fn a_drag_into_the_next_turn_keeps_the_original_answer_and_reading_position(cx: &mut TestAppContext) {
+    use crate::drawer::selection::selection_rects;
+    use gpui::MouseButton;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "turns":turns(1..=40)
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(850.)));
+    win.run_until_parked();
+    wheel(&view, win, 588.);
+    let heading = |v: &AgentSurface, number: u64| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.scope_segments(&format!("md-{number}"))[0];
+        selection_rects(&segment.layout, 0..segment.display_text.len())[0]
+    };
+    let (before, bounds, end) = view.read_with(win, |v, _| {
+        let (_, place) = v.scroll.active.position(false).unwrap();
+        let number = place.turn + 1;
+        (place, heading(v, number), heading(v, number + 1).center())
+    });
+    let number = before.turn + 1;
+    let start = gpui::point(bounds.left() + px(1.), bounds.center().y);
+    view.read_with(win, |v, _| {
+        assert!(v.scroll.active.bounds().contains(&start) && v.scroll.active.bounds().contains(&end));
+    });
+    let check_place = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |v, _| {
+            let (_, place) = v.scroll.active.position(false).unwrap();
+            assert_eq!((place.turn, place.distance), (before.turn, before.distance));
+            assert_eq!(heading(v, number), bounds);
+            assert!(v.frame.borrow().controls.iter().any(|(id, _, _)| id == "newest"));
+        });
+    };
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    let middle = gpui::point(start.x + px(32.), start.y);
+    win.simulate_mouse_move(middle, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    check_place(win);
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    next_frame(win);
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    check_place(win);
+    view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let selected = frame.extract(v.quotes.selection.as_ref().unwrap()).unwrap().plain;
+        assert!(selected.starts_with(&format!("Answer {number}")));
+        assert!(selected.contains("some emphasis"));
+        assert!(!selected.contains(&format!("Answer {}", number + 1)));
+    });
+    view.update(win, AgentSurface::clear_text_selection);
+    win.run_until_parked();
+    check_place(win);
+}
+
+#[gpui::test]
+fn a_wheel_over_the_margin_of_a_wide_thread_still_scrolls_it(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "turns":turns(1..=40)
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1440., true, cx));
+    win.simulate_resize(size(px(1440.), px(800.)));
+    win.run_until_parked();
+    let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+    assert!(area.size.width > px(900.));
+    let position = gpui::point(area.right() - px(12.), area.center().y);
+    wheel_at(win, position, 120.);
+    view.read_with(win, |v, _| {
+        assert!(!v.scroll.active.near_bottom());
+        let frame = v.quotes.last_frame.borrow();
+        let heading = frame.scope_segments("md-40")[0];
+        let inset = crate::drawer::style::column_inset(f32::from(area.size.width));
+        assert!((heading.bounds.left() - area.left() - px(inset)).abs() < px(2.));
+    });
+}
+
+#[gpui::test]
+fn starting_a_long_thread_keeps_the_place_unless_sent_to_the_end(cx: &mut TestAppContext) {
+    for bottom in [false, true] {
+        let model = review_drawer(cx);
+        let load = |m: &mut crate::model::Model, count| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","turns":turns(1..=count)
+                }))
+                .unwrap(),
+            );
+        };
+        model.update(cx, |m, _| load(m, 16));
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 560., false, cx));
+        win.simulate_resize(size(px(560.), px(800.)));
+        win.run_until_parked();
+        wheel(&view, win, 800.);
+        let place =
+            |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+        let before = place(win);
+        assert!(!before.at_bottom, "{before:?}");
+        win.update(|w, cx| {
+            model.update(cx, |m, _| load(m, 17));
+            view.update(cx, |v, _| v.scroll_to_bottom = bottom);
+            w.refresh();
+        });
+        win.run_until_parked();
+        next_frame(win);
+        let after = place(win);
+        assert_eq!(after.at_bottom, bottom, "{after:?}");
+        if !bottom {
+            assert_eq!((after.turn, after.distance), (before.turn, before.distance));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_large_wheel_step_from_a_saved_place_does_not_skip_to_the_end(cx: &mut TestAppContext) {
+    use crate::agent::{AgentIntent, ReadingPlace};
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","turns":turns(1..=160)
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_intent(AgentIntent::RememberPlace {
+            thread: "parent".into(),
+            place: ReadingPlace {
+                offset: 0,
+                turn: 64,
+                distance: -20,
+                height: 100,
+                at_bottom: false,
+                composer: false,
+            },
+        });
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+    next_frame(win);
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    assert_eq!(place(win).turn, 64);
+    wheel(&view, win, -1500.);
+    let after = place(win);
+    assert!(!after.at_bottom && (65..80).contains(&after.turn), "{after:?}");
+}
+
+#[gpui::test]
+fn reading_a_diff_keeps_the_place_and_newest_in_the_long_thread(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let mut history = turns(1..=80);
+    history[79]["changes"] = json!({"files":1,"incomplete":false});
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(800.)));
+    let receive = |win: &mut gpui::VisualTestContext, reply: Value| {
+        model.update(win, |m, _| {
+            m.agent.handle_event(parse_agent_event(&reply).unwrap());
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+    };
+    receive(win, json!({"reply":"resumed","thread":"parent","turns":history}));
+    wheel(&view, win, 1200.);
+    let newest = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |v, _| {
+            v.frame.borrow().controls.iter().any(|(id, _, _)| id == "newest")
+        })
+    };
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(false).unwrap().1);
+    let before = place(win);
+    assert!(!before.at_bottom);
+    assert!(newest(win));
+    super::click_drawer_control(&view, win, "change-view");
+    assert!(!newest(win));
+    receive(
+        win,
+        json!({"reply":"changes","thread":"parent","turn":80,"files":[
+            {"path":"chapter.txt","kind":"modified","detail":"text"}
+        ]}),
+    );
+    super::click_drawer_control(&view, win, "change-file:80:0");
+    let diff = format!("@@ -1 +1 @@\n-early\n+late\n{}", " line\n".repeat(100));
+    receive(
+        win,
+        json!({"reply":"changes","thread":"parent","turn":80,"file":0,"diff":diff}),
+    );
+    win.simulate_keystrokes("pagedown");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.scroll.changes.offset().y < px(-200.)));
+    win.simulate_keystrokes("escape");
+    next_frame(win);
+    assert!(newest(win));
+    let after = place(win);
+    assert_eq!(after.turn, before.turn);
+    assert_eq!(after.distance, before.distance);
+}

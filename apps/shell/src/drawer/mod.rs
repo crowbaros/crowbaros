@@ -452,6 +452,7 @@ impl AgentSurface {
                 return;
             }
             this.question_advance_task = None;
+            this.scroll.keyboard = false;
             let effects = this
                 .model
                 .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
@@ -903,7 +904,7 @@ impl AgentSurface {
             ViewEffect::ScrollToBottomIfNearBottom => {
                 if self.near_bottom() {
                     self.scroll_to_bottom = true;
-                    self.scroll.active.handle.scroll_to_bottom();
+                    self.scroll.active.to_bottom();
                 }
             }
             ViewEffect::ResetScroll => {
