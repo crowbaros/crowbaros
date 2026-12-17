@@ -119,6 +119,30 @@ fn a_project_opened_through_an_alias_keeps_its_comparison_after_restart() {
 }
 
 #[test]
+fn an_aliased_state_directory_inside_the_project_stays_out_of_saved_comparisons() {
+    let root = TempDir::new();
+    let data = root.0.join("service-data");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("session"), "before").unwrap();
+    let aliases = TempDir::new();
+    let state = TempDir(aliases.0.join("current"));
+    std::os::unix::fs::symlink(&data, &state.0).unwrap();
+    let mut h = ProjectTurn::start_in(state, root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(data.join("session"), "after").unwrap();
+    fs::write(h.root.0.join("chapter"), "revision\n").unwrap();
+    let summary = h.finish(1, TurnOutcome::Done);
+    assert_eq!(
+        h.files(1)["files"],
+        json!([{"path":"chapter","kind":"modified","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+revision\n");
+    assert!(h.patch(1, 1).get("diff").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn an_alias_retargeted_outside_the_project_cannot_supply_a_comparison() {
     let mut h = ProjectTurn::through_alias();
     h.wait_for_prompt(1);

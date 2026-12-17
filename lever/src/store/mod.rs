@@ -469,6 +469,16 @@ impl Store {
     /// Any turn left in `working` state by a prior Lever process is marked
     /// `interrupted`.
     pub fn open(path: &Path, now: i64) -> Result<Self, String> {
+        let name = path.file_name().ok_or("Missing database file name.")?;
+        let state = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let database = state
+            .canonicalize()
+            .map_err(|e| format!("could not resolve state directory {}: {e}", state.display()))?
+            .join(name);
+        let path = database.as_path();
         if path.exists() {
             schema::refuse_newer(path)?;
         }
@@ -485,10 +495,7 @@ impl Store {
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            conn,
-        })
+        Ok(Self { path: database, conn })
     }
 
     pub fn close(self) -> Result<(), String> {
