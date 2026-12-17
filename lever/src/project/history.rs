@@ -37,7 +37,7 @@ const COMPARE_TIME: Duration = Duration::from_millis(250);
 pub(crate) struct Scope {
     pub(crate) cwd: String,
     pub(crate) folders: Vec<Folder>,
-    pub(crate) excluded: Vec<PathBuf>,
+    pub(crate) excluded: BTreeSet<PathBuf>,
 }
 
 pub(crate) struct Comparison {

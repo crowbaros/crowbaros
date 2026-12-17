@@ -3,6 +3,7 @@ use crate::project::history::{Comparison, Scope};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::ChangeSummary;
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 const MAX_FOLDERS: usize = 32;
@@ -34,9 +35,9 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut excluded = Vec::new();
+        let mut excluded = BTreeSet::new();
         if let Some(state) = self.path().parent() {
-            excluded.push(state.to_owned());
+            excluded.insert(state.to_owned());
         }
         let mut nested = self.conn.prepare_cached(
             "SELECT DISTINCT f.path FROM project_folders f
@@ -53,7 +54,7 @@ impl Store {
                 row.get::<_, String>(0)
             })?;
             for path in paths {
-                scope.excluded.push(PathBuf::from(path?));
+                scope.excluded.insert(PathBuf::from(path?));
             }
             if scope.excluded.len() > MAX_EXCLUDED {
                 scope.folders.clear();

@@ -510,9 +510,18 @@ fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
         [h.root.0.join("folder-002").to_str().unwrap()],
     )
     .unwrap();
+    let original = h.root.0.join("folder-003");
+    let nested = h.root.0.join("folder-001/other");
+    fs::rename(&original, &nested).unwrap();
+    db.execute(
+        "UPDATE project_folders SET path=?1 WHERE project='p-other' AND path=?2",
+        params![nested.to_str().unwrap(), original.to_str().unwrap()],
+    )
+    .unwrap();
     let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the shared folders"}));
     assert_eq!(sent["turn"], 3);
     h.wait_for_prompt(3);
+    fs::write(nested.join("notes"), "also separate").unwrap();
     fs::write(h.root.0.join("folder-257/notes"), "still separate").unwrap();
     fs::write(h.root.0.join("folder-001/page"), "shared").unwrap();
     assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":1,"incomplete":false}));

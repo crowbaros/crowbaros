@@ -3498,8 +3498,10 @@ any alias, and checks the registered project folder's path and identity.
 Inside the project it skips links, Git metadata, ignored, sensitive and
 generated files, its own state and other nested projects. Local ignore
 rules also apply to tracked files because capture never reads the index.
-Workers have time and size limits. Each scan has half a second and can
-visit 16,384 entries and read 96 MiB. A turn can keep up to 128 changed
+Up to six turns can hold snapshots or compare files at once. Lever
+reports changes as unavailable for a turn that starts while all six
+slots are taken. Each scan has half a second to visit up to 16,384
+entries and read up to 96 MiB. A turn can keep up to 128 changed
 paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
 “Diff truncated”. Only the comparison survives the turn.
 

@@ -31,7 +31,7 @@ impl Project {
             scope: Scope {
                 cwd: root.to_str().unwrap().to_owned(),
                 folders: vec![folder(&root)],
-                excluded: Vec::new(),
+                excluded: BTreeSet::new(),
             },
             root,
         }
@@ -137,7 +137,7 @@ fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched()
     let scope = Scope {
         cwd: linked.to_str().unwrap().to_owned(),
         folders: vec![folder(&linked)],
-        excluded: Vec::new(),
+        excluded: BTreeSet::new(),
     };
     let before = capture(&scope);
     fs::write(linked.join("chapter"), "linked change").unwrap();
@@ -151,7 +151,7 @@ fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched()
 #[test]
 fn history_skips_sensitive_generated_ignored_linked_and_out_of_scope_files() {
     let mut p = Project::new();
-    p.scope.excluded.push(p.root.join("another-project"));
+    p.scope.excluded.insert(p.root.join("another-project"));
     p.write(".gitignore", "/private/\nlogs/*\n!logs/visible\n");
     p.write("chapters/.gitignore", "/local\n");
     let before = p.capture();
