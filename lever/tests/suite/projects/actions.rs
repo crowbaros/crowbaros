@@ -100,11 +100,59 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
     let gone = &list(&mut peer)[0];
     assert_eq!(gone["exists_on_disk"], false);
     assert_eq!(gone["is_git_repo"], false);
-    assert_eq!(
-        ask_lever(&mut peer, json!({"op":"update-project","project":id,"pinned":false}))["reply"],
-        "error"
-    );
     assert_eq!(gone["pinned"], true);
+    let mixed = ask_lever(
+        &mut peer,
+        json!({"op":"update-project","project":id,"expected_revision":gone["revision"],"name":"Mixed","scripts":[]}),
+    );
+    assert_eq!(mixed["code"], "refused", "{mixed}");
+    assert_eq!(
+        mixed["message"],
+        "The project, folder or access changed. Check the destination and try again."
+    );
+    save(
+        &mut peer,
+        json!({"op":"update-project","project":id,"name":"Shelved","pinned":false,"icon":"pencil"}),
+    );
+    let projects = list(&mut peer);
+    let relabeled = projects.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(relabeled["name"], "Shelved");
+    assert_eq!(relabeled["pinned"], false);
+    let shown = ask_lever(&mut peer, json!({"op":"projects"}));
+    let shown = shown["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    assert_eq!(shown["icon"], "pencil");
+    assert_eq!(relabeled["scripts"], first["scripts"]);
+    assert_eq!(relabeled["exists_on_disk"], false);
+}
+
+#[test]
+fn the_persons_label_edits_sent_together_all_apply() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let id = open(&mut peer, &book);
+    for change in [
+        json!({"op":"update-project","project":id,"name":"Manuscript"}),
+        json!({"op":"update-project","project":id,"pinned":true}),
+        json!({"op":"update-project","project":id,"icon":"pencil"}),
+    ] {
+        write_frame(&mut peer, &change).unwrap();
+    }
+    for _ in 0..3 {
+        let reply = read_until(&mut peer, |f| f.get("reply").is_some());
+        assert_eq!(reply["reply"], "project-updated", "{reply}");
+    }
+    let shown = ask_lever(&mut peer, json!({"op":"projects"}));
+    assert_eq!(shown["projects"][0]["name"], "Manuscript");
+    assert_eq!(shown["projects"][0]["pinned"], true);
+    assert_eq!(shown["projects"][0]["icon"], "pencil");
 }
 
 #[test]

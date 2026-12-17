@@ -46,6 +46,223 @@ fn archive(effects: &[AgentEffect]) -> DraftArchive {
     result
 }
 
+fn ordered(ctrl: &AgentController) -> Vec<&str> {
+    ctrl.project().saved.iter().map(|p| p.id.as_str()).collect()
+}
+
+#[test]
+fn leaving_manual_order_restores_the_order_of_unvisited_projects_before_the_next_watch_update() {
+    let mut ctrl = restored();
+    act(
+        &mut ctrl,
+        ThreadAction::MoveProject {
+            project: "one".into(),
+            up: false,
+        },
+    );
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+    act(&mut ctrl, ThreadAction::RecentProjects);
+    assert_eq!(ordered(&ctrl), ["one", "two"]);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
+        None,
+    ));
+    assert_eq!(ordered(&ctrl), ["one", "two"]);
+}
+
+#[test]
+fn a_keyboard_summon_applies_recent_use_to_a_list_that_never_left_the_screen() {
+    let mut ctrl = restored();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    assert_eq!(ordered(&ctrl), ["one", "two"]);
+    let effects = ctrl.handle_intent(AgentIntent::TakeKeyboard);
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncAgentView)));
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::NotifyDrawer)));
+    let effects = ctrl.handle_intent(AgentIntent::TakeKeyboard);
+    assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SyncAgentView)));
+}
+
+#[test]
+fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_each_project() {
+    use crate::agent::controller::ListPlace;
+    let projects = || {
+        let mut pinned = saved("pin", "/art");
+        pinned.pinned = true;
+        AgentEvent::Projects(vec![saved("one", "/one"), saved("two", "/two"), pinned], None)
+    };
+    let mut ctrl = restored();
+    ctrl.handle_event(projects());
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    ctrl.handle_intent(AgentIntent::ListShown);
+    assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Second".into()));
+    let second = active(&ctrl);
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("First".into()));
+    let first = active(&ctrl);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    let up = |id: &str| ThreadAction::MoveProject {
+        project: id.into(),
+        up: true,
+    };
+    act(&mut ctrl, up("one"));
+    assert!(!ctrl.manual_order());
+    act(&mut ctrl, up("two"));
+    assert!(ctrl.manual_order());
+    act(&mut ctrl, ThreadAction::FocusProject(Some("one".into())));
+    assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
+    assert_eq!(ctrl.render_snapshot().active_unsent.as_ref(), Some(&first));
+    let place = ListPlace {
+        expanded: ["one".into(), "two".into()].into(),
+        pages: [("one".into(), 2)].into(),
+        focus: Some(first.clone()),
+        offset: -140,
+        ..Default::default()
+    };
+    let saved = archive(&ctrl.handle_intent(AgentIntent::RememberList(place.clone())));
+    let mut ctrl = AgentController::restore(saved, 14);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_event(projects());
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(ctrl.state().list_view());
+    assert_eq!(ctrl.list_place(), &place);
+    assert_eq!(ctrl.focused_project(), Some("one"));
+    assert_eq!(ctrl.render_snapshot().active_unsent.as_ref(), Some(&first));
+    assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
+    assert_eq!(ctrl.new_thread_action(), ThreadAction::NewInProject("one".into()));
+    act(&mut ctrl, ThreadAction::FocusProject(None));
+    assert_eq!(ctrl.new_thread_action(), ThreadAction::New);
+    act(&mut ctrl, ThreadAction::RecentProjects);
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    act(&mut ctrl, ThreadAction::FocusProject(Some("two".into())));
+    assert_eq!(ctrl.render_snapshot().active_unsent.as_ref(), Some(&second));
+    assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
+    ctrl.handle_intent(AgentIntent::ListShown);
+    assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
+    ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
+    assert_eq!(ctrl.focused_project(), None);
+    assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 2);
+}
+
+#[test]
+fn a_list_with_no_drafts_recovers_its_thread_selection_and_reading_position() {
+    use crate::agent::controller::{ListPlace, ReadingPlace};
+    let mut ctrl = restored();
+    let mut thread = listed_thread("older", "Read on", "/work/Books");
+    thread.project = Some("one".into());
+    let list = AgentEvent::Threads {
+        threads: vec![thread],
+        finished: false,
+    };
+    ctrl.handle_event(list.clone());
+    act(&mut ctrl, ThreadAction::Open("older".into()));
+    ctrl.handle_event(
+        crate::agent::wire::parse_agent_event(&serde_json::json!({
+            "reply":"resumed","thread":"older","turns":[]
+        }))
+        .unwrap(),
+    );
+    let reading = ReadingPlace {
+        offset: -123,
+        turn: 7,
+        distance: -13,
+        height: 87,
+        at_bottom: false,
+        composer: false,
+    };
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: "older".into(),
+        place: reading,
+    });
+    act(&mut ctrl, ThreadAction::FocusProject(Some("one".into())));
+    let place = ListPlace {
+        focus: Some("thread:older".into()),
+        ..Default::default()
+    };
+    let saved = archive(&ctrl.handle_intent(AgentIntent::RememberList(place.clone())));
+    assert!(saved.drafts.is_empty() && saved.listed);
+    let mut ctrl = AgentController::restore(saved, 13);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(AgentEvent::Projects(vec![super::saved("one", "/work/Books")], None));
+    ctrl.handle_event(list);
+    assert!(ctrl.state().list_view());
+    assert_eq!(ctrl.list_place(), &place);
+    assert_eq!(ctrl.render_snapshot().selected_thread.as_deref(), Some("older"));
+    act(&mut ctrl, ThreadAction::Open("older".into()));
+    assert_eq!(ctrl.render_snapshot().place, Some(reading));
+}
+
+#[test]
+fn a_request_elsewhere_keeps_the_saved_destination_even_if_the_shell_restarts_during_the_visit() {
+    for listed in [false, true] {
+        let mut ctrl = restored();
+        act(&mut ctrl, ThreadAction::FocusProject(Some("one".into())));
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        let mut saved = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Keep writing".into())));
+        let draft = saved.active.clone().unwrap();
+        if listed {
+            saved = archive(&act(&mut ctrl, ThreadAction::List));
+        }
+        let link = requests::link("second");
+        ctrl.handle_event(requests::threads(std::slice::from_ref(&link)));
+        act(&mut ctrl, ThreadAction::OpenRequest(link.clone()));
+        let visiting = ctrl.handle_event(requests::source(&link));
+        assert_eq!(ctrl.state().thread(), Some("second"));
+        assert!(
+            !visiting
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SaveDrafts(_)))
+        );
+        let mut ctrl = AgentController::restore(saved, 15);
+        ctrl.handle_event(connected(true));
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        assert_eq!(ctrl.focused_project(), Some("one"));
+        assert_eq!(ctrl.state().list_view(), listed);
+        assert_eq!(ctrl.render_snapshot().active_unsent.as_ref(), Some(&draft));
+        if !listed {
+            assert_eq!(ctrl.current_draft(), "Keep writing");
+        }
+    }
+}
+
+#[test]
+fn project_edits_refresh_the_visible_and_saved_labels_without_retargeting_drafts() {
+    use crowbar_protocol::lever::{ProjectIcon, UpdateProject};
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read".into()));
+    let change = UpdateProject {
+        project: "one".into(),
+        name: Some("Notes".into()),
+        pinned: Some(true),
+        icon: Some(ProjectIcon::Image),
+        ..Default::default()
+    };
+    let effects = act(&mut ctrl, ThreadAction::UpdateProject(Box::new(change.clone())));
+    assert!(effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(change))));
+    assert_eq!(ctrl.state().draft_project().unwrap().name, "Books");
+    let mut updated = saved("one", "/replaced");
+    updated.name = "Notes".into();
+    updated.icon = ProjectIcon::Image;
+    updated.pinned = true;
+    let saved = archive(&ctrl.handle_event(AgentEvent::Projects(vec![updated], None)));
+    let current = ctrl.state().draft_project().unwrap();
+    assert_eq!(current.name, "Notes");
+    assert_eq!(current.icon, ProjectIcon::Image);
+    assert!(current.pinned);
+    assert_eq!(current.primary, "/work/Books");
+    assert_eq!(saved.drafts[0].project.as_ref(), Some(current));
+    assert_eq!(saved.drafts[0].text, "Read");
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().unwrap().contains("folder changed"));
+}
+
 fn image(label: &str) -> StagedImage {
     StagedImage {
         id: 0,

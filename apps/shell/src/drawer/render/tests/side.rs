@@ -214,3 +214,26 @@ fn parent_details_and_person_search_keep_the_same_attached_threads(cx: &mut Test
         assert_eq!(m.agent.draft_for("parent"), Some("Keep my draft"));
     });
 }
+
+#[test]
+fn an_older_parent_stays_selected_and_on_the_first_page_beside_its_side() {
+    let mut cx = TestAppContext::single();
+    let model = setup(&mut cx, true);
+    model.update(&mut cx, |m, _| {
+        let newer = (0..6)
+            .map(|i| json!({"thread":format!("newer-{i}"),"title":format!("Newer {i}"),"updated":100 + i}))
+            .collect::<Vec<_>>();
+        let event = json!({"event":"thread-changes","removed":[],"threads":newer});
+        m.agent.handle_event(parse_agent_event(&event).unwrap());
+    });
+    model.read_with(&cx, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("one"));
+        let snapshot = m.agent.render_snapshot();
+        let mut groups = crate::drawer::rows::groups(&snapshot, "");
+        let group = &mut groups[0];
+        assert_eq!(group.selected, Some("parent"));
+        group.page(Some(0), &[], None);
+        assert!(group.threads.iter().any(|t| t.thread == "parent"));
+        assert_eq!(group.threads.len(), 6);
+    });
+}

@@ -1,7 +1,7 @@
 use super::{ProjectError, copies};
 use crowbar_protocol::lever::{
-    CopyFolder, ProjectCopy, ProjectCopyLocation, ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectStart,
-    UpdateProject,
+    CopyFolder, ProjectCopy, ProjectCopyLocation, ProjectIcon, ProjectInfo, ProjectScript, ProjectSetupTrust,
+    ProjectStart, UpdateProject,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,6 +44,8 @@ pub(crate) struct ActionProject {
     pub(crate) primary: CopyFolder,
     pub(crate) folders: Vec<CopyFolder>,
     pub(crate) pinned: bool,
+    #[serde(skip)]
+    pub(crate) icon: ProjectIcon,
     pub(crate) defaults: ProjectStart,
     pub(crate) workspace: String,
     pub(crate) scripts: Vec<ProjectScript>,
@@ -113,6 +115,9 @@ impl ActionProject {
         }
         if let Some(pinned) = change.pinned {
             next.pinned = pinned;
+        }
+        if let Some(icon) = &change.icon {
+            next.icon.clone_from(icon);
         }
         if let Some(defaults) = &change.defaults {
             next.defaults.clone_from(defaults);

@@ -394,6 +394,7 @@ pub(crate) enum AgentCommand {
         before: u64,
     },
     OpenRequest(RequestLink),
+    UpdateProject(crowbar_protocol::lever::UpdateProject),
     RememberThread(String),
     Select {
         thread: Option<String>,

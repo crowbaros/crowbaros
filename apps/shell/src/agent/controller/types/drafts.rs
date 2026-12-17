@@ -16,6 +16,8 @@ pub(crate) struct Submission {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DraftArchive {
+    #[serde(default)]
+    pub(crate) history: super::DrawerHistory,
     pub(crate) active: Option<String>,
     pub(crate) listed: bool,
     pub(crate) drafts: Vec<UnsentThreadDraft>,

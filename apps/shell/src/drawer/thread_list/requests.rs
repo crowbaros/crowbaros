@@ -229,7 +229,7 @@ impl AgentSurface {
             .border_color(transparent_black())
             .flex()
             .items_center()
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .bg(rgb(style::mix(p.canvas, p.warning(), 0.12)))
             .text_color(rgb(p.warning()))
@@ -276,21 +276,19 @@ impl AgentSurface {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let focused = self.navigation().keeps_focus(&focus, window);
-        if activity.waiting + activity.working == 0 && !focused {
-            return None;
-        }
         let count = |n, text| format!("{n} {text}");
         let waiting = count(activity.waiting, "waiting");
         let working = count(activity.working, "working");
         let line = div()
             .flex_none()
+            .h(px(33.))
             .w_full()
             .px(px(8.))
             .py(px(4.))
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted));
         let line = if activity.waiting > 0 || focused {
             line.child(
@@ -301,9 +299,6 @@ impl AgentSurface {
         } else {
             line.child(waiting)
         };
-        if activity.waiting + activity.working == 0 {
-            return Some(line);
-        }
         Some(
             line.child(
                 div()

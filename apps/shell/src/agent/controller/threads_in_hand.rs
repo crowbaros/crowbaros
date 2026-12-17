@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction};
 use crate::agent::state::AgentState;
@@ -9,8 +9,7 @@ use crowbar_protocol::lever::RequestLink;
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
-    places: VecDeque<(String, ReadingPlace)>,
-    pub(super) list_place: super::types::ListPlace,
+    pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<RequestLink>,
     pub(super) before_request: Option<(ThreadAction, Option<ReadingPlace>)>,
     pub(super) before_list: Option<ThreadAction>,
@@ -36,8 +35,7 @@ impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
             review: Default::default(),
-            places: VecDeque::new(),
-            list_place: Default::default(),
+            history: Default::default(),
             opening_request: None,
             before_request: None,
             before_list: None,
@@ -52,17 +50,21 @@ impl ThreadsInHand {
 
     pub(super) fn remember(&mut self, thread: String, place: ReadingPlace) {
         self.forget_place(&thread);
-        self.places.push_front((thread, place));
-        self.places.truncate(16);
+        self.history.places.push_front((thread, place));
+        self.history.places.truncate(128);
     }
 
     pub(super) fn forget_place(&mut self, thread: &str) {
-        self.places.retain(|(key, _)| key != thread);
+        self.history.places.retain(|(key, _)| key != thread);
     }
 
     pub(super) fn place(&self, state: &AgentState) -> Option<ReadingPlace> {
         let id = state.thread()?;
-        self.places.iter().find(|(key, _)| key == id).map(|(_, place)| *place)
+        self.history
+            .places
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, place)| *place)
     }
 
     pub(super) fn restore_history(&self, state: &AgentState, effects: &mut Vec<AgentEffect>) {

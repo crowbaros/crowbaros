@@ -1128,6 +1128,8 @@ mod tests {
                 folders: vec![],
                 folder_identities: Default::default(),
                 start: Default::default(),
+                pinned: false,
+                icon: Default::default(),
             };
             stream
                 .write_all(&encode_frame(&ServerMessage::Event(Event::Projects {

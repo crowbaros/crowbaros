@@ -4354,6 +4354,8 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         draft_key: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: "book".into(),
             name: "Book".into(),
             primary: "/work/Book".into(),
@@ -4851,7 +4853,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
     });
     let (tx, mut rx) = events::channel();
     let mut fail_once = true;
-    let _sender = start_with_stream_clone(sock, tx.carrying(), INIT_DEADLINE, None, false, move |stream| {
+    let _sender = start_with_stream_clone(sock, tx.carrying(), INIT_DEADLINE, None, None, move |stream| {
         if std::mem::take(&mut fail_once) {
             Err(io::Error::from_raw_os_error(24))
         } else {
@@ -7895,12 +7897,16 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         );
         assert_eq!(
             read_frame(&mut peer).unwrap(),
+            json!({"op":"update-project","project":"one","name":"Reading","pinned":true,"icon":"pencil"})
+        );
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
             json!({"op":"choose-project","thread":"first","project":null})
         );
         peer.write_all(&encode_frame(&json!({"reply":"project-saved","project":null})))
             .unwrap();
         peer.write_all(&encode_frame(&json!({"event":"projects","projects":[
-            {"id":"one","name":"Books","primary":"/work/Books","folders":["/docs"]}
+            {"id":"one","name":"Reading","primary":"/work/Books","folders":["/docs"],"icon":"pencil","pinned":true}
         ]})))
         .unwrap();
         drop(peer);
@@ -7935,6 +7941,13 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
                         project: "one".into(),
                         path: "/docs".into(),
                     });
+                    sender.dispatch(AgentCommand::UpdateProject(crowbar_protocol::lever::UpdateProject {
+                        project: "one".into(),
+                        name: Some("Reading".into()),
+                        pinned: Some(true),
+                        icon: Some(crowbar_protocol::lever::ProjectIcon::Pencil),
+                        ..Default::default()
+                    }));
                     sender.dispatch(AgentCommand::ChooseProject {
                         thread: "first".into(),
                         project: None,
@@ -7952,6 +7965,9 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
     assert!(no_project);
     assert!(catalogs[0].is_empty() && catalogs[2].is_empty());
     assert_eq!(catalogs[1][0].id, "one");
+    assert_eq!(catalogs[1][0].name, "Reading");
+    assert!(catalogs[1][0].pinned);
+    assert_eq!(catalogs[1][0].icon, crowbar_protocol::lever::ProjectIcon::Pencil);
     assert_eq!(catalogs[1][0].primary, "/work/Books");
     assert_eq!(catalogs[1][0].folders, ["/docs"]);
 }
@@ -7971,6 +7987,43 @@ fn a_draft_without_a_saved_instance_drops_its_effort_when_picking_the_last_model
     state.pick_instance_model(&instance, "b");
     assert_eq!(state.shown_model().as_deref(), Some("b"));
     assert_eq!(state.shown_effort(), None);
+}
+
+#[test]
+fn the_drawer_restores_its_selected_thread_over_a_transient_request_source() {
+    use super::controller::{DraftArchive, Selection};
+    use serde_json::json;
+    let dir = short_temp_dir("cs-lever-selection");
+    let sock = dir.join("surface");
+    let path = dir.join("active-thread");
+    save_active_thread(Some(&path), Some("request-source"));
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        assert_eq!(read_frame(&mut peer).unwrap(), json!({"op":"resume","thread":"chosen"}));
+        peer.write_all(&encode_frame(&json!({"reply":"resumed","thread":"chosen","turns":[]})))
+            .unwrap();
+    });
+    let mut archive = DraftArchive::default();
+    archive.history.selected = Some(Selection::Thread("chosen".into()));
+    let (tx, mut rx) = events::channel();
+    let _sender = start_with_stream_clone(
+        sock,
+        tx.carrying(),
+        INIT_DEADLINE,
+        Some(path),
+        Some(&archive),
+        UnixStream::try_clone,
+    );
+    run_with_deadline(
+        &mut rx,
+        &tx,
+        Duration::from_secs(5),
+        |event| matches!(event, AgentEvent::Connected { resumed: Some(thread), .. } if thread.thread == "chosen"),
+    );
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -7998,7 +8051,10 @@ fn a_restored_draft_skips_both_thread_fallbacks_and_only_asks_for_its_receipt() 
         tx.carrying(),
         INIT_DEADLINE,
         Some(state_path.clone()),
-        true,
+        Some(&super::controller::DraftArchive {
+            listed: true,
+            ..Default::default()
+        }),
         UnixStream::try_clone,
     );
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| match event {

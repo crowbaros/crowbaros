@@ -72,6 +72,8 @@ fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft()
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_event(AgentEvent::Projects(
         vec![ProjectSummary {
+            pinned: false,
+            icon: Default::default(),
             id: "draft".into(),
             name: "Notes".into(),
             primary: "/notes".into(),

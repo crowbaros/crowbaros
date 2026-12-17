@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
+mod menu;
+mod position;
 mod requests;
+use crowbar_protocol::lever::UpdateProject;
 use gpui::{prelude::FluentBuilder as _, *};
 pub(super) use requests::control_id as request_control;
 use std::collections::{HashMap, HashSet};
@@ -24,6 +27,11 @@ pub(super) struct Navigation {
     waiting: Option<FocusHandle>,
     expanded: HashSet<String>,
     details: HashSet<String>,
+    pages: HashMap<String, usize>,
+    list_revision: u64,
+    pointer: Option<String>,
+    save_pending: bool,
+    dirty: bool,
     search_folded: HashSet<String>,
     query: String,
     restore_focus: Option<String>,
@@ -31,6 +39,7 @@ pub(super) struct Navigation {
     last_focus: Option<String>,
     rows: Vec<ListControl>,
     pub(super) in_thread_area: bool,
+    pub(super) list_shown: bool,
 }
 
 struct ListControl {
@@ -38,70 +47,6 @@ struct ListControl {
     focus: FocusHandle,
     project: Option<String>,
     heading: bool,
-}
-
-impl Navigation {
-    pub(super) fn from_place(place: agent::controller::ListPlace) -> Self {
-        Self {
-            expanded: place.expanded,
-            details: place.details,
-            restore_offset: Some(place.offset),
-            restore_focus: place.focus,
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn restore_position(&mut self, place: &agent::controller::ListPlace) {
-        self.restore_focus.clone_from(&place.focus);
-        self.restore_offset = Some(place.offset);
-    }
-
-    pub(super) fn place(
-        &self,
-        window: Option<&Window>,
-        filter: &Entity<crowbar_ui::TextInput>,
-        cx: &App,
-    ) -> agent::controller::ListPlace {
-        let focus = if let Some(w) = window {
-            if filter.focus_handle(cx).is_focused(w) {
-                Some("filter".to_owned())
-            } else {
-                self.focused(w).map(|i| self.rows[i].id.clone())
-            }
-        } else {
-            self.last_focus.clone()
-        };
-        agent::controller::ListPlace {
-            expanded: self.expanded.clone(),
-            details: self.details.clone(),
-            filter: filter.read(cx).text().to_owned(),
-            offset: f32::from(self.sidebar.offset().y).round() as i32,
-            focus,
-        }
-    }
-
-    fn expanded(&self, id: &str) -> bool {
-        if self.query.is_empty() {
-            self.expanded.contains(id) != id.is_empty()
-        } else {
-            !self.search_folded.contains(id)
-        }
-    }
-
-    pub(super) fn restore_project_row(&mut self, window: &mut Window, cx: &mut Context<AgentSurface>) -> bool {
-        let Some(source) = self.settings_return.take() else {
-            return false;
-        };
-        let Some(row) = self.rows.iter().find(|row| row.id == source) else {
-            return false;
-        };
-        window.focus(&row.focus, cx);
-        true
-    }
-
-    pub(super) fn focused(&self, window: &Window) -> Option<usize> {
-        self.rows.iter().position(|row| row.focus.is_focused(window))
-    }
 }
 
 struct Controls {
@@ -138,6 +83,12 @@ enum RowKind {
     Thread,
     Draft,
     Project { source: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Rename {
+    Thread(String),
+    Project { id: String, source: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,6 +244,7 @@ fn stand_color(stand: &Stand, p: Palette) -> u32 {
 
 impl AgentSurface {
     fn toggle_details(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
+        self.navigation_mut().dirty = true;
         if expanded {
             self.navigation_mut().details.insert(id.to_owned());
         } else {
@@ -318,7 +270,7 @@ impl AgentSurface {
             ..
         } = place;
         let in_thread_area = self.navigation().in_thread_area;
-        let renaming = !draft && self.renaming.as_deref() == Some(id);
+        let renaming = !draft && matches!(&self.renaming, Some(Rename::Thread(key)) if key == id);
         let kind = if draft { RowKind::Draft } else { RowKind::Thread };
         let menu_open = self
             .thread_menu
@@ -405,7 +357,7 @@ impl AgentSurface {
                         .flex_1()
                         .min_w_0()
                         .text_ellipsis()
-                        .text_size(px(style::UI))
+                        .text_size(p.interface.px(style::UI))
                         .font_weight(if current || row.unread {
                             FontWeight::SEMIBOLD
                         } else {
@@ -417,7 +369,7 @@ impl AgentSurface {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(stand_color(&row.stand, p)))
                         .child(status.to_owned()),
                 )
@@ -515,6 +467,8 @@ impl AgentSurface {
                         this.dispatch_intent(enter.clone(), w, cx);
                     })),
             );
+        } else if !renaming && !draft {
+            line = line.child(div().flex_none().w(px(26.)));
         }
         if !renaming {
             let detail = format!("thread-details:{id}");
@@ -580,7 +534,7 @@ impl AgentSurface {
             .flex_col()
             .gap(px(3.))
             .text_color(rgb(p.muted))
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .line_height(px(17.))
             .children(lines.into_iter().enumerate().map(|(index, line)| {
                 div()
@@ -666,6 +620,7 @@ impl AgentSurface {
 
     fn expand_project(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
         let nav = self.navigation_mut();
+        nav.dirty = true;
         let (changes, add) = if nav.query.is_empty() {
             (&mut nav.expanded, expanded != id.is_empty())
         } else {
@@ -680,6 +635,20 @@ impl AgentSurface {
     }
 
     pub(super) fn focus_list_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.navigation_mut().dirty) {
+            self.save_position(window, cx);
+        }
+        if self.navigation().rows.is_empty() && self.navigation().restore_focus.as_deref() != Some("filter") {
+            return;
+        }
+        if let Some(id) = &self.navigation().restore_focus
+            && id != "filter"
+            && !self.navigation().focus_first
+            && !self.navigation().rows.iter().any(|r| r.id == *id)
+            && self.model.read(cx).agent.state().list_revision() == 0
+        {
+            return;
+        }
         if let Some(offset) = self.navigation_mut().restore_offset.take() {
             self.list_scroll().set_offset(point(px(0.), px(offset as f32)));
         }
@@ -693,29 +662,17 @@ impl AgentSurface {
             if id == "filter" {
                 window.focus(&self.filter_input.focus_handle(cx), cx);
             } else if let Some(item) = self.navigation().rows.iter().find(|r| r.id == id) {
-                window.focus(&item.focus, cx);
+                self.navigation().focus_row(&self.frame, item, window, cx);
             }
         }
-        self.navigation_mut().last_focus = self
+        let focus = self
             .navigation()
             .focused(window)
             .map(|i| self.navigation().rows[i].id.clone());
-    }
-
-    fn focus_list_row(&self, row: &ListControl, w: &mut Window, cx: &mut Context<Self>) {
-        let scroll = self.list_scroll();
-        let area = scroll.bounds();
-        if let Some((_, bounds, _)) = self.frame.borrow().controls.iter().find(|(key, _, _)| *key == row.id) {
-            let delta = if bounds.top() < area.top() {
-                area.top() - bounds.top()
-            } else {
-                (area.bottom() - bounds.bottom()).min(px(0.))
-            };
-            let mut offset = scroll.offset();
-            offset.y += delta;
-            scroll.set_offset(offset);
+        if focus != self.navigation().last_focus {
+            self.navigation_mut().last_focus = focus;
+            self.save_position(window, cx);
         }
-        w.focus(&row.focus, cx);
     }
 
     pub(super) fn list_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -754,24 +711,17 @@ impl AgentSurface {
                 }
                 ThreadAction::List
             } else if modifiers.shift {
-                let state = self.model.read(cx).agent.state();
                 let project = if let Some(index) = focused {
                     self.navigation().rows[index].project.clone()
                 } else {
-                    state.draft_project().map(|p| p.id.clone()).or_else(|| {
-                        state
-                            .threads()
-                            .iter()
-                            .find(|t| Some(t.thread.as_str()) == state.thread())
-                            .and_then(|t| t.project.clone())
-                    })
+                    self.model.read(cx).agent.selected_project().map(str::to_owned)
                 };
                 project.map_or(
                     ThreadAction::FindDestination { new_thread: true },
                     ThreadAction::NewInProject,
                 )
             } else {
-                ThreadAction::New
+                self.model.read(cx).agent.new_thread_action()
             };
             self.action(action, w, cx);
             return true;
@@ -779,16 +729,22 @@ impl AgentSurface {
         let Some(index) = focused else { return false };
         let row = &self.navigation().rows[index];
         if row.heading
-            && (key == "menu" || key == "f10" && modifiers.shift)
-            && !modifiers.control
-            && !modifiers.alt
-            && !modifiers.platform
             && let Some(id) = row.project.clone()
         {
             let source = row.id.clone();
-            let at = self.row_corner(&source);
-            self.open_row_menu(id, RowKind::Project { source }, at, w, cx);
-            return true;
+            if key == "f2" && !modifiers.modified() {
+                self.start_project_rename(id, source, w, cx);
+                return true;
+            }
+            if (key == "menu" || key == "f10" && modifiers.shift)
+                && !modifiers.control
+                && !modifiers.alt
+                && !modifiers.platform
+            {
+                let at = self.row_corner(&source);
+                self.open_row_menu(id, RowKind::Project { source }, at, w, cx);
+                return true;
+            }
         }
         if modifiers.modified() {
             return false;
@@ -804,14 +760,14 @@ impl AgentSurface {
                     _ => rows[index + 1..].iter().find(vertical),
                 };
                 if let Some(next) = next {
-                    self.focus_list_row(next, w, cx);
+                    self.navigation().focus_row(&self.frame, next, w, cx);
                 }
                 self.navigation_mut().settings_return = None;
             }
             "left" | "right" if row.heading => {
                 let id = row.project.clone();
                 if let Some(first) = self.navigation().rows.iter().find(|r| r.heading && r.project == id) {
-                    self.focus_list_row(first, w, cx);
+                    self.navigation().focus_row(&self.frame, first, w, cx);
                 }
                 self.expand_project(id.as_deref().unwrap_or_default(), key == "right", cx);
             }
@@ -839,21 +795,28 @@ impl AgentSurface {
         let description = group
             .project
             .map_or_else(|| name.clone(), |project| project.primary.clone());
-        let tip = description.clone();
+        let pinned = group.project.is_some_and(|project| project.pinned);
+        let description = if pinned {
+            format!("Pinned, {description}")
+        } else {
+            description
+        };
+        let tip = format!("{name} · {description}");
         let context_source = heading.clone();
+        let renaming = matches!(&self.renaming, Some(Rename::Project { id, .. }) if id == key);
         let title = div()
             .id(SharedString::from(heading.clone()))
             .role(Role::Button)
             .aria_label(name)
             .aria_description(description)
             .when_some(group.project, |title, project| {
-                let context_id = project.id.clone();
-                title.aria_keyshortcuts("Shift+F10").on_mouse_down(
+                let id = project.id.clone();
+                title.aria_keyshortcuts("F2 Shift+F10").on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
                         this.open_row_menu(
-                            context_id.clone(),
+                            id.clone(),
                             RowKind::Project {
                                 source: context_source.clone(),
                             },
@@ -882,14 +845,20 @@ impl AgentSurface {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, p.muted, 12.).flex_none())
-            .when(group.project.is_some(), |r| {
-                r.child(icon("folder", p.muted, 14.).flex_none())
+            .when_some(group.project, |r, project| {
+                r.child(
+                    p.icon(crate::catalog::project_icon(&project.icon), p.text, 15.)
+                        .flex_none(),
+                )
+            })
+            .when(pinned, |r| {
+                r.child(p.icon(crowbar_ui::Icon::Pin, p.text, 13.).flex_none())
             })
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .text_size(px(style::UI))
+                    .text_size(p.interface.px(style::UI))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_ellipsis()
                     .child(group.name(&controller.project.saved)),
@@ -902,12 +871,13 @@ impl AgentSurface {
                 this.expand_project(&enter, !expanded, cx);
             }));
         let mut line = div().w_full().flex().items_center().gap(px(2.)).child(title);
+        let mut status = div().w_full().pl(px(22.)).h(px(25.)).flex().items_center().gap(px(6.));
         let id = format!("project-waiting:{}", group.id.unwrap_or("none"));
         let show_requests = !group.activity.links.is_empty() || controls.focused.as_ref() == Some(&id);
         if show_requests {
             let focus = controls.push(&id, group.id, true, cx);
             let label = format!("{} waiting", group.activity.waiting);
-            line = line.child(
+            status = status.child(
                 self.waiting_button(&id, label, &group.activity, p, cx)
                     .track_focus(&focus)
                     .child(tracked(&self.frame, id, in_thread_area)),
@@ -916,7 +886,7 @@ impl AgentSurface {
         if group.activity.links.is_empty()
             && let Some((stand, label)) = group.activity.urgent()
         {
-            line = line.child(
+            status = status.child(
                 div()
                     .id(SharedString::from(format!(
                         "project-activity:{}",
@@ -925,14 +895,14 @@ impl AgentSurface {
                     .role(Role::Label)
                     .aria_label(label.clone())
                     .flex_none()
-                    .text_size(px(style::META))
+                    .text_size(p.interface.px(style::META))
                     .text_color(rgb(stand_color(&stand, p)))
                     .child(label),
             );
-        } else if group.activity.links.is_empty() && !expanded && !group.threads.is_empty() {
+        } else if group.activity.links.is_empty() && (!expanded || group.project.is_none()) {
             let count = group.threads.len();
             let unit = if count == 1 { "thread" } else { "threads" };
-            line = line.child(
+            status = status.child(
                 div()
                     .id(SharedString::from(format!(
                         "project-count:{}",
@@ -941,9 +911,9 @@ impl AgentSurface {
                     .role(Role::Label)
                     .aria_label(format!("{count} {unit}"))
                     .flex_none()
-                    .text_size(px(style::META))
+                    .text_size(p.interface.px(style::META))
                     .text_color(rgb(p.muted))
-                    .child(count.to_string()),
+                    .child(format!("{count} {unit}")),
             );
         }
         if let Some(project) = group.project {
@@ -974,53 +944,21 @@ impl AgentSurface {
                     this.action(enter.clone(), w, cx);
                 }
             }));
-            let options_id = format!("project-options:{id}");
-            let show = {
-                let source = options_id.clone();
-                let id = id.clone();
-                move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-                    this.open_row_menu(
-                        id.clone(),
-                        RowKind::Project { source: source.clone() },
-                        this.row_corner(&source),
-                        w,
-                        cx,
-                    );
-                }
-            };
-            let activate = show.clone();
-            let options = style::icon_button(
-                SharedString::from(options_id.clone()),
-                "more",
-                format!("Project menu for {}", project.name),
-                true,
-                p,
-            )
-            .track_focus(&controls.push(&options_id, Some(id), true, cx))
-            .aria_description(project.primary.clone())
-            .aria_keyshortcuts("Shift+F10")
-            .aria_expanded(
-                self.thread_menu
-                    .as_ref()
-                    .is_some_and(|m| matches!(m.kind, RowKind::Project { .. }) && m.id == *id),
-            )
-            .child(tracked(&self.frame, options_id, in_thread_area))
-            .on_click(cx.listener(move |this, _, w, cx| show(this, w, cx)))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                activate(this, w, cx);
-            }));
-            line = line.child(plus).child(options);
+            line = line.child(plus).child(self.project_options(project, controls, p, cx));
         }
-        let mut panel = div().w_full().flex_none().flex().flex_col().child(line);
+        let mut panel = div().w_full().flex_none().flex().flex_col();
+        if renaming {
+            panel = panel.child(self.project_name_field(p, cx));
+        } else {
+            panel = panel.child(line);
+        }
         if !expanded && let Some(current) = &group.current {
-            panel = panel.child(
+            status = status.child(
                 div()
-                    .ml(px(20.))
-                    .px(px(6.))
-                    .py(px(3.))
+                    .flex_1()
+                    .min_w_0()
                     .text_color(rgb(p.muted))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .text_ellipsis()
                     .child(format!("Current · {current}")),
             );
@@ -1032,7 +970,7 @@ impl AgentSurface {
             let action = ThreadAction::InspectProject(id.clone());
             let enter = action.clone();
             let enabled = ready && controller.state.connected();
-            panel = panel.child(
+            status = status.child(
                 div()
                     .id(SharedString::from(detail.clone()))
                     .role(Role::Button)
@@ -1041,9 +979,10 @@ impl AgentSurface {
                     .track_focus(&controls.push(&detail, Some(id), true, cx))
                     .tab_index(0)
                     .relative()
-                    .ml(px(18.))
-                    .px(px(6.))
-                    .py(px(4.))
+                    .min_w_0()
+                    .flex_1()
+                    .px(px(4.))
+                    .h(px(25.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
                     .border_color(transparent_black())
@@ -1052,7 +991,7 @@ impl AgentSurface {
                     .items_center()
                     .gap(px(4.))
                     .text_color(rgb(p.muted))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .when(enabled, |r| {
                         r.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
                     })
@@ -1072,7 +1011,7 @@ impl AgentSurface {
                     })),
             );
         }
-        panel
+        panel.child(status)
     }
 
     pub(super) fn thread_rows(
@@ -1089,10 +1028,16 @@ impl AgentSurface {
         let query = self.filter_input.read(cx).text().trim().to_string();
         let nav = self.navigation_mut();
         nav.in_thread_area = in_thread_area;
+        let targets = if nav.query == query && !nav.focus_first && nav.restore_focus.is_none() {
+            nav.targets(window)
+        } else {
+            HashMap::new()
+        };
         if nav.query != query {
             nav.search_folded.clear();
             nav.query.clone_from(&query);
             if nav.restore_offset.is_none() {
+                nav.dirty = true;
                 nav.sidebar.set_offset(Point::default());
             }
         }
@@ -1119,7 +1064,7 @@ impl AgentSurface {
             };
             return div()
                 .px(px(10.))
-                .text_size(px(style::UI))
+                .text_size(p.interface.px(style::UI))
                 .line_height(px(20.))
                 .text_color(rgb(p.muted))
                 .child(says)
@@ -1139,10 +1084,18 @@ impl AgentSurface {
             .flex_col()
             .gap(px(4.));
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
-        for group in groups {
+        let restoring = self.navigation().restore_focus.as_deref().and_then(|key| {
+            ["thread:", "thread-details:", "stop-thread:"]
+                .iter()
+                .find_map(|prefix| key.strip_prefix(prefix))
+        });
+        for mut group in groups {
             let mut section = self.project_heading(&group, controller, &mut controls, in_thread_area, p, cx);
             if self.navigation().expanded(group.key()) {
-                for draft in group.drafts {
+                let pages = self.navigation().pages.get(group.key()).copied().unwrap_or(0);
+                let targets = targets.get(group.key()).map_or(&[][..], Vec::as_slice);
+                let more = group.page(query.is_empty().then_some(pages), targets, restoring);
+                for draft in &group.drafts {
                     let model_name = draft
                         .model
                         .as_deref()
@@ -1152,7 +1105,7 @@ impl AgentSurface {
                         id: &draft.id,
                         project: group.id,
                         draft: true,
-                        current: state.thread().is_none() && controller.active_unsent.as_ref() == Some(&draft.id),
+                        current: controller.active_unsent.as_ref() == Some(&draft.id),
                         enabled: ready,
                         folder: draft.folder().unwrap_or("Home folder"),
                         model: draft.model.as_deref(),
@@ -1161,7 +1114,7 @@ impl AgentSurface {
                     };
                     section = section.child(self.compact_row(row, place, &mut controls, p, cx));
                 }
-                for thread in group.threads {
+                for thread in &group.threads {
                     let parent = query.is_empty() && state.beside_parent() == Some(thread.thread.as_str());
                     let model_name = thread
                         .model
@@ -1182,7 +1135,7 @@ impl AgentSurface {
                         id: &thread.thread,
                         project: group.id,
                         draft: false,
-                        current: parent || state.thread() == Some(thread.thread.as_str()),
+                        current: parent || group.selected == Some(thread.thread.as_str()),
                         enabled: ready && state.connected(),
                         folder: if thread.cwd.is_empty() {
                             "Home folder"
@@ -1195,6 +1148,9 @@ impl AgentSurface {
                     };
                     section = section.child(self.compact_row(row, place, &mut controls, p, cx));
                 }
+                if let Some(next) = more {
+                    section = section.child(self.more_button(&group, next, &mut controls, p, cx));
+                }
             }
             list = list.child(section);
         }
@@ -1202,441 +1158,134 @@ impl AgentSurface {
         list.into_any_element()
     }
 
-    /// Where a thread's row is, for a menu the keys asked for.
-    fn row_corner(&self, thread: &str) -> Point<Pixels> {
-        let id = format!("thread:{thread}");
-        self.frame
-            .borrow()
-            .controls
-            .iter()
-            .find(|(control, _, _)| control == &id || control == thread)
-            .map_or_default(|(_, bounds, _)| {
-                point(bounds.origin.x + px(24.), bounds.origin.y + bounds.size.height - px(6.))
-            })
-    }
-
-    /// Brings up the menu of `thread`'s row at `at`.
-    pub(crate) fn open_thread_menu(
-        &mut self,
-        thread: String,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_row_menu(thread, RowKind::Thread, at, window, cx);
-    }
-
-    /// Brings up the menu of an unsent draft row at `at`.
-    pub(crate) fn open_draft_menu(
-        &mut self,
-        draft_id: String,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_row_menu(draft_id, RowKind::Draft, at, window, cx);
-    }
-
-    fn open_row_menu(
-        &mut self,
-        id: String,
-        kind: RowKind,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_rename(true, window, cx);
-        if self.picker_open {
-            self.close_picker(false, window, cx);
+    pub(in crate::drawer) fn track_list_target(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let scroll = self.list_scroll().clone();
+        let pointer = window.mouse_position();
+        let nav = self.navigation_mut();
+        let changed = nav.list_revision != revision;
+        nav.list_revision = revision;
+        nav.pointer = None;
+        if nav.focus_first || nav.restore_offset.is_some() || nav.rows.is_empty() {
+            return;
         }
-        let within: f32 = window.viewport_size().width.into();
-        let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
-        self.thread_menu = Some(ThreadMenu {
-            id,
-            at,
-            row: matches!(kind, RowKind::Project { .. }).then_some(0),
-            copy_open: false,
-            copy_beside: kind == RowKind::Thread && copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
-            kind,
-            copy_row: None,
-        });
-        // The surface takes the keys, so the menu's reach it.
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ThreadMenu {
-            kind: RowKind::Project { source },
-            ..
-        }) = self.thread_menu.take()
-            && let Some(row) = self.navigation().rows.iter().find(|row| row.id == source)
+        let previous = self.frame.clone();
+        let frame = previous.borrow();
+        let under = scroll
+            .bounds()
+            .contains(&pointer)
+            .then(|| frame.controls.iter().find(|(_, bounds, _)| bounds.contains(&pointer)))
+            .flatten();
+        let nav = self.navigation_mut();
+        if let Some((id, _, _)) = under
+            && nav.rows.iter().any(|row| row.id == *id)
         {
-            self.focus_list_row(row, window, cx);
+            nav.pointer = Some(id.clone());
         }
-        cx.notify();
-    }
-
-    pub(crate) fn close_thread_menu(&mut self, cx: &mut Context<Self>) {
-        if self.thread_menu.take().is_some() {
-            cx.notify();
+        if !changed {
+            return;
         }
-    }
-
-    /// The thread the open menu is of, as the list has it now.
-    fn menu_thread(&self, cx: &App) -> Option<agent::types::ThreadSummary> {
-        let menu = self.thread_menu.as_ref()?;
-        self.model
-            .read(cx)
-            .agent
-            .state()
-            .threads()
-            .iter()
-            .find(|thread| thread.thread == menu.id)
-            .cloned()
-    }
-
-    /// Carries out an item of the open menu.
-    pub(crate) fn take_menu_item(&mut self, item: MenuItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.thread_menu.clone() else {
+        let Some(id) = nav
+            .pointer
+            .as_ref()
+            .or_else(|| nav.focused(window).map(|i| &nav.rows[i].id))
+        else {
             return;
         };
-        let thread = menu.id;
-        let copy = |what| ThreadAction::Copy {
-            thread: thread.clone(),
-            what,
+        let Some((id, bounds, _)) = frame.controls.iter().find(|(key, _, _)| key == id) else {
+            return;
         };
-        let action = match item {
-            MenuItem::ProjectSettings => {
-                let RowKind::Project { source } = menu.kind else { return };
-                self.dismiss_row_menu(window, cx);
-                if self.model.read(cx).agent.project().saved.iter().any(|p| p.id == thread) {
-                    self.action(
-                        ThreadAction::OpenSettings {
-                            page: Some(crowbar_protocol::lever::project_settings_page(&thread)),
-                        },
-                        window,
-                        cx,
-                    );
-                    self.navigation_mut().settings_return = Some(source);
+        let (id, top) = (id.clone(), bounds.top());
+        let offset = scroll.offset();
+        let next = self.frame.clone();
+        window.defer(cx, move |window, _| {
+            if scroll.offset() == offset
+                && let Some((_, bounds, _)) = next.borrow().controls.iter().find(|(key, _, _)| *key == id)
+                && bounds.top() != top
+            {
+                let y = (offset.y + top - bounds.top()).clamp(-scroll.max_offset().y, px(0.));
+                if y != offset.y {
+                    scroll.set_offset(point(offset.x, y));
+                    window.refresh();
                 }
-                return;
             }
-            MenuItem::Copy => {
-                if let Some(menu) = self.thread_menu.as_mut() {
-                    menu.copy_open = copy_open_after_press(menu.copy_beside, menu.copy_open);
-                    menu.copy_row = None;
-                }
-                cx.notify();
-                return;
-            }
-            MenuItem::Rename => {
-                self.thread_menu = None;
-                self.start_rename(thread, window, cx);
-                return;
-            }
-            MenuItem::RegenerateTitle => ThreadAction::RegenerateTitle(thread.clone()),
-            MenuItem::MarkUnread => ThreadAction::MarkUnread(thread.clone()),
-            MenuItem::CopyPath => copy(CopyWhat::Path),
-            MenuItem::CopyThread => copy(CopyWhat::Thread),
-            MenuItem::CopyId => copy(CopyWhat::Id),
-            MenuItem::Archive => ThreadAction::ArchiveThread(thread.clone()),
-            MenuItem::Delete => ThreadAction::AskDeleteThread(thread.clone()),
-            MenuItem::DiscardDraft => ThreadAction::DiscardDraft(thread.clone()),
-        };
-        log::info!("SHELL agent-thread-menu item={}", item.id());
-        self.thread_menu = None;
-        self.action(action, window, cx);
-        cx.notify();
+        });
     }
 
-    /// A key while the menu is up. Says whether the menu took it.
-    pub(crate) fn thread_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(menu) = self.thread_menu.as_ref() else {
-            return false;
-        };
-        let (entries, copies): (Vec<MenuEntry>, Vec<MenuEntry>) = if matches!(menu.kind, RowKind::Project { .. }) {
-            (rows::project_menu().into_iter().flatten().collect(), Vec::new())
-        } else if menu.kind == RowKind::Draft {
-            (rows::draft_menu().into_iter().flatten().collect(), Vec::new())
-        } else {
-            let Some(thread) = self.menu_thread(cx) else {
-                self.close_thread_menu(cx);
-                return false;
-            };
-            let connected = self.model.read(cx).agent.state().connected();
-            (
-                rows::thread_menu(&thread, connected).into_iter().flatten().collect(),
-                rows::copy_menu(&thread, connected),
-            )
-        };
-        let Some(menu) = self.thread_menu.as_mut() else {
-            return false;
-        };
-        let on_copy = menu
-            .row
-            .and_then(|row| entries.get(row))
-            .is_some_and(|entry| entry.item == MenuItem::Copy);
-        match key {
-            "escape" | "left" if menu.copy_open => {
-                menu.copy_open = false;
-                menu.copy_row = None;
-            }
-            "escape" => self.dismiss_row_menu(window, cx),
-            "up" | "down" if menu.copy_open => menu.copy_row = step_row(&copies, menu.copy_row, key == "down"),
-            "up" | "down" => menu.row = step_row(&entries, menu.row, key == "down"),
-            "right" if on_copy => {
-                menu.copy_open = true;
-                menu.copy_row = step_row(&copies, None, true);
-            }
-            "enter" | "space" => {
-                let item = if menu.copy_open {
-                    menu.copy_row.and_then(|row| copies.get(row))
-                } else {
-                    menu.row.and_then(|row| entries.get(row))
-                };
-                if let Some(entry) = item.filter(|entry| entry.enabled) {
-                    let item = entry.item;
-                    self.take_menu_item(item, window, cx);
-                    if item == MenuItem::Copy
-                        && let Some(menu) = self.thread_menu.as_mut()
-                    {
-                        menu.copy_row = step_row(&copies, None, true);
-                    }
-                }
-            }
-            _ => return false,
+    pub(in crate::drawer) fn save_position(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.navigation_mut().save_pending, true) {
+            return;
         }
-        cx.notify();
-        true
+        let surface = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = surface.update(cx, |this, cx| {
+                this.navigation_mut().save_pending = false;
+                if this.navigation().choosing_request()
+                    || this.model.read(cx).agent.visiting_request()
+                    || this.thread_menu.is_some()
+                    || this.renaming.is_some()
+                {
+                    return;
+                }
+                this.remember_list(Some(window), cx);
+                if !this.model.read(cx).agent.state().list_view() {
+                    this.remember_place(Some(window), cx);
+                }
+            });
+        });
     }
 
-    fn menu_item(&self, entry: &MenuEntry, on: bool, opens: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let item = entry.item;
-        let enabled = entry.enabled;
-        let ink = match (enabled, entry.danger) {
-            (false, _) => style::mix(p.muted, p.elevated(), 0.45),
-            (true, true) => p.danger(),
-            (true, false) => p.text,
-        };
-        let fill = style::mix(p.elevated(), p.text, if p.is_dark() { 0.10 } else { 0.07 });
+    fn show_more(&mut self, key: &str, next: &str, cx: &mut Context<Self>) {
+        let nav = self.navigation_mut();
+        let pages = nav.pages.entry(key.to_string()).or_default();
+        *pages = pages.saturating_add(1);
+        nav.dirty = true;
+        nav.restore_focus = Some(format!("thread:{next}"));
+        cx.notify();
+    }
+
+    fn more_button(
+        &self,
+        group: &rows::Group<'_>,
+        next: &str,
+        controls: &mut Controls,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("show-more:{}", group.id.unwrap_or("none"));
+        let key = group.key().to_owned();
+        let next = next.to_owned();
+        let click = key.clone();
+        let thread = next.clone();
         div()
-            .id(SharedString::from(format!("thread-menu-{}", item.id())))
-            .role(Role::MenuItem)
-            .aria_label(entry.label)
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .aria_label("Show more")
+            .track_focus(&controls.push(&id, group.id, false, cx))
+            .tab_index(0)
             .relative()
             .w_full()
-            .h(px(MENU_ITEM))
-            .px(px(10.))
-            .rounded(px(style::RADIUS_S))
+            .flex_none()
+            .min_h(px(style::CONTROL))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .text_size(px(style::UI))
-            .text_color(rgb(ink))
-            .when(on && enabled, |d| d.bg(rgb(fill)))
-            .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(rgb(fill))))
-            .child(div().flex_1().min_w_0().text_ellipsis().child(entry.label))
-            .when(opens, |d| d.child(icon("chevron-right", p.muted, 14.)))
-            .child(tracked(&self.frame, format!("thread-menu:{}", item.id()), false))
-            // Stop propagation so mousedown on a menu item does not trigger the backdrop close handler.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(opens, |d| {
-                d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    if *hovered
-                        && let Some(menu) = this.thread_menu.as_mut()
-                        && menu.copy_beside
-                        && !menu.copy_open
-                    {
-                        menu.copy_open = true;
-                        menu.copy_row = None;
-                        cx.notify();
-                    }
-                }))
-            })
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if enabled {
-                    this.take_menu_item(item, w, cx);
-                }
-            }))
-    }
-
-    fn menu_panel(&self, id: &'static str, label: &'static str, width: f32, p: Palette) -> Stateful<Div> {
-        div()
-            .id(id)
-            .role(Role::Menu)
-            .aria_label(label)
-            .absolute()
-            .w(px(width))
-            .p(px(MENU_PAD))
-            .rounded(px(style::RADIUS_L))
-            .bg(rgb(p.elevated()))
+            .gap(px(6.))
+            .px(px(8.))
+            .rounded(px(style::RADIUS_S))
             .border_1()
-            .border_color(rgb(p.line))
-            .shadow(style::popover_shadow(p))
-            .flex()
-            .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-    }
-
-    /// The open menu, over everything else the surface draws. A press
-    /// anywhere off it puts it away.
-    pub(super) fn thread_menu_layer(
-        &self,
-        controller: &AgentRenderSnapshot,
-        p: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Deferred> {
-        let menu = self.thread_menu.as_ref()?;
-        let state = &controller.state;
-        let project = matches!(menu.kind, RowKind::Project { .. });
-        let (groups, copies) = if project {
-            if !controller.project.saved.iter().any(|p| p.id == menu.id) {
-                return None;
-            }
-            (rows::project_menu(), Vec::new())
-        } else if menu.kind == RowKind::Draft {
-            if !controller.unsent_threads.iter().any(|d| d.id == menu.id) {
-                return None;
-            }
-            (rows::draft_menu(), Vec::new())
-        } else {
-            let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
-            (
-                rows::thread_menu(thread, state.connected()),
-                rows::copy_menu(thread, state.connected()),
-            )
-        };
-        let viewport = window.viewport_size();
-        let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
-        let (left, top) = place_menu(
-            (menu.at.x.into(), menu.at.y.into()),
-            (MENU_WIDTH, menu_height(&groups)),
-            within,
-        );
-
-        let mut panel = self
-            .menu_panel("thread-menu", if project { "Project" } else { "Thread" }, MENU_WIDTH, p)
-            .left(px(left))
-            .top(px(top));
-        let mut index = 0;
-        let mut copy_row_top = top;
-        for (group_ix, group) in groups.iter().enumerate() {
-            if group_ix > 0 {
-                panel = panel.child(div().flex_none().h(px(MENU_GROUP_GAP)));
-            }
-            for entry in group {
-                let opens = entry.item == MenuItem::Copy;
-                if opens {
-                    copy_row_top = top + MENU_PAD + index as f32 * MENU_ITEM + group_ix as f32 * MENU_GROUP_GAP;
-                }
-                let on = menu.row == Some(index) || (opens && menu.copy_open);
-                panel = panel.child(self.menu_item(entry, on, opens, p, cx));
-                index += 1;
-            }
-        }
-
-        let copy_panel = menu.copy_open.then(|| {
-            let size = (COPY_WIDTH, 2. * MENU_PAD + copies.len() as f32 * MENU_ITEM);
-            let (x, y) = place_copy_menu((left, top), copy_row_top, size, within);
-            let mut copy_panel = self
-                .menu_panel("thread-copy-menu", "Copy", COPY_WIDTH, p)
-                .left(px(x))
-                .top(px(y));
-            for (ix, entry) in copies.iter().enumerate() {
-                copy_panel = copy_panel.child(self.menu_item(entry, menu.copy_row == Some(ix), false, p, cx));
-            }
-            copy_panel
-        });
-
-        Some(
-            deferred(
-                div()
-                    .id("thread-menu-layer")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, w, cx| this.dismiss_row_menu(w, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, w, cx| this.dismiss_row_menu(w, cx)),
-                    )
-                    .child(panel)
-                    .children(copy_panel),
-            )
-            .with_priority(2),
-        )
-    }
-
-    pub(super) fn rename_composing(&self, cx: &App) -> bool {
-        self.rename_input.read(cx).is_composing()
-    }
-
-    pub(super) fn rename_overlay(&self, window: &Window, cx: &App) -> Option<Deferred> {
-        self.renaming.as_ref()?;
-        crowbar_ui::TextInput::editing_overlay(&self.rename_input, window, cx)
-    }
-
-    /// Turns `thread`'s title into a field, with all of it selected.
-    pub(crate) fn start_rename(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self
-            .model
-            .read(cx)
-            .agent
-            .state()
-            .threads()
-            .iter()
-            .find(|t| t.thread == thread)
-            .map(|t| t.title.clone());
-        let Some(title) = title else {
-            return;
-        };
-        // Refuse opening rename while Lever is disconnected so edits are not silently dropped.
-        if !self.model.read(cx).agent.state().connected() {
-            return;
-        }
-        self.finish_rename(true, window, cx);
-        let all = 0..title.len();
-        self.rename_was.clone_from(&title);
-        self.rename_input.update(cx, |input, cx| {
-            input.set_text_selected(title, all, cx);
-            input.begin_writing(cx);
-        });
-        self.renaming = Some(thread);
-        let field = self.rename_input.focus_handle(cx);
-        if self.rename_blur.is_none() {
-            self.rename_blur = Some(cx.on_blur(&field, window, |this, window, cx| {
-                this.finish_rename(true, window, cx);
-            }));
-        }
-        window.focus(&field, cx);
-        cx.notify();
-    }
-
-    /// Ends the naming of a thread: with the title typed, or as it was.
-    pub(crate) fn finish_rename(&mut self, take: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.renaming.take() else {
-            return;
-        };
-        if self.rename_input.focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus, cx);
-        }
-        let title = self.rename_input.update(cx, |input, cx| {
-            input.end_writing(cx);
-            input.take_text(cx)
-        });
-        // Skip unchanged input so closing the field cannot overwrite a title updated while open.
-        if take && title_was_typed(&self.rename_was, &title) {
-            self.dispatch_intent(AgentIntent::Action(ThreadAction::Rename { thread, title }), window, cx);
-        }
-        cx.notify();
+            .border_color(transparent_black())
+            .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .text_size(p.interface.px(style::SMALL))
+            .text_color(rgb(style::accent_ink(p)))
+            .child(icon("chevron-down", style::accent_ink(p), 12.))
+            .child("Show more")
+            .child(tracked(&self.frame, id, self.navigation().in_thread_area))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_more(&click, &thread, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                this.show_more(&key, &next, cx);
+            }))
     }
 }
 

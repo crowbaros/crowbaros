@@ -41,6 +41,9 @@ impl AgentController {
                 | ThreadAction::ClearUseShare
                 | ThreadAction::RevokeUseShare(_)
                 | ThreadAction::Rename { .. }
+                | ThreadAction::MoveProject { .. }
+                | ThreadAction::RecentProjects
+                | ThreadAction::UpdateProject(_)
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
@@ -80,6 +83,58 @@ impl AgentController {
                 self.open_thread(parent.clone(), None, effects);
                 self.stage_side_quote(*quote, effects);
                 self.composer.keep_followup(&parent);
+            }
+            ThreadAction::FocusProject(Some(id)) => {
+                if self.project.saving || self.project.get(&id).is_none() {
+                    return false;
+                }
+                let last = self
+                    .in_hand
+                    .history
+                    .last
+                    .get(&id)
+                    .filter(|selection| match selection {
+                        Selection::Thread(key) => self
+                            .state
+                            .threads()
+                            .iter()
+                            .any(|t| !t.archived && t.thread == *key && t.project.as_ref() == Some(&id)),
+                        Selection::Draft(key) => self
+                            .composer
+                            .unsent_threads
+                            .iter()
+                            .any(|draft| draft.id == *key && draft.project.as_ref().is_some_and(|p| p.id == id)),
+                    })
+                    .cloned();
+                if !self.apply_action(ThreadAction::List, effects) {
+                    return false;
+                }
+                self.in_hand.before_list = Some(last.as_ref().map_or(ThreadAction::List, Selection::open));
+                let history = &mut self.in_hand.history;
+                history.selected = last;
+                history.visit(&id);
+                history.focused = Some(id);
+                return true;
+            }
+            ThreadAction::FocusProject(None) => {
+                if self.project.saving {
+                    return false;
+                }
+                self.in_hand.history.focused = None;
+                return self.apply_action(ThreadAction::List, effects);
+            }
+            ThreadAction::MoveProject { project, up } => {
+                self.in_hand.history.move_project(&project, up, &mut self.project.saved);
+            }
+            ThreadAction::RecentProjects => {
+                self.in_hand.history.by_recent_use(&mut self.project.saved);
+            }
+            ThreadAction::UpdateProject(change) => {
+                if !self.state.connected() || self.project.get(&change.project).is_none() {
+                    return false;
+                }
+                self.state.clear_error();
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
             }
             ThreadAction::List => {
                 let previous = self.current_destination();
@@ -172,7 +227,9 @@ impl AgentController {
                     let Some(project) = self.project.get(&id) else {
                         return false;
                     };
-                    Some(project.clone())
+                    let project = project.clone();
+                    self.in_hand.history.visit(&id);
+                    Some(project)
                 } else {
                     None
                 };
@@ -319,6 +376,11 @@ impl AgentController {
                     if was_active && self.state.thread().is_none() {
                         self.composer.set_composer_text_only("", effects);
                     }
+                    let discarded = Selection::Draft(draft_id.clone());
+                    self.in_hand.history.last.retain(|_, row| *row != discarded);
+                    if self.in_hand.history.selected.as_ref() == Some(&discarded) {
+                        self.in_hand.history.selected = None;
+                    }
                     if self.in_hand.before_list == Some(ThreadAction::OpenDraft(draft_id)) {
                         self.in_hand.before_list = Some(ThreadAction::List);
                     }
@@ -338,7 +400,10 @@ impl AgentController {
                     ThreadAction::CloneProject if self.project.panel == ProjectPanel::Add => {
                         ProjectPanel::Clone(CloneStep::Edit(String::new()))
                     }
-                    ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => ProjectPanel::Inspect(id),
+                    ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => {
+                        self.in_hand.history.visit(&id);
+                        ProjectPanel::Inspect(id)
+                    }
                     ThreadAction::AskMove(excerpt) => {
                         let Some(thread) = self.state.threads().iter().find(|t| {
                             self.state.thread() == Some(t.thread.as_str())

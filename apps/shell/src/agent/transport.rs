@@ -128,13 +128,12 @@ pub(crate) fn start_from_env(events: Sender<AgentEvent>) -> (AgentController, Op
         return (AgentController::new(false), None);
     };
     let (writer, drafts, seed) = DraftWriter::start(events.clone());
-    let prefer_draft = drafts.active.is_some() || drafts.listed;
     let mut tx = start_with_stream_clone(
         path,
         events,
         INIT_DEADLINE,
         default_thread_state_path(),
-        prefer_draft,
+        Some(&drafts),
         UnixStream::try_clone,
     );
     tx.drafts = Some(writer);
@@ -154,7 +153,7 @@ pub(super) fn start_with_options(
     init_deadline: Duration,
     state_path: Option<PathBuf>,
 ) -> CommandSender {
-    start_with_stream_clone(path, events, init_deadline, state_path, false, UnixStream::try_clone)
+    start_with_stream_clone(path, events, init_deadline, state_path, None, UnixStream::try_clone)
 }
 
 #[derive(Default)]
@@ -265,13 +264,16 @@ pub(super) fn start_with_stream_clone(
     events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
-    prefer_draft: bool,
+    drafts: Option<&DraftArchive>,
     mut clone_stream: impl FnMut(&UnixStream) -> io::Result<UnixStream> + Send + 'static,
 ) -> CommandSender {
     let (cmd_tx, cmd_rx) = mpsc::channel::<AgentCommand>();
     let writer: Arc<Mutex<Option<UnixStream>>> = Arc::new(Mutex::new(None));
+    let prefer_draft = drafts.is_some_and(|d| d.active.is_some() || d.listed);
     let initial_thread = if prefer_draft {
         None
+    } else if let Some(super::controller::Selection::Thread(id)) = drafts.and_then(|d| d.history.selected.as_ref()) {
+        Some(id.clone())
     } else {
         load_saved_thread(state_path.as_deref())
     };
@@ -314,6 +316,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MarkUnread { .. } => "mark-unread",
                 AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::OpenProject { .. } => "open-project",
+                AgentCommand::UpdateProject(_) => "update-project",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
                 AgentCommand::MoveToProject(_) => "move-to-project",
                 AgentCommand::RecoverProjectFolder(_) => "recover-project-folder",
@@ -388,6 +391,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MoveToProject(request) => ClientRequest::MoveToProject(request),
                 AgentCommand::RecoverProjectFolder(request) => ClientRequest::RecoverProjectFolder(request),
                 AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
+                AgentCommand::UpdateProject(change) => ClientRequest::UpdateProject(change),
                 AgentCommand::MakeProject {
                     thread,
                     name,
@@ -558,7 +562,8 @@ pub(super) fn start_with_stream_clone(
                 };
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
-                    | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project" => {
+                    | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project"
+                    | "update-project" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),

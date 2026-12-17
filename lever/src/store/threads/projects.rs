@@ -5,7 +5,7 @@ mod moves;
 use super::{HistoryAccess, LaunchProject, Store, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
 use crate::sys;
-use crowbar_protocol::lever::{DirectoryIdentity, ProjectStart, ProjectSummary, SetProjectStart};
+use crowbar_protocol::lever::{DirectoryIdentity, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,7 +37,8 @@ fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), 
 
 fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
-        "SELECT p.id,p.name,f.path,f.main,f.identity,p.default_instance,p.default_model,p.default_effort,p.default_mode
+        "SELECT p.id,p.name,f.path,f.main,f.identity,p.pinned,p.icon,
+                p.default_instance,p.default_model,p.default_effort,p.default_mode
          FROM projects p JOIN project_folders f ON f.project=p.id
          ORDER BY p.rowid,f.main DESC,f.rowid",
     )?;
@@ -52,6 +53,8 @@ fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
                 start: read_start(row)?,
                 id,
                 name: row.get(1)?,
+                pinned: row.get(5)?,
+                icon: ProjectIcon::from(row.get::<_, String>(6)?),
                 primary: path.clone(),
                 folder_identities: BTreeMap::from([(path, identity)]),
                 folders: Vec::new(),

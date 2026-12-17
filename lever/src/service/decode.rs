@@ -1481,12 +1481,25 @@ mod tests {
                 defaults: None,
                 scripts: Some(Vec::new()),
                 trusted_setup: None,
+                icon: None,
             }),
             ClientRequest::Projects { watch: true },
             ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {
                 project: "p-book".into(),
                 expected: Default::default(),
                 start: Default::default(),
+            }),
+            ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
+                project: "p-book".into(),
+                name: some("Notes"),
+                pinned: Some(true),
+                icon: Some(crowbar_protocol::lever::ProjectIcon::Pencil),
+                ..Default::default()
+            }),
+            ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
+                project: "p-book".into(),
+                pinned: Some(false),
+                ..Default::default()
             }),
             ClientRequest::CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy {
                 project: "p-book".into(),

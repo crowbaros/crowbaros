@@ -2,11 +2,12 @@ use super::{
     ActionFolders, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectRow, RequestOutcome, Service,
     UNAVAILABLE, WireReply, invalid, label, mcp, project_error, refused, selected_project,
 };
-use crowbar_protocol::lever::{ListProjects, ProjectCopies, SetProjectStart, UpdateProject};
+use crowbar_protocol::lever::{ListProjects, ProjectCopies, ProjectIcon, SetProjectStart, UpdateProject};
 
 fn validate(change: &UpdateProject) -> Result<(), RequestOutcome> {
     if change.name.is_none()
         && change.pinned.is_none()
+        && change.icon.is_none()
         && change.scripts.is_none()
         && change.defaults.is_none()
         && change.trusted_setup.is_none()
@@ -16,9 +17,12 @@ fn validate(change: &UpdateProject) -> Result<(), RequestOutcome> {
     if change
         .name
         .as_deref()
-        .is_some_and(|name| !label(name, 128) || name.trim() != name)
+        .is_some_and(|name| !label(name, 128) || !UpdateProject::valid_name(name))
     {
         return Err(invalid("Give a single-line project name of up to 128 bytes."));
+    }
+    if matches!(change.icon, Some(ProjectIcon::Other(_))) {
+        return Err(invalid("Choose an available project icon."));
     }
     if let Some(scripts) = &change.scripts {
         if scripts.len() > 16 || serde_json::to_vec(scripts).map_or(true, |s| s.len() > 12 * 1024) {
@@ -138,11 +142,12 @@ impl PendingProjectAction {
                 let Operation::Update(change) = &self.operation else {
                     return Err(refused(UNAVAILABLE));
                 };
+                let labels_need_no_folder = self.caller.thread().is_none()
+                    || (change.name.is_none() && change.pinned.is_none() && change.icon.is_none());
                 if change.trusted_setup.as_ref().is_none_or(Vec::is_empty)
                     && crate::service::starts::only_resets(&current.defaults, &next.defaults)
                     && change.scripts.is_none()
-                    && change.name.is_none()
-                    && change.pinned.is_none()
+                    && labels_need_no_folder
                 {
                     return Ok(());
                 }

@@ -12,7 +12,7 @@ import time
 from desktop_session import canvas_fraction, frames_differ
 
 
-LAYOUTS = (('drawer', 360), ('drawer', 760), ('window', 1024))
+LAYOUTS = (('drawer', 360, 'default'), ('drawer', 760, 'large'), ('window', 1024, 'large'))
 THEMES = ('dark', 'light')
 SWAY = """swaybg_command -
 xwayland disable
@@ -78,7 +78,7 @@ def display(log):
             yield env
 
 
-def changed_frame(ppm, width, height, theme, previous):
+def changed_frame(ppm, width, height, theme, previous, *, channels=8000):
     stride = width * 3
     header = f'P6\n{width} {height}\n255\n'.encode()
     if not ppm.startswith(header) or len(ppm) != len(header) + stride * height:
@@ -86,15 +86,16 @@ def changed_frame(ppm, width, height, theme, previous):
     rows = [ppm[i:i + stride] for i in range(len(header), len(ppm), stride)]
     if previous is None:
         return rows if canvas_fraction(rows, theme) > 0.25 else None
-    return rows if frames_differ(previous, rows, channels=8000) else None
+    return rows if frames_differ(previous, rows, channels=channels) else None
 
 
-def exercise(binary, theme, place, width, env, log, directory, start):
+def exercise(binary, theme, place, width, text, env, log, directory, start):
     window = place == 'window'
     left, top, height = (128, 100, 760) if window else (1280 - width, 0, 960)
     area = f'{left},{top} {width}x{height}'
     grab = ['grim', '-g', area]
-    command = [binary, '--drawer-gallery', 'project-list', '--theme', theme, '--width', str(width), '--place', place]
+    command = [binary, '--drawer-gallery', 'project-list', '--theme', theme, '--width', str(width),
+               '--place', place, '--text', text]
 
     def run(*args):
         return subprocess.run(args, env=env, check=True, stdout=subprocess.PIPE, stderr=log, timeout=8).stdout
@@ -102,13 +103,13 @@ def exercise(binary, theme, place, width, env, log, directory, start):
     with process(command, env, log) as gallery:
         previous = None
 
-        def capture(number, name):
+        def capture(number, name, *, channels=8000):
             nonlocal previous
             candidate = None
 
             def settled():
                 nonlocal candidate
-                pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous)
+                pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous, channels=channels)
                 ready = pixels is not None and candidate == pixels
                 candidate = pixels
                 return pixels if ready else None
@@ -131,6 +132,19 @@ def exercise(binary, theme, place, width, env, log, directory, start):
         run('wtype', '-s', '200', '-k', 'Escape', '-s', '200', '-M', 'ctrl', '-s', '80', '-k', 'l', '-m', 'ctrl',
             '-s', '250', *(['-k', 'Down', '-s', '80'] * 4), '-k', 'Return', '-s', '200', '.')
         capture(4, 'draft')
+        run('wtype', '-s', '200', '-M', 'ctrl', '-k', 'l', '-m', 'ctrl', '-s', '250',
+            '-M', 'shift', '-k', 'F10', '-m', 'shift')
+        capture(5, 'project-menu')
+        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 3), '-k', 'Right')
+        capture(6, 'icons')
+        run('wtype', '-s', '200', '-k', 'Escape', '-s', '120', '-k', 'Escape', '-s', '120',
+            '-k', 'Menu', '-s', '100', '-k', 'Return')
+        capture(7, 'focused')
+        run('wtype', '-s', '200', '-k', 'End', '-s', '120', '-k', 'Return')
+        capture(8, 'older')
+        run('wtype', '-s', '200', '-k', 'Home', '-s', '120', '-k', 'F2', '-s', '150',
+            '-d', '45', 'Second edition', '-s', '300')
+        capture(9, 'rename', channels=3500)
 
 
 def main():
@@ -144,9 +158,9 @@ def main():
     with (directory / 'gallery.log').open('w') as log, display(log) as env:
         start = 1
         for theme in THEMES:
-            for place, width in LAYOUTS:
-                exercise(binary, theme, place, width, env, log, directory, start)
-                start += 5
+            for place, width, text in LAYOUTS:
+                exercise(binary, theme, place, width, text, env, log, directory, start)
+                start += 10
 
 
 if __name__ == '__main__':

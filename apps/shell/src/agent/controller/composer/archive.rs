@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, Composer, UNSENT_DRAFT_PREFIX, UnsentThreadDraft};
-use crate::agent::controller::{DraftArchive, Submission};
+use crate::agent::controller::{DraftArchive, Submission, ThreadsInHand};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -67,7 +67,12 @@ impl Composer {
         }
     }
 
-    pub(in crate::agent::controller) fn save_changes(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+    pub(in crate::agent::controller) fn save_changes(
+        &mut self,
+        state: &AgentState,
+        in_hand: &ThreadsInHand,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         let Some(archive) = &mut self.archive else {
             return;
         };
@@ -77,11 +82,23 @@ impl Composer {
             archive.followups.insert(thread.to_owned());
         }
         let last = &archive.latest;
-        let active = self
-            .active_unsent
+        let history = &in_hand.history;
+        let transient = in_hand.before_request.is_some()
+            || (!state.connected() && state.list_view() && in_hand.before_list.is_none());
+        let active = if transient { &last.active } else { &self.active_unsent };
+        let active = active
             .as_ref()
             .filter(|id| self.unsent_threads.iter().any(|d| &d.id == *id));
-        let listed = state.list_view() && !self.unsent_threads.is_empty();
+        let listed = if transient {
+            last.listed
+        } else {
+            state.list_view()
+                && (!self.unsent_threads.is_empty()
+                    || history.selected.is_some()
+                    || history.focused.is_some()
+                    || history.list.focus.is_some()
+                    || !history.list.expanded.is_empty())
+        };
         let pending = self.submitted.as_ref().filter(|submission| submission.key.is_some());
         archive.followups.retain(|id| {
             self.drafts.contains_key(id)
@@ -90,7 +107,8 @@ impl Composer {
                 || self.attached_documents.contains_key(id)
         });
         let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&archive.followups);
-        if last.active.as_ref() == active
+        if &last.history == history
+            && last.active.as_ref() == active
             && last.listed == listed
             && last.pending.as_ref() == pending
             && last.drafts == self.unsent_threads
@@ -109,6 +127,7 @@ impl Composer {
             return;
         }
         let mut drafts = DraftArchive {
+            history: history.clone(),
             active: active.cloned(),
             listed,
             drafts: self.unsent_threads.clone(),

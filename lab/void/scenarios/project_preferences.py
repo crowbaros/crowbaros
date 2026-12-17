@@ -6,6 +6,7 @@ from scenarios.agent_threads import StubModelSession
 
 SPARE = 'spare/spare-1'
 STUB = 'stub/stub-1'
+PROJECT_MENU_ITEMS = 8
 
 
 def run(session):
@@ -68,6 +69,8 @@ def configure(stub, chosen, other):
     session.key('down')
     session.key('shift', 'f10')
     session.wait('Shift+F10 opens Project settings', lambda: stub.control(session.agent_view(), 'thread-menu:project-settings'))
+    for _ in range(PROJECT_MENU_ITEMS - 1):
+        session.key('down')
     photograph(session, '01-menu')
     session.key('ret')
     session.wait('Lever Settings gets the keyboard', lambda: session.snapshot()['active'].get('class') == lever_settings.APP_ID)

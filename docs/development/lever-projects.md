@@ -25,9 +25,10 @@ covers the whole trip from opening a folder to returning after a restart.
 [Lever can start a thread in a directory](../../lever/README.md#send).
 The [terminal](../../lever/client/README.md) uses its working directory.
 In the [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop),
-**New thread** starts at home with **No project**. The **+** on a saved
-project opens a draft in its primary folder. Change the destination in
-the draft header before sending. The first message starts an independent
+**New thread** starts in the focused project or, from **All projects**,
+at home with **No project**. The **+** on a saved project opens a draft
+in its primary folder. Change the destination in the draft header before
+sending. The first message starts an independent
 thread there, even while another thread works in that folder.
 **Add project** opens a folder, creates one
 or [clones a Git repository](../../libs/crowbar-actions/README.md#clone-a-git-repository)
@@ -51,11 +52,15 @@ Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)
 stages a path or selection in the project, draft or thread you choose.
 The drawer can return to the source window or the thread's Agent workspace.
 
-**Threads** groups drafts and threads by project. Press a heading to
-see its rows or its waiting count to visit a request. **No project**
-starts open. The count above the list includes requests in folded
-projects and outside the filter. A sole request opens directly. With
-several, choose one by its description, project, thread and turn.
+**Threads** groups drafts and threads by project. Use the heading menu
+to pin, move, rename or choose an icon for a project. **Focus on project**
+limits the list and filter to one project. **All projects** brings the
+other headings back. Open a heading to see drafts, the five most recent
+threads, the selection and any waiting work. **Show more** reveals older
+threads. **No project** starts open. The count above the list includes
+requests in other projects and outside the filter. A sole request opens
+directly. With several, choose one by its description, project, thread
+and turn.
 **Back** returns to the draft or reading position you left.
 
 The drawer keeps several **Draft** rows, even in one project. The shell

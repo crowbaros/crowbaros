@@ -68,7 +68,7 @@ fn entries(mut apps: Vec<AppEntry>, model: &Model) -> Vec<AppEntry> {
         keywords: project.folders.join(" "),
         path: project.primary.clone().into(),
         wm_class: String::new(),
-        icon_name: "folder".into(),
+        icon_name: catalog::project_icon(&project.icon).name().into(),
     }));
     apps.push(AppEntry {
         id: "crowbaros:screenshot".into(),

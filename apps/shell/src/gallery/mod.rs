@@ -172,6 +172,7 @@ pub(super) struct Scene {
 struct Options {
     scene: String,
     theme: Theme,
+    large_text: bool,
     display_width: f32,
     /// Show the thread from its first line, not its newest.
     top: bool,
@@ -192,6 +193,7 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
     let mut out = Options {
         scene,
         theme: Theme::Dark,
+        large_text: false,
         display_width: 1280.,
         top: false,
         width: None,
@@ -210,6 +212,13 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
             }
             "--display-width" => out.display_width = value.parse().context("--display-width takes pixels")?,
             "--width" => out.width = Some(value.parse().context("--width takes pixels")?),
+            "--text" => {
+                out.large_text = match value.as_str() {
+                    "default" => false,
+                    "large" => true,
+                    other => bail!("No text size {other}: default or large"),
+                }
+            }
             "--place" => {
                 out.window = match value.as_str() {
                     "window" => true,
@@ -233,6 +242,17 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
 pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
     let options = options(args)?;
     let scene = scenes::scene(&options.scene);
+    let themes = if options.large_text {
+        let mut catalog = bar::bar_theme_catalog(options.theme)?;
+        crowbar_theme::typography::FontEdits {
+            interface_size: Some(crowbar_theme::typography::Size::Large),
+            ..Default::default()
+        }
+        .apply(&mut catalog.active.typography);
+        Some(catalog)
+    } else {
+        None
+    };
     let (tx, _rx) = events::channel();
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
@@ -265,6 +285,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             })
         });
         model.update(cx, |m, _| {
+            m.themes = themes;
             // The apps Base ships, not the ones on the machine drawing.
             m.apps = vec![AppEntry {
                 id: "chromium.desktop".into(),
@@ -805,6 +826,12 @@ mod tests {
         assert!(options(vec![]).is_err());
         assert!(options(vec!["nowhere".into()]).is_err());
         assert!(options(vec!["thread".into(), "--theme".into(), "plaid".into()]).is_err());
+        assert!(options(vec!["project-list".into(), "--text".into(), "smallest".into()]).is_err());
+        assert!(
+            options(vec!["project-list".into(), "--text".into(), "large".into()])
+                .unwrap()
+                .large_text
+        );
         let ok = options(vec!["thread".into(), "--theme".into(), "light".into()]).unwrap();
         assert_eq!(ok.theme, Theme::Light);
     }

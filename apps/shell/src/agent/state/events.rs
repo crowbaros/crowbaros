@@ -120,7 +120,7 @@ impl AgentState {
         } else {
             self.threads = Arc::new(threads);
         }
-        self.list_received = true;
+        self.list_received = self.list_received.saturating_add(1);
         if (finished || ended) && !drawer_up && !self.threads.iter().any(|t| t.working || t.waiting) {
             self.thread_mark = Mark::Done;
         }

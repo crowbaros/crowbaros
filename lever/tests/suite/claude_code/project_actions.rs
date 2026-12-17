@@ -62,6 +62,7 @@ fn only_the_verified_main_call_can_prepare_actions_and_it_cannot_grant_trust_or_
         action("other","update_project",json!({"project":"Private","pinned":true})),
         action("trust","update_project",json!({"project":"work","trusted_setup":[]})),
         action("preferences","update_project",json!({"project":"work","defaults":{}})),
+        action("icon","update_project",json!({"project":"work","icon":"pencil"})),
         update("main"), {"step":"text","text":"Prepared"}
     ]);
     let (_lever, mut peer, thread, id) = start(&dir.0, steps, "full-access");
@@ -75,6 +76,7 @@ fn only_the_verified_main_call_can_prepare_actions_and_it_cannot_grant_trust_or_
             ["other", false],
             ["trust", false],
             ["preferences", false],
+            ["icon", false],
             ["main", true]
         ]),
         "{events:?}"

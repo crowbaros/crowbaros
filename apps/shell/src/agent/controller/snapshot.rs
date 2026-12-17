@@ -33,6 +33,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) draft_threads: HashSet<String>,
     pub(crate) unsent_threads: Vec<UnsentThreadDraft>,
     pub(crate) active_unsent: Option<String>,
+    pub(crate) focused_project: Option<String>,
+    pub(crate) selected_thread: Option<String>,
     pub(crate) menu: Option<Menu>,
     pub(crate) list_snapshot: Option<ListSnapshot>,
     pub(crate) highlight: usize,
@@ -128,8 +130,14 @@ impl AgentController {
             },
             draft_threads: self.composer.draft_thread_ids(),
             unsent_threads,
-            active_unsent: match &self.in_hand.before_list {
-                Some(ThreadAction::OpenDraft(id)) => Some(id.clone()),
+            focused_project: self.in_hand.history.focused.clone(),
+            selected_thread: match (self.state.list_view(), &self.in_hand.history.selected) {
+                (true, Some(Selection::Thread(id))) => Some(id.clone()),
+                (true, _) => None,
+                _ => self.state.thread().map(str::to_owned),
+            },
+            active_unsent: match (self.state.list_view(), &self.in_hand.history.selected) {
+                (true, Some(Selection::Draft(id))) => Some(id.clone()),
                 _ => self.composer.active_unsent.clone(),
             },
             menu,

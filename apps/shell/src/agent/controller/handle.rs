@@ -82,6 +82,16 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        let selection_changed = matches!(
+            event,
+            AgentEvent::Threads { .. }
+                | AgentEvent::ThreadChanges { .. }
+                | AgentEvent::Connected { .. }
+                | AgentEvent::Sent { .. }
+                | AgentEvent::DraftResolved { .. }
+                | AgentEvent::Resumed(_)
+                | AgentEvent::Recovered(_)
+        );
         let mut effects = match event {
             AgentEvent::DraftStorage { key, saved } => self.drafts_saved(key, saved),
             AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread),
@@ -116,8 +126,48 @@ impl AgentController {
             }
             event => self.update_event(event),
         };
-        self.composer.save_changes(&self.state, &mut effects);
+        if selection_changed {
+            self.keep_selection();
+        }
+        self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
+    }
+
+    fn keep_selection(&mut self) {
+        use super::Selection;
+        let history = &mut self.in_hand.history;
+        if !self.state.list_view() && self.in_hand.before_request.is_none() {
+            let (selection, project) = if let Some(id) = self.state.thread() {
+                let project = self
+                    .state
+                    .threads()
+                    .iter()
+                    .find(|t| !t.archived && t.thread == id)
+                    .and_then(|t| t.project.as_deref());
+                (Some(Selection::Thread(id.into())), project)
+            } else {
+                let draft = self
+                    .composer
+                    .active_unsent
+                    .as_ref()
+                    .filter(|id| self.composer.unsent_threads.iter().any(|d| &d.id == *id));
+                (
+                    draft.cloned().map(Selection::Draft),
+                    self.state.draft_project().map(|p| p.id.as_str()),
+                )
+            };
+            if let Some(id) = project {
+                if let Some(row) = &selection
+                    && history.last.get(id) != Some(row)
+                {
+                    history.last.insert(id.to_owned(), row.clone());
+                    history.visit(id);
+                } else if history.selected != selection {
+                    history.visit(id);
+                }
+            }
+            history.selected = selection;
+        }
     }
 
     fn drafts_saved(&mut self, key: Option<String>, saved: bool) -> Vec<AgentEffect> {
@@ -285,9 +335,16 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
                 return effects;
             }
-            AgentEvent::Projects(projects, home) => {
+            AgentEvent::Projects(mut projects, home) => {
                 if home.is_some() {
                     self.project.browse_home = home;
+                }
+                self.in_hand.history.refresh(&mut projects);
+                self.state.refresh_project_label(&projects);
+                for draft in &mut self.composer.unsent_threads {
+                    if let Some(saved) = &mut draft.project {
+                        saved.refresh_label(&projects);
+                    }
                 }
                 self.project.saved = projects.into();
                 self.composer.refresh_projects(&self.project, &self.state);
@@ -315,6 +372,9 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::ProjectSaved(project) => {
+                if let Some(id) = &project {
+                    self.in_hand.history.visit(id);
+                }
                 self.project.finish_save(project, &mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
@@ -642,8 +702,23 @@ impl AgentController {
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         let mut effects = self.update_intent(intent);
-        self.composer.save_changes(&self.state, &mut effects);
+        if !matches!((&self.in_hand.history.selected, self.state.thread()),
+            (Some(super::Selection::Thread(id)), Some(current)) if id == current)
+        {
+            self.keep_selection();
+        }
+        self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
+    }
+
+    fn drawer_focus(&self) -> FocusTarget {
+        if self.state.list_view() && self.in_hand.history.list.focus.is_some() {
+            FocusTarget::List
+        } else if self.state.list_view() || self.state.needs_first_run_card() {
+            FocusTarget::Surface
+        } else {
+            self.in_hand.focus(&self.state)
+        }
     }
 
     fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
@@ -651,6 +726,7 @@ impl AgentController {
             intent,
             AgentIntent::RememberPlace { .. }
                 | AgentIntent::RememberList(_)
+                | AgentIntent::ListShown
                 | AgentIntent::TakeKeyboard
                 | AgentIntent::DesktopSnapshot { .. }
                 | AgentIntent::DisplaysChanged(_)
@@ -666,7 +742,13 @@ impl AgentController {
         let mut effects = Vec::new();
         match intent {
             AgentIntent::RememberList(place) => {
-                self.in_hand.list_place = place;
+                self.in_hand.history.list = place;
+                return effects;
+            }
+            AgentIntent::ListShown => {
+                if self.in_hand.history.settle(&mut self.project.saved) {
+                    effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                }
                 return effects;
             }
             AgentIntent::RememberPlace { thread, place } => {
@@ -677,6 +759,9 @@ impl AgentController {
             }
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
+                if self.in_hand.history.settle(&mut self.project.saved) {
+                    effects.push(AgentEffect::SyncAgentView);
+                }
                 self.reset_ephemeral_drawer_ui();
                 if !self.state.working() {
                     self.in_hand.review.check(&self.state, &mut effects);
@@ -702,12 +787,7 @@ impl AgentController {
                 if !self.state.turns().is_empty() {
                     effects.push(AgentEffect::ScrollToBottom);
                 }
-                let target = if self.state.list_view() || self.state.needs_first_run_card() {
-                    FocusTarget::Surface
-                } else {
-                    self.in_hand.focus(&self.state)
-                };
-                effects.push(AgentEffect::Focus(target));
+                effects.push(AgentEffect::Focus(self.drawer_focus()));
                 if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
                 }
@@ -731,12 +811,10 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
             }
             AgentIntent::TakeKeyboard => {
-                let target = if self.state.list_view() || self.state.needs_first_run_card() {
-                    FocusTarget::Surface
-                } else {
-                    self.in_hand.focus(&self.state)
-                };
-                effects.push(AgentEffect::Focus(target));
+                if self.in_hand.history.settle(&mut self.project.saved) {
+                    effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                }
+                effects.push(AgentEffect::Focus(self.drawer_focus()));
                 if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
                 }
@@ -1280,6 +1358,11 @@ impl AgentController {
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.in_hand.forget_place(thread);
+        let ended = super::Selection::Thread(thread.into());
+        self.in_hand.history.last.retain(|_, row| *row != ended);
+        if self.in_hand.history.selected.as_ref() == Some(&ended) {
+            self.in_hand.history.selected = None;
+        }
         self.forget_quote_window(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);

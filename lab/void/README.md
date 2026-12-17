@@ -21,6 +21,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
+| [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
@@ -303,6 +304,29 @@ requests before and after Send, and checks every scripted Model request
 for the unshared terminal line and unselected file contents. It also
 checks the refusal in the tool result and that no share remains active.
 
+### Review project organization
+
+Run `lab/void/desktop_check.py --only project-organization`. The
+[scenario](scenarios/project_organization.py) seeds the small timing
+fixture with ten completed threads in each of two projects. Look at
+the twelve `organize-*.png` frames in order.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| F2, type the other project's name, Enter, Shift+F10 | 01–02 | The edit keeps the first keystroke. The headings still show distinct folders. The menu opens on the renamed project. |
+| Change icon, Pencil, Move down | 03–04 | The current icon has a check mark. The pencil follows its heading to second place. |
+| Pin project, Ctrl+L, Shift+F10, Enter | 05 | **All projects** remains in reach above five threads and **Show more**. |
+| Filter by `001`, clear the filter, Show more | 06–07 | Older matches belong to this project. The full page has ten distinct rows. |
+| Enter, Ctrl+L, End, Up, restart the shell | 08 | The selected thread and keyboard outline mark different rows. Enter opens the outlined row. |
+| All projects, Unpin project, Order by recent use | 09 | The visited project comes first. The expanded list stays open. |
+| Ctrl+Shift+N on a thread and heading, Ctrl+N outside and inside focus | 10 | Check the project icon, folder and the text of the focused draft. |
+| Ctrl+Shift+L, Alt+Left, type, Ctrl+L | 11–12 | Back leads from the other project's request to the original draft. The global count and Stop stay available. |
+
+The check compares harness starts and Model requests before and after
+list navigation. Only the final request uses the local scripted Model.
+It stops the work without approving the command. Inspect `results.json`
+and `desktop.log` for the checks on saved selection and each destination.
+
 ### Review the project list in both themes
 
 Run `lab/void/project_gallery.py` from the repository root with GPUI
@@ -312,16 +336,21 @@ headless Sway display and prints the capture directory. The `project-list`
 scene uses fixed records, including two requests with the same ID in
 different threads. It runs without a guest, Lever or a Model.
 
-Read the numbered images in order. Each group of five shows the folded
-list, Ctrl+L then Right on a heading, Right on the working thread,
-Ctrl+Shift+L and a return to the draft with the keyboard. Check that the
+Read the 60 numbered images in order. The first five in each group show
+the folded list, Ctrl+L then Right on a heading, Right on the working
+thread, Ctrl+Shift+L and a return to the draft with the keyboard. Check that the
 first keystroke adds a period to “Check the closing paragraph” in the
 Manuscript draft. Check that **+**, the waiting count and Stop stay distinct,
 that the two Manuscript folders have different labels and that the full
 title and request sources wrap. Look for the focus outline on the
-heading, the row and the first choice. The driver repeats those steps
-in a 360-pixel drawer, a 760-pixel drawer and a 1,024 × 760 separate
-window, first in Dark and then in Light. Use the [drawer check](#review-a-drawer-change)
+heading, the row and the first choice. The next five show Shift+F10,
+the icon choices, focus on Manuscript, older threads and F2. Check the
+pin and current icon, the way back to all projects, the focus outline
+on the first older thread and “Second edition” in the name field.
+The driver repeats those ten steps in a 360-pixel drawer at the default
+text size, then with larger interface text in a 760-pixel drawer and a
+1,024 × 760 separate window, first in Dark and then in Light.
+Use the [drawer check](#review-a-drawer-change)
 for actual answers, withdrawal and return.
 
 ### Review Side

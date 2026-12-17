@@ -252,7 +252,7 @@ impl AgentController {
                     self.set_composer_text("", effects);
                 }
                 self.state.clear_error();
-                if self.apply_action(ThreadAction::New, effects) {
+                if self.apply_action(self.new_thread_action(), effects) {
                     return;
                 }
             }

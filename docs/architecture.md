@@ -1021,6 +1021,15 @@ today from the deliveries that establish these guarantees.
   returns that receipt or reports unfinished setup. Keep the files and
   require a deliberate [idle recovery](../lever/README.md#setup-during-launch)
   when an attempt has no receipt. Keep command output out of the store.
+- **Project labels belong to Lever.** The person and surface sockets
+  change a project's name, pin and icon by stable ID through the same
+  [`update-project`](../lever/README.md#list-projects-and-update-project)
+  operation. The person's label edits skip the folder check when sent
+  without actions, setup trust or new starting choices, so a missing
+  folder never blocks them. Schema 39 adds the icon. Only the person
+  chooses it, and the revision leaves it out. A label change leaves
+  folder identity, membership and access intact. Refresh the label on
+  an open draft without replacing its destination.
 - **The local record serves navigation.** The shell writes independent
   drafts and staged material atomically in its private state directory.
   Save explicit choices separately from inherited defaults. Keep live
@@ -1030,9 +1039,12 @@ today from the deliveries that establish these guarantees.
   a disconnect, [settle the key](../lever/README.md#resolve-draft) before
   retrying. A lookup that finds no turn closes the key against delayed
   delivery. Retire only acknowledged material and keep later edits
-  with the saved thread. The shell keeps focus,
-  selection and reading position by stable identity. Read bounded pages
-  and activity summaries, including requests off the visible page.
+  with the saved thread. The same private record keeps manual and recent
+  project order, focus, folds, pages, selections and reading positions
+  by stable identity. A visit to a waiting request preserves the return
+  destination. Read bounded pages and activity summaries. Include
+  requests outside the focused project, filter and visible page in
+  those summaries.
   Keep filesystem discovery, copies and long searches off the service
   loop so that Stop and waiting requests remain responsive.
 - **Compare the project across a turn.** A worker reads the registered

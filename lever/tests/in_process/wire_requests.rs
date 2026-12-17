@@ -277,6 +277,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             defaults: None,
             scripts: Some(Vec::new()),
             trusted_setup: None,
+            icon: Some(crowbar_protocol::lever::ProjectIcon::Pencil),
         }),
         ClientRequest::Projects { watch: true },
         ClientRequest::CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy {

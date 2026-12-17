@@ -133,6 +133,17 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_archive_without_navigation_still_restores_its_drafts_and_pending_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("drafts-v1.json");
+        let drafts = record("Keep writing");
+        let mut old = serde_json::to_value(&drafts).unwrap();
+        old.as_object_mut().unwrap().remove("history");
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(load(&path), Some(drafts));
+    }
+
+    #[test]
     fn a_private_durable_marker_is_readable_before_dispatch_and_edits_replace_it_atomically() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("shell/drafts-v1.json");

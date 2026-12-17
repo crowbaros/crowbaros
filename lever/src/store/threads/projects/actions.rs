@@ -1,6 +1,6 @@
 use super::{ProjectError, Store, projects, read_start};
 use crate::project::actions::ActionProject;
-use crowbar_protocol::lever::{CopyFolder, ListProjects, ProjectCopy, ProjectSummary};
+use crowbar_protocol::lever::{CopyFolder, ListProjects, ProjectCopy, ProjectIcon, ProjectSummary};
 use rusqlite::{Connection, OptionalExtension, params};
 
 fn storage() -> ProjectError {
@@ -10,7 +10,7 @@ fn storage() -> ProjectError {
 fn project(conn: &Connection, id: &str) -> Result<ActionProject, ProjectError> {
     let mut statement = conn.prepare_cached(
         "SELECT p.name,p.pinned,p.default_instance,p.default_model,p.default_effort,p.default_mode,
-                p.default_workspace,p.scripts,p.trusted_setup,f.path,f.identity
+                p.default_workspace,p.scripts,p.trusted_setup,f.path,f.identity,p.icon
          FROM projects p JOIN project_folders f ON p.id=f.project AND f.main=1 WHERE p.id=?1",
     )?;
     let mut rows = statement.query([id])?;
@@ -29,6 +29,7 @@ fn project(conn: &Connection, id: &str) -> Result<ActionProject, ProjectError> {
         id: id.to_owned(),
         name: row.get(0)?,
         pinned: row.get(1)?,
+        icon: ProjectIcon::from(row.get::<_, String>(11)?),
         defaults: read_start(row)?,
         workspace: row.get(6)?,
         scripts: serde_json::from_str(&row.get::<_, String>(7)?).map_err(|_| storage())?,
@@ -78,7 +79,7 @@ impl Store {
         }
         tx.execute(
             "UPDATE projects SET name=?2,pinned=?3,default_instance=?4,default_model=?5,
-             default_effort=?6,default_mode=?7,scripts=?8,trusted_setup=?9 WHERE id=?1",
+             default_effort=?6,default_mode=?7,scripts=?8,trusted_setup=?9,icon=?10 WHERE id=?1",
             params![
                 next.id,
                 next.name,
@@ -88,7 +89,8 @@ impl Store {
                 next.defaults.effort,
                 next.defaults.mode,
                 serde_json::to_string(&next.scripts).map_err(|_| storage())?,
-                serde_json::to_string(&next.grants).map_err(|_| storage())?
+                serde_json::to_string(&next.grants).map_err(|_| storage())?,
+                next.icon.as_str()
             ],
         )?;
         let saved = projects(&tx)?;

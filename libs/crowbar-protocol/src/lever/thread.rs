@@ -9,8 +9,8 @@ use super::serde_helpers::{
 };
 use super::starts::ProjectStart;
 use super::words::{
-    ActState, ParentActivity, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState, TurnOrigin,
-    TurnState,
+    ActState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState,
+    TurnOrigin, TurnState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -190,6 +190,10 @@ pub struct ProjectSummary {
     pub start: ProjectStart,
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "ProjectIcon::is_folder")]
+    pub icon: ProjectIcon,
     pub primary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
@@ -205,6 +209,14 @@ pub enum WorkingFolderIdentity {
 }
 
 impl ProjectSummary {
+    pub fn refresh_label(&mut self, saved: &[Self]) {
+        if let Some(current) = saved.iter().find(|p| p.id == self.id) {
+            self.name.clone_from(&current.name);
+            self.icon.clone_from(&current.icon);
+            self.pinned = current.pinned;
+        }
+    }
+
     pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {
         if let Some(identity) = self.folder_identities.get(cwd) {
             return Some(WorkingFolderIdentity::Registered(identity.clone()));

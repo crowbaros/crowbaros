@@ -56,7 +56,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
         pick: Pick::Source(key),
     };
     let entry = |p: &crowbar_protocol::lever::ProjectSummary, action| ProjectItem {
-        glyph: "folder",
+        glyph: crate::catalog::project_icon(&p.icon).name(),
         name: p.name.clone(),
         detail: display_folder_path(&p.primary, proj.browse_home.as_deref()),
         pick: Pick::Action(action),
@@ -279,8 +279,23 @@ impl AgentSurface {
                 .aria_label(format!("Change destination, {label}"))
                 .aria_keyshortcuts("Control+Shift+P")
                 .aria_expanded(proj.picking_destination())
-                .child(icon("folder", p.muted, 14.).flex_none())
-                .child(div().min_w_0().text_ellipsis().child(name))
+                .child(
+                    p.icon(
+                        state.draft_project().map_or(crowbar_ui::Icon::Folder, |project| {
+                            crate::catalog::project_icon(&project.icon)
+                        }),
+                        p.text,
+                        14.,
+                    )
+                    .flex_none(),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(p.interface.px(style::UI))
+                        .text_ellipsis()
+                        .child(name),
+                )
                 .child(icon("chevron-down", p.muted, 12.).flex_none())
                 .tooltip(move |_, cx| {
                     cx.new(|_| style::Tip::new("Change destination (Ctrl+Shift+P)", p))
@@ -298,8 +313,17 @@ impl AgentSurface {
                     .gap(px(6.))
                     .aria_label(label.clone())
                     .aria_keyshortcuts("Control+Shift+P")
-                    .child(icon("folder", p.muted, 14.).flex_none())
-                    .child(div().min_w_0().text_ellipsis().child(name))
+                    .child(
+                        p.icon(crate::catalog::project_icon(&project.icon), p.text, 14.)
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(p.interface.px(style::UI))
+                            .text_ellipsis()
+                            .child(name),
+                    )
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
             );
         } else if thread.is_some_and(|t| !t.archived && !t.project_choices.is_empty()) {
@@ -317,7 +341,7 @@ impl AgentSurface {
                 .text_color(rgb(style::accent_ink(p)))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Choose project (Ctrl+Shift+P)", p)).into()),
             );
-        } else if !proj.saved.is_empty() {
+        } else if !proj.saved.is_empty() && controller.focused_project.is_none() {
             let count = proj.saved.len();
             let label = if count == 1 {
                 "1 project".into()

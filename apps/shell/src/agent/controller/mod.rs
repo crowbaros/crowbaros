@@ -106,6 +106,7 @@ impl AgentController {
 
     pub(crate) fn restore(drafts: DraftArchive, seed: u128) -> Self {
         let mut controller = Self::new(true);
+        controller.in_hand.history.clone_from(&drafts.history);
         if let Some(active) = drafts
             .active
             .as_ref()
@@ -149,7 +150,51 @@ impl AgentController {
     }
 
     pub(crate) fn list_place(&self) -> &ListPlace {
-        &self.in_hand.list_place
+        &self.in_hand.history.list
+    }
+
+    pub(crate) fn focused_project(&self) -> Option<&str> {
+        self.in_hand.history.focused.as_deref()
+    }
+
+    pub(crate) fn new_thread_action(&self) -> ThreadAction {
+        self.focused_project()
+            .map_or(ThreadAction::New, |id| ThreadAction::NewInProject(id.to_owned()))
+    }
+
+    pub(crate) fn selected_project(&self) -> Option<&str> {
+        let id = if self.state.list_view() {
+            match self.in_hand.history.selected.as_ref()? {
+                Selection::Thread(id) => id.as_str(),
+                Selection::Draft(id) => {
+                    return self
+                        .composer
+                        .unsent_threads
+                        .iter()
+                        .find(|draft| draft.id == *id)?
+                        .project
+                        .as_ref()
+                        .map(|p| p.id.as_str());
+                }
+            }
+        } else if let Some(id) = self.state.thread() {
+            id
+        } else {
+            return self.state.draft_project().map(|p| p.id.as_str());
+        };
+        self.state
+            .threads()
+            .iter()
+            .find(|t| t.thread == id && !t.archived)
+            .and_then(|t| t.project.as_deref())
+    }
+
+    pub(crate) fn visiting_request(&self) -> bool {
+        self.in_hand.before_request.is_some()
+    }
+
+    pub(crate) fn manual_order(&self) -> bool {
+        self.in_hand.history.manual()
     }
 
     pub(crate) fn project(&self) -> &ProjectFormState {

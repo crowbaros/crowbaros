@@ -148,6 +148,13 @@ pub(crate) fn project_name(project: &ProjectSummary, saved: &[ProjectSummary]) -
     {
         return project.primary[start + 1..].to_owned();
     }
+    if let Some((start, _)) = project
+        .primary
+        .rmatch_indices('/')
+        .find(|(i, _)| !others.clone().any(|p| p.primary.ends_with(&project.primary[*i..])))
+    {
+        return format!("{} · {}", &project.primary[start + 1..], project.name);
+    }
     format!("{} · {}", project.name, project.primary)
 }
 
@@ -539,7 +546,15 @@ impl ThreadRow {
 /// What a row's menu offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    FocusProject,
     ProjectSettings,
+    PinProject,
+    RenameProject,
+    ProjectIcon,
+    SetIcon(&'static crowbar_protocol::lever::ProjectIcon),
+    MoveUp,
+    MoveDown,
+    RecentUse,
     Rename,
     RegenerateTitle,
     MarkUnread,
@@ -558,7 +573,15 @@ impl MenuItem {
     /// The item's name on the shell's control socket, after `thread-menu:`.
     pub(crate) fn id(self) -> &'static str {
         match self {
+            MenuItem::FocusProject => "focus-project",
             MenuItem::ProjectSettings => "project-settings",
+            MenuItem::PinProject => "pin-project",
+            MenuItem::RenameProject => "rename-project",
+            MenuItem::ProjectIcon => "project-icon",
+            MenuItem::SetIcon(icon) => crate::catalog::project_icon(icon).name(),
+            MenuItem::MoveUp => "move-project-up",
+            MenuItem::MoveDown => "move-project-down",
+            MenuItem::RecentUse => "recent-use",
             MenuItem::Rename => "rename",
             MenuItem::RegenerateTitle => "regenerate-title",
             MenuItem::MarkUnread => "mark-unread",
@@ -592,8 +615,61 @@ fn entry(item: MenuItem, label: &'static str, enabled: bool) -> MenuEntry {
     }
 }
 
-pub(crate) fn project_menu() -> Vec<Vec<MenuEntry>> {
-    vec![vec![entry(MenuItem::ProjectSettings, "Project settings", true)]]
+pub(crate) fn project_menu(
+    projects: &[ProjectSummary],
+    id: &str,
+    focused: bool,
+    manual: bool,
+    connected: bool,
+    ready: bool,
+) -> Option<Vec<Vec<MenuEntry>>> {
+    let index = projects.iter().position(|p| p.id == id)?;
+    let pinned = projects[index].pinned;
+    let can_move = |step| {
+        index
+            .checked_add_signed(step)
+            .and_then(|i| projects.get(i))
+            .is_some_and(|p| p.pinned == pinned)
+    };
+    Some(vec![
+        vec![entry(
+            MenuItem::FocusProject,
+            if focused { "All projects" } else { "Focus on project" },
+            ready,
+        )],
+        vec![
+            entry(
+                MenuItem::PinProject,
+                if pinned { "Unpin project" } else { "Pin project" },
+                connected,
+            ),
+            entry(MenuItem::RenameProject, "Rename project", connected),
+            entry(MenuItem::ProjectIcon, "Change icon", connected),
+        ],
+        vec![
+            entry(MenuItem::MoveUp, "Move up", can_move(-1)),
+            entry(MenuItem::MoveDown, "Move down", can_move(1)),
+            entry(MenuItem::RecentUse, "Order by recent use", manual),
+        ],
+        vec![entry(MenuItem::ProjectSettings, "Project settings", true)],
+    ])
+}
+
+pub(crate) fn icon_menu(connected: bool) -> Vec<MenuEntry> {
+    use crowbar_protocol::lever::ProjectIcon;
+    ProjectIcon::KNOWN
+        .iter()
+        .map(|icon| {
+            let label = match icon {
+                ProjectIcon::Folder | ProjectIcon::Other(_) => "Folder",
+                ProjectIcon::Pencil => "Pencil",
+                ProjectIcon::Image => "Image",
+                ProjectIcon::Terminal => "Terminal",
+                ProjectIcon::File => "File",
+            };
+            entry(MenuItem::SetIcon(icon), label, connected)
+        })
+        .collect()
 }
 
 /// The menu of `thread`'s row, in the groups a rule is drawn between. An
@@ -825,6 +901,8 @@ mod tests {
         work.project = Some("p-1".into());
         let project = ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: "p-1".into(),
             name: "crowbaros".into(),
             primary: "/home/crowbar/Code/crowbaros".into(),
@@ -872,6 +950,8 @@ mod tests {
         ]
         .map(|path| ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: path.into(),
             name: "Manuscript".into(),
             primary: path.into(),
@@ -889,6 +969,8 @@ mod tests {
         let name = "Manuscript with a long name and several chapters";
         let saved = ["early", "late"].map(|folder| ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: folder.into(),
             name: name.into(),
             primary: format!("/work/{folder}/{name}"),
@@ -913,6 +995,8 @@ mod tests {
         assert!(row(&terminal).name().contains(", choose project, "));
         let projects = ["p-1", "p-2"].map(|id| ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: id.into(),
             name: "Site".into(),
             primary: format!("/{id}/site"),
@@ -922,8 +1006,8 @@ mod tests {
         terminal.project = Some("p-2".into());
         terminal.project_choices.clear();
         let row = thread_row(&terminal, &[], None, &projects, None, false, NOW);
-        assert_eq!(row.project, "Site · /p-2/site");
-        assert!(row.name().contains("project Site · /p-2/site"));
+        assert_eq!(row.project, "p-2/site · Site");
+        assert!(row.name().contains("project p-2/site · Site"));
     }
 
     #[test]
