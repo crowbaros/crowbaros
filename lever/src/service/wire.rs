@@ -113,9 +113,21 @@ impl Effects {
         self.broadcasts.extend(other.broadcasts);
         self.replies.extend(other.replies);
     }
+
+    pub(super) fn push_outcome(&mut self, peer_id: Option<u64>, outcome: RequestOutcome) {
+        if let (Some(peer_id), Some(message)) = (peer_id, outcome.reply) {
+            self.replies.push(PeerReply {
+                peer_id,
+                message,
+                subscribe: outcome.subscribe,
+            });
+        }
+        self.broadcasts.extend(outcome.broadcasts);
+    }
 }
 
 /// Result of handling one request from a peer.
+#[derive(Default)]
 pub(super) struct RequestOutcome {
     /// Immediate reply, or `None` when the reply waits on the harness.
     pub(super) reply: Option<ReplyFrame>,

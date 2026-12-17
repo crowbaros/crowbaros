@@ -203,9 +203,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
   ```
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
-  checked in the current folder, and says when it has none. `--resume ID
-  --effort E` sets a thread's effort from its next turn. For a new thread,
-  Lever uses a compatible starting choice or the Model's own default.
+  checked in the current folder, and says when it has none. Like `models`,
+  it can take `--harness ID`. `--resume ID --effort E` sets a thread's effort
+  from its next turn. For a new thread, Lever uses a compatible starting
+  choice or the Model's own default.
 - **Commands and skills.** `crowbar-agent commands --resume ID` lists the
   commands a thread offers. The list shows tokens used and remaining
   beside `/context` or `/compact` when the harness reports them.

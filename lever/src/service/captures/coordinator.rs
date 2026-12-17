@@ -1,5 +1,5 @@
-use super::super::decode::SendRequest;
-use super::super::shares::{AnswerShareCtx, AttachedSharePayload, PendingInputOp};
+use super::super::ops::CapturedSend;
+use super::super::shares::{AnswerShareCtx, PendingInputOp};
 use super::files::{CAPTURE_TTL, CaptureEntry, remove_volatile_capture_entry, write_volatile_capture_bytes};
 use crate::fulcrum;
 use crate::runtime_dir;
@@ -41,10 +41,7 @@ pub(super) enum PendingCaptureKind {
         answer_share: Option<AnswerShareCtx>,
     },
     SendAttach {
-        client: super::super::SendClient,
-        request: Box<SendRequest>,
-        thread_id: String,
-        pre_attached: AttachedSharePayload,
+        send: Box<CapturedSend>,
         visual_shares: Vec<SendShare>,
     },
 }
@@ -60,8 +57,8 @@ impl PendingCapture {
         match &self.kind {
             PendingCaptureKind::McpShare { thread_id, .. }
             | PendingCaptureKind::McpZoom { thread_id, .. }
-            | PendingCaptureKind::PostInput { thread_id, .. }
-            | PendingCaptureKind::SendAttach { thread_id, .. } => thread_id,
+            | PendingCaptureKind::PostInput { thread_id, .. } => thread_id,
+            PendingCaptureKind::SendAttach { send, .. } => &send.thread_id,
         }
     }
 
@@ -91,7 +88,7 @@ impl PendingCapture {
                 answer_share,
                 ..
             } => *p == peer_id || answer_share.as_ref().is_some_and(|a| a.shell_peer_id == peer_id),
-            PendingCaptureKind::SendAttach { client, .. } => client.peer_id == peer_id,
+            PendingCaptureKind::SendAttach { send, .. } => send.client.peer_id == peer_id,
         }
     }
 }
@@ -169,6 +166,20 @@ impl CaptureCoordinator {
     /// Takes what waited on the capture job `id`.
     pub(super) fn take_pending(&mut self, id: u64) -> Option<PendingCapture> {
         self.pending.remove(&id)
+    }
+
+    pub(super) fn hold_send(&mut self, id: u64, send: Box<CapturedSend>) {
+        self.pending.insert(
+            id,
+            PendingCapture {
+                kind: PendingCaptureKind::SendAttach {
+                    send,
+                    visual_shares: Vec::new(),
+                },
+                ephemeral_socket_ids: Vec::new(),
+                cancelled_reason: None,
+            },
+        );
     }
 
     pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {

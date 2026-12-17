@@ -1,6 +1,7 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
+mod harnesses;
 mod make_project;
 mod reviews;
 
@@ -32,6 +33,7 @@ struct Confirmation {
 
 pub(super) struct McpTools {
     waiting_lists: HashMap<u64, String>,
+    lookups: HashMap<u64, harnesses::Lookup>,
     confirmations: HashMap<u64, Confirmation>,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -53,6 +55,7 @@ impl McpTools {
             self_exe,
             tool_socket,
             waiting_lists: HashMap::new(),
+            lookups: HashMap::new(),
             confirmations: HashMap::new(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -62,6 +65,7 @@ impl McpTools {
 
     pub(super) fn disconnect(&mut self, peer: u64) {
         self.waiting_lists.remove(&peer);
+        self.lookups.remove(&peer);
         if self.confirmations.remove(&peer).is_some() {
             self.disconnected.push(peer);
         }
@@ -494,6 +498,9 @@ impl Service {
                     },
                     Err(msg) => mcp_error(&msg),
                 }
+            }
+            mcp::TOOL_LIST_HARNESSES => {
+                self.list_harnesses(peer_id, thread_id, caller_session_id, is_subagent, &call, log)
             }
             mcp::TOOL_DESKTOP_CONTEXT => {
                 if let Err(msg) =

@@ -7,6 +7,16 @@ use super::{HarnessKey, Service, wire};
 use crate::log::Log;
 
 impl Service {
+    pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
+        let mut effects = self.collect_instance_probes(log);
+        if !self.checking_instances() {
+            for (client, request) in self.take_saved_queries() {
+                effects.push_outcome(Some(client.peer_id), self.route_in_directory(client, request, log));
+            }
+        }
+        effects
+    }
+
     /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
     /// events on Lever's persistent Fulcrum Wayland connection and resolves
     /// any in-turn waits woken by desktop window events.
@@ -44,6 +54,10 @@ impl Service {
         let mut fds = self.wait_source_fds();
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
+        if !self.checking_instances() {
+            fds.extend(self.catalog_search_fds());
+            fds.extend(self.catalog_key_fds());
+        }
         fds
     }
 
@@ -56,7 +70,7 @@ impl Service {
         let idle = self.next_idle_wait();
         let own = self.own_next_wait();
         let machine_timeout = self.machine_next_timeout();
-        let later_timeout = self.later_next_timeout();
+        let later_timeout = self.later_next_timeout(|thread| self.checking_automatic_start(thread));
         let queue_drain = self.queue_drain_next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let departure = self.next_departure_wait();
@@ -71,6 +85,7 @@ impl Service {
             self.next_held_start_wait(),
             self.next_project_check(),
             self.next_copy_deadline(),
+            self.next_catalog_search(),
             self.next_compaction_wait(),
         ]
         .into_iter()
@@ -122,13 +137,33 @@ impl Service {
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
         effects.replies.extend(self.advance_copies(log));
+        let mut starts = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
-                ProjectCheck::Destination { client, request, .. } => {
-                    self.checked_destination(client, *request, result.destination, log)
+                ProjectCheck::Destination {
+                    client, request, cwd, ..
+                } => self.checked_destination(client, *request, &cwd, result.destination, log),
+                ProjectCheck::Automatic { start, .. } => {
+                    starts.push((start, result.destination));
+                    continue;
+                }
+                ProjectCheck::Capture { id, cwd, .. } => {
+                    self.checked_capture(id, &cwd, result.destination, &mut effects, log);
+                    continue;
+                }
+                ProjectCheck::Catalog { .. } => {
+                    if let Some(peer) = peer_id {
+                        self.checked_catalog_folder(peer, result.destination.and_then(Result::ok));
+                    }
+                    continue;
+                }
+                ProjectCheck::Probe { instance, check, .. } => {
+                    let answer = self.finish_probe_check(&instance, check, result.destination.and_then(Result::ok));
+                    effects.extend(self.apply_probe_answer(&HarnessKey::Probe(instance), answer, log));
+                    continue;
                 }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
@@ -180,7 +215,7 @@ impl Service {
                     rules,
                     caller,
                 } => {
-                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved);
+                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, &result);
                     if let Some(caller) = caller {
                         self.review_targets_reply(if caller.valid(self, &thread) {
                             check()
@@ -197,15 +232,9 @@ impl Service {
                     projects,
                 } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
             };
-            if let (Some(peer_id), Some(message)) = (peer_id, outcome.reply) {
-                effects.replies.push(wire::PeerReply {
-                    peer_id,
-                    message,
-                    subscribe: outcome.subscribe,
-                });
-            }
-            effects.broadcasts.extend(outcome.broadcasts);
+            effects.push_outcome(peer_id, outcome);
         }
+        self.advance_catalog_searches(log, &mut effects.replies);
         self.match_known_projects(log);
         effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.replies.extend(self.drain_peer_replies());
@@ -236,8 +265,8 @@ impl Service {
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         self.reap_stale_and_idle_harnesses(log);
         effects.broadcasts.extend(self.finish_tasks(log));
-        effects.broadcasts.extend(self.drain_queues(log));
-        effects.broadcasts.extend(self.run_machine_turns(log));
+        effects.broadcasts.extend(self.drain_queues(&starts, log));
+        effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));

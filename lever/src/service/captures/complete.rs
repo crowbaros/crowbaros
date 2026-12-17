@@ -28,7 +28,7 @@ impl Service {
     /// attached.
     pub(in super::super) fn finish_captures(
         &mut self,
-        mut send: impl FnMut(&mut Self, CapturedSend, &mut Effects),
+        mut send: impl FnMut(&mut Self, u64, Box<CapturedSend>, &mut Effects),
     ) -> Effects {
         let Some(completions) = self.captures.take_finished() else {
             return Effects::default();
@@ -159,12 +159,11 @@ impl Service {
                     }
                 }
                 PendingCaptureKind::SendAttach {
-                    client,
-                    request,
-                    thread_id,
-                    mut pre_attached,
+                    send: mut message,
                     visual_shares,
                 } => {
+                    let thread_id = &message.thread_id;
+                    let pre_attached = &mut message.attached;
                     let now = unix_now();
                     let mut failed_outcome: Option<RequestOutcome> = None;
                     for (share, item) in visual_shares.iter().zip(comp.results) {
@@ -177,12 +176,12 @@ impl Service {
                         };
                         match item
                             .result
-                            .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e))
+                            .map_err(|e| self.reclassify_if_not_shared(thread_id, &capture_target, e))
                         {
                             Ok(CaptureOutcome::Captured(cap)) => {
                                 let is_display = share_kind_is_of_display(&share.kind);
                                 if !is_display {
-                                    self.share_cards().captured(&thread_id, &cap.target, &cap);
+                                    self.share_cards().captured(thread_id, &cap.target, &cap);
                                 }
                                 pre_attached.images.push(AttachedShareImage {
                                     kind: if is_display {
@@ -231,17 +230,8 @@ impl Service {
                             }
                         }
                     }
-                    send(
-                        self,
-                        CapturedSend {
-                            client,
-                            request: *request,
-                            thread_id,
-                            attached: pre_attached,
-                            refused: failed_outcome,
-                        },
-                        &mut effects,
-                    );
+                    message.refused = failed_outcome;
+                    send(self, comp.id, message, &mut effects);
                 }
             }
         }
@@ -251,13 +241,29 @@ impl Service {
         effects
     }
 
+    pub(in super::super) fn hold_captured_send(&mut self, id: u64, send: Box<CapturedSend>) {
+        self.captures.hold_send(id, send);
+    }
+
+    pub(in super::super) fn take_captured_send(&mut self, id: u64, effects: &mut Effects) -> Option<CapturedSend> {
+        let pending = self.captures.take_pending(id)?;
+        if let Some(reason) = pending.cancelled_reason {
+            self.finish_cancelled_capture(pending.kind, &reason, effects);
+            return None;
+        }
+        let PendingCaptureKind::SendAttach { send, .. } = pending.kind else {
+            return None;
+        };
+        Some(*send)
+    }
+
     fn finish_cancelled_capture(&mut self, kind: PendingCaptureKind, reason: &str, effects: &mut Effects) {
         // Drop cached baselines because the worker may have cached a frame the harness never received.
         let cancelled_thread = match &kind {
             PendingCaptureKind::McpShare { thread_id, .. }
             | PendingCaptureKind::McpZoom { thread_id, .. }
-            | PendingCaptureKind::PostInput { thread_id, .. }
-            | PendingCaptureKind::SendAttach { thread_id, .. } => thread_id.clone(),
+            | PendingCaptureKind::PostInput { thread_id, .. } => thread_id.clone(),
+            PendingCaptureKind::SendAttach { send, .. } => send.thread_id.clone(),
         };
         if !matches!(kind, PendingCaptureKind::McpZoom { .. }) {
             self.drop_thread_capture_sessions(&cancelled_thread);
@@ -360,9 +366,9 @@ impl Service {
                     });
                 }
             }
-            PendingCaptureKind::SendAttach { client, .. } => {
+            PendingCaptureKind::SendAttach { send, .. } => {
                 effects.replies.push(PeerReply {
-                    peer_id: client.peer_id,
+                    peer_id: send.client.peer_id,
                     message: error_reply(ErrorCode::Cancelled, reason),
                     subscribe: None,
                 });

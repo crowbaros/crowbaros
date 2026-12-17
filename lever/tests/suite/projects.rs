@@ -1443,9 +1443,16 @@ fn queued_message_draining_after_move_still_routes_delayed_old_session_subagent(
     let mut saw_subagent_text = false;
     let mut saw_nested_text = false;
     let mut saw_turn3_done = false;
+    let mut deliveries = 0;
     let mut turn3_text = String::new();
     while !(saw_direct_done && saw_nested_done && saw_turn3_done) {
         let f = read_frame(&mut client).unwrap();
+        if f["event"] == "queued" && f["state"] == "sent" {
+            assert_eq!(f["queued"], q_reply["queued"]);
+            assert_eq!(f["thread"], tid);
+            assert_eq!(f["turn"], 2);
+            deliveries += 1;
+        }
         if f["event"] == "text" && f["turn"] == 3 {
             turn3_text.push_str(f["text"].as_str().unwrap());
         }
@@ -1508,6 +1515,8 @@ fn queued_message_draining_after_move_still_routes_delayed_old_session_subagent(
         .iter()
         .filter_map(|s| s["title"].as_str())
         .collect();
+    assert_eq!(deliveries, 1);
+    assert_eq!(resumed["turns"].as_array().unwrap().len(), 3);
     let turn3_subs = resumed["turns"][2]["subagents"].as_array().unwrap();
     assert_eq!(
         turn1_titles,

@@ -81,6 +81,14 @@ impl<'a> Recorded<'a> {
         self.store.projects()
     }
 
+    pub(super) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> bool {
+        self.check_catalog_folder(thread, folders).unwrap_or(false)
+    }
+
+    pub(super) fn check_catalog_folder(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        self.store.catalog_folder_matches(thread, folders)
+    }
+
     pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         self.store.reserved_project_folders()
     }
@@ -655,6 +663,10 @@ impl<'a> Recorded<'a> {
             self.store.harness_call_ids(thread_id).ok(),
             self.store.subagent_harness_session_ids(thread_id).ok(),
         )
+    }
+
+    pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
+        self.store.queued_folder(id)
     }
 
     pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {

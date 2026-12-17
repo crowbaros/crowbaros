@@ -1,3 +1,4 @@
+mod catalogs;
 mod projects;
 mod promotion;
 mod resume;

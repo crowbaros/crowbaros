@@ -17,10 +17,10 @@
 //! thread's act never falls back to a password.
 
 use super::Service;
-use super::wire::{Effects, PeerReply, RequestOutcome, mcp_result, unix_now};
+use super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
-use crate::store::RootAskRecord;
+use crate::store::{QueuedFolder, RootAskRecord};
 use crate::sys;
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
@@ -651,9 +651,24 @@ impl Service {
     /// The answer to a parked act goes to its thread as the thread's next
     /// message, which begins a turn once nothing else holds the thread.
     fn queue_root_answer(&mut self, thread_id: &str, text: &str, log: &mut Log) -> Effects {
-        if self.recorded().meta(thread_id).ok().flatten().is_none() {
+        let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return Effects::default();
-        }
+        };
+        let catalog_folder = self
+            .resolve_thread_instance(&meta)
+            .filter(|_| meta.cwd != default_cwd())
+            .and_then(|_| match self.session_catalog_folder(thread_id) {
+                Some(folder) => Some(QueuedFolder::Checked(folder)),
+                None if self.thread_harness(thread_id).is_some()
+                    || self
+                        .recorded()
+                        .reserved_project_folders()
+                        .is_ok_and(|roots| roots.is_empty()) =>
+                {
+                    Some(QueuedFolder::Unchecked)
+                }
+                None => None,
+            });
         let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             _ => 0,
@@ -661,6 +676,7 @@ impl Service {
         self.queue(
             super::queue::QueuedMessage {
                 peer_id: None,
+                catalog_folder,
                 thread_id,
                 turn,
                 text,

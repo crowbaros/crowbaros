@@ -17,9 +17,8 @@ mod tests;
 use crate::actions::ActionPermission;
 use crate::discovery::SessionDiscoverer;
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, EffortTarget, FirstTitleTiming, Harness, HarnessCapabilities,
-    HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
-    ModelCatalog, TurnOutcome,
+    Departing, EffortSelector, EffortTarget, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand,
+    HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, TurnOutcome,
 };
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
@@ -267,7 +266,6 @@ pub(crate) struct ClaudeHarness {
     signed_in_as: Option<String>,
     cached_catalog: Option<ModelCatalog>,
     cached_commands: Option<Vec<HarnessCommand>>,
-    model_efforts: HashMap<String, Vec<EffortOption>>,
     wanted_probe_models: bool,
     probing_models: bool,
     /// The working directory the last probe for Models was asked for.
@@ -361,7 +359,6 @@ impl ClaudeHarness {
             signed_in_as: None,
             cached_catalog: None,
             cached_commands: None,
-            model_efforts: HashMap::new(),
             wanted_probe_models: false,
             probing_models: false,
             probe_cwd: String::new(),
@@ -654,10 +651,6 @@ impl Harness for ClaudeHarness {
 
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
         self.session_efforts.get(session_id)
-    }
-
-    fn catalog_efforts(&self, model: &str) -> Option<&[EffortOption]> {
-        Some(self.model_efforts.get(model).map_or(&[], Vec::as_slice))
     }
 
     fn opening_session(&self) -> bool {

@@ -104,7 +104,7 @@ impl Service {
         self.peers.request_sender = Some(sender);
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
         self.peers.request_sender = None;
-        outcome.broadcasts.extend(self.drain_queues(log));
+        outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
         outcome.broadcasts.extend(self.activity_changed());
@@ -271,16 +271,8 @@ impl Service {
                 "Only the person can choose delegation settings.",
             );
         }
-        let selection = match &request {
-            ClientRequest::SetMode { thread, mode } => Some((thread, None, Some(mode.as_str()))),
-            ClientRequest::SetModel { thread, instance, .. } => Some((thread, instance.as_deref(), None)),
-            ClientRequest::SetEffort { thread, .. } | ClientRequest::RegenerateTitle { thread } => {
-                Some((thread, None, None))
-            }
-            _ => None,
-        };
-        if let Some((thread, instance, mode)) = selection
-            && let Err((code, message)) = self.check_review_selection(thread, instance, mode, None, !from_thread)
+        if let ClientRequest::RegenerateTitle { thread } = &request
+            && let Err((code, message)) = self.check_review_selection(thread, None, None, None, !from_thread)
         {
             return error_outcome(code, &message);
         }
@@ -306,7 +298,6 @@ impl Service {
                     Some(wait.answer),
                 ),
             },
-            ClientRequest::SetMode { thread, mode } => self.handle_set_mode(peer_id, &thread, &mode, log),
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
@@ -352,7 +343,13 @@ impl Service {
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
-            ClientRequest::Send { .. } | ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => {
+            ClientRequest::Send { .. }
+            | ClientRequest::Resume { .. }
+            | ClientRequest::Models { .. }
+            | ClientRequest::Efforts { .. }
+            | ClientRequest::SetModel { .. }
+            | ClientRequest::SetMode { .. }
+            | ClientRequest::SetEffort { .. } => {
                 let client = SendClient {
                     peer_id,
                     caller: if from_thread {
@@ -368,7 +365,6 @@ impl Service {
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
-            ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
             ClientRequest::ReviewParent { .. }
             | ClientRequest::ReviewEvidence { .. }
             | ClientRequest::Recheck { .. }
@@ -434,15 +430,9 @@ impl Service {
             ClientRequest::SetFreeModels { instance, enabled } => {
                 self.handle_set_free_models(instance.as_deref(), enabled, log)
             }
-            ClientRequest::SetModel {
-                thread,
-                model,
-                instance,
-            } => self.handle_set_model_request(peer_id, &thread, instance.as_deref(), &model, log),
             ClientRequest::Commands { thread, instance } => {
                 self.handle_commands(thread.as_deref(), instance.as_deref(), log)
             }
-            ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
             ClientRequest::Instances => self.handle_instances(peer_id, is_person),
             ClientRequest::CheckInstances { id } => self.handle_check_instances(peer_id, is_person, id.as_deref()),
             ClientRequest::AddInstance { instance, secrets } => self.handle_add_instance(instance, secrets, log),

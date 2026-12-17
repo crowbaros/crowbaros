@@ -9,7 +9,7 @@ use super::wire::{
 };
 use super::{SendCaller, SendClient, Service};
 use crate::log::Log;
-use crate::store::QueuedRecord;
+use crate::store::{QueuedFolder, QueuedRecord};
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, share_kind_is_use,
@@ -17,6 +17,7 @@ use crowbar_protocol::lever::{
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
+    pub(super) catalog_folder: Option<QueuedFolder>,
     pub(super) thread_id: &'a str,
     pub(super) turn: u64,
     pub(super) text: &'a str,
@@ -71,6 +72,7 @@ impl Service {
     ) -> RequestOutcome {
         let PendingTurnInput {
             request,
+            catalog_folder,
             thread_id,
             meta,
             text,
@@ -181,6 +183,7 @@ impl Service {
             .is_some_and(crate::harness::Harness::requires_steer_confirmation);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
+            catalog_folder,
             turn_number: turn,
             text,
             context: None,
@@ -333,6 +336,7 @@ impl Service {
     ) -> RequestOutcome {
         let PendingTurnInput {
             request,
+            catalog_folder,
             thread_id,
             meta,
             text,
@@ -429,6 +433,7 @@ impl Service {
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(client.peer_id),
+                catalog_folder,
                 thread_id,
                 turn,
                 text,
@@ -542,6 +547,7 @@ impl Service {
     pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
         let QueuedMessage {
             peer_id,
+            catalog_folder,
             thread_id,
             turn,
             text,
@@ -566,6 +572,7 @@ impl Service {
             .flatten();
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
+            catalog_folder,
             turn_number: turn,
             text,
             context: None,

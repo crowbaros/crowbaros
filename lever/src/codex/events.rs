@@ -672,7 +672,6 @@ impl Codex {
             Some(Work::Probe(_)) => {
                 if let Some(Work::Probe(cwd)) = p.work.take() {
                     p.access = Some(access);
-                    p.report_model_efforts();
                     p.events.push(Event::ModelsProbed {
                         cwd,
                         result: Ok(p.catalog()),
@@ -819,7 +818,6 @@ impl Codex {
         p.session = Some(sid.into());
         p.loading = None;
         let afresh = matches!(p.work.take(), Some(Work::Open { recovered: true, .. }));
-        p.report_model_efforts();
         let ready = Event::SessionReady {
             thread_id: p.thread.clone(),
             session_id: sid.into(),

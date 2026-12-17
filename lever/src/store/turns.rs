@@ -2,6 +2,7 @@
 
 use super::Store;
 use super::records::*;
+use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{ActState, QueuedState, RequestState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
@@ -30,8 +31,16 @@ pub(crate) struct NewSteer<'a> {
     pub(crate) now: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum QueuedFolder {
+    Checked(FolderFingerprint),
+    Unchecked,
+}
+
 pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) thread_id: &'a str,
+    pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
     pub(crate) text: &'a str,
     pub(crate) context: Option<&'a str>,
@@ -398,9 +407,7 @@ impl Store {
     pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<(), String> {
         self.all_or_none("record accepted steer", || {
             self.insert_steer(steer)?;
-            self.conn
-                .execute("DELETE FROM queued WHERE id = ?1", params![queued_id])
-                .map_err(|e| format!("could not remove steering reservation: {e}"))?;
+            self.delete_queued(queued_id, None)?;
             Ok(())
         })
     }
@@ -671,6 +678,7 @@ impl Store {
     pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
         let NewQueuedTurn {
             thread_id,
+            catalog_folder,
             turn_number,
             text,
             context,
@@ -704,6 +712,12 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
+            if let Some(folder) = catalog_folder {
+                let value = serde_json::to_string(&folder).map_err(|_| "could not encode the queued folder")?;
+                self.conn
+                    .execute("INSERT INTO meta (key, value) VALUES ('queued_folder:' || ?1, ?2)", params![id, value])
+                    .map_err(|e| format!("could not save the queued folder: {e}"))?;
+            }
             self.touch_thread(thread_id, now)
         })?;
         Ok(QueuedRecord {
@@ -717,6 +731,17 @@ impl Store {
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             documents: documents.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
         })
+    }
+
+    pub(crate) fn queued_folder(&self, id: &str) -> Result<Option<QueuedFolder>, String> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key='queued_folder:' || ?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(|e| format!("could not read the queued folder: {e}"))?
+            .map(|value| serde_json::from_str(&value).map_err(|_| "could not decode the queued folder".to_owned()))
+            .transpose()
     }
 
     pub(crate) fn queued_threads(&self) -> Result<Vec<String>, String> {
@@ -785,13 +810,24 @@ impl Store {
     /// Takes a message that waits out of the record, as when it goes as its
     /// own turn or the person takes it back. Says whether one waited.
     pub fn remove_queued(&self, thread_id: &str, id: &str) -> Result<bool, String> {
+        self.all_or_none("take the queued message back", || {
+            self.delete_queued(id, Some(thread_id))
+        })
+    }
+
+    fn delete_queued(&self, id: &str, waiting_in: Option<&str>) -> Result<bool, String> {
         let removed = self
             .conn
             .execute(
-                "DELETE FROM queued WHERE thread_id = ?1 AND id = ?2 AND state = 'queued'",
-                params![thread_id, id],
+                "DELETE FROM queued WHERE id = ?1 AND (?2 IS NULL OR (thread_id = ?2 AND state = 'queued'))",
+                params![id, waiting_in],
             )
             .map_err(|e| format!("could not take the queued message out: {e}"))?;
+        if removed > 0 {
+            self.conn
+                .execute("DELETE FROM meta WHERE key='queued_folder:' || ?1", [id])
+                .map_err(|e| format!("could not forget the queued folder: {e}"))?;
+        }
         Ok(removed > 0)
     }
 
@@ -816,10 +852,7 @@ impl Store {
 
     /// Takes a message that went as its own turn out of the record.
     pub fn forget_queued(&self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM queued WHERE id = ?1", params![id])
-            .map_err(|e| format!("could not forget the queued message: {e}"))?;
-        Ok(())
+        self.all_or_none("forget the queued message", || self.delete_queued(id, None).map(|_| ()))
     }
 
     /// Drops what waits behind a thread's turn (or, with none, all it has

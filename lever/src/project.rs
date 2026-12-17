@@ -1,7 +1,7 @@
 pub(crate) mod copies;
 mod folders;
 
-pub(crate) use folders::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectTarget};
+pub(crate) use folders::{CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectTarget};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::collections::BTreeSet;

@@ -9,8 +9,8 @@ use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::{PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
 use crowbar_protocol::lever::{
-    DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState,
-    InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire, ProjectDelegation,
+    DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceModelsConfig,
+    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire, ProjectDelegation,
 };
 
 impl Service {
@@ -28,8 +28,7 @@ impl Service {
 
     /// Whether an instance supports free hosted Models and has them turned on.
     pub(super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
-        self.instance_config(instance_id)
-            .is_some_and(|i| factory::describe(i.kind).supports_free_hosted_models && i.free_hosted_models)
+        self.instance_config(instance_id).is_some_and(offers_free_hosted_models)
     }
 
     pub(super) fn background_compaction_for(&self, instance_id: &str) -> Option<bool> {
@@ -529,51 +528,63 @@ impl Service {
         include_hidden: bool,
     ) -> Vec<ModelInfo> {
         let cfg = self.instance_config(instance_id).map(|i| &i.models);
-        let mut models: Vec<ModelInfo> = catalog
-            .models
-            .iter()
-            .map(|m| ModelInfo {
-                id: m.id.clone(),
-                name: m.name.clone(),
-                provider: m.provider.as_ref().map(|(id, _)| id.clone()),
-                provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
-                starred: false,
-                added: false,
-            })
-            .collect();
-        let Some(cfg) = cfg else {
-            return models;
-        };
-        for added in &cfg.added {
-            if !models.iter().any(|m| m.id == added.id) {
-                models.push(ModelInfo {
-                    id: added.id.clone(),
-                    name: added.name.clone(),
-                    provider: added.provider.clone(),
-                    provider_name: added.provider_name.clone(),
-                    starred: false,
-                    added: true,
-                });
-            }
-        }
-        if !include_hidden && !cfg.hidden.is_empty() {
-            models.retain(|m| !cfg.hidden.iter().any(|h| h == &m.id));
-        }
-        for m in &mut models {
-            if cfg.starred.iter().any(|s| s == &m.id) {
-                m.starred = true;
-            }
-        }
-        if !cfg.order.is_empty() {
-            let mut ordered = Vec::with_capacity(models.len());
-            for id in &cfg.order {
-                if let Some(pos) = models.iter().position(|m| &m.id == id) {
-                    ordered.push(models.remove(pos));
-                }
-            }
-            ordered.extend(models);
-            models = ordered;
-        }
-        models
+        customized_models(cfg, catalog, include_hidden)
     }
+}
+
+pub(super) fn offers_free_hosted_models(instance: &HarnessInstanceConfig) -> bool {
+    factory::describe(instance.kind).supports_free_hosted_models && instance.free_hosted_models
+}
+
+pub(super) fn customized_models(
+    cfg: Option<&InstanceModelsConfig>,
+    catalog: &ModelCatalog,
+    include_hidden: bool,
+) -> Vec<ModelInfo> {
+    let mut models: Vec<ModelInfo> = catalog
+        .models
+        .iter()
+        .map(|m| ModelInfo {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            provider: m.provider.as_ref().map(|(id, _)| id.clone()),
+            provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
+            starred: false,
+            added: false,
+        })
+        .collect();
+    let Some(cfg) = cfg else {
+        return models;
+    };
+    for added in &cfg.added {
+        if !models.iter().any(|m| m.id == added.id) {
+            models.push(ModelInfo {
+                id: added.id.clone(),
+                name: added.name.clone(),
+                provider: added.provider.clone(),
+                provider_name: added.provider_name.clone(),
+                starred: false,
+                added: true,
+            });
+        }
+    }
+    if !include_hidden && !cfg.hidden.is_empty() {
+        models.retain(|m| !cfg.hidden.iter().any(|h| h == &m.id));
+    }
+    for m in &mut models {
+        if cfg.starred.iter().any(|s| s == &m.id) {
+            m.starred = true;
+        }
+    }
+    if !cfg.order.is_empty() {
+        let mut ordered = Vec::with_capacity(models.len());
+        for id in &cfg.order {
+            if let Some(pos) = models.iter().position(|m| &m.id == id) {
+                ordered.push(models.remove(pos));
+            }
+        }
+        ordered.extend(models);
+        models = ordered;
+    }
+    models
 }

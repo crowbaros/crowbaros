@@ -40,7 +40,7 @@ pub(super) enum Progress {
     Verified {
         session_id: String,
         effort: String,
-        catalog: super::format::ParsedCatalog,
+        catalog: crate::harness::ModelCatalog,
     },
     Forward,
 }
@@ -50,7 +50,7 @@ pub(super) struct Review {
     id: String,
     request: String,
     resolved: String,
-    catalog: Option<super::format::ParsedCatalog>,
+    catalog: Option<crate::harness::ModelCatalog>,
     step: Step,
 }
 

@@ -22,10 +22,11 @@ use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LIST_THREADS,
-    TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD,
-    TOOL_READ_TREE, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SET_WAIT,
-    TOOL_TASK_RESULT, TOOL_TYPE, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LIST_HARNESSES,
+    TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION,
+    TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT,
+    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SET_WAIT, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_WAIT, TOOL_WAIT_THREAD,
+    TOOL_ZOOM,
 };
 
 /// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
@@ -55,6 +56,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_READ_THREAD,
     TOOL_LIST_THREADS,
     TOOL_WAIT_THREAD,
+    TOOL_LIST_HARNESSES,
     TOOL_REVIEW_TARGETS,
     TOOL_TASK_RESULT,
 ];
@@ -930,6 +932,27 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": TOOL_LIST_HARNESSES,
+            "description": "Find enabled harnesses and exact Model, provider, Effort and mode IDs in this thread's folder. Search the full catalog with words such as Gemini Neon 8 High. A focused search checks unknown Efforts. Use review_targets for delegated work.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "search": { "type": "string", "maxLength": 256 },
+                    "instance": { "type": "string", "description": "Exact enabled harness instance ID." },
+                    "start_instance": { "type": "string", "description": "Continue with next_instance from the previous page, keeping the same search. Omit instance." },
+                    "refresh": { "type": "boolean", "default": false, "description": "Ask the harness for a fresh catalog." },
+                    "include_hidden": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
             "name": TOOL_LIST_THREADS,
             "description": "List this thread and available threads in its project. Without a project, only this thread is visible. Up to 64 KiB per page, most recently updated first.",
             "inputSchema": {
@@ -1623,7 +1646,12 @@ mod tests {
     fn thread_reading_tools_are_registered_read_only_and_auto_allowed() {
         let defs = tool_definitions();
         let arr = defs.as_array().unwrap();
-        for tool in [TOOL_READ_THREAD, TOOL_LIST_THREADS, TOOL_WAIT_THREAD] {
+        for tool in [
+            TOOL_READ_THREAD,
+            TOOL_LIST_THREADS,
+            TOOL_WAIT_THREAD,
+            TOOL_LIST_HARNESSES,
+        ] {
             let def = arr
                 .iter()
                 .find(|t| t["name"].as_str() == Some(tool))

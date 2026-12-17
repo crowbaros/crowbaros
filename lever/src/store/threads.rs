@@ -2397,6 +2397,9 @@ impl Store {
     pub fn delete_thread(&self, thread: &str, now: i64) -> Result<(), String> {
         self.all_or_none("delete thread", || {
             self.conn
+                .execute("DELETE FROM meta WHERE key IN (SELECT 'queued_folder:' || id FROM queued WHERE thread_id=?1)", [thread])
+                .map_err(|e| format!("could not forget the thread's queued folders: {e}"))?;
+            self.conn
                 .execute(
                     "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
                      SELECT COALESCE(session_instance, harness_instance, ?3), harness_session_id, 'deleted', ?2, NULL, session_continuation_key \

@@ -1635,6 +1635,33 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
 }
 
 #[test]
+fn terminal_efforts_use_the_same_folder_as_models_and_reuse_the_offer() {
+    let lab = Lab::with_script(json!({
+        "models": [
+            {"id":"work/one","name":"One","efforts":["low"]},
+            {"id":"work/two","name":"Two","efforts":["high"]}
+        ],
+        "default_model":"work/one",
+        "turns":[]
+    }));
+    assert_eq!(lab.run(&["models"], "").status, 0);
+    for model in ["work/one", "work/two", "work/two"] {
+        let result = lab.run(&["efforts", model], "");
+        assert_eq!(result.status, 0, "{result:?}");
+        assert!(result.out.contains(if model == "work/one" { "low" } else { "high" }));
+    }
+    let dirs: Vec<_> = lab
+        .rpc_messages()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["method"] == "session/new")
+        .map(|entry| entry["params"]["cwd"].clone())
+        .collect();
+    assert_eq!(dirs.len(), 2);
+    assert!(dirs.iter().all(|cwd| *cwd == json!(lab.directory)));
+}
+
+#[test]
 fn reviewers_include_project_models_without_a_global_sign_in() {
     check_reviewers(false);
 }

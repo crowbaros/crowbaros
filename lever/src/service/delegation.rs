@@ -1,9 +1,11 @@
 use super::Service;
+use super::catalog::CatalogDirectory;
 use super::decode::ReviewCaller;
-use super::instances::{ProjectCheck, ReviewFolders};
-use super::wire::{RequestOutcome, error_outcome};
+use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
+use super::wire::{RequestOutcome, default_cwd, error_outcome};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
+use crate::project::FolderFingerprint;
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
@@ -346,12 +348,44 @@ impl Service {
             .collect())
     }
 
+    fn review_directory<'a>(
+        &self,
+        thread: Option<&str>,
+        cwd: &'a str,
+        result: &'a ProjectResult,
+    ) -> Result<CatalogDirectory<'a>, RequestOutcome> {
+        let folders = match &result.destination {
+            Some(Ok(folders))
+                if thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
+                    && result.folder().is_none_or(|folder| {
+                        folders
+                            .first()
+                            .is_none_or(|checked| checked.path == folder.cwd && checked.identity == folder.identity)
+                    }) =>
+            {
+                Some(folders.as_slice())
+            }
+            None if self
+                .recorded()
+                .reserved_project_folders()
+                .is_ok_and(|roots| roots.is_empty()) =>
+            {
+                None
+            }
+            _ => return Err(refused(ReviewStatus::ProjectUnavailable.label())),
+        };
+        Ok(CatalogDirectory {
+            cwd: Some(cwd),
+            folders,
+        })
+    }
+
     fn review_choice(
         &self,
         instance: &str,
         model: &str,
         effort: &str,
-        cwd: &str,
+        directory: CatalogDirectory<'_>,
         limits: &[&ProjectDelegation],
     ) -> Result<ReviewChoice, RequestOutcome> {
         self.review_permission(instance, Some(limits))
@@ -359,7 +393,7 @@ impl Service {
         let Some(inst) = self.instance_config(instance) else {
             return Ok(ReviewChoice::Unavailable("There is no such harness."));
         };
-        let target = self.review_target(inst, cwd, true, Some(limits));
+        let target = self.review_target(inst, directory, true, Some(limits));
         if target.status != ReviewStatus::Available {
             return Ok(ReviewChoice::Unavailable(target.status.label()));
         }
@@ -439,35 +473,35 @@ impl Service {
         request: &ReviewGroup,
         parent: &ThreadMeta,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
         folder: &ReviewFolder,
-    ) -> Result<Vec<ReviewPlan>, RequestOutcome> {
-        let limits = self.review_limits(&request.thread, parent, &parent.cwd, false, folders, resolved)?;
+    ) -> Result<(Vec<ReviewPlan>, Option<FolderFingerprint>), RequestOutcome> {
+        let limits = self.review_limits(&request.thread, parent, &parent.cwd, false, folders, result.matches())?;
+        let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let mut plans = Vec::new();
         let mut refusals = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
-            let plan =
-                match self.review_choice(&choice.instance, &choice.model, &choice.effort, &parent.cwd, &limits)? {
-                    ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
-                        self.research_continuation(request, child, folder, &choice.instance, name)?
-                    }
-                    ReviewChoice::Available(name) => ReviewPlan::Launch {
-                        child: format!("t-{}", crate::sys::random_hex(6)),
-                        continuation_key: self
-                            .continuation_key_for_instance(&choice.instance)
-                            .filter(|key| factory::private_review_store(key)),
-                        name,
-                    },
-                    ReviewChoice::Unavailable(reason) => {
-                        refusals.push(format!(
-                            "{} {} ({}): {reason}",
-                            request.kind().label(),
-                            index + 1,
-                            choice.instance
-                        ));
-                        ReviewPlan::Refused(reason)
-                    }
-                };
+            let plan = match self.review_choice(&choice.instance, &choice.model, &choice.effort, directory, &limits)? {
+                ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
+                    self.research_continuation(request, child, folder, &choice.instance, name)?
+                }
+                ReviewChoice::Available(name) => ReviewPlan::Launch {
+                    child: format!("t-{}", crate::sys::random_hex(6)),
+                    continuation_key: self
+                        .continuation_key_for_instance(&choice.instance)
+                        .filter(|key| factory::private_review_store(key)),
+                    name,
+                },
+                ReviewChoice::Unavailable(reason) => {
+                    refusals.push(format!(
+                        "{} {} ({}): {reason}",
+                        request.kind().label(),
+                        index + 1,
+                        choice.instance
+                    ));
+                    ReviewPlan::Refused(reason)
+                }
+            };
             plans.push(plan);
         }
         let count = plans.len() - refusals.len();
@@ -475,7 +509,7 @@ impl Service {
             return Err(refused(&refusals.join("\n")));
         }
         self.review_capacity(&request.thread)?.require(count)?;
-        Ok(plans)
+        Ok((plans, directory.folders.map(FolderFingerprint::checked)))
     }
 
     pub(super) fn review_prompt_allowed(
@@ -484,8 +518,9 @@ impl Service {
         instance: &str,
         session: &ReviewSession,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
+        let resolved = result.matches();
         let record = self.recorded();
         let (source, assigned_instance) = record
             .review_thread(child)
@@ -505,7 +540,14 @@ impl Service {
             let parent = self.review_parent(&source.thread)?;
             self.review_limits(&source.thread, &parent, &session.cwd, true, folders, resolved)?
         };
-        match self.review_choice(instance, &session.model, &session.effort, &session.cwd, &limits)? {
+        let parent = (!source.independent).then_some(source.thread.as_str());
+        let directory = self.review_directory(parent, &session.cwd, result)?;
+        if session.cwd != default_cwd()
+            && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
+        {
+            return Err(refused("The review session is no longer in the checked folder."));
+        }
+        match self.review_choice(instance, &session.model, &session.effort, directory, &limits)? {
             ReviewChoice::Available(_) => Ok(()),
             ReviewChoice::Unavailable(message) => Err(refused(message)),
         }
@@ -731,8 +773,14 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let rules = self.project_delegation();
-        if rules.is_empty() || self.delegation_settings().is_none() {
-            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]));
+        if self.delegation_settings().is_none()
+            || (rules.is_empty()
+                && self
+                    .recorded()
+                    .reserved_project_folders()
+                    .is_ok_and(|roots| roots.is_empty()))
+        {
+            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]), None);
         }
         if let Err(outcome) = self.instances_for_query(instance.as_deref()) {
             return outcome;
@@ -766,13 +814,16 @@ impl Service {
         instance: Option<&str>,
         cwd: &str,
         rules: &[ProjectDelegation],
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
     ) -> RequestOutcome {
         let parent = match self.review_parent(thread) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
-        let limits = resolved
+        let directory = self.review_directory(Some(thread), cwd, result).ok();
+        let limits = result
+            .matches()
+            .filter(|_| directory.is_some())
             .filter(|matches| matches.len() == rules.len() && parent.cwd == cwd && self.project_delegation() == rules)
             .map(|matches| {
                 rules
@@ -781,7 +832,13 @@ impl Service {
                     .filter_map(|(rule, applies)| applies.then_some(rule))
                     .collect::<Vec<_>>()
             });
-        self.review_targets(thread, instance, parent, limits.as_deref())
+        self.review_targets(
+            thread,
+            instance,
+            parent,
+            limits.as_deref(),
+            directory.and_then(|dir| dir.folders),
+        )
     }
 
     fn review_targets(
@@ -790,7 +847,12 @@ impl Service {
         instance: Option<&str>,
         parent: ThreadMeta,
         limits: Option<&[&ProjectDelegation]>,
+        folders: Option<&[crate::project::Folder]>,
     ) -> RequestOutcome {
+        let directory = CatalogDirectory {
+            cwd: Some(&parent.cwd),
+            folders,
+        };
         let compatible = match self.review_access_fits(thread, &parent) {
             Ok(fits) => fits,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -801,7 +863,7 @@ impl Service {
         };
         let targets = instances
             .iter()
-            .map(|inst| self.review_target(inst, &parent.cwd, compatible, limits))
+            .map(|inst| self.review_target(inst, directory, compatible, limits))
             .collect();
         let reply = Reply::ReviewTargets {
             thread: thread.into(),
@@ -843,13 +905,13 @@ impl Service {
     fn review_target(
         &self,
         inst: &HarnessInstanceConfig,
-        cwd: &str,
+        directory: CatalogDirectory<'_>,
         compatible: bool,
         limits: Option<&[&ProjectDelegation]>,
     ) -> ReviewTarget {
         let instance = self.instance_status(inst);
         let supported = factory::review_efforts(inst, instance.version.as_deref());
-        let (status, models) = match self.review_models(inst, cwd, limits, instance.state, supported) {
+        let (status, models) = match self.review_models(inst, directory, limits, instance.state, supported) {
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
             Ok(models) if !supported.is_empty() => (ReviewStatus::Available, models),
@@ -878,7 +940,7 @@ impl Service {
     fn review_models(
         &self,
         inst: &HarnessInstanceConfig,
-        cwd: &str,
+        directory: CatalogDirectory<'_>,
         limits: Option<&[&ProjectDelegation]>,
         state: InstanceState,
         supported: &[&str],
@@ -888,9 +950,9 @@ impl Service {
         }
         self.review_permission(&inst.id, limits)?;
         let instance = &inst.id;
-        let dir = self.models_dir(instance, Some(cwd));
+        let dir = self.models_dir(instance, directory.cwd);
         let catalog = self
-            .model_catalog(instance, &dir)
+            .matching_model_catalog(instance, &dir, directory.folders)
             .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
         match state {
             InstanceState::Off => return Err(ReviewStatus::Off),
@@ -915,15 +977,13 @@ impl Service {
             .into_iter()
             .filter(|m| !m.added && (supported.is_empty() || factory::review_model(inst.kind, &m.id)))
             .map(|m| ReviewModel {
-                efforts: self
-                    .effort_levels(instance, &crate::harness::EffortTarget::new(&dir, &m.id))
-                    .map(|levels| {
-                        levels
-                            .iter()
-                            .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
-                            .map(|level| level.id.clone())
-                            .collect()
-                    }),
+                efforts: self.effort_levels(instance, &dir, &m.id).map(|levels| {
+                    levels
+                        .iter()
+                        .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
+                        .map(|level| level.id.clone())
+                        .collect()
+                }),
                 id: m.id,
             })
             .filter(|model| supported.is_empty() || model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))

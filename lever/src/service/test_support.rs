@@ -378,6 +378,17 @@ impl Service {
         self.capture_ready(log).into()
     }
 
+    pub fn check_catalog_choice_for_test(
+        peer: u64,
+        instance: &str,
+        cwd: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> impl FnMut(&mut Self, &mut Log) -> std::task::Poll<Result<(), RequestOutcome>> + use<> {
+        let mut choice = super::catalog::CatalogChoice::new(instance, cwd, Some(model), effort, None);
+        move |service, log| choice.validate(service, peer, None, log).map_err(Into::into)
+    }
+
     pub fn thread_harness_stale(&self, thread: &str) -> bool {
         self.slot_is_stale(&HarnessKey::Thread(thread.into()))
     }

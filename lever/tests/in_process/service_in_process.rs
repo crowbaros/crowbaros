@@ -2,6 +2,7 @@
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
 mod bridge_reviews;
+mod catalog;
 mod copies;
 mod history;
 mod review_returns;
@@ -628,6 +629,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     );
 
     let catalog = ModelCatalog {
+        efforts: Default::default(),
         supported: true,
         models: vec![
             ModelOption {
@@ -997,7 +999,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
             &mut log,
         )
         .reply
-        .unwrap();
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
     assert_eq!(sent2["turn"], 2);
     let ensure_calls = handle.take_calls();
     assert!(ensure_calls.iter().any(|c| matches!(
@@ -1357,6 +1359,7 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
         session_id: "s-1".into(),
         afresh: false,
         catalog: Some(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: vec![
                 ModelOption {
@@ -1539,6 +1542,7 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
         session_id: "s-1".into(),
         afresh: false,
         catalog: Some(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: vec![ModelOption {
                 id: "acme/a".into(),
@@ -2728,13 +2732,15 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
     assert!(mp.reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "project-made");
 
-    let _ = svc.handle_request(
+    let send = svc.handle_request(
         1,
         false,
         false,
         &json!({ "op": "send", "thread": tid, "text": "after handoff" }),
         &mut log,
     );
+    assert!(send.reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["turn"], 2);
     handle.set_session_mode("s-2", "ask-first");
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: tid.clone(),
@@ -14530,6 +14536,7 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
         HarnessEvent::ModelsProbed {
             cwd: common::home_dir(),
             result: Ok(ModelCatalog {
+                efforts: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -14561,6 +14568,7 @@ fn an_idle_lever_with_no_harness_wakes_for_nothing() {
 
 fn one_model_catalog(id: &str) -> ModelCatalog {
     ModelCatalog {
+        efforts: Default::default(),
         supported: true,
         models: vec![ModelOption {
             id: id.into(),
@@ -14954,6 +14962,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
         handle.push_event(HarnessEvent::ModelsProbed {
             cwd: project.into(),
             result: Ok(ModelCatalog {
+                efforts: Default::default(),
                 supported,
                 models: vec![],
                 default_model: None,
@@ -15056,6 +15065,7 @@ fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: common::home_dir(),
         result: Ok(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: Vec::new(),
             default_model: None,
@@ -15719,6 +15729,7 @@ fn an_empty_directorys_models_are_read_again_and_the_homes_are_kept() {
         HarnessEvent::ModelsProbed {
             cwd: project.clone(),
             result: Ok(ModelCatalog {
+                efforts: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -15946,6 +15957,7 @@ fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: common::home_dir(),
         result: Ok(ModelCatalog {
+            efforts: Default::default(),
             supported: true,
             models: Vec::new(),
             default_model: None,

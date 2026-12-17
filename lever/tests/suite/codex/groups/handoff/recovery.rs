@@ -6,7 +6,11 @@ fn claims(db: &rusqlite::Connection) -> i64 {
 }
 
 fn failed_move(dir: &Path, other: &Path) -> (RunningLever, UnixStream, String, rusqlite::Connection) {
-    let (lever, mut peer, parent) = setup(dir, other);
+    failed_move_in(dir, other, Path::new("/tmp"))
+}
+
+fn failed_move_in(dir: &Path, other: &Path, cwd: &Path) -> (RunningLever, UnixStream, String, rusqlite::Connection) {
+    let (lever, mut peer, parent) = setup_in(dir, other, cwd);
     let task = call(&mut peer, review(&parent, "one", "part 1"));
     wait_until("the child to start", || dir.join("ready-1").exists());
     let mut watcher = handshake(&lever.person);
@@ -43,11 +47,188 @@ fn failed_move(dir: &Path, other: &Path) -> (RunningLever, UnixStream, String, r
     (lever, drawer, parent, db)
 }
 
+fn register_book(dir: &Path, book: &Path) {
+    let mut seed = start_with_instances(dir, Vec::new());
+    let mut surface = handshake(&seed.surface);
+    let opened = call(&mut surface, json!({"op":"open-project","path":book}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    seed.kill_and_wait();
+}
+
 #[test]
-fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
+fn a_retry_on_a_home_catalog_can_deliver_a_message_in_its_checked_folder() {
+    retry_on_home_catalog(Registration::BeforeQueue);
+}
+
+#[test]
+fn a_retry_on_a_home_catalog_cannot_deliver_an_unchecked_message_to_a_new_project() {
+    retry_on_home_catalog(Registration::BeforeRetry);
+}
+
+#[test]
+fn a_retry_queued_on_a_home_catalog_stays_put_if_the_project_is_registered_between_turns() {
+    retry_on_home_catalog(Registration::DuringDelivery);
+}
+
+enum Registration {
+    BeforeQueue,
+    BeforeRetry,
+    DuringDelivery,
+}
+
+fn retry_on_home_catalog(registration: Registration) {
+    use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
+
     let dir = TempDir::new();
     let other = TempDir::new();
+    let book = TempDir::new();
+    let chapter = book.0.join("Chapter");
+    std::fs::create_dir(&chapter).unwrap();
+    if matches!(registration, Registration::BeforeQueue) {
+        register_book(&dir.0, &book.0);
+    }
+    let (mut lever, _, parent, db) = failed_move_in(&dir.0, &other.0, &chapter);
+    lever.kill_and_wait();
+    if matches!(registration, Registration::BeforeRetry) {
+        register_book(&dir.0, &book.0);
+    }
+    let cfg = dir.0.join("target");
+    write_stub_account(&cfg, "person@example.org");
+    let rules = if matches!(registration, Registration::DuringDelivery) {
+        json!([{"contains":"First queued message","steps":[{
+            "step":"ask_user_question","id":"chapter","questions":[{
+                "header":"Chapter","question":"Which chapter?","multiSelect":false,
+                "options":[{"label":"One","description":"First"},{"label":"Two","description":"Second"}]
+            }]
+        }]}])
+    } else {
+        json!([])
+    };
+    let script = crate::common::write_script(&dir.0, &json!({"rules":rules}));
+    let destination = claude_instance_json("target", "Target", &script, None, Some(&cfg));
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0), destination]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instance_state(&mut peer, "target", "signed-in");
+    let models = call(&mut peer, json!({"op":"models","instance":"target"}));
+    assert_eq!(models["reply"], "models", "{models}");
+    select(&mut peer, &parent, "target", "default");
+    let mode = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":"full-access"}));
+    assert_eq!(mode["reply"], "mode-set", "{mode}");
+    let retry = call(&mut peer, json!({"op":"send","thread":parent,"text":"Retry this move"}));
+    assert_eq!(retry["reply"], "queued", "{retry}");
+    if matches!(registration, Registration::DuringDelivery) {
+        let question = read_until(&mut peer, |event| {
+            event["event"] == "request" && event["state"] == "waiting"
+        });
+        assert_eq!(question["thread"], parent);
+        assert_eq!(claims(&db), 1);
+        let mut drawer = handshake(&lever.surface);
+        let opened = call(&mut drawer, json!({"op":"open-project","path":book.0}));
+        assert_eq!(opened["reply"], "project-saved", "{opened}");
+        let answer = call(
+            &mut peer,
+            json!({"op":"answer","thread":parent,"request":question["request"],"answer":"option-1"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let events = turn_events(&mut peer, &parent, 3);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        let record = resume(&mut peer, &parent);
+        assert_eq!(claims(&db), 1);
+        assert_eq!(record["turns"].as_array().unwrap().len(), 3);
+        let waiting = &record["turns"][1]["queued"][0];
+        assert_eq!(waiting["queued"], retry["queued"], "{waiting}");
+        assert_eq!(waiting["state"], "queued");
+    } else if matches!(registration, Registration::BeforeQueue) {
+        assert!(claims(&db) > 0, "The original folder should allow the retry");
+        for turn in 3..=4 {
+            let events = turn_events(&mut peer, &parent, turn);
+            assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        }
+        let record = resume(&mut peer, &parent);
+        assert_eq!(record["session_instance"], "target");
+        assert_eq!(record["turns"][2]["message"], "First queued message");
+        assert_eq!(record["turns"][3]["message"], "Retry this move");
+    } else {
+        assert_eq!(claims(&db), 0);
+        let record = resume(&mut peer, &parent);
+        assert_eq!(record["turns"][1]["queued"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn a_persons_move_retry_keeps_a_checked_queue_in_the_same_subfolder() {
+    for replace in [false, true] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let book = TempDir::new();
+        let chapter = book.0.join("Chapter");
+        std::fs::create_dir(&chapter).unwrap();
+        register_book(&dir.0, &book.0);
+        let (_lever, mut drawer, parent, db) = failed_move_in(&dir.0, &other.0, &chapter);
+        if replace {
+            std::fs::rename(&chapter, book.0.join("Original")).unwrap();
+            std::fs::create_dir(&chapter).unwrap();
+        }
+        let retry = call(
+            &mut drawer,
+            json!({"op":"send","thread":parent,"text":"Retry this move"}),
+        );
+        assert_eq!(retry["reply"], "queued", "{retry}");
+        if replace {
+            assert_eq!(claims(&db), 0);
+            assert!(!other.0.join("parent-prompts").exists());
+        } else {
+            assert!(claims(&db) > 0);
+            wait_until("both checked messages to be delivered", || {
+                std::fs::read_to_string(other.0.join("parent-prompts")).is_ok_and(|text| text.lines().count() >= 2)
+            });
+            let received = prompts(&other.0);
+            assert!(received[0].contains("First queued message"));
+            assert!(received[1].contains("Retry this move"));
+        }
+    }
+}
+
+#[test]
+fn a_persons_move_retry_cannot_carry_an_unchecked_message_into_a_new_project() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let book = TempDir::new();
+    let (_lever, mut drawer, parent, db) = failed_move_in(&dir.0, &other.0, &book.0);
+    let opened = call(&mut drawer, json!({"op":"open-project","path":book.0}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    let retry = call(
+        &mut drawer,
+        json!({"op":"send","thread":parent,"text":"Retry this move"}),
+    );
+    assert_eq!(retry["reply"], "queued", "{retry}");
+    assert_eq!(claims(&db), 0);
+    let record = resume(&mut drawer, &parent);
+    let waiting = record["turns"][1]["queued"].as_array().unwrap();
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    assert!(waiting.iter().all(|row| row["state"] == "queued"));
+    assert!(!other.0.join("parent-prompts").exists());
+}
+
+#[test]
+fn opening_an_unrelated_project_does_not_stall_a_persons_queued_move_retry() {
+    retry_with_ready_group(true);
+}
+
+#[test]
+fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
+    retry_with_ready_group(false);
+}
+
+fn retry_with_ready_group(open_unrelated: bool) {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let unrelated = TempDir::new();
     let (lever, mut drawer, parent, db) = failed_move(&dir.0, &other.0);
+    if open_unrelated {
+        let opened = call(&mut drawer, json!({"op":"open-project","path":unrelated.0}));
+        assert_eq!(opened["reply"], "project-saved", "{opened}");
+    }
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let retry = call(
@@ -55,6 +236,7 @@ fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
         json!({"op":"send","thread":parent,"text":"Retry this move"}),
     );
     assert_eq!(retry["reply"], "queued", "{retry}");
+    assert!(claims(&db) > 0, "Lever left the first queued message waiting");
     wait_until("the retry, the queued message and the report", || {
         db.query_row("SELECT delivery='delivered' FROM task_groups", [], |row| {
             row.get::<_, bool>(0)

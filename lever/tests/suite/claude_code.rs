@@ -24,7 +24,13 @@ fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
     settings_path
 }
 
-fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>, config_dir: Option<&Path>) -> Value {
+pub(super) fn claude_instance_json(
+    id: &str,
+    name: &str,
+    script: &Path,
+    log: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> Value {
     let mut args = vec!["--script".to_string(), script.to_str().unwrap().to_string()];
     if let Some(log) = log {
         args.push("--log".to_string());
@@ -46,7 +52,7 @@ fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>,
     inst
 }
 
-fn write_stub_account(cfg_dir: &Path, email: &str) {
+pub(super) fn write_stub_account(cfg_dir: &Path, email: &str) {
     std::fs::create_dir_all(cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("account.json"),
@@ -60,7 +66,7 @@ fn write_stub_account(cfg_dir: &Path, email: &str) {
     .unwrap();
 }
 
-fn wait_for_instance_state(person: &mut UnixStream, id: &str, expected: &str) -> Value {
+pub(super) fn wait_for_instance_state(person: &mut UnixStream, id: &str, expected: &str) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         write_frame(person, &json!({ "op": "instances" })).unwrap();
@@ -1904,15 +1910,20 @@ fn parent_with_script(dir: &Path, config: Value) -> (RunningLever, UnixStream, S
     let (lever, mut peer) = configured_parent(dir, config);
     let cwd = dir.join("work");
     std::fs::create_dir(&cwd).unwrap();
+    let parent = start_review_parent(&mut peer, &cwd);
+    (lever, peer, parent)
+}
+
+fn start_review_parent(peer: &mut UnixStream, cwd: &Path) -> String {
     let sent = call(
-        &mut peer,
+        peer,
         json!({"op":"send","instance":"claude-code","mode":"full-access","cwd":cwd,"text":"Parent only"}),
     );
     let parent = sent["thread"].as_str().unwrap();
-    assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
-    assert_eq!(resume(&mut peer, parent)["mode"], "full-access");
-    call(&mut peer, json!({"op":"models","instance":"claude-code"}));
-    (lever, peer, parent.into())
+    assert_eq!(turn_events(peer, parent, 1).last().unwrap()["event"], "done");
+    assert_eq!(resume(peer, parent)["mode"], "full-access");
+    call(peer, json!({"op":"models","instance":"claude-code"}));
+    parent.into()
 }
 
 fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
@@ -2042,7 +2053,7 @@ fn claude_review_withholds_the_brief_when_any_check_fails() {
 
 #[test]
 fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
-    for change in ["policy", "missing", "replaced"] {
+    for change in ["policy", "missing", "replaced", "registered"] {
         let dir = TempDir::new();
         let (lever, mut peer, parent) = review_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
@@ -2060,6 +2071,10 @@ fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
             std::fs::create_dir(&work).unwrap();
         } else if change == "missing" {
             std::fs::remove_dir(work).unwrap();
+        } else if change == "registered" {
+            let mut drawer = handshake(&lever.surface);
+            let saved = call(&mut drawer, json!({"op":"open-project","path":work}));
+            assert_eq!(saved["reply"], "project-saved", "{saved}");
         } else {
             let changed = call(
                 &mut peer,
@@ -2071,6 +2086,51 @@ fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
         let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{task}");
         assert!(!live_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
+    }
+}
+
+#[test]
+fn claude_review_rechecks_the_working_subfolder_before_sending_a_persons_follow_up() {
+    for replaced in [false, true] {
+        let dir = TempDir::new();
+        let (lever, mut peer) = configured_parent(&dir.0, json!({"version":"2.1.345","rules":[]}));
+        let mut drawer = handshake(&lever.surface);
+        let book = dir.0.join("book");
+        let work = book.join("Chapter");
+        std::fs::create_dir_all(&work).unwrap();
+        let saved = call(&mut drawer, json!({"op":"open-project","path":book}));
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        let parent = start_review_parent(&mut peer, &work);
+        let receipt = review(&mut peer, &parent, "chapter");
+        let child = receipt["child"].as_str().unwrap();
+        let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+        assert_eq!(task["task"]["state"], "done", "{task}");
+        turn_events(&mut peer, &parent, 2);
+        let hold = dir.0.join("account/hold");
+        std::fs::write(&hold, "").unwrap();
+        let recheck = json!({"op":"recheck","thread":child,"task":receipt["task"],"text":"Check the ending"});
+        let sent = call(&mut drawer, recheck);
+        assert_eq!(sent["turn"], 2, "{sent}");
+        let log = dir.0.join("log");
+        common::wait_until("the second review checks its tools", || {
+            live_log_entries(&log).iter().filter(|v| v["text"] == "/cost").count() == 2
+        });
+        if replaced {
+            std::fs::rename(&work, dir.0.join("previous")).unwrap();
+            std::fs::create_dir(work).unwrap();
+        }
+        std::fs::remove_file(hold).unwrap();
+        let events = turn_events(&mut drawer, child, 2);
+        assert_eq!(
+            events.last().unwrap()["event"],
+            if replaced { "failed" } else { "done" },
+            "{events:?}"
+        );
+        let delivered = live_log_entries(&log)
+            .into_iter()
+            .filter(|v| v["text"] == "Check the ending")
+            .count();
+        assert_eq!(delivered, usize::from(!replaced));
     }
 }
 

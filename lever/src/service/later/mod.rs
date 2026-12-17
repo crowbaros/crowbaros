@@ -264,7 +264,7 @@ impl Service {
 
     /// How long until a wait on the clock comes, a turn a wait could not
     /// start is tried again, or Lever tries again to watch a thread's windows.
-    pub(super) fn later_next_timeout(&self) -> Option<Duration> {
+    pub(super) fn later_next_timeout(&self, checking: impl Fn(&str) -> bool) -> Option<Duration> {
         // Lever's first wake reads them, before it first polls.
         if !self.later.loaded {
             return None;
@@ -313,6 +313,9 @@ impl Service {
             take(START_RETRY);
         }
         for id in &self.later.pending {
+            if self.later.live.get(id).is_some_and(|live| checking(&live.thread_id)) {
+                continue;
+            }
             if let Some(at) = self.later.start_retry.get(id) {
                 take(at.saturating_duration_since(Instant::now()));
             } else if let Some(live) = self.later.live.get(id)

@@ -135,6 +135,18 @@ struct Inner {
 }
 
 impl Inner {
+    fn bind_session(&mut self, thread_id: &str, session_id: &str) {
+        if let Some(old) = self.thread_to_session.insert(thread_id.into(), session_id.into())
+            && old != session_id
+        {
+            self.session_to_thread.remove(&old);
+            self.session_models.remove(&old);
+            self.session_modes.remove(&old);
+            self.session_efforts.remove(&old);
+        }
+        self.session_to_thread.insert(session_id.into(), thread_id.into());
+    }
+
     fn apply_event(&mut self, event: &HarnessEvent) {
         match event {
             HarnessEvent::Initialized => self.initialized = true,
@@ -144,15 +156,7 @@ impl Inner {
                 current_model,
                 ..
             } => {
-                if let Some(old) = self.thread_to_session.insert(thread_id.clone(), session_id.clone())
-                    && old != *session_id
-                {
-                    self.session_to_thread.remove(&old);
-                    self.session_models.remove(&old);
-                    self.session_modes.remove(&old);
-                    self.session_efforts.remove(&old);
-                }
-                self.session_to_thread.insert(session_id.clone(), thread_id.clone());
+                self.bind_session(thread_id, session_id);
                 if let Some(m) = current_model {
                     self.session_models.insert(session_id.clone(), m.clone());
                 }
@@ -365,6 +369,7 @@ impl HarnessFactory for FakeHarnessFactory {
         Ok(Box::new(FakeHarness {
             handle: self.handle.clone(),
             owner: options.thread_id,
+            loading_history: None,
             exited: false,
             deferred: false,
             initialized: false,
@@ -386,6 +391,7 @@ impl HarnessFactory for FakeHarnessFactory {
 pub(crate) struct FakeHarness {
     handle: FakeHarnessHandle,
     owner: Option<String>,
+    loading_history: Option<String>,
     exited: bool,
     deferred: bool,
     initialized: bool,
@@ -535,6 +541,12 @@ impl Harness for FakeHarness {
                         HarnessEvent::SessionDeleted { thread_id, .. } => {
                             self.active_deletes.remove(thread_id);
                         }
+                        HarnessEvent::HistoryLoaded { thread_id, .. } => {
+                            if let Some(session_id) = self.loading_history.take() {
+                                g.bind_session(thread_id, &session_id);
+                            }
+                        }
+                        HarnessEvent::HistoryLoadFailed { .. } => self.loading_history = None,
                         _ => {}
                     }
                     g.apply_event(&ev);
@@ -672,6 +684,7 @@ impl Harness for FakeHarness {
         if !self.initialized || !g.capabilities.supports_load_session {
             return false;
         }
+        self.loading_history = Some(session_id.to_owned());
         g.calls.push(RecordedCall::LoadSessionHistory {
             thread_id: thread_id.to_string(),
             session_id: session_id.to_string(),

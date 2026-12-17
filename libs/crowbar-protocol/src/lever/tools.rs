@@ -75,6 +75,7 @@ pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
 pub const TOOL_READ_THREAD: &str = "read_thread";
 /// The read-only MCP tool that lists recorded threads in Lever.
 pub const TOOL_LIST_THREADS: &str = "list_threads";
+pub const TOOL_LIST_HARNESSES: &str = "list_harnesses";
 pub const TOOL_WAIT_THREAD: &str = "wait_thread";
 
 pub const THREAD_LINK_PREFIX: &str = "crowbar-thread://";
@@ -188,6 +189,7 @@ mod tests {
             (TOOL_READ_THREAD, "read_thread"),
             (TOOL_LIST_THREADS, "list_threads"),
             (TOOL_WAIT_THREAD, "wait_thread"),
+            (TOOL_LIST_HARNESSES, "list_harnesses"),
         ];
         for (name, expected) in names {
             assert_eq!(name, expected);

@@ -1214,6 +1214,9 @@ ACP today:
   current turn (and any outliving subagents or waiting requests on that
   session) finishes on the old session and Lever detaches that session once all
   of its work settles so the next turn opens in the project folder.
+- **Finding a Model.** `list_harnesses` finds the [harness choices](#list_harnesses) in the
+  calling thread's folder. It is read-only and allowed by default in Ask
+  first (`crowbar_list_harnesses`).
 - **Reading and waiting for a thread.**
   `list_threads` lists this thread and other available threads in the
   [same project](#who-can-read-a-thread). `read_thread` reads this thread
@@ -1460,7 +1463,11 @@ ACP today:
     `session/load`, records its replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
     resumes read straight from SQLite without starting the harness, and a
-    follow-up message continues the same harness session. The thread takes
+    follow-up message continues the same harness session. When projects
+    are registered and Models depend on the folder, Lever checks the
+    working folder before loading history. The session's Models and efforts
+    stay with that folder, including when a move to another harness needs
+    history from the original harness. The thread takes
     the session's Model and effort, except one the person chose for it before
     opening it, and keeps the mode it was found with: a mode is chosen for
     each message, and OpenCode reports its own default for a loaded session. A thread is not opened while it is being deleted. Deleting a thread deletes the harness's
@@ -2424,12 +2431,72 @@ for a review. See the checks for
 The [live council](../docs/development/lever-council-isolation-2026-12-14.md#two-live-councils)
 used a Codex parent with Opus, Neon and Astra. A Full access parent cannot
 lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
-A catalog entry alone cannot start a review. Lever verifies the session
-on each launch.
+When a project is registered, Lever checks the parent’s working folder
+before listing reviewers or using their saved Models and efforts. A new
+folder at the same path needs its own offers. A reviewer's session
+updates the choices for the folder checked at assignment. Before
+sending the brief, Lever checks the folder, session and current offers
+again. Recheck verifies the folder before reopening the reviewer and
+confirms the same assignment is still available and idle. A catalog
+entry alone cannot start a review.
+
+#### `list_harnesses`
+
+This MCP tool finds enabled harnesses and the choices they offer in the
+calling thread's folder. The caller must belong to a live turn. It cannot
+supply another thread or folder. A Stop, move, archive, deletion or loss
+of the session ends the lookup. Lever checks the project folder before
+probing, before checking unknown efforts and before returning choices.
+A moved or replaced project folder stops the search.
+For delegated work check `review_targets`
+in the parent thread. A catalog match grants no access.
+
+All arguments are optional. For example, to find a Model and effort by
+the words the person used, pass
+
+```json
+{"search":"Gemini Neon 8 High","instance":"work"}
+```
+
+- `instance` selects one exact enabled instance ID. Without it the tool
+  checks up to eight enabled instances per page in settings order.
+- Pass the returned `next_instance` as `start_instance` with the same
+  search to continue, even when the current page has no matches. Stop
+  when `next_instance` is `null`. Omit `instance` when paging.
+- `search` matches words or parts of words regardless of case, in any
+  order, across the instance ID, name and kind, Model and provider IDs
+  and names, and one effort's ID and name. Use up to 16 words in 256
+  characters. Search covers each selected instance's full visible catalog.
+  A complete, case-sensitive Model ID comes first in that instance.
+  Lever checks its unknown efforts ahead of partial matches, in settings
+  order when more than four instances offer the same ID.
+- `include_hidden` includes Models hidden in Settings. It defaults to
+  `false`. Added Models, stars and the person's order apply to the results.
+- `refresh` asks for a fresh catalog. It defaults to `false`. Lever
+  probes a runnable instance on the first lookup in a folder. A focused
+  search can check unknown efforts for up to four matching Models.
+  A broad listing never starts one probe per Model. If the refresh fails,
+  a note identifies any saved choices returned for that instance.
+
+The tool returns JSON in the MCP text result. `instances` contains each
+match's `id`, `name`, `kind`, `state`, `modes`, visible `default_model` or
+`null`, `models` and `omitted` Model count. Each Model has `id`, `name`,
+`provider`, `provider_name`, `starred`, `efforts` (pairs of `id` and
+`name`) and `efforts_known`. With `efforts_known: true` an empty list
+means there is no effort selector. A failed probe leaves unknown efforts
+unknown. An unavailable instance has a status and an empty list. Launch
+arguments, environment, keyring values, account details and raw probe
+errors stay out of the result.
+
+A listing puts stars first and includes up to eight other Models. Any
+query returns at most 24 Models per instance and 64 KiB overall. Check
+`omitted_instances`, `omitted` and `note`, then narrow the search or
+specify an instance. Up to four lookups run at once, each for up to
+24 seconds.
 
 #### `models`
 
-Lists the Models an instance offers via ACP session configuration options,
+Lists the Models an instance offers through its harness adapter,
 starting a short-lived probe harness on demand if needed. Pass `"instance": "<id>"`
 to query a specific instance (defaults to the starting instance), `"refresh": true`
 to restart an idle probe harness first (for instance after signing in to a
@@ -2441,7 +2508,55 @@ Models the person's home may not. Without `cwd`, or for Claude Code, the Models
 are those of the person's home. A thread's Model and its checks follow the
 Models of the thread's own `cwd`. The drawer also supplies the working
 folder of an unsent project draft. Lever checks saved project folders
-before using their catalogs, including on a cache hit.
+before using their catalogs, including on a cache hit. Lever saves a
+fingerprint of the checked working folder and its ancestors with the
+offers. If a symlink points to another valid project or a subfolder has
+been replaced, Lever asks the harness again. It also asks again for
+choices it read without a folder check before the first project was
+registered.
+
+An open session can predate the first project. Its live updates cannot
+supply offers for a checked folder. On the next idle send, Lever
+reopens the session by its saved ID in the checked folder. If a helper
+still needs the session, Lever asks you to try again when it finishes.
+A move that detached the session starts a new one there.
+
+Lever checks the working folder of a project thread even when its
+harness reads Models at home. This applies when resuming a session
+and before a queued message, a wait or a task result starts a turn.
+While the check runs, the message stays in the queue, the wait keeps
+its event and the result stays with the task. Stop still applies.
+
+For a visual Share on a project send, Lever checks the folder again
+when the capture finishes. The image stays in memory and the same
+capture goes with the message. If the folder changed, Lever refuses
+the send and discards the capture.
+
+If a probe waits for a harness to start, Lever checks the folder again
+before asking for Models or efforts. It also checks before saving or
+returning the answer. A folder change stops the probe and leaves the
+last verified choices intact. Concurrent refreshes for the same project
+folder share a read.
+If another read keeps the harness busy, retry the refresh after it ends.
+
+Lever keeps each folder's catalog in SQLite across harness exits and
+Lever restarts. Lever keeps up to 256 of the most recently updated
+catalogs, up to 4 MiB each and 16 MiB in total. If an entry is too
+large or falls outside that budget, Lever can ask the harness again.
+It checks the instance's kind, program, arguments,
+configuration folder, environment settings, free hosted Models setting
+and detected version before reusing it. If a version check times out,
+saved choices wait for a successful check. A settings file that cannot
+be read leaves the saved catalogs intact. Changing those settings, rotating
+a secret through Lever, disabling the instance or removing it discards
+its saved offers. A `models` refresh with a `cwd` replaces that folder's
+offers. A refresh without a `cwd` clears every folder for the instance,
+for example after sign-in.
+
+A probe or a live session updates Models, modes and efforts. Claude Code
+and Codex can report efforts for all Models together. ACP reports the
+current Model's selector and can check another Model on demand. Opening
+a thread record does not run a catalog probe.
 
 Request:
 
@@ -3063,7 +3178,10 @@ Request:
   together. An unknown ID, mismatched path or missing or replaced folder
   gives `project-error` before a thread starts. Omit both fields for an
   ordinary start at home outside projects. Resuming a thread keeps its
-  destination.
+  destination. When a harness reads Models by folder, Lever checks the
+  idle thread's recorded working folder before using saved project offers.
+  If the folder changed while the session was open, Lever returns
+  `project-error`. Restore the folder or start a new thread there.
 - `text`: message text (may be empty when `images` is non-empty).
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
@@ -3146,6 +3264,18 @@ person sends lifts the hold a Stop put on the thread's waits, as
 the person's Stop, waits for the person: their next message goes behind it,
 and all go. Messages that wait are in the record, and outlast Lever. The
 person takes one back with `unqueue`.
+
+For a checked working folder, the queued message keeps the folder’s
+fingerprint across restarts. If the folder goes missing or another
+folder takes its place, the message stays queued. This check still
+applies after a Models refresh or a switch to a harness that reads
+Models at home. When the person retries a move, Lever checks the
+first queued message against the same folder. Opening an unrelated
+project leaves the queue alone. Each message keeps its own folder
+check, including a retry queued behind another message. A message
+queued before Lever could check the folder stays queued if the folder
+becomes part of a project. Take it back with `unqueue`, check the
+destination and send it again.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one

@@ -146,6 +146,7 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
         store
             .insert_queued(NewQueuedTurn {
                 thread_id,
+                catalog_folder: None,
                 turn_number: 1,
                 text: "Follow up",
                 context: None,

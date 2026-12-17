@@ -271,6 +271,14 @@ impl Service {
         if fulcrum.is_configured() {
             let _ = captures.ensure_worker();
         }
+        let settings = instances.settings_error().is_none().then(|| instances.settings());
+        let mut catalog = CatalogState::restore(&store, settings);
+        if settings.is_some() && !instances.checking() {
+            for inst in instances.settings().enabled_instances() {
+                let version = instances.probe_of(&inst.id).and_then(|p| p.version.as_deref());
+                let _ = catalog.verify(&store, inst, version);
+            }
+        }
         Self {
             store,
             instances,
@@ -287,7 +295,7 @@ impl Service {
             in_harness_batch: false,
             turns: TurnTracker::default(),
             discovery,
-            catalog: CatalogState::default(),
+            catalog,
             journal: WriteBehindJournal::default(),
             mcp: McpTools::new(tool_socket),
             actions: ActionCatalog::new(None),
