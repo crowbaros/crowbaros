@@ -655,7 +655,7 @@ pub(crate) fn project_menu(
     ])
 }
 
-pub(crate) fn icon_menu() -> Vec<MenuEntry> {
+pub(crate) fn icon_menu(connected: bool) -> Vec<MenuEntry> {
     use crowbar_protocol::lever::ProjectIcon;
     ProjectIcon::KNOWN
         .iter()
@@ -667,7 +667,7 @@ pub(crate) fn icon_menu() -> Vec<MenuEntry> {
                 ProjectIcon::Terminal => "Terminal",
                 ProjectIcon::File => "File",
             };
-            entry(MenuItem::SetIcon(icon), label, true)
+            entry(MenuItem::SetIcon(icon), label, connected)
         })
         .collect()
 }

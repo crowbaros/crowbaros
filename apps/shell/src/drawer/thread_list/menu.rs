@@ -258,7 +258,7 @@ impl AgentSurface {
                     connected,
                     !state.is_busy() && !agent.project().saving,
                 )?,
-                rows::icon_menu(),
+                rows::icon_menu(connected),
             )),
             RowKind::Draft => Some((rows::draft_menu(), Vec::new())),
             RowKind::Thread => {
@@ -266,6 +266,14 @@ impl AgentSurface {
                 Some((rows::thread_menu(thread, connected), rows::copy_menu(thread, connected)))
             }
         }
+    }
+
+    fn submenu_trigger(&self, cx: &App) -> Option<usize> {
+        let (groups, _) = self.menu_entries(cx)?;
+        groups
+            .iter()
+            .flatten()
+            .position(|entry| matches!(entry.item, MenuItem::Copy | MenuItem::ProjectIcon))
     }
 
     /// Carries out an item of the open menu.
@@ -292,9 +300,11 @@ impl AgentSurface {
                 return;
             }
             MenuItem::Copy | MenuItem::ProjectIcon => {
+                let trigger = self.submenu_trigger(cx);
                 if let Some(menu) = self.thread_menu.as_mut() {
                     menu.copy_open = copy_open_after_press(menu.copy_beside, menu.copy_open);
                     menu.copy_row = None;
+                    menu.row = trigger;
                 }
                 cx.notify();
                 return;
@@ -332,7 +342,7 @@ impl AgentSurface {
         let on_copy = menu
             .row
             .and_then(|row| entries.get(row))
-            .is_some_and(|entry| matches!(entry.item, MenuItem::Copy | MenuItem::ProjectIcon));
+            .is_some_and(|entry| entry.enabled && matches!(entry.item, MenuItem::Copy | MenuItem::ProjectIcon));
         match key {
             "escape" | "left" if menu.copy_open => {
                 menu.copy_open = false;
@@ -417,8 +427,9 @@ impl AgentSurface {
             .child(tracked(&self.frame, format!("thread-menu:{}", item.id()), false))
             // Stop propagation so mousedown on a menu item does not trigger the backdrop close handler.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(opens, |d| {
+            .when(opens && enabled, |d| {
                 d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    let trigger = this.submenu_trigger(cx);
                     if *hovered
                         && let Some(menu) = this.thread_menu.as_mut()
                         && menu.copy_beside
@@ -426,6 +437,7 @@ impl AgentSurface {
                     {
                         menu.copy_open = true;
                         menu.copy_row = None;
+                        menu.row = trigger;
                         cx.notify();
                     }
                 }))

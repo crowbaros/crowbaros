@@ -508,3 +508,61 @@ fn opening_a_thread_beside_the_list_keeps_project_headings_in_place_until_the_li
     win.simulate_keystrokes("ctrl-l");
     assert!(top(win, "one") < top(win, "two"));
 }
+
+fn wide_project_menu(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 760., false, cx));
+    win.simulate_resize(size(px(760.), px(800.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    (view, win)
+}
+
+fn hover_drawer_control(view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str) {
+    let bounds = control_bounds(view, win, control).unwrap_or_else(|| panic!("Missing {control}"));
+    win.simulate_mouse_move(bounds.center(), None, Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn a_dimmed_change_icon_opens_no_icon_menu_while_lever_is_away(cx: &mut TestAppContext) {
+    let (view, win) = wide_project_menu(cx);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let effects = v
+                .model
+                .update(cx, |m, _| m.agent.handle_event(crate::agent::AgentEvent::Disconnected));
+            v.apply_effects(effects, Some(w), cx);
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+    click_drawer_control(&view, win, "project-options:one");
+    assert!(has(win, Role::Menu, "Project"));
+    assert!(view.read_with(win, |v, _| v.thread_menu.as_ref().unwrap().copy_beside));
+    hover_drawer_control(&view, win, "thread-menu:project-icon");
+    assert!(!has(win, Role::Menu, "Project icon"));
+    win.simulate_keystrokes("down down down right");
+    assert!(!has(win, Role::Menu, "Project icon"));
+}
+
+#[gpui::test]
+fn opening_the_icon_menu_by_pointer_leaves_one_active_item_in_the_project_menu(cx: &mut TestAppContext) {
+    let (view, win) = wide_project_menu(cx);
+    let row = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.thread_menu.as_ref().map(|m| m.row));
+    click_drawer_control(&view, win, "project-options:one");
+    assert_eq!(row(win), Some(Some(0)));
+    hover_drawer_control(&view, win, "thread-menu:project-icon");
+    assert!(has(win, Role::Menu, "Project icon"));
+    assert_eq!(row(win), Some(Some(3)));
+    win.simulate_keystrokes("left");
+    assert!(!has(win, Role::Menu, "Project icon"));
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Menu, "Project icon"));
+    assert_eq!(
+        view.read_with(win, |v, cx| v.model.read(cx).agent.focused_project().map(str::to_owned)),
+        None
+    );
+}
