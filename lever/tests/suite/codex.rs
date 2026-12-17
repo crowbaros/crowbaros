@@ -2154,7 +2154,7 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
     instances.push(codex_instance("fixture", "Fixture", dir));
     let settings = json!({"version":1,"instances":instances,"new_thread":{}});
     std::fs::write(&file, settings.to_string()).unwrap();
-    RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         dir,
         my_uid(),
         my_uid(),
@@ -2167,7 +2167,10 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
             socket.display().to_string(),
         ],
         &[],
-    )
+    );
+    let mut person = handshake(&lever.person);
+    crate::claude_code::wait_for_instance_state(&mut person, "fixture", "signed-in");
+    lever
 }
 
 #[test]

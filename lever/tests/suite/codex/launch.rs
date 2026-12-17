@@ -1511,9 +1511,6 @@ fn an_idle_launch_rejects_thread_actions_when_its_enclosing_folder_changes() {
     fs::rename(original.join("Book"), &book).unwrap();
     let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
     let mut peer = handshake(&lever.person);
-    wait_until("the restarted instance check", || {
-        call(&mut peer, json!({"op":"instances"}))["instances"][0]["state"] == "signed-in"
-    });
     let parent = send_in_mode(&mut peer, &notes, "unrestricted", "Index");
     wait_for_project(&mut peer, &parent, &project);
     let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
