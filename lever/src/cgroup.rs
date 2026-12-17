@@ -366,54 +366,61 @@ pub(crate) fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
         .open(cgroup_dir.join("cgroup.procs"))
 }
 
+struct ActionDirectory(PathBuf);
+
+impl Drop for ActionDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
 pub(crate) struct ProjectActionGroup {
-    dir: PathBuf,
     kill: File,
+    dir: ActionDirectory,
+    _owner: Option<ActionDirectory>,
 }
 
 impl ProjectActionGroup {
     pub(crate) fn open(owner: &Path, standalone: bool) -> io::Result<(Self, File)> {
-        let dir = if standalone {
+        let (dir, parent) = if standalone {
             fs::create_dir(owner)?;
-            owner.to_owned()
+            (owner.to_owned(), None)
         } else {
-            create_cgroup_dir(owner)?;
+            let parent = match fs::create_dir(owner) {
+                Ok(()) => Some(ActionDirectory(owner.to_owned())),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && owner.is_dir() => None,
+                Err(error) => return Err(error),
+            };
             let child = owner.join("project-action");
             create_cgroup_dir(&child)?;
-            child
+            (child, parent)
         };
         if !cgroup_is_empty(&dir) {
             return Err(io::Error::other("A project action is still running here."));
         }
-        let files = || {
-            let kill = OpenOptions::new().write(true).open(dir.join("cgroup.kill"))?;
-            Ok((kill, open_procs_for_exec(&dir)?))
-        };
-        match files() {
-            Ok((kill, procs)) => Ok((Self { dir, kill }, procs)),
-            Err(err) => {
-                let _ = fs::remove_dir(dir);
-                Err(err)
-            }
-        }
+        let dir = ActionDirectory(dir);
+        let kill = OpenOptions::new().write(true).open(dir.0.join("cgroup.kill"))?;
+        let procs = open_procs_for_exec(&dir.0)?;
+        Ok((
+            Self {
+                kill,
+                dir,
+                _owner: parent,
+            },
+            procs,
+        ))
     }
 
     pub(crate) fn finish(&mut self) -> io::Result<()> {
         self.kill.write_all(b"1\n")?;
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !cgroup_is_empty(&self.dir) && Instant::now() < deadline {
+        while !cgroup_is_empty(&self.dir.0) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if !cgroup_is_empty(&self.dir) {
+        if !cgroup_is_empty(&self.dir.0) {
             return Err(io::Error::other("The project action did not stop."));
         }
         Ok(())
-    }
-}
-
-impl Drop for ProjectActionGroup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.dir);
     }
 }
 
@@ -562,6 +569,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_action_releases_only_the_empty_owner_it_created() {
+        let root = temp_dir("setup");
+        let owner = root.join("t-book");
+        assert!(ProjectActionGroup::open(&owner, false).is_err());
+        assert!(!owner.exists());
+        fs::create_dir(&owner).unwrap();
+        assert!(ProjectActionGroup::open(&owner, false).is_err());
+        assert!(owner.is_dir());
+        assert!(!owner.join("project-action").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
