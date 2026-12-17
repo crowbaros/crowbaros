@@ -162,6 +162,46 @@ fn the_previous_arrow_opens_an_earlier_comparison_as_soon_as_its_page_arrives() 
 }
 
 #[test]
+fn previous_continues_past_missing_comparisons_only_while_the_person_is_looking() {
+    let earlier = |effects: &[AgentEffect], turn| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::EarlierTurns { thread, before } if thread == "t-1" && *before == turn),
+        )
+    };
+    for stop in ["found", "dismiss", "budget"] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(event(json!({"reply":"resumed","thread":"t-1","more":true,"turns":[
+            {"turn":6,"message":"Edit","state":"done","changes":{"files":1,"incomplete":false}}
+        ]})));
+        act(&mut ctrl, ThreadAction::ChangeView);
+        assert!(earlier(&act(&mut ctrl, ThreadAction::EarlierTurns), 6));
+        let oldest = if stop == "budget" { 2 } else { 5 };
+        for turn in (oldest..=5).rev() {
+            let effects = ctrl.handle_event(event(json!({"reply":"turns","thread":"t-1","more":true,"turns":[
+                {"turn":turn,"message":"Imported","state":"done"}
+            ]})));
+            if turn == 2 {
+                assert!(!earlier(&effects, turn));
+                assert!(earlier(&act(&mut ctrl, ThreadAction::EarlierTurns), 2));
+            } else {
+                assert!(earlier(&effects, turn), "search stopped at turn {turn}");
+            }
+        }
+        if stop == "dismiss" {
+            ctrl.handle_intent(AgentIntent::Dismiss);
+        }
+        let mut turns =
+            vec![json!({"turn":1,"message":"Write","state":"done","changes":{"files":3,"incomplete":false}})];
+        turns.extend((2..oldest).map(|n| json!({"turn":n,"message":"Imported","state":"done"})));
+        let effects = ctrl.handle_event(event(json!({"reply":"turns","thread":"t-1","turns":turns})));
+        assert_eq!(reads(&effects, None), stop != "dismiss");
+        let shown = ctrl.render_snapshot().changes.map(|view| view.turn);
+        assert_eq!(shown, (stop != "dismiss").then_some(1));
+    }
+}
+
+#[test]
 fn a_late_reply_cannot_replace_a_different_file_or_reopen_a_closed_view() {
     let mut ctrl = controller_with_two_threads();
     assert!(!reads(&ctrl.handle_event(resumed()), None));

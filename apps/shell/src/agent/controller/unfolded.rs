@@ -22,17 +22,41 @@ impl<T> ChangeRead<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+enum Previous {
+    #[default]
+    Idle,
+    Reading {
+        pages_left: u8,
+    },
+    Gap,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct OpenChanges {
     pub(crate) summary: ChangeSummary,
     pub(crate) thread: String,
     pub(crate) turn: u64,
-    pub(super) previous_requested: bool,
+    previous: Previous,
     pub(crate) files: ChangeRead<Vec<ChangedFile>>,
     pub(crate) diff: Option<(u32, ChangeRead<String>)>,
 }
 
 impl OpenChanges {
+    pub(super) fn request_previous(&mut self) {
+        self.previous = Previous::Reading { pages_left: 4 };
+    }
+
+    pub(crate) fn previous_notice(&self, state: &AgentState) -> Option<String> {
+        if !matches!(self.previous, Previous::Gap) {
+            return None;
+        }
+        Some(match state.earlier_before() {
+            Some(first) => format!("No comparisons saved for turns {first}–{}.", self.turn - 1),
+            None => "No earlier comparisons saved.".into(),
+        })
+    }
+
     pub(super) fn stale(&self, state: &AgentState, event: &AgentEvent) -> bool {
         match event {
             AgentEvent::Connected { .. }
@@ -108,12 +132,26 @@ impl Unfolded {
 
     pub(super) fn earlier_changes(&mut self, state: &AgentState) -> Option<AgentCommand> {
         let view = self.changes.as_mut()?;
-        if !std::mem::take(&mut view.previous_requested) {
+        let Previous::Reading { pages_left } = std::mem::take(&mut view.previous) else {
             return None;
+        };
+        if let Some(turn) = state.change_turns().rev().find(|t| t.turn < view.turn) {
+            let thread = view.thread.clone();
+            return self.toggle_changes(state, thread, turn.turn, None);
         }
-        let turn = state.change_turns().rev().find(|t| t.turn < view.turn)?.turn;
-        let thread = view.thread.clone();
-        self.toggle_changes(state, thread, turn, None)
+        if pages_left > 1
+            && let Some(before) = state.earlier_before()
+        {
+            view.previous = Previous::Reading {
+                pages_left: pages_left - 1,
+            };
+            return Some(AgentCommand::EarlierTurns {
+                thread: view.thread.clone(),
+                before,
+            });
+        }
+        view.previous = Previous::Gap;
+        None
     }
 
     pub(super) fn toggle_changes(
@@ -140,7 +178,7 @@ impl Unfolded {
             if files.get(index as usize)?.detail != ChangeDetail::Text {
                 return None;
             }
-            view.previous_requested = false;
+            view.previous = Previous::Idle;
             if view.diff.as_ref().is_some_and(|(shown, _)| *shown == index) {
                 view.diff = None;
                 return None;
@@ -154,7 +192,7 @@ impl Unfolded {
                 summary,
                 thread: thread.clone(),
                 turn,
-                previous_requested: false,
+                previous: Previous::Idle,
                 files: if summary.files > 0 {
                     ChangeRead::Loading
                 } else if summary.incomplete {

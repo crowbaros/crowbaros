@@ -312,6 +312,50 @@ fn a_large_comparison_stays_selectable_as_one_wrapped_block(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_gap_in_saved_comparisons_explains_how_far_previous_looked(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","more":true,"turns":[
+            {"turn":6,"message":"Revise","state":"done","changes":{"files":0,"incomplete":false}}
+        ]}),
+    );
+    let status = |win: &mut VisualTestContext, label: &str| {
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Status && n.label() == Some(label))
+    };
+    click_drawer_control(&view, win, "change-view");
+    click_drawer_control(&view, win, "earlier-turns");
+    for turn in (2..=5).rev() {
+        receive(
+            &view,
+            win,
+            json!({"reply":"turns","thread":"parent","more":true,"turns":[
+                {"turn":turn,"message":"Imported","state":"done"}
+            ]}),
+        );
+    }
+    assert!(status(win, "No comparisons saved for turns 2–5."));
+    click_drawer_control(&view, win, "earlier-turns");
+    receive(
+        &view,
+        win,
+        json!({"reply":"turns","thread":"parent","turns":[
+            {"turn":1,"message":"Imported","state":"done"}
+        ]}),
+    );
+    assert!(status(win, "No earlier comparisons saved."));
+    assert!(!status(win, "No comparisons saved for turns 2–5."));
+    check_button(win, "Back to thread", true);
+}
+
+#[gpui::test]
 fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);

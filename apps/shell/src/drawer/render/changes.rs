@@ -350,6 +350,17 @@ impl AgentSurface {
                                 .text_ellipsis()
                                 .child(format!("“{text}”")),
                         )
+                    })
+                    .when_some(view.previous_notice(state), |d, text| {
+                        d.child(
+                            div()
+                                .id("change-gap")
+                                .role(Role::Status)
+                                .aria_label(text.clone())
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(text),
+                        )
                     }),
             )
     }

@@ -496,6 +496,8 @@ historical behavior evidence, not a current Fedora workflow.
 - In a project thread, **Changes** opens the most recent turn with changed
   files in the loaded history, or the latest comparison if none has changes.
   The arrows move between turns and load older history when needed.
+  If earlier turns have no saved comparison, the drawer checks up to
+  four pages at a time and shows how far it looked.
   Expand a turn’s work to go straight to its comparison. Open a text file
   to read its saved diff. Click **Back to thread** or press Esc to return
   to the same reading position with the draft intact. The comparison
