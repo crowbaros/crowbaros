@@ -24,6 +24,86 @@ fn folder(path: &Path) -> Folder {
 }
 
 #[test]
+fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
+    use super::sides;
+    use crowbar_protocol::lever::{ProjectIcon, UpdateProject};
+    let store = store_in_temp("project-icons");
+    let db = store.path().to_owned();
+    sides::project(&store);
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    sides::save_copy_and_actions(&store);
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES ('p-book','/work/Book','book',1),
+                 ('p-notes','/work/Notes','notes',1);
+             UPDATE projects SET pinned=1 WHERE id='p-notes';",
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET moved_from_cwd='/work/Old',moved_from_folder=?1 WHERE id='parent'",
+            [sides::MOVED_FROM],
+        )
+        .unwrap();
+    sides::open_side(&store, 1);
+    let original = store.projects().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE projects DROP COLUMN icon;
+             UPDATE meta SET value='38' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&db, 40).unwrap();
+    let upgraded: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(upgraded, schema::SCHEMA_VERSION.to_string());
+    let migrated = store.projects().unwrap();
+    assert_eq!(migrated, original);
+    assert_eq!(
+        migrated
+            .iter()
+            .map(|p| (p.id.as_str(), p.pinned, &p.icon))
+            .collect::<Vec<_>>(),
+        [
+            ("p-book", false, &ProjectIcon::Folder),
+            ("p-notes", true, &ProjectIcon::Folder)
+        ]
+    );
+    sides::check_copy_and_actions(&store);
+    sides::check_moved_from(&store);
+    assert_eq!(store.attached_children("parent", None).unwrap(), ["aside"]);
+    assert_eq!(store.side_origin("aside").unwrap().unwrap().thread, "parent");
+    let current = store.action_project("p-book").unwrap();
+    let change = UpdateProject {
+        project: "p-book".into(),
+        icon: Some(ProjectIcon::Image),
+        pinned: Some(true),
+        ..Default::default()
+    };
+    let next = current.edited(&change, |_| unreachable!()).unwrap();
+    assert_eq!(next.revision().unwrap(), {
+        let mut pinned = current.clone();
+        pinned.pinned = true;
+        pinned.revision().unwrap()
+    });
+    let updated = store.save_action_project(&current, &next).unwrap();
+    assert!(updated[0].pinned);
+    assert_eq!(updated[0].icon, ProjectIcon::Image);
+    assert_eq!(updated[1], migrated[1]);
+    store.close().unwrap();
+    let store = Store::open(&db, 50).unwrap();
+    assert_eq!(store.projects().unwrap(), updated);
+    sides::check_copy_and_actions(&store);
+    sides::check_moved_from(&store);
+}
+
+#[test]
 fn upgrading_twice_preserves_the_record_and_keeps_uncertain_history_unplaced() {
     let store = store_in_temp("project-migration");
     let db = store.path().to_owned();

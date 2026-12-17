@@ -274,6 +274,9 @@ impl Service {
                 true,
             );
         }
+        if change.icon.is_some() {
+            return respond(refused("Only the person can choose a project icon."), true);
+        }
         self.begin_project_action(peer, Caller::Main(source), Operation::Update(change))
     }
 

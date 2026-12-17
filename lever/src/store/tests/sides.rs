@@ -2,7 +2,7 @@ use super::*;
 use crowbar_protocol::lever::{AskSide, SideContext, SideSource};
 use std::collections::HashSet;
 
-fn open_side(store: &Store, turn: u64) {
+pub(super) fn open_side(store: &Store, turn: u64) {
     let request = AskSide {
         source: SideSource {
             thread: "parent".into(),
@@ -29,7 +29,7 @@ fn open_side(store: &Store, turn: u64) {
     assert!(store.begin_side(&start, 16).is_err());
 }
 
-fn project(store: &Store) {
+pub(super) fn project(store: &Store) {
     begin_thread(store, "parent", "Unrelated opening");
     store
         .conn
@@ -60,9 +60,9 @@ fn a_v37_project_with_a_moved_thread_gains_side() {
 const SCRIPTS: &str = r#"[{"name":"Build","command":"make"}]"#;
 const GRANTS: &str = r#"[{"command":"make setup"}]"#;
 
-const MOVED_FROM: [u8; 32] = [7; 32];
+pub(super) const MOVED_FROM: [u8; 32] = [7; 32];
 
-fn save_copy_and_actions(store: &Store) {
+pub(super) fn save_copy_and_actions(store: &Store) {
     begin_thread(store, "worker", "Copy work");
     store
         .conn
@@ -82,7 +82,7 @@ fn save_copy_and_actions(store: &Store) {
         .unwrap();
 }
 
-fn check_copy_and_actions(store: &Store) {
+pub(super) fn check_copy_and_actions(store: &Store) {
     let copy = store.get_thread("worker").unwrap().unwrap().copy.unwrap();
     assert_eq!(copy.copy_id, "copy-1");
     assert_eq!(copy.copy_source, "/work/Notes");
@@ -101,7 +101,7 @@ fn check_copy_and_actions(store: &Store) {
     assert_eq!(grants, GRANTS);
 }
 
-fn check_moved_from(store: &Store) {
+pub(super) fn check_moved_from(store: &Store) {
     let moved: (String, [u8; 32]) = store
         .conn
         .query_row(

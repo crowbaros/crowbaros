@@ -825,6 +825,8 @@ mod tests {
         work.project = Some("p-1".into());
         let project = ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: "p-1".into(),
             name: "crowbaros".into(),
             primary: "/home/crowbar/Code/crowbaros".into(),
@@ -872,6 +874,8 @@ mod tests {
         ]
         .map(|path| ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: path.into(),
             name: "Manuscript".into(),
             primary: path.into(),
@@ -889,6 +893,8 @@ mod tests {
         let name = "Manuscript with a long name and several chapters";
         let saved = ["early", "late"].map(|folder| ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: folder.into(),
             name: name.into(),
             primary: format!("/work/{folder}/{name}"),
@@ -913,6 +919,8 @@ mod tests {
         assert!(row(&terminal).name().contains(", choose project, "));
         let projects = ["p-1", "p-2"].map(|id| ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: id.into(),
             name: "Site".into(),
             primary: format!("/{id}/site"),

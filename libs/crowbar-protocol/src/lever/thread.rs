@@ -9,8 +9,8 @@ use super::serde_helpers::{
 };
 use super::starts::ProjectStart;
 use super::words::{
-    ActState, ParentActivity, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState, TurnOrigin,
-    TurnState,
+    ActState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState,
+    TurnOrigin, TurnState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -190,6 +190,10 @@ pub struct ProjectSummary {
     pub start: ProjectStart,
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "ProjectIcon::is_folder")]
+    pub icon: ProjectIcon,
     pub primary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,

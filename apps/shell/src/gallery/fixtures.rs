@@ -1219,6 +1219,8 @@ pub(super) fn project_list() -> Vec<AgentEvent> {
     use crowbar_protocol::lever::{PendingRequest, ProjectSummary, RequestLink};
 
     let project = |id: &str, name: &str, path: &str| ProjectSummary {
+        pinned: false,
+        icon: Default::default(),
         id: id.into(),
         name: name.into(),
         primary: format!("{HOME}/{path}"),

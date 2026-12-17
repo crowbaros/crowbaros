@@ -4354,6 +4354,8 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         draft_key: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
             start: Default::default(),
+            pinned: false,
+            icon: Default::default(),
             id: "book".into(),
             name: "Book".into(),
             primary: "/work/Book".into(),

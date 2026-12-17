@@ -538,6 +538,8 @@ fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_projec
                 folder_identities: Default::default(),
                 start: Default::default(),
                 folders: vec![],
+                pinned: false,
+                icon: Default::default(),
             }],
             None,
         ));

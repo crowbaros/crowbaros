@@ -78,6 +78,24 @@ macro_rules! wire_word {
 }
 
 wire_word! {
+    #[derive(Default)]
+    ProjectIcon {
+        #[default]
+        Folder => "folder",
+        Pencil => "pencil",
+        Image => "image",
+        Terminal => "terminal",
+        File => "file",
+    }
+}
+
+impl ProjectIcon {
+    pub(super) fn is_folder(&self) -> bool {
+        matches!(self, Self::Folder)
+    }
+}
+
+wire_word! {
     /// Why Lever closed a connection whose peer did nothing wrong: the `why`
     /// of a `closed` event.
     ClosedWhy {

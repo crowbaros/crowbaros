@@ -1,4 +1,5 @@
 use super::starts::ProjectStart;
+use super::words::ProjectIcon;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +36,7 @@ pub struct ProjectSetupTrust {
     pub copy_path: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateProject {
     pub project: String,
@@ -51,6 +52,20 @@ pub struct UpdateProject {
     pub scripts: Option<Vec<ProjectScript>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_setup: Option<Vec<ProjectSetupTrust>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
+}
+
+impl UpdateProject {
+    pub fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 128
+            && name.trim() == name
+            && !name.chars().any(|ch| {
+                ch.is_control()
+                    || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

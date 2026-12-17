@@ -660,6 +660,8 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
 
     let (model, handle, mut win) = opened(cx);
     let books = |id: &str, primary: &str, folders| ProjectSummary {
+        pinned: false,
+        icon: Default::default(),
         id: id.into(),
         name: "Books".into(),
         primary: primary.into(),

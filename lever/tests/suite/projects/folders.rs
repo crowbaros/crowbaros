@@ -21,6 +21,59 @@ fn threads(peer: &mut UnixStream) -> Vec<Value> {
 }
 
 #[test]
+fn project_edits_follow_the_id_and_reach_both_clients_without_touching_the_folder() {
+    let dir = TempDir::new();
+    let folder = dir.0.join("lever-home/Book");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("page"), "Original").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let mut person = handshake(&lever.person);
+    let id = open(&mut drawer, &folder);
+    let other = dir.0.join("lever-home/Notes");
+    fs::create_dir_all(&other).unwrap();
+    let notes = open(&mut person, &other);
+    let watch = json!({"op":"projects","watch":true});
+    let original = ask_lever(&mut person, watch.clone())["projects"].clone();
+    assert_eq!(ask_lever(&mut drawer, watch)["projects"], original);
+    for change in [
+        json!({"op":"update-project","project":id}),
+        json!({"op":"update-project","project":id,"name":"  ","pinned":true}),
+        json!({"op":"update-project","project":id,"name":"a\nb"}),
+        json!({"op":"update-project","project":id,"name":"é".repeat(65)}),
+        json!({"op":"update-project","project":id,"icon":"../../path"}),
+        json!({"op":"update-project","project":"p-gone","pinned":true}),
+    ] {
+        let reply = ask_lever(&mut drawer, change);
+        assert_eq!(reply["reply"], "error", "{reply}");
+    }
+    assert_eq!(ask_lever(&mut person, json!({"op":"projects"}))["projects"], original);
+    let update = json!({"op":"update-project","project":id,"name":"Notes","pinned":true,"icon":"pencil"});
+    assert_eq!(ask_lever(&mut drawer, update)["reply"], "project-updated");
+    let mut expected = original.clone();
+    expected[0]["name"] = json!("Notes");
+    expected[0]["pinned"] = json!(true);
+    expected[0]["icon"] = json!("pencil");
+    for peer in [&mut person, &mut drawer] {
+        let event = read_until(peer, |frame| frame["event"] == "projects");
+        assert_eq!(event["projects"], expected);
+        assert_eq!(event["projects"][1]["id"], notes);
+    }
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut client = handshake(&restarted.person);
+    assert_eq!(ask_lever(&mut client, json!({"op":"projects"}))["projects"], expected);
+    let reset = json!({"op":"update-project","project":id,"pinned":false,"icon":"folder"});
+    assert_eq!(ask_lever(&mut client, reset)["reply"], "project-updated");
+    let mut renamed = original;
+    renamed[0]["name"] = json!("Notes");
+    assert_eq!(ask_lever(&mut client, json!({"op":"projects"}))["projects"], renamed);
+    assert!(threads(&mut client).is_empty());
+    assert_eq!(fs::read_to_string(folder.join("page")).unwrap(), "Original");
+}
+
+#[test]
 fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");
