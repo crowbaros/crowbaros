@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
+    AgentEffect, NewStagedQuote, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, Submission,
+    UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -391,18 +392,6 @@ impl Composer {
         }
         removed_imgs || removed_docs || had_notice
     }
-}
-
-pub(super) struct NewStagedQuote {
-    pub(super) target: QuoteTarget,
-    pub(super) preview: String,
-    pub(super) markdown: String,
-    pub(super) is_code: bool,
-    pub(super) code_language: Option<String>,
-    pub(super) comment: String,
-    pub(super) source: Option<QuoteSource>,
-    pub(super) images: Vec<StagedImage>,
-    pub(super) set_sticky: bool,
 }
 
 impl Composer {

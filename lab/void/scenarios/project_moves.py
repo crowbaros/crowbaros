@@ -119,6 +119,7 @@ class DrawerMoves:
         self.stub.click_control(name, click=self.session.click)
 
     def capture(self, step):
+        self.session.qmp.pointer(0.25, 0.5)
         drawer.frame(self.session, 'moves-' + step, min_canvas=0.15)
 
     def open_book(self):

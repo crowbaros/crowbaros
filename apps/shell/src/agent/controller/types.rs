@@ -593,6 +593,18 @@ pub(crate) struct GlobalQuoteInput {
     pub(crate) images: Vec<StagedImage>,
 }
 
+pub(super) struct NewStagedQuote {
+    pub(super) target: QuoteTarget,
+    pub(super) preview: String,
+    pub(super) markdown: String,
+    pub(super) is_code: bool,
+    pub(super) code_language: Option<String>,
+    pub(super) comment: String,
+    pub(super) source: Option<QuoteSource>,
+    pub(super) images: Vec<StagedImage>,
+    pub(super) set_sticky: bool,
+}
+
 /// One quoted excerpt paired with an optional comment, staged above the message box.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedQuote {

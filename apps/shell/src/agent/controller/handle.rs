@@ -1103,7 +1103,7 @@ impl AgentController {
                 } = *input;
                 self.composer.add_quote_to_target(
                     &self.state,
-                    super::composer::NewStagedQuote {
+                    super::types::NewStagedQuote {
                         target,
                         preview,
                         markdown,

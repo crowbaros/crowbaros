@@ -1,7 +1,7 @@
 use super::{
     AgentCommand, AgentEffect, AgentState, MoveToProject, ProjectFormState, ProjectPanel, RecoverProjectFolder,
 };
-use crate::agent::controller::{QuoteTarget, composer::NewStagedQuote};
+use crate::agent::controller::types::{NewStagedQuote, QuoteTarget};
 use crowbar_protocol::lever::{FolderRecovery, ThreadLocation};
 
 impl ProjectFormState {
