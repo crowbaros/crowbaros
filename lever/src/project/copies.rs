@@ -161,12 +161,21 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
+fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
+    let mut stage = stage::Stage::reopen(copy)?;
+    if let Some(git) = &copy.git {
+        git::verify_branch(&stage.staging_path(), &git.branch)?;
+    }
+    verify(&copy.source)?;
+    stage.publish()
+}
+
 pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
     let path = Path::new(&copy.working.path);
     if path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && let Err(error) = stage::Stage::recover(copy)
+        && let Err(error) = publish_recorded(copy)
         && verify(&copy.working).is_err()
     {
         return Err(error);

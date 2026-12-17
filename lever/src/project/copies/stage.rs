@@ -1,4 +1,4 @@
-use super::{CopyFolder, File, Path, ProjectCopy, ProjectError, Result, failure, git, identity, open_folder, verify};
+use super::{CopyFolder, File, Path, ProjectCopy, ProjectError, Result, failure, identity, open_folder, verify};
 use crate::sys;
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use rustix::io::Errno;
@@ -69,7 +69,7 @@ impl Stage {
         })
     }
 
-    pub(super) fn recover(copy: &ProjectCopy) -> Result<()> {
+    pub(super) fn reopen(copy: &ProjectCopy) -> Result<Self> {
         let path = Path::new(&copy.working.path);
         let parent = open_folder(path.parent().ok_or_else(|| failure("Missing copy folder."))?)?;
         private(&parent)?;
@@ -79,27 +79,25 @@ impl Stage {
         if identity(&directory.metadata()?) != copy.working.identity {
             return Err(failure("The prepared copy was replaced. Check the project's copies."));
         }
-        if let Some(git) = &copy.git {
-            git::verify_branch(&path.with_file_name(&name), &git.branch)?;
-        }
-        verify(&copy.source)?;
-        Self {
+        Ok(Self {
             parent,
             name,
             directory,
             working: copy.working.clone(),
             discard_on_failure: false,
-        }
-        .publish()
+        })
+    }
+
+    pub(super) fn staging_path(&self) -> PathBuf {
+        Path::new(&self.working.path).with_file_name(&self.name)
     }
 
     pub(super) fn publish(&mut self) -> Result<()> {
         let path = Path::new(&self.working.path);
         let target = path.file_name().ok_or_else(|| failure("Missing copy name."))?;
-        let staging = path.with_file_name(&self.name);
         self.directory.sync_all()?;
         verify(&CopyFolder {
-            path: staging.to_string_lossy().into_owned(),
+            path: self.staging_path().to_string_lossy().into_owned(),
             identity: self.working.identity.clone(),
         })?;
         renameat_with(
