@@ -19,7 +19,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
-| [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Five `drawer-changes-*.png` frames, conversation, files, text diff, saved draft and the same diff after restart |
+| [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Six `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft and the same diff after restart |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -263,15 +263,17 @@ Run `lab/void/desktop_check.py --only turn-changes`. The
 [scenario](scenarios/turn_changes.py) opens an ordinary folder and
 starts a thread there. OpenCode runs one shell command from the local
 scripted Model. It rewrites a chapter twice, restores the notes and adds
-a binary map. Open `drawer-changes-*.png` in order.
+a binary map. A second turn answers a question without writing files.
+Open `drawer-changes-*.png` in order.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |
 | Ctrl+Alt+Right twice and type a draft | 01-thread | At 360 pixels wide the project row offers Changes. No file details interrupt the conversation. |
 | Click Changes | 02-files | The separate view shows two changed files. The chapter path is readable and the map is marked binary. The restored notes are absent. |
-| Click the chapter | 03-diff | The departure changes from dawn to noon. Check the line markers, wrapping and keyboard focus. |
-| Press Esc | 04-returned | The same conversation and unsent draft return. |
-| Edit the chapter again outside the thread, restart Lever and reopen the diff | 05-restored | The same two lines remain. Check `results.json` for the saved comparison and that no harness started. |
+| Click the next turn | 03-empty | The second turn reports no changes. The draft stays in place. |
+| Click the previous turn and open the chapter | 04-diff | The departure changes from dawn to noon. Check the line markers, wrapping and keyboard focus. |
+| Press Esc | 05-returned | The same conversation and unsent draft return. |
+| Edit the chapter again outside the thread, restart Lever and reopen the diff | 06-restored | The same two lines remain. Check `results.json` for the saved comparison and that no harness started. |
 
 ### Review project history
 

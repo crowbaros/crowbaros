@@ -36,26 +36,31 @@ class TurnChanges(unittest.TestCase):
         ])
         chapter = 'change-file:1:0'
 
-        def view(*ids, x=925, connected=True):
+        def view(*ids, x=925, connected=True, draft=changes.DRAFT):
             turn = dict(changes=dict(files=2, incomplete=incomplete))
-            return dict(draft=changes.PROMPT, state=dict(thread='t-1', connected=connected, turns=[turn]),
+            empty = dict(changes=dict(files=0, incomplete=False))
+            return dict(draft=draft, state=dict(thread='t-1', connected=connected, turns=[turn, empty]),
                         controls=[dict(id=key, x=x, w=100) for key in ids])
 
         summary = view('change-view', 'acts:1')
-        summary['draft'] = changes.DRAFT
-        listing = view(chapter, 'change-binary:1:1')
+        listing = view(chapter, 'change-binary:1:1', 'changes:2')
         opened = view('change-diff:1:0', x=1200 if outside else 925)
         with tempfile.TemporaryDirectory() as tmp:
             stub.tmp = tmp
             book = Path(tmp) / 'Book'
             session.python.side_effect = lambda code, user: exec(code, {})
-            draft = view('send')
+            draft = view('send', draft=changes.PROMPT)
             draft['state']['cwd'] = str(book)
-            session.agent_view.side_effect = [draft, draft, draft, view('resize', x=902), view('resize', x=921),
-                                              summary, summary, listing, opened, summary, view(connected=False),
-                                              summary, listing, opened]
+            session.agent_view.side_effect = [
+                draft, draft, draft, view(draft=changes.QUESTION), summary, view('resize', x=902),
+                view('resize', x=921), summary, summary, listing, view('changes:1'), listing, opened,
+                summary, view(connected=False), summary, listing, opened,
+            ]
 
             def run_command(*args, **kwargs):
+                if args[2] == changes.QUESTION:
+                    self.assertTrue(qmp_keys_for_text(changes.QUESTION))
+                    return
                 self.assertTrue(qmp_keys_for_text(changes.PROMPT))
                 arguments = {'tools': ['shell'], 'messages': [dict(role='user', content=changes.PROMPT)]}
                 decision = stub_model.decide_response({'rules': [changes.RULE]}, arguments)
@@ -71,12 +76,13 @@ class TurnChanges(unittest.TestCase):
                 changes.exercise(stub)
             self.assertEqual((book / changes.CHAPTER).read_text(), 'Later edit')
         self.assertEqual([c.args[1] for c in frame.call_args_list],
-                         ['changes-01-thread', 'changes-02-files', 'changes-03-diff', 'changes-04-returned',
-                          'changes-05-restored'])
+                         ['changes-01-thread', 'changes-02-files', 'changes-03-empty', 'changes-04-diff',
+                          'changes-05-returned', 'changes-06-restored'])
         self.assertIn(call('esc'), session.key.call_args_list)
         self.assertEqual(session.key.call_args_list.count(call('ctrl', 'alt', 'right')), 2)
         self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
-                         ['new-thread-in:book', 'change-view', chapter, 'change-view', chapter])
+                         ['new-thread-in:book', 'change-view', 'changes:2', 'changes:1', chapter,
+                          'change-view', chapter])
         self.assertEqual(session.run.call_args_list,
                          [call('sv stop /var/service/crowbar-lever'), call('sv start /var/service/crowbar-lever')])
 

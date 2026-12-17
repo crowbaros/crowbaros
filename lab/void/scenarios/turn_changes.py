@@ -5,6 +5,7 @@ from scenarios.drawer import frame
 
 CHAPTER = 'chapters/04-the-ferry-crossing-at-dawn.txt'
 PROMPT = 'Revise the crossing and add a map'
+QUESTION = 'Remind me when the ferry leaves'
 DRAFT = 'Keep the map on the next page'
 BEFORE = 'The ferry leaves at dawn.'
 AFTER = 'The ferry leaves at noon.'
@@ -16,7 +17,7 @@ RULE = {'match': PROMPT, 'tool_call': {'name': 'shell', 'arguments': {
 
 
 def run(session):
-    with StubModelSession(session, seed_clipboard=False, rules=[RULE]) as stub:
+    with StubModelSession(session, seed_clipboard=False, rules=[RULE, {'match': QUESTION, 'reply': AFTER}]) as stub:
         session.key('meta_l', 'spc')
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         stub.write_opencode_cfg(include_spare=False)
@@ -60,6 +61,12 @@ book = Path({book!r})
     session.key('ret')
     thread = session.wait('Lever starts the project thread', lambda: session.agent_view()['state']['thread'])
     stub.finish_pwd_turn(thread, book, PROMPT, first=True, click=session.click)
+    session.type(QUESTION)
+    session.wait('the follow-up question is ready', lambda: session.agent_view()['draft'] == QUESTION)
+    session.key('ret')
+    stub.finish_pwd_turn(thread, book, QUESTION, click=session.click)
+    session.wait('the second turn has a complete comparison with no changes',
+                 lambda: session.agent_view()['state']['turns'][-1].get('changes') == dict(files=0, incomplete=False))
     for width in (379, 360):
         session.key('ctrl', 'alt', 'right')
         session.wait(f'the drawer narrows to {width} pixels', lambda: (edge := stub.control(session.agent_view(), 'resize'))
@@ -88,12 +95,19 @@ book = Path({book!r})
     session.check('two saved changes add no details to the conversation',
                   summary['state']['turns'][0]['changes'] == dict(files=2, incomplete=False)
                   and stub.control(summary, 'acts:1') and not stub.control(summary, 'changes:1')
-                  and not stub.control(summary, 'change-file:1:0'))
+                  and not stub.control(summary, 'changes:2') and not stub.control(summary, 'change-file:1:0'))
     folded = frame(session, 'changes-01-thread', min_canvas=0.25)
     expand()
     files = frame(session, 'changes-02-files', previous=folded, min_canvas=0.25)
+    stub.click_control('changes:2', click=session.click)
+    latest = visible('changes:1')
+    session.check('the later turn has its own empty file list and leaves the draft intact',
+                  latest['draft'] == DRAFT and not stub.control(latest, 'change-file:1:0'))
+    empty = frame(session, 'changes-03-empty', previous=files, min_canvas=0.25)
+    stub.click_control('changes:1', click=session.click)
+    visible('change-file:1:0')
     show_diff()
-    frame(session, 'changes-03-diff', previous=files, min_canvas=0.25)
+    frame(session, 'changes-04-diff', previous=empty, min_canvas=0.25)
     patch = saved_diff(stub, thread)
     sends = sum(r['has_tools'] for r in stub.stub_requests())
 
@@ -101,7 +115,7 @@ book = Path({book!r})
     returned = visible('acts:1')
     session.check('Escape returns to the thread with its draft intact',
                   returned['draft'] == DRAFT and not stub.control(returned, 'change-file:1:0'))
-    frame(session, 'changes-04-returned', min_canvas=0.25)
+    frame(session, 'changes-05-returned', min_canvas=0.25)
     session.python(f"from pathlib import Path\nPath({book + '/' + CHAPTER!r}).write_text('Later edit')", stub.person)
     session.run('sv stop /var/service/crowbar-lever')
     try:
@@ -111,7 +125,7 @@ book = Path({book!r})
     visible('change-view')
     expand()
     show_diff()
-    frame(session, 'changes-05-restored', min_canvas=0.25)
+    frame(session, 'changes-06-restored', min_canvas=0.25)
     session.check('a later edit and Lever restart leave the saved comparison intact', saved_diff(stub, thread) == patch)
     session.check('opening the saved comparison starts no harness and sends no message',
                   not stub.lever_surface({'op': 'status'})['harness_started']
