@@ -1860,6 +1860,16 @@ fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitl
         "{result:?}"
     );
     assert!(!result.out.contains("high"), "{result:?}");
+    write_framed(&mut person, &json!({"op":"instances"}));
+    let mut instance = read_framed(&mut person)["instances"][0].clone();
+    instance["models"] = json!({"hidden":["reader","writer"]});
+    write_framed(&mut person, &json!({"op":"update-instance","instance":instance}));
+    assert_eq!(read_framed(&mut person)["reply"], "instance");
+    let mut command = lab.agent(&[]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, "Read again\n"));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert_eq!(result.out, format!("{} writer high\n", chapter.display()));
 }
 
 #[test]

@@ -406,6 +406,27 @@ pub(crate) fn ensure_model_choice(
     if !offer.supported || !offer.models.is_empty() {
         return Ok(None);
     }
+    if let Some(project) = selection.project.as_deref()
+        && project.instance == offer.instance
+        && let Some(model) = project.model.as_deref()
+        && selection.model.is_none_or(|requested| requested == model)
+    {
+        let complete = lever.request(&ClientRequest::Models {
+            instance: offer.instance.clone(),
+            cwd: Some(crate::connection::current_cwd()?),
+            refresh: false,
+            include_hidden: true,
+        })?;
+        if matches!(complete, Reply::Models { offer: checked, project_start }
+            if checked.instance == offer.instance
+                && &project_start == project
+                && checked.models.iter().any(|m| m.id == model))
+        {
+            return Ok(None);
+        }
+        eprintln!("crowbar-agent: Check the project’s Model and folder in Lever Settings before sending.");
+        return Ok(Some(Ended::Failed));
+    }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
     if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
         return Ok(None);
