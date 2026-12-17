@@ -3819,7 +3819,8 @@ A `turn-changes` event carries `thread`, `turn` and a summary such as
 the turn in `resume` and `read-turns`. Zero files means no changes only
 when the comparison is complete. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
-without a comparison, including imported turns, omit the summary.
+without a comparison, including imported turns and turns in a managed
+copy, omit the summary.
 
 Ask for the saved list by thread and turn. Neither this request nor
 opening a diff reads the working files or starts a harness.

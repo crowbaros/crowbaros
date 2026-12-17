@@ -71,6 +71,12 @@ fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy
     assert_eq!(fs::read_to_string(path.join("text")).unwrap(), "local edits");
     let record = finished(&mut peer, id);
     assert_eq!(record["turns"][0]["message"], "Check the notes");
+    assert!(record["turns"][0].get("changes").is_none(), "{record}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let captured: i64 = db
+        .query_row("SELECT count(*) FROM turn_changes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(captured, 0);
     for view in [&record, &list(&mut peer)[0]] {
         for field in ["copy_id", "copy_path", "cwd", "copy_source"] {
             assert_eq!(view[field], receipt[field], "{view}");
