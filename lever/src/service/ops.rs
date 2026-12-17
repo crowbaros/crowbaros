@@ -1511,7 +1511,7 @@ impl Service {
         match self.thread_summaries(watch || archived, None) {
             Ok(mut threads) => {
                 if drawer {
-                    self.add_pending_requests(&mut threads);
+                    self.recorded().add_pending_requests(&mut threads);
                 }
                 RequestOutcome {
                     reply: Some(WireReply::List { threads }.into()),

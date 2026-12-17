@@ -624,6 +624,12 @@ impl<'a> Recorded<'a> {
         Some(result)
     }
 
+    pub(super) fn add_pending_requests(&self, threads: &mut [crowbar_protocol::lever::ThreadSummary]) {
+        for thread in threads.iter_mut().filter(|t| t.waiting) {
+            thread.pending = self.pending_requests(&thread.thread);
+        }
+    }
+
     pub(super) fn pending_requests(&self, thread: &str) -> Vec<PendingRequest> {
         let requests = self
             .turns

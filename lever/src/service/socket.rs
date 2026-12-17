@@ -43,9 +43,7 @@ impl Service {
     }
 
     pub(crate) fn add_pending_requests(&self, threads: &mut [crowbar_protocol::lever::ThreadSummary]) {
-        for thread in threads.iter_mut().filter(|t| t.waiting) {
-            thread.pending = self.recorded().pending_requests(&thread.thread);
-        }
+        self.recorded().add_pending_requests(threads);
     }
 
     pub(crate) fn thread_list_changes(
