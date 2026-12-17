@@ -24,7 +24,13 @@ fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
     settings_path
 }
 
-fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>, config_dir: Option<&Path>) -> Value {
+pub(super) fn claude_instance_json(
+    id: &str,
+    name: &str,
+    script: &Path,
+    log: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> Value {
     let mut args = vec!["--script".to_string(), script.to_str().unwrap().to_string()];
     if let Some(log) = log {
         args.push("--log".to_string());
@@ -46,7 +52,7 @@ fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>,
     inst
 }
 
-fn write_stub_account(cfg_dir: &Path, email: &str) {
+pub(super) fn write_stub_account(cfg_dir: &Path, email: &str) {
     std::fs::create_dir_all(cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("account.json"),
@@ -60,7 +66,7 @@ fn write_stub_account(cfg_dir: &Path, email: &str) {
     .unwrap();
 }
 
-fn wait_for_instance_state(person: &mut UnixStream, id: &str, expected: &str) -> Value {
+pub(super) fn wait_for_instance_state(person: &mut UnixStream, id: &str, expected: &str) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         write_frame(person, &json!({ "op": "instances" })).unwrap();

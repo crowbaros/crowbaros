@@ -4,12 +4,16 @@ use super::*;
 use crate::common::wait_until;
 
 fn setup(dir: &Path, other: &Path) -> (RunningLever, UnixStream, String) {
+    setup_in(dir, other, Path::new("/tmp"))
+}
+
+fn setup_in(dir: &Path, other: &Path, cwd: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("second-model"), "").unwrap();
     std::fs::write(other.join("record-parent"), "").unwrap();
     std::fs::write(other.join("full"), "").unwrap();
     std::fs::write(other.join("workspace"), "another").unwrap();
-    let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![codex_instance("other", "Other", other)]);
-    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    let (lever, mut peer, parent) = review_parent_in(dir, vec![codex_instance("other", "Other", other)], cwd);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":cwd}));
     (lever, peer, parent)
 }
 

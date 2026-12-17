@@ -1679,12 +1679,7 @@ impl Service {
             );
             if !blocked {
                 let retired_turn = self.turns.take_session_reset(thread_id).flatten();
-                if let Some(harness) = self.thread_harness_mut(thread_id) {
-                    harness.detach_session(thread_id, retired_turn);
-                }
-                self.turns.forget_desktop_context(thread_id);
-                self.drop_thread_capture_sessions(thread_id);
-                self.mcp.forget_thread(thread_id);
+                self.detach_session_for_move(thread_id, retired_turn);
             }
         }
         if let Some(access) = self.turns.working_turn(thread_id).and_then(|a| a.access.clone())
