@@ -1,0 +1,157 @@
+use super::{ChangeData, ChangeTarget, Store};
+use crate::project::history::{Comparison, Scope};
+use crate::project::{Folder, ProjectError};
+use crowbar_protocol::lever::ChangeSummary;
+use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+const MAX_FOLDERS: usize = 32;
+const MAX_EXCLUDED: usize = 256;
+const MAX_REGISTERED: usize = 4096;
+
+impl Store {
+    pub(crate) fn registered_identities(&self) -> Result<Option<Vec<String>>, ProjectError> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT DISTINCT identity FROM project_folders ORDER BY identity LIMIT ?1")?;
+        let identities = query
+            .query_map([(MAX_REGISTERED + 1) as i64], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((identities.len() <= MAX_REGISTERED).then_some(identities))
+    }
+
+    pub(crate) fn change_target(&self, thread: &str, turn: u64) -> Result<Option<ChangeTarget>, ProjectError> {
+        let target = self
+            .conn
+            .query_row(
+                "SELECT t.id, h.project_id, h.cwd FROM turns t JOIN threads h ON h.id=t.thread_id
+             WHERE t.thread_id=?1 AND t.turn_number=?2 AND h.archived=0 AND h.project_id IS NOT NULL
+             AND h.project_state IN ('chosen','matched','pending') AND h.project_choices IS NULL",
+                params![thread, turn as i64],
+                |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?;
+        let Some((id, project, cwd)) = target else {
+            return Ok(None);
+        };
+        let mut roots = self.conn.prepare_cached(
+            "SELECT path,identity FROM project_folders WHERE project=?1 ORDER BY main DESC,rowid LIMIT ?2",
+        )?;
+        let folders = roots
+            .query_map(params![project, (MAX_FOLDERS + 1) as i64], |row| {
+                Ok(Folder {
+                    path: row.get(0)?,
+                    identity: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let state = self
+            .path()
+            .parent()
+            .ok_or_else(|| ProjectError::Storage("Missing Lever state folder.".into()))?;
+        let mut nested = self.conn.prepare_cached(
+            "SELECT DISTINCT f.path,f.identity FROM project_folders f
+             WHERE f.path>=?1||'/' AND f.path<?1||'0' AND f.project<>?2
+             AND NOT EXISTS (SELECT 1 FROM project_folders own WHERE own.project=?2 AND own.path=f.path)
+             ORDER BY f.path LIMIT ?3",
+        )?;
+        let mut scope = Scope {
+            cwd,
+            folders,
+            excluded: BTreeSet::from([state.to_owned()]),
+            excluded_identities: BTreeSet::from([self.state_identity.0.clone()]),
+        };
+        if scope.folders.len() > MAX_FOLDERS {
+            scope.folders.clear();
+        }
+        for root in &scope.folders {
+            let paths = nested.query_map(params![root.path, project, (MAX_EXCLUDED + 1) as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for (index, entry) in paths.enumerate() {
+                let (path, identity) = entry?;
+                scope.excluded.insert(PathBuf::from(path));
+                scope.excluded_identities.insert(identity);
+                if index >= MAX_EXCLUDED
+                    || scope.excluded.len() > MAX_EXCLUDED
+                    || scope.excluded_identities.len() > MAX_EXCLUDED
+                {
+                    scope.folders.clear();
+                    return Ok(Some(ChangeTarget { id, project, scope }));
+                }
+            }
+        }
+        Ok(Some(ChangeTarget { id, project, scope }))
+    }
+
+    pub(crate) fn begin_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "INSERT INTO turn_changes(turn_id,project) VALUES (?1,?2)",
+            params![target.id, target.project],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn save_changes(
+        &self,
+        target: &ChangeTarget,
+        result: &Comparison,
+    ) -> Result<ChangeSummary, ProjectError> {
+        let files: Vec<_> = result.files.iter().map(|(file, _)| file).collect();
+        let summary = ChangeSummary {
+            files: files.len() as u32,
+            incomplete: result.incomplete,
+        };
+        let encoded = serde_json::to_string(&files)
+            .map_err(|_| ProjectError::Storage("Could not encode file changes.".into()))?;
+        let tx = self.conn.unchecked_transaction()?;
+        if tx.execute(
+            "UPDATE turn_changes SET files=?1, file_count=?2, incomplete=?3
+                       WHERE turn_id=?4 AND project=?5 AND files IS NULL",
+            params![encoded, summary.files, summary.incomplete, target.id, target.project],
+        )? != 1
+        {
+            return Err(ProjectError::Storage("Missing or settled file comparison.".into()));
+        }
+        {
+            let mut insert = tx.prepare_cached("INSERT INTO turn_diffs(turn_id,file,diff) VALUES (?1,?2,?3)")?;
+            for (index, (_, patch)) in result.files.iter().enumerate() {
+                if let Some(text) = patch {
+                    insert.execute(params![target.id, index as i64, text])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(summary)
+    }
+
+    pub(crate) fn read_changes(
+        &self,
+        thread: &str,
+        turn: u64,
+        file: Option<u32>,
+    ) -> Result<Option<ChangeData>, ProjectError> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN ?3 IS NULL THEN c.files ELSE d.diff END
+             FROM turns t JOIN threads h ON h.id=t.thread_id
+             JOIN turn_changes c ON c.turn_id=t.id AND c.project=h.project_id
+             LEFT JOIN turn_diffs d ON d.turn_id=c.turn_id AND d.file=?3
+             WHERE t.thread_id=?1 AND t.turn_number=?2 AND h.archived=0
+             AND h.project_state IN ('chosen','matched') AND h.project_choices IS NULL",
+                params![thread, turn as i64, file],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        match (value, file) {
+            (Some(text), None) => serde_json::from_str(&text)
+                .map(|files| Some(ChangeData::Files(files)))
+                .map_err(|_| ProjectError::Storage("Could not read file changes.".into())),
+            (Some(text), Some(_)) => Ok(Some(ChangeData::Diff(text))),
+            (None, _) => Ok(None),
+        }
+    }
+}

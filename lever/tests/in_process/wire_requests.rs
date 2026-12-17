@@ -41,6 +41,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Promote { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
+        | ClientRequest::ReadChanges { .. }
         | ClientRequest::ReadText { .. }
         | ClientRequest::LaunchThread(_)
         | ClientRequest::Send { .. }
@@ -161,6 +162,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::ReadTurns {
             thread: thread(),
             before: 2,
+        },
+        ClientRequest::ReadChanges {
+            thread: thread(),
+            turn: 1,
+            file: None,
         },
         ClientRequest::ReadText {
             thread: thread(),

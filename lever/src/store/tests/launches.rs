@@ -12,6 +12,32 @@ fn upgrading_version_30_keeps_delivered_and_closed_draft_receipts_separate_from_
     check_launch_upgrade(30);
 }
 
+#[test]
+fn upgrading_version_31_keeps_the_recorded_changes_on_the_original_turn() {
+    check_launch_upgrade(31);
+}
+
+fn prepare_changes(store: &Store, project: &str, version: u32) {
+    if version < 31 {
+        store
+            .conn
+            .execute_batch("DROP TABLE turn_diffs; DROP TABLE turn_changes; DROP INDEX folders_by_path;")
+            .unwrap();
+        return;
+    }
+    store.conn.execute(
+        "INSERT INTO turn_changes(turn_id,project,file_count,incomplete) SELECT id,?1,1,0 FROM turns WHERE thread_id='t-sent'",
+        [project],
+    ).unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO turn_diffs(turn_id,file,diff) SELECT turn_id,0,'+Chapter' FROM turn_changes",
+            [],
+        )
+        .unwrap();
+}
+
 fn check_launch_upgrade(version: u32) {
     let store = store_in_temp("launch-upgrade");
     let db = store.path().to_owned();
@@ -46,6 +72,7 @@ fn check_launch_upgrade(version: u32) {
             .unwrap();
         assert_eq!(store.resolve_draft("closed").unwrap(), None);
     }
+    prepare_changes(&store, &project, version);
     store
         .catalogs()
         .save("desk", &folder.path, &[3; 32], b"offers")
@@ -90,9 +117,21 @@ fn check_launch_upgrade(version: u32) {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert!(upgraded >= 31);
+        assert!(upgraded >= 32);
         assert_eq!(upgraded, schema::SCHEMA_VERSION);
-        if version == 30 {
+        if version == 31 {
+            let diff: String = store
+                .conn
+                .query_row(
+                    "SELECT d.diff FROM turn_diffs d JOIN turn_changes c USING(turn_id)
+                 JOIN turns t ON t.id=c.turn_id WHERE t.thread_id='t-sent' AND c.project=?1 AND d.file=0",
+                    [&project],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(diff, "+Chapter");
+        }
+        if version >= 30 {
             assert!(store.draft_settled("closed").unwrap());
             assert_eq!(store.resolve_draft("closed").unwrap(), None);
             assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));

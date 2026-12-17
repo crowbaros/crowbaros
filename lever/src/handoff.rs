@@ -853,6 +853,7 @@ mod tests {
 
     fn sample_turn(turn: u64, message: &str, answer: &str) -> TurnRecord {
         TurnRecord {
+            changes: None,
             tasks: Vec::new(),
             turn,
             message: message.to_string(),

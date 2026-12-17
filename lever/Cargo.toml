@@ -37,6 +37,7 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
+similar = "2.7"
 # Accessibility bus for tree bridge (#530): async-io runs the bus thread, blocking-api matches Base.
 zbus = { workspace = true, features = ["async-io"] }
 

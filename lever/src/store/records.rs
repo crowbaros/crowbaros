@@ -544,9 +544,22 @@ pub struct ThreadRecord {
     pub turns: Vec<TurnRecord>,
 }
 
+pub(crate) enum ChangeData {
+    Files(Vec<crowbar_protocol::lever::ChangedFile>),
+    Diff(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChangeTarget {
+    pub(crate) id: i64,
+    pub(crate) project: String,
+    pub(crate) scope: crate::project::history::Scope,
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnRecord {
     pub turn: u64,
+    pub changes: Option<crowbar_protocol::lever::ChangeSummary>,
     pub message: String,
     pub context: Option<serde_json::Value>,
     /// Lightweight audit metadata for Shares attached to this turn (never raw content).

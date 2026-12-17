@@ -713,6 +713,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "models",
                 "promote",
                 "project-copies",
+                "read-changes",
                 "read-text",
                 "read-turns",
                 "research",
@@ -743,6 +744,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "activity",
+                "changes",
                 "commands",
                 "default-mode",
                 "archived",
@@ -794,6 +796,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "instances",
                 "interrupted",
                 "message",
+                "turn-changes",
                 "turn-context",
                 "models",
                 "note",
@@ -1216,6 +1219,33 @@ fn lever_speaks_every_message_documented_in_readme() {
             _ => assert_eq!(reply["code"], "refused"),
         }
         record(reply, &mut seen_replies, &mut seen_events);
+    }
+    std::fs::write(book.0.join("chapter.txt"), "Draft\n").unwrap();
+    let sent = ask_lever(
+        &mut person,
+        json!({"op":"send","text":"Ask first","project":opened["project"],"cwd":book.0}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let request = read_until(&mut person, |v| v["event"] == "request");
+    std::fs::write(book.0.join("chapter.txt"), "Final\n").unwrap();
+    std::fs::write(book.0.join("map.png"), b"\0map").unwrap();
+    let answer = json!({"op":"answer","thread":sent["thread"],"request":request["request"],"answer":"once"});
+    assert_eq!(ask_lever(&mut person, answer)["reply"], "ok");
+    let event = read_until(&mut person, |v| v["event"] == "turn-changes");
+    assert_eq!(event["changes"], json!({"files":2,"incomplete":false}));
+    record(event, &mut seen_replies, &mut seen_events);
+    for mut read in blocks.iter().filter(|b| b["op"] == "read-changes").cloned() {
+        read["thread"] = sent["thread"].clone();
+        read["turn"] = sent["turn"].clone();
+        let reply = ask_lever(&mut person, read.clone());
+        if read["file"].is_null() {
+            let example = blocks.iter().find(|b| b["reply"] == "changes").unwrap();
+            assert_eq!(reply["files"], example["files"]);
+            record(reply, &mut seen_replies, &mut seen_events);
+        } else {
+            assert_eq!(reply["diff"], "@@ -1 +1 @@\n-Draft\n+Final\n");
+            assert!(reply.get("files").is_none());
+        }
     }
     record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();

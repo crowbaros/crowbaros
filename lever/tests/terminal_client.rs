@@ -1047,7 +1047,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .filter(|op| {
             !matches!(
                 op.as_str(),
-                "notified" | "resolve-draft" | "create-project-copy" | "project-copies" | "cancel-project-copy"
+                "notified"
+                    | "resolve-draft"
+                    | "create-project-copy"
+                    | "project-copies"
+                    | "cancel-project-copy"
+                    | "read-changes"
             )
         })
         .collect();

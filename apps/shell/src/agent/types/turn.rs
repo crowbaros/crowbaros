@@ -386,6 +386,8 @@ pub(crate) struct Turn {
     pub(crate) mode: Option<String>,
     pub(crate) answer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) changes: Option<crowbar_protocol::lever::ChangeSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cut_answer: Option<u64>,
     pub(crate) state: TurnState,
     /// When the turn began and ended, in seconds: Lever's for a turn read

@@ -198,6 +198,7 @@ impl Service {
             | ClientRequest::EndWait { .. }
             | ClientRequest::Resume { .. }
             | ClientRequest::ReadTurns { .. }
+            | ClientRequest::ReadChanges { .. }
             | ClientRequest::ReadText { .. }
             | ClientRequest::ReadAttachment { .. }
             | ClientRequest::Tasks { .. }
@@ -426,6 +427,7 @@ impl Service {
             }
             ClientRequest::Tasks { thread, before } => self.handle_tasks(&thread, before),
             ClientRequest::ReadTurns { thread, before } => self.handle_read_turns(&thread, before),
+            ClientRequest::ReadChanges { thread, turn, file } => self.handle_read_changes(thread, turn, file, log),
             ClientRequest::ReadText {
                 thread,
                 turn,

@@ -955,6 +955,15 @@ today from the deliveries that establish these guarantees.
   and activity summaries, including requests off the visible page.
   Keep filesystem discovery, copies and long searches off the service
   loop so that Stop and waiting requests remain responsive.
+- **Compare the project across a turn.** A worker reads the registered
+  folders before Lever sends the prompt and again when the turn ends,
+  including Stop and failure. Finish the comparison or mark it unavailable
+  before sending the next prompt on that thread. Apply the same folder
+  identity and file exclusions used for copies. Leave the working files
+  and Git index alone. Keep the snapshots in memory and save only the
+  bounded result with the turn. Edits by other writers count too.
+  The drawer asks for [the file list and individual diffs](../lever/README.md#read-changes)
+  separately. Lever checks the thread's current project on every read.
 - **A request belongs to one turn.** The surface list carries a
   `RequestLink` with the owning thread, turn, request ID and whether
   this is a Share. Use the same link from any entry point, including

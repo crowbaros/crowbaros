@@ -24,6 +24,8 @@ fn an_unverified_process_cannot_subscribe_to_the_persons_history() {
                 json!({"op":"watch"}),
                 json!({"op":"waits","watch":true}),
                 json!({"op":"resume","thread":"t-book"}),
+                json!({"op":"read-changes","thread":"t-book","turn":1}),
+                json!({"op":"read-changes","thread":"t-book","turn":1,"file":0}),
                 json!({"op":"send","thread":"t-book","text":"hello"}),
                 json!({"op":"send","text":"hello"}),
             ] {
@@ -69,6 +71,8 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
                 json!({"op":"resume","thread":id}),
                 json!({"op":"read-turns","thread":id,"before":10}),
                 json!({"op":"read-text","thread":id,"turn":1,"text":"answer","offset":0}),
+                json!({"op":"read-changes","thread":id,"turn":1}),
+                json!({"op":"read-changes","thread":id,"turn":1,"file":0}),
                 json!({"op":"read-attachment","thread":id,"id":"one"}),
                 json!({"op":"tasks","thread":id}),
                 json!({"op":"transcript","thread":id}),

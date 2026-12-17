@@ -1196,8 +1196,17 @@ impl AgentState {
         }
     }
 
+    fn forget_changes(&mut self) {
+        for turn in &mut self.turns {
+            turn.changes = None;
+        }
+    }
+
     fn set_cwd(&mut self, cwd: Option<String>) {
         if self.cwd.path != cwd {
+            if self.cwd.path.is_some() {
+                self.forget_changes();
+            }
             self.forget_folder_catalog();
         }
         self.cwd = WorkingFolder {
@@ -1233,6 +1242,12 @@ impl AgentState {
 
     pub(crate) fn turns(&self) -> &[Turn] {
         &self.turns
+    }
+
+    pub(crate) fn change_turns(&self) -> impl DoubleEndedIterator<Item = &Turn> {
+        self.turns
+            .iter()
+            .filter(|t| t.state != TurnState::Working && t.changes.is_some())
     }
 
     pub(crate) fn error(&self) -> Option<&str> {

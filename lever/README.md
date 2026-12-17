@@ -3554,6 +3554,73 @@ Reply:
 Each turn is as `resume` gives it. Errors: `no-thread`, `invalid-request`,
 `storage-error`.
 
+#### `read-changes`
+
+Lever compares files in a thread's project before sending a prompt and
+when its turn ends, even on Stop or failure. The comparison includes edits
+by anyone during that time. A file restored to its original contents drops
+out. Existing staged and unstaged edits form part of the starting contents.
+Lever reads the working files without changing them or the Git index.
+
+A `turn-changes` event carries `thread`, `turn` and a summary such as
+`"changes":{"files":2,"incomplete":false}`. The same summary travels with
+the turn in `resume` and `read-turns`. Zero files means no changes only
+when the comparison is complete. With `incomplete` set, zero means
+unavailable and a positive count means a partial comparison. Turns
+without a comparison, including imported turns, omit the summary.
+
+Ask for the saved list by thread and turn. Neither this request nor
+opening a diff reads the working files or starts a harness.
+
+```json
+{"op":"read-changes","thread":"t-01a2b3c4d5e6","turn":40}
+```
+
+```json
+{"reply":"changes","thread":"t-01a2b3c4d5e6","turn":40,"files":[{"path":"chapter.txt","kind":"modified","detail":"text"},{"path":"map.png","kind":"added","detail":"binary"}]}
+```
+
+To read one text diff, supply its zero-based position in that list.
+The reply echoes `file` and has a `diff` string in place of `files`.
+
+```json
+{"op":"read-changes","thread":"t-01a2b3c4d5e6","turn":40,"file":0}
+```
+
+A file's `kind` is `added`, `modified` or `deleted`. Its `detail` is
+`text`, `binary` or `unavailable`. Only `text` has a diff. An unavailable
+list or diff leaves the corresponding field out. Only the person can read
+these records, while the thread is in its original project and outside
+the archive. Deleting the turn removes its comparison.
+
+At both ends of the turn Lever resolves the working folder, including
+any alias, and checks the registered project folder's path and identity.
+If a project registration triggers a fresh check of an automatic match,
+Lever confirms the same project still owns the thread before saving the
+comparison. A match that needs a choice leaves the result unavailable.
+
+Lever skips links, Git metadata, generated files and sensitive names
+such as `.env` and `*.key`. It recognizes its own state folder and other
+nested projects by both path and directory identity, so renaming one
+keeps it out of the comparison.
+The comparison allows up to 32 project folders and 256 excluded folders,
+including Lever's state. To recognize another project's folder moved
+into the project, Lever checks the identities of up to 4,096 registered
+folders across all projects. Beyond these limits the comparison is
+unavailable.
+
+Lever reads `.gitignore` in and below each registered folder. When that
+folder is the root of a Git working tree, it also reads `info/exclude`.
+Ignore rules above the registered folder have no effect. Local rules
+apply to tracked files too because capture never reads the index.
+
+Up to six turns can hold snapshots or compare files at once. Lever
+reports changes as unavailable for a turn that starts while all six
+slots are taken. Each scan has half a second to visit up to 16,384
+entries and read up to 96 MiB. A turn can keep up to 128 changed
+paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
+“Diff truncated”. Only the comparison survives the turn.
+
 #### `read-text`
 
 Reads a slice of one text of a turn, whole as the record holds it, from
@@ -4025,6 +4092,13 @@ which the examples below leave out:
 
   ```json
   {"event":"instances","instances":[],"new_thread":{},"last_pick":{}}
+  ```
+
+- **`turn-changes`** reports the result of a turn's
+  [project comparison](#read-changes). It can arrive after the turn ends.
+
+  ```json
+  {"event":"turn-changes","thread":"t-01a2b3c4d5e6","turn":40,"changes":{"files":2,"incomplete":false}}
   ```
 
 - **`done`** — the turn finished normally:

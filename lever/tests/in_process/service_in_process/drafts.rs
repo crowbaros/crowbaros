@@ -71,6 +71,7 @@ fn a_lost_reply_resolves_to_the_saved_first_turn_after_restart_and_never_launche
     svc.on_peer_gone(2);
     assert_eq!(resolve(&mut svc, &mut log), thread);
     drive_init_and_session(&mut svc, &handle, &mut log, thread, "s-1", "ask-first");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, thread, 1);
     assert_eq!(
         handle
             .take_calls()

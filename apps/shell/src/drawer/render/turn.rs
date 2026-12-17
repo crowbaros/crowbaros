@@ -875,6 +875,7 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
         view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let TurnView {
@@ -1096,6 +1097,30 @@ impl AgentSurface {
                 header = header.child(ct);
             }
             turn_col = turn_col.child(header);
+            if acts_open
+                && let Some(summary) = turn.changes
+                && let Some(thread) = controller.state.thread()
+            {
+                let action = ThreadAction::Changes {
+                    thread: thread.to_owned(),
+                    turn: turn.turn,
+                    file: None,
+                };
+                let button = self
+                    .button(
+                        ("turn-files", turn.turn),
+                        changes::label(summary),
+                        action,
+                        controller.state.connected(),
+                        p,
+                        cx,
+                    )
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .text_size(px(style::SMALL))
+                    .child(icon("chevron-right", p.muted, 13.));
+                turn_col = turn_col.child(div().flex().child(self.reveal_thread_button(button, window, cx)));
+            }
         }
         for (note_ix, note) in turn.notes.iter().enumerate() {
             turn_col = turn_col.child(

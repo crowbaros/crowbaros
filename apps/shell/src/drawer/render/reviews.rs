@@ -331,6 +331,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .child(metadata)
+            .children(self.change_view_button(controller, p, cx))
             .when(stop || promote.is_some(), |row| {
                 row.child(
                     div()

@@ -200,6 +200,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Recheck { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
+        | ClientRequest::ReadChanges { .. }
         | ClientRequest::ReadText { .. }
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Send { .. }
@@ -527,6 +528,23 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Expected before to be a turn number.");
             };
             ClientRequest::ReadTurns { thread, before }
+        }
+        "read-changes" => {
+            let Some(turn) = value.get("turn").and_then(Value::as_i64).filter(|&turn| turn > 0) else {
+                return refused("Expected a positive turn number.");
+            };
+            let file = match value.get("file") {
+                None | Some(Value::Null) => None,
+                Some(index) => match index.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => Some(n),
+                    None => return refused("Expected a file number."),
+                },
+            };
+            ClientRequest::ReadChanges {
+                thread: thread(value)?,
+                turn: turn as u64,
+                file,
+            }
         }
         "read-text" => read_text(value)?,
         "resolve-draft" => ClientRequest::ResolveDraft {
@@ -1207,6 +1225,16 @@ mod tests {
                 thread: thread(),
                 before: 7,
             },
+            ClientRequest::ReadChanges {
+                thread: thread(),
+                turn: 2,
+                file: None,
+            },
+            ClientRequest::ReadChanges {
+                thread: thread(),
+                turn: 2,
+                file: Some(0),
+            },
             ClientRequest::ReadText {
                 thread: thread(),
                 turn: 3,
@@ -1702,6 +1730,10 @@ mod tests {
     #[test]
     fn a_read_text_that_does_not_name_its_text_whole_is_refused() {
         for frame in [
+            json!({"op":"read-changes","thread":"t-1","turn":0}),
+            json!({"op":"read-changes","thread":"t-1","turn":1,"file":-1}),
+            json!({"op":"read-changes","thread":"t-1","turn":1,"file":4294967296u64}),
+            json!({"op":"read-changes","thread":"t-1","turn":1,"file":"name"}),
             json!({"op":"read-text","thread":"t-1","turn":1,"text":"act"}),
             json!({"op":"read-text","thread":"t-1","turn":1,"text":"subagent-message","subagent":"sub-1"}),
             json!({"op":"read-text","thread":"t-1","turn":1,"text":"subagent-act","act":"act-1"}),

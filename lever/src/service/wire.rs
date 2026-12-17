@@ -481,6 +481,7 @@ fn context_from_value(value: Option<&Value>) -> Option<DesktopContext> {
 pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
     TurnWire {
         turn: t.turn,
+        changes: t.changes,
         message: t.message.clone(),
         answer: t.answer.clone(),
         state: t.state.clone(),

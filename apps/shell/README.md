@@ -495,6 +495,19 @@ historical behavior evidence, not a current Fedora workflow.
   summoned again and after the shell restarts, from `resume`. Stop shows
   while the thread works or a request of its waits, and withdraws it. A long
   change shows as Lever cut it, what it takes out and what it puts in.
+- In a project thread, **Changes** opens the most recent turn with changed
+  files in the loaded history, or the latest comparison if none has changes.
+  The arrows move between turns and load older history when needed.
+  If earlier turns have no saved comparison, the drawer checks up to
+  four pages at a time and shows how far it looked.
+  Expand a turn’s work to go straight to its comparison. Open a text file
+  to read its saved diff. Click **Back to thread** or press Esc to return
+  to the same reading position with the draft intact. The comparison
+  includes edits by anyone during the turn. **Partial** means Lever could
+  compare only part of the project or show part of a diff.
+  **File changes unavailable** means there is no reliable result.
+  Only a complete comparison can say **No changes found**. It covers
+  the [files Lever checks](../../lever/README.md#read-changes).
 - The composer also includes quiet **Clipboard**, **Window/Display**, and
   **Use** (`share-use`) Share icon buttons in its bottom toolbar on new and
   open threads outside a review.

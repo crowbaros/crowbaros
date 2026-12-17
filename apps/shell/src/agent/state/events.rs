@@ -75,6 +75,16 @@ impl AgentState {
             .iter()
             .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
         {
+            if selected.archived
+                || selected.project.is_none()
+                || !selected.project_choices.is_empty()
+                || self
+                    .threads
+                    .iter()
+                    .any(|old| old.thread == selected.thread && old.project != selected.project)
+            {
+                self.forget_changes();
+            }
             self.thread_instance.parent = selected.parent.clone();
             self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
             if !selected.cwd.is_empty() {
@@ -92,6 +102,13 @@ impl AgentState {
             if selected.harness_name.is_some() {
                 self.thread_harness_name = selected.harness_name.clone();
             }
+        } else if let Some(active) = &self.thread
+            && removed.as_ref().map_or_else(
+                || self.threads.iter().any(|old| &old.thread == active),
+                |ids| ids.contains(active),
+            )
+        {
+            self.forget_changes();
         }
         if let Some(removed) = removed {
             let removed: std::collections::HashSet<_> = removed.into_iter().collect();
@@ -120,6 +137,7 @@ impl AgentState {
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
             AgentEvent::RequestSource { .. }
+            | AgentEvent::Changes { .. }
             | AgentEvent::ReviewEvidence { .. }
             | AgentEvent::DraftStorage { .. }
             | AgentEvent::DraftResolved { .. } => false,
@@ -406,6 +424,7 @@ impl AgentState {
                         ended: None,
                         from_harness,
                         from_wait,
+                        changes: None,
                         cut_answer: None,
                         from_task,
                         assignment,
@@ -427,6 +446,15 @@ impl AgentState {
                 } else {
                     false
                 }
+            }
+            AgentEvent::TurnChanges { thread, turn, changes } => {
+                if self.thread() != Some(&thread) {
+                    return false;
+                }
+                self.turns
+                    .iter_mut()
+                    .find(|t| t.turn == turn)
+                    .is_some_and(|t| t.changes.replace(changes) != Some(changes))
             }
             AgentEvent::TurnShares { thread, turn, shares } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {

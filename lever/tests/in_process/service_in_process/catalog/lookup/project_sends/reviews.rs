@@ -18,6 +18,7 @@ fn start_review(dir: &TempDir, book: Option<&TempDir>, chapter: &TempDir) -> (Se
     assert_eq!(sent["reply"], "sent", "{sent}");
     let parent = sent["thread"].as_str().unwrap();
     drive_init_and_session(&mut svc, &handle, &mut log, parent, "main", "read-only+never");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, parent, 1);
     handle.push_event(HarnessEvent::AccessChanged {
         thread_id: parent.into(),
         session_id: Some("main".into()),

@@ -1,6 +1,6 @@
 use super::{AgentIntent, AgentSurface};
 use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, UiPalette};
-use gpui::{App, AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Window, point, px};
+use gpui::{App, AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Window, px};
 
 pub(super) struct ProjectFolderInput {
     pub(super) remote: Entity<TextInput>,
@@ -65,22 +65,7 @@ impl ProjectFolderInput {
     }
 
     pub(super) fn scroll_review(&self, key: &str) -> bool {
-        let scroll = &self.review_scroll;
-        let offset = scroll.offset().y;
-        let max = scroll.max_offset().y;
-        let line = px(18.);
-        let page = (scroll.bounds().size.height - line).max(line);
-        let next = match key {
-            "home" => px(0.),
-            "end" => -max,
-            "up" => offset + line,
-            "down" => offset - line,
-            "pageup" => offset + page,
-            "pagedown" => offset - page,
-            _ => return false,
-        };
-        scroll.set_offset(point(px(0.), next.clamp(-max, px(0.))));
-        true
+        super::reading::scroll_by_key(&self.review_scroll, key, px(18.))
     }
 
     pub(super) fn can_review(&self, window: &Window, cx: &App) -> bool {
