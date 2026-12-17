@@ -183,6 +183,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  after_turn INTEGER NOT NULL DEFAULT 0,\n\
                  seq INTEGER NOT NULL\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS notes_by_turn ON notes(thread_id, turn_number);\n\
              CREATE TABLE IF NOT EXISTS requests (\n\
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
@@ -198,6 +199,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  answer TEXT,\n\
                  seq INTEGER NOT NULL\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS requests_by_turn ON requests(thread_id, turn_number);\n\
              CREATE INDEX IF NOT EXISTS waiting_requests ON requests(thread_id) WHERE state = 'waiting';\n\
              CREATE TABLE IF NOT EXISTS subagents (\n\
                  id TEXT PRIMARY KEY,\n\
@@ -231,6 +233,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  at INTEGER NOT NULL,\n\
                  created_at INTEGER NOT NULL\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS steers_by_turn ON steers(thread_id, turn_number);\n\
              CREATE TABLE IF NOT EXISTS queued (\n\
                  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n\
                  id TEXT NOT NULL UNIQUE,\n\
@@ -244,6 +247,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  state TEXT NOT NULL,\n\
                  created_at INTEGER NOT NULL\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS queued_by_turn ON queued(thread_id, turn_number);\n\
              CREATE TABLE IF NOT EXISTS root_asks (\n\
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\

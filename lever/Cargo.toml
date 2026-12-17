@@ -46,7 +46,7 @@ crowbar-lever = { path = ".", features = ["test-support"] }
 crowbar-protocol = { path = "../libs/crowbar-protocol", features = ["test-support"] }
 
 [features]
-test-support = []
+test-support = ["rusqlite/trace"]
 
 [lints]
 workspace = true

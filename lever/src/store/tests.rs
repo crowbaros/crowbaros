@@ -1,5 +1,6 @@
 mod projects;
 mod promotion;
+mod thread_reads;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {
     crate::project::PreparedProject {
