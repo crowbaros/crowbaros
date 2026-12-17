@@ -637,32 +637,38 @@ removing anything. Canceling keeps the library and desktop intact.
 
 ### Local color imports
 
-[Theme Studio](../../apps/theme-studio/README.md#import-a-base16-scheme)
+[Theme Studio](../../apps/theme-studio/README.md#import-a-base24-scheme)
 runs the [palette reader](../../libs/crowbar-actions/src/appearance/drafts/imports/)
 on a worker. The file picker sends `colors.toml` to the
-[Omarchy reader](theme-spec.md#omarchy-import) and `.yaml` or `.yml` to the
-[Base16 reader](theme-spec.md#base16-import). The result is an unsaved
-design. The `theme create` action takes the format explicitly, runs the
-same reader, assigns the requested name and saves revision 1. Both
-readers share file limits, public label and RGB validation, tone
-inference and the choice of ink on an accent. No process, network
-request or package installation is part of conversion.
+[Omarchy reader](theme-spec.md#omarchy-import). For `.yaml` or `.yml`,
+one read supplies both the format and the colors. The shared parser
+uses `system` to select [Base16](theme-spec.md#base16-import) or
+[Base24](theme-spec.md#base24-import). Without it, extended slots
+select Base24. The result is an unsaved design. The `theme create`
+action supplies the format explicitly, runs the same reader, assigns
+the requested name and saves revision 1. A conflicting declaration
+stops the import.
 
-The readers open regular files without following links. Base16 reads
-one scheme file. The Omarchy reader budgets the picture bytes before
-decoding and keeps a read-only handle, a thumbnail and a digest per
-picture. The first save checks those bytes against
-the preview. A replacement at the same path cannot change the picture
-held by the editor. A write to the opened picture invalidates the save.
+All readers share file limits, public label and RGB validation and
+tone inference. Conversion starts no processes and makes no network
+requests or package installations. The readers open regular files
+without following links. A YAML import reads only the selected file.
+The Omarchy reader budgets the picture bytes before decoding and
+keeps a read-only handle, a thumbnail and a digest per picture. The
+first save checks those bytes against the preview. A replacement at
+the same path cannot change the picture held by the editor. A write
+to the opened picture invalidates the save.
 
 The starting palette uses the same color plan as a duplicate. The
 optional `design.import` report records the original source label,
-credits, inferred roles, skipped fields and export restrictions. It
-travels with the draft across edits and participates in revision
-checks. The stored `private-pictures` rule determines the sharing notice.
-Individual draft queries include it. Pages of summaries omit
-the report. A catalog save or portable export retains the public
-credits. The source path and unconverted settings stay out of both.
+credits, inferred roles, skipped fields and export restrictions.
+For Base24, `mapping` describes the original desktop assignments and
+bright ANSI order. The report travels with the draft across edits and
+participates in revision checks. The stored `private-pictures` rule
+determines the sharing notice. Individual draft queries include the
+report. Pages of summaries omit it. A catalog save or portable export
+retains the public credits. The source path and unconverted settings
+stay out of both.
 
 ### Agent artwork
 

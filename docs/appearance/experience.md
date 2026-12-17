@@ -202,11 +202,14 @@ both together, choose [**Apply…**](../../apps/theme-studio/README.md#apply-a-d
 on the saved draft, review the settings and confirm **Apply draft**.
 
 Choose **Import colors…** (Ctrl+P) to start from
-[Base16 YAML](../../apps/theme-studio/README.md#import-a-base16-scheme)
+[Base16 YAML](../../apps/theme-studio/README.md#import-a-base16-scheme),
+[Base24 YAML](../../apps/theme-studio/README.md#import-a-base24-scheme),
 or an [Omarchy colors.toml](../../apps/theme-studio/README.md#import-an-omarchy-theme).
 Inspect the preview, credits, inferred roles, skipped fields and sharing
-limits. Edit the colors or choose a wallpaper before saving. A palette
-works without any pictures.
+limits. For Base24, the report shows which desktop roles use the extra
+shades and how the bright colors line up in the terminal. Edit the
+colors or choose a wallpaper before saving. A palette works without
+any pictures.
 
 Choose [**Generate**](../../apps/theme-studio/README.md#generate-a-wallpaper)
 to draw a wallpaper from the draft colors. Pick a style and change the
