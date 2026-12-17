@@ -1863,6 +1863,49 @@ fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitl
 }
 
 #[test]
+fn a_terminal_refreshes_project_choices_after_refusal_and_waits_for_another_line() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let mut client = Running::start(lab.agent(&["--model", "reader"]));
+    let (mut lever, _) = listener.accept().unwrap();
+    lever.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(read_framed(&mut lever), json!({"version":1}));
+    write_framed(&mut lever, &json!({"version":1}));
+    let models = |id| {
+        json!({"reply":"models","instance":"opencode","supported":true,
+        "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer"}],"default":"reader",
+        "project_start":{"instance":"opencode","model":id}})
+    };
+    assert_eq!(read_framed(&mut lever)["op"], "models");
+    write_framed(&mut lever, &models("reader"));
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "first").unwrap();
+    let first = read_framed(&mut lever);
+    assert_eq!(first["expected_start"]["model"], "reader", "{first}");
+    write_framed(
+        &mut lever,
+        &json!({"reply":"error","code":"project-error","message":"The project changed."}),
+    );
+    client.wait_for_err("The project changed.");
+    writeln!(input, "second").unwrap();
+    let refresh = read_framed(&mut lever);
+    assert_eq!(refresh["op"], "models", "{refresh}");
+    assert_eq!(refresh["cwd"], first["cwd"]);
+    write_framed(&mut lever, &models("writer"));
+    let next = read_framed(&mut lever);
+    assert_eq!(next["op"], "send");
+    assert_eq!(next["text"], "second");
+    assert_eq!(next["expected_start"]["model"], "writer");
+    assert_eq!(next["model"], "reader");
+    write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":1}));
+    write_framed(&mut lever, &json!({"event":"done","thread":"t-1","turn":1}));
+    drop(input);
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
 fn a_terminal_lists_the_project_source_and_never_marks_a_blocked_mode_as_the_default() {
     let lab = Lab::with_script(json!({
         "modes":true,

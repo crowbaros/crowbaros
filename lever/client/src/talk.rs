@@ -103,9 +103,15 @@ fn prompt_question_step(q: &RequestQuestion, index: usize, total: usize, can_ski
     let _ = stderr().flush();
 }
 
+enum NextSelection {
+    Keep,
+    Clear,
+    RefreshProject,
+}
+
 struct TurnOutcome {
     ended: Ended,
-    accepted: bool,
+    selection: NextSelection,
 }
 
 fn build_send_request(
@@ -165,7 +171,11 @@ fn turn(
             } else {
                 Ended::Failed
             },
-            accepted: false,
+            selection: if thread.is_none() && *code == ErrorCode::ProjectError {
+                NextSelection::RefreshProject
+            } else {
+                NextSelection::Keep
+            },
         });
     }
     let (begun, active_turn) = match reply {
@@ -184,7 +194,7 @@ fn turn(
             let Some(turn) = wait_to_go(lever, &begun, &queued)? else {
                 return Ok(TurnOutcome {
                     ended: Ended::Stopped,
-                    accepted: true,
+                    selection: NextSelection::Clear,
                 });
             };
             let mut last = Ended::Done;
@@ -202,13 +212,13 @@ fn turn(
             );
             return ended.map(|ended| TurnOutcome {
                 ended: ended.unwrap_or(last),
-                accepted: true,
+                selection: NextSelection::Clear,
             });
         }
         _ => {
             return Ok(TurnOutcome {
                 ended: Ended::Failed,
-                accepted: false,
+                selection: NextSelection::Keep,
             });
         }
     };
@@ -229,7 +239,7 @@ fn turn(
     *thread = Some(begun);
     ended.map(|ended| TurnOutcome {
         ended: ended.unwrap_or(last),
-        accepted: true,
+        selection: NextSelection::Clear,
     })
 }
 
@@ -1205,8 +1215,14 @@ pub(crate) fn repl(
         }
         let outcome = turn(lever, &mut thread, &selection, &line, &mut activity)?;
         last = outcome.ended;
-        if outcome.accepted {
-            selection = Selection::default();
+        match outcome.selection {
+            NextSelection::Keep => {}
+            NextSelection::Clear => selection = Selection::default(),
+            NextSelection::RefreshProject => {
+                if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)? {
+                    return Ok(ended);
+                }
+            }
         }
     }
 }
@@ -1592,7 +1608,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.ended, Ended::Refused);
-        assert!(!outcome.accepted);
+        assert!(matches!(outcome.selection, NextSelection::Keep));
         drop(lever);
         handle.join().unwrap();
 
@@ -1616,7 +1632,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.ended, Ended::Failed);
-        assert!(!outcome.accepted);
+        assert!(matches!(outcome.selection, NextSelection::Keep));
         drop(lever);
         handle.join().unwrap();
     }
