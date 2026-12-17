@@ -8,7 +8,7 @@ fn family() -> Value {
 }
 
 fn size() -> Value {
-    json!({"type":"integer","enum":Size::ALL,"description":"Logical pixels before output scaling."})
+    json!({"type":"integer","enum":Size::ALL,"description":"Logical pixels."})
 }
 
 pub(super) fn edits() -> Value {

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 fn theme_id_schema() -> Value {
     json!({
         "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
-        "description": "Catalog ID from theme list. It must start and end with a letter or digit."
+        "description": "Catalog ID from theme list."
     })
 }
 

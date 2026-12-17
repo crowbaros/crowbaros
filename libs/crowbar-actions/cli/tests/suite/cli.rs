@@ -92,8 +92,13 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
     let home = TempHome::new("describe");
     let out = home.run(&["describe"], None);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(out.stdout.len() <= 256 * 1024, "catalog exceeds 256 KiB");
+    assert!(
+        out.stdout.len() <= 256 * 1024,
+        "crowbar describe printed {} bytes",
+        out.stdout.len()
+    );
     let catalog: CatalogDescription = serde_json::from_slice(&out.stdout).expect("valid catalog JSON");
+    assert_eq!(catalog, crowbar_actions::describe());
     assert_eq!(catalog.schema_version, DESCRIPTION_SCHEMA_VERSION);
     assert_eq!(catalog.actions.len(), ActionId::ALL.len());
     for id in ActionId::ALL {
