@@ -1242,7 +1242,7 @@ fn a_pending_first_message_keeps_its_checked_choices_and_retries_against_the_new
             let refused = ctrl.handle_event(AgentEvent::Error {
                 code: "project-error".into(),
                 message: "Check the new choices and try again.".into(),
-                request: None,
+                request: Some(key.into()),
             });
             assert!(has_command(&refused, |cmd| matches!(cmd,
                 AgentCommand::ResolveDraft { key: k } if k == key

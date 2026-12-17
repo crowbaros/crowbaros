@@ -197,7 +197,9 @@ fn preferences_survive_restart_and_only_apply_to_fresh_threads_in_the_chosen_pro
     let reset = ask_lever(&mut settings, change(&project, &start, &json!({})));
     assert_eq!(reset["reply"], "project-saved");
     first["draft_key"] = json!(key(3));
-    assert_eq!(ask_lever(&mut drawer, first)["code"], "project-error");
+    let refused = ask_lever(&mut drawer, first);
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["request"], key(3), "{refused}");
     let stale = ask_lever(&mut drawer, check(3));
     assert_eq!(stale["reply"], "draft-resolved");
     assert!(stale["thread"].is_null());
