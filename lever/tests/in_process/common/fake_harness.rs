@@ -100,6 +100,7 @@ pub(crate) enum RecordedCall {
 
 #[derive(Default)]
 struct Inner {
+    processes: HashMap<String, crowbar_lever::channel::PeerProcess>,
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     initialized: bool,
@@ -242,6 +243,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn wayland_displays(&self) -> Vec<(Option<String>, Option<std::path::PathBuf>)> {
         self.inner.lock().unwrap().wayland_displays.clone()
+    }
+
+    pub(crate) fn set_process(&self, thread: &str, process: crowbar_lever::channel::PeerProcess) {
+        self.inner.lock().unwrap().processes.insert(thread.into(), process);
     }
 
     pub(crate) fn set_decline_steer(&self, decline: bool) {
@@ -410,6 +415,16 @@ pub(crate) struct FakeHarness {
 }
 
 impl FakeHarness {
+    fn process(&self) -> Option<crowbar_lever::channel::PeerProcess> {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .processes
+            .get(self.owner.as_ref()?)
+            .copied()
+    }
+
     fn sync(&mut self) {
         let g = self.handle.inner.lock().unwrap();
         if let Some(tid) = self.owner.as_deref() {
@@ -480,7 +495,11 @@ impl FakeHarness {
 
 impl Harness for FakeHarness {
     fn pid(&self) -> Option<u32> {
-        None
+        Some(self.process()?.pid)
+    }
+
+    fn start_time(&self) -> Option<u64> {
+        self.process()?.start_time
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {

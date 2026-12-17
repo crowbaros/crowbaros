@@ -107,6 +107,7 @@ impl Pair {
         }
         harness.take_calls();
         let peer = thread_process(&mut service, &mut log, &dir, &caller);
+        harness.set_process(&caller, peer);
         Self {
             peer,
             service,
@@ -884,7 +885,7 @@ fn a_model_effort_and_tighter_mode_take_effect_before_the_prompt() {
 
 #[test]
 fn a_queued_send_cannot_outlive_the_caller_allowances_or_approved_live_choices() {
-    for changed in ["caller", "root", "model", "effort", "default"] {
+    for changed in ["caller", "process", "root", "model", "effort", "default"] {
         let mut pair = Pair::new("ask-first");
         let effort = |level: &str| EffortSelector {
             options: ["high", "low"]
@@ -914,6 +915,11 @@ fn a_queued_send_cannot_outlive_the_caller_allowances_or_approved_live_choices()
         let queued = result(&pair.next());
         match changed {
             "caller" => finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &pair.caller, 1),
+            "process" => {
+                let mut replacement = pair.peer;
+                replacement.start_time = replacement.start_time.map(|time| time + 1);
+                pair.harness.set_process(&pair.caller, replacement);
+            }
             "root" => {
                 pair.fulcrum
                     .state
