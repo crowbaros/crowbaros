@@ -420,7 +420,7 @@ fn an_attached_side_offers_neither_fork_nor_branch_from_here_until_it_is_indepen
     assert_eq!(menus(&view, win), 0);
     win.simulate_keystrokes("ctrl-k f o r k");
     win.run_until_parked();
-    check_action(win, "Fork · Through reply 2", false);
+    check_action(win, "Fork · Make independent first", false);
     win.simulate_keystrokes("escape");
     side["threads"][0]["side"]["independent"] = json!(true);
     receive(&view, win, side);
@@ -755,4 +755,28 @@ fn ctrl_k_leaves_letters_typed_with_ctrl_or_alt_out_of_its_query(cx: &mut TestAp
             .iter()
             .any(|(_, n)| n.label() == Some("Fork · Through reply 2"))
     );
+}
+
+#[gpui::test]
+fn a_dimmed_fork_says_what_to_do_first(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let mut side = rows(Some(2));
+    side["threads"][0]["side"] = json!({"thread":"child","turn":1,"independent":false,"context":"handoff"});
+    receive(&view, win, side);
+    win.simulate_keystrokes("ctrl-k f o r k");
+    win.run_until_parked();
+    check_action(win, "Fork · Make independent first", false);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    let mut undecided = rows(Some(2));
+    undecided["threads"][0]["project"] = json!(null);
+    undecided["threads"][0]["project_choices"] = json!(["site", "other"]);
+    receive(&view, win, undecided);
+    win.simulate_keystrokes("ctrl-k f o r k");
+    win.run_until_parked();
+    check_action(win, "Fork · Choose project first", false);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    click_drawer_control(&view, win, "thread-more");
+    check_action(win, "Fork · Choose project first", false);
 }

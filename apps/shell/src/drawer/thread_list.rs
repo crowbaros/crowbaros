@@ -126,10 +126,6 @@ impl ThreadMenu {
             rows::thread_menu(&thread, connected)
         }
     }
-
-    fn fork_label(&self) -> String {
-        rows::fork_label(self.reply)
-    }
 }
 
 /// The next item a key moves to from `from`, skipping what cannot be taken.

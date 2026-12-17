@@ -513,7 +513,12 @@ impl AgentSurface {
             .thread_menu
             .as_ref()
             .filter(|_| item == MenuItem::Fork)
-            .map_or_else(|| entry.label.to_owned(), ThreadMenu::fork_label);
+            .and_then(|menu| {
+                let state = self.model.read(cx).agent.state();
+                let row = state.threads().iter().find(|t| t.thread == menu.id)?;
+                Some(rows::fork_label(row, menu.reply))
+            })
+            .unwrap_or_else(|| entry.label.to_owned());
         let enabled = entry.enabled;
         let chosen = matches!(item, MenuItem::SetIcon(icon)
             if self.thread_menu.as_ref()

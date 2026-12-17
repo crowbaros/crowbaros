@@ -828,7 +828,7 @@ impl AgentSurface {
         });
         Some((
             HeaderFork {
-                label: rows::fork_label(thread.last_reply),
+                label: rows::fork_label(thread, thread.last_reply),
                 control: format!("fork:{}:{}", thread.thread, thread.last_reply.unwrap_or_default()),
                 action,
             },

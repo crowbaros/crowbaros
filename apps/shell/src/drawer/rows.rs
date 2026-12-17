@@ -709,7 +709,15 @@ pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<Me
     ]
 }
 
-pub(crate) fn fork_label(reply: Option<u64>) -> String {
+/// Fork in a menu of `thread`: the reply it forks through, or what to do
+/// before it can be taken.
+pub(crate) fn fork_label(thread: &ThreadSummary, reply: Option<u64>) -> String {
+    if thread.side.as_ref().is_some_and(|side| !side.independent) {
+        return "Fork · Make independent first".into();
+    }
+    if !thread.project_choices.is_empty() {
+        return "Fork · Choose project first".into();
+    }
     reply.map_or_else(
         || "Fork · No completed reply".into(),
         |turn| format!("Fork · Through reply {turn}"),
