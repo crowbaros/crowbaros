@@ -146,6 +146,7 @@ fn parses_every_lever_surface_message() {
         })),
         Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                order: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,
@@ -3003,6 +3004,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
+        order: None,
         project: None,
         project_choices: Vec::new(),
         parent: None,
@@ -3027,6 +3029,57 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
         unread: false,
         titling: false,
     }
+}
+
+#[test]
+fn thread_changes_keep_ties_and_other_threads_marks_until_the_next_snapshot() {
+    let mut s = AgentState::new(true);
+    s.set_connected_for_test(true);
+    let snapshot = serde_json::json!({"reply":"list","threads":[
+        {"thread":"b","updated":2,"order":2,"working":true,"archived":true},
+        {"thread":"a","updated":2,"order":1,"working":true}
+    ]});
+    s.apply(parse_agent_event(&snapshot).unwrap(), false);
+    let apply = |s: &mut AgentState, threads, removed, finished| {
+        let wire =
+            serde_json::json!({"event":"thread-changes","threads":threads,"removed":removed,"finished":finished});
+        s.apply(parse_agent_event(&wire).unwrap(), false);
+    };
+    let ids = |s: &AgentState| s.threads().iter().map(|t| t.thread.clone()).collect::<Vec<_>>();
+    apply(
+        &mut s,
+        serde_json::json!([{"thread":"a","updated":3,"order":1,"unread":true}]),
+        vec![],
+        true,
+    );
+    assert_eq!(ids(&s), ["a", "b"]);
+    assert!(s.threads()[0].unread);
+    assert_eq!(s.mark(), Mark::Working);
+    apply(
+        &mut s,
+        serde_json::json!([
+            {"thread":"c","updated":2,"order":3,"waiting":true},
+            {"thread":"a","updated":2,"order":1}
+        ]),
+        vec![],
+        false,
+    );
+    assert_eq!(ids(&s), ["c", "b", "a"]);
+    assert!(!s.threads()[2].unread);
+    assert_eq!(s.mark(), Mark::Waiting);
+    apply(
+        &mut s,
+        serde_json::json!([{"thread":"b","updated":2,"order":2,"archived":true}]),
+        vec!["c"],
+        true,
+    );
+    assert_eq!(ids(&s), ["b", "a"]);
+    assert_eq!(s.mark(), Mark::Done);
+    s.apply(
+        parse_agent_event(&serde_json::json!({"event":"threads","threads":[{"thread":"d"}]})).unwrap(),
+        false,
+    );
+    assert_eq!(ids(&s), ["d"]);
 }
 
 #[test]
@@ -4548,6 +4601,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     state.apply(
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                order: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,

@@ -34,8 +34,63 @@ impl RequestDispatcher for Service {
 impl Service {
     /// The thread list, for the peers that watch it. A list watch is a
     /// metadata-only subscription; it never starts the harness.
-    pub fn thread_list_event(&self) -> Option<EventFrame> {
-        self.thread_list_frame()
+    pub(crate) fn thread_list_snapshot(&self, finished: bool) -> Result<EventFrame, String> {
+        Ok(Event::Threads {
+            threads: self.thread_summaries(true, None)?,
+            finished,
+        }
+        .into())
+    }
+
+    pub(crate) fn thread_list_for_drawer(&self, frame: &EventFrame) -> EventFrame {
+        let mut drawer = frame.clone();
+        if let EventFrame::Event(Event::ThreadChanges { threads, .. } | Event::Threads { threads, .. }) = &mut drawer {
+            self.add_pending_requests(threads);
+        }
+        drawer
+    }
+
+    pub(crate) fn thread_list_changes(
+        &mut self,
+        changes: &[&channel::Broadcast],
+        finished: bool,
+        watching: bool,
+    ) -> Result<Option<EventFrame>, String> {
+        let names = self.take_renamed_instances();
+        let mut ids = self.recorded().take_list_changes()?;
+        if !watching {
+            return Ok(None);
+        }
+        if !names.is_empty() {
+            ids.extend(self.recorded().threads_for_instances(&names)?);
+        }
+        for change in changes {
+            if super::names_a_thread(&change.thread_id) {
+                ids.insert(change.thread_id.clone());
+            }
+            if let EventFrame::Event(Event::Task { task, .. }) = &change.message
+                && let Some(child) = &task.child
+            {
+                ids.insert(child.thread.clone());
+            }
+        }
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let threads = self.thread_summaries(true, Some(&ids))?;
+        for thread in &threads {
+            ids.remove(&thread.thread);
+        }
+        let mut removed: Vec<_> = ids.into_iter().collect();
+        removed.sort();
+        Ok(Some(
+            Event::ThreadChanges {
+                threads,
+                removed,
+                finished,
+            }
+            .into(),
+        ))
     }
 
     /// Whether `reply` answers a `resume` that waited on its thread's

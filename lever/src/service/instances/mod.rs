@@ -20,7 +20,7 @@ use crate::skills::{SkillsSync, SkillsSyncWorker, skill_targets_changed};
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::sync::Arc;
 
@@ -33,6 +33,7 @@ pub(super) struct InstanceCoordinator {
     last_desktop_locked: bool,
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
+    changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
@@ -117,6 +118,7 @@ impl InstanceCoordinator {
             last_desktop_locked: false,
             probe_runner,
             probed,
+            changed_names: HashSet::new(),
             pending_checks: Vec::new(),
             projects: Vec::new(),
             copies: Vec::new(),
@@ -299,6 +301,10 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 }
 
 impl Service {
+    pub(super) fn take_renamed_instances(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.instances.changed_names)
+    }
+
     /// Pollable `inotify` descriptor watching `~/.config/crowbaros/lever.json`.
     pub fn settings_watcher_fd(&self) -> Option<RawFd> {
         self.instances.settings.watcher_fd()
@@ -641,6 +647,13 @@ impl Service {
     ) -> Effects {
         self.instances.refresh_continuation_keys();
         let next = self.instances.settings.settings().clone();
+        self.instances.changed_names.extend(
+            prev.instances
+                .iter()
+                .filter(|old| next.instance(&old.id).is_none_or(|new| new.name != old.name))
+                .chain(next.instances.iter().filter(|new| prev.instance(&new.id).is_none()))
+                .map(|inst| inst.id.clone()),
+        );
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();
 

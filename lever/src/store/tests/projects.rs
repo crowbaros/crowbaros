@@ -47,8 +47,9 @@ fn upgrading_twice_preserves_the_record_and_keeps_uncertain_history_unplaced() {
             .unwrap();
     }
     store.archive_thread("placed", true).unwrap();
-    store
-        .conn
+    store.close().unwrap();
+    Connection::open(&db)
+        .unwrap()
         .execute_batch(
             "UPDATE threads SET needs_handoff=1,handoff_kind='project' WHERE id IN ('placed','missing');
          DROP INDEX pending_folders;
@@ -60,7 +61,6 @@ fn upgrading_twice_preserves_the_record_and_keeps_uncertain_history_unplaced() {
          UPDATE meta SET value='26' WHERE key='schema_version';",
         )
         .unwrap();
-    store.close().unwrap();
     let mut previous = None;
     for now in [40, 50] {
         let store = Store::open(&db, now).unwrap();

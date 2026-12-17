@@ -533,13 +533,14 @@ fn two_projects_can_wait_on_the_same_harness_request_without_crossing_answers() 
         let expected = json!({"thread":sent["thread"],"turn":1,"request":request["request"]});
         for (peer, surface) in [(&mut observer, false), (&mut drawer, true)] {
             let snapshot = read_until(peer, |f| {
-                f["event"] == "threads"
+                f["event"] == "thread-changes"
                     && f["threads"].as_array().is_some_and(|threads| {
                         threads
                             .iter()
                             .any(|t| t["thread"] == sent["thread"] && t["waiting"] == true)
                     })
             });
+            assert_eq!(snapshot["threads"].as_array().unwrap().len(), 1, "{snapshot}");
             let row = snapshot["threads"]
                 .as_array()
                 .unwrap()

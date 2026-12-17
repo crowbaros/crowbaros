@@ -601,6 +601,23 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute("UPDATE queued SET state = 'queued' WHERE state = 'steering'", [])
         .map_err(|e| format!("could not keep steered messages: {e}"))?;
 
+    conn.execute_batch(
+        "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices ON main.threads
+         WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
+           OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
+         BEGIN
+             INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
+         END;
+         CREATE TEMP TRIGGER research_activity AFTER UPDATE OF delivery ON main.task_groups
+         WHEN OLD.kind='research' AND OLD.delivery='collecting' AND NEW.delivery<>'collecting'
+         BEGIN
+             INSERT OR IGNORE INTO changed_threads
+             SELECT child_thread FROM tasks WHERE group_id=OLD.id AND child_thread IS NOT NULL;
+         END;",
+    )
+    .map_err(|e| format!("could not track thread list changes: {e}"))?;
+
     Ok(())
 }
 

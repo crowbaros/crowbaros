@@ -1949,6 +1949,12 @@ impl Drop for FakeFulcrum {
     }
 }
 
+fn drawer_list(svc: &mut Service, log: &mut Log) -> serde_json::Value {
+    svc.handle_request(3, false, false, &json!({"op":"list","watch":true}), log)
+        .reply
+        .unwrap()
+}
+
 fn build_service_with_fulcrum(
     dir: &TempDir,
     caps: HarnessCapabilities,
@@ -7050,14 +7056,14 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     let answer = json!({"op":"answer-share", "thread":tid, "request":req_id, "answer":"allowance"});
     let started = svc.handle_request(1, false, false, &answer, &mut log);
     assert!(started.reply.is_none());
-    let resolving = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    let resolving = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(resolving["waiting"], false);
     assert!(resolving.get("pending").is_none());
     let rejected = wait_capture(&mut svc, &mut log);
     assert_eq!(rejected.replies.len(), 1);
     assert_eq!(rejected.replies[0].peer_id, 1);
     assert_eq!(rejected.replies[0].message["code"], "not-shared");
-    let restored = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    let restored = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(restored["waiting"], true);
     assert_eq!(&restored["pending"][0]["link"], link);
     for broadcasts in [started.broadcasts, rejected.broadcasts] {
@@ -7071,7 +7077,7 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
     let (ans_reply, _, mut other_replies) = request_with_capture(&mut svc, 1, false, false, &answer, &mut log);
     assert_eq!(ans_reply.unwrap()["reply"], "ok");
-    let answered = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    let answered = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(answered["waiting"], false);
     assert!(answered.get("pending").is_none());
     other_replies.extend(svc.on_wake(&mut log).replies);
@@ -9851,7 +9857,7 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
     let answer = json!({"op":"answer-share","thread":tid,"request":card["request"],"answer":"allowance"});
     let started = svc.handle_request(1, false, false, &answer, &mut log);
     assert!(started.reply.is_none());
-    assert_eq!(json!(svc.thread_list_event().unwrap())["threads"][0]["waiting"], false);
+    assert_eq!(drawer_list(&mut svc, &mut log)["threads"][0]["waiting"], false);
     let rejected = wait_capture(&mut svc, &mut log);
     assert_eq!(rejected.replies[0].message["code"], "not-shared");
     assert!(
@@ -9860,7 +9866,7 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
             .iter()
             .any(|b| b.thread_id == tid && b.message["event"] == "thread-updated")
     );
-    let waiting = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    let waiting = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(waiting["pending"][0]["link"]["request"], card["request"]);
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
     let (reply, _, others) = request_with_capture(&mut svc, 1, false, false, &answer, &mut log);
@@ -12270,7 +12276,7 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
             .iter()
             .any(|b| b.thread_id == tid && b.message["event"] == "thread-updated")
     );
-    let waiting = &json!(svc.thread_list_event().unwrap())["threads"][0];
+    let waiting = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(waiting["pending"][0]["link"]["request"], req_id_1);
 
     fulcrum.grant_use(&tid, "0x1", "once");

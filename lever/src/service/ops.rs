@@ -1508,21 +1508,29 @@ impl Service {
         } else {
             THREAD_LIST_SUBSCRIPTION
         };
-        match self.thread_summaries(watch || archived, drawer) {
-            Ok(threads) => RequestOutcome {
-                reply: Some(WireReply::List { threads }.into()),
-                subscribe: watch.then(|| subscription.into()),
-                broadcasts: Vec::new(),
-            },
+        match self.thread_summaries(watch || archived, None) {
+            Ok(mut threads) => {
+                if drawer {
+                    self.add_pending_requests(&mut threads);
+                }
+                RequestOutcome {
+                    reply: Some(WireReply::List { threads }.into()),
+                    subscribe: watch.then(|| subscription.into()),
+                    broadcasts: Vec::new(),
+                }
+            }
             Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
 
-    /// The thread list as a `list` reply and a `threads` event carry it,
+    /// The summaries in a thread list or a list update,
     /// with the archived threads or without them.
-    fn thread_summaries(&self, with_archived: bool, drawer: bool) -> Result<Vec<ThreadSummary>, String> {
-        let threads = self.recorded().threads()?;
-        let queued: HashSet<_> = self.recorded().queued_threads()?.into_iter().collect();
+    pub(super) fn thread_summaries(
+        &self,
+        with_archived: bool,
+        changed: Option<&HashSet<String>>,
+    ) -> Result<Vec<ThreadSummary>, String> {
+        let threads = self.recorded().threads(changed)?;
         Ok(threads
             .iter()
             .filter(|t| with_archived || !t.archived)
@@ -1530,25 +1538,15 @@ impl Service {
                 let name = self.resolve_thread_harness_name(t.harness_instance.as_deref(), t.harness_name.as_deref());
                 let mut summary = thread_summary_wire(t, name);
                 summary.titling = self.titles.is_writing(&t.id);
-                summary.queued = queued.contains(&t.id);
-                if drawer && summary.waiting {
-                    summary.pending = self.recorded().pending_requests(&t.id);
-                }
                 summary
             })
             .collect())
     }
 
-    /// A list watch is a metadata-only subscription; it never starts the harness.
-    pub(super) fn thread_list_frame(&self) -> Option<EventFrame> {
-        let threads = self.thread_summaries(true, true).ok()?;
-        Some(
-            WireEvent::Threads {
-                threads,
-                finished: false,
-            }
-            .into(),
-        )
+    pub(super) fn add_pending_requests(&self, threads: &mut [ThreadSummary]) {
+        for thread in threads.iter_mut().filter(|t| t.waiting) {
+            thread.pending = self.recorded().pending_requests(&thread.thread);
+        }
     }
 
     fn handle_resume(

@@ -128,7 +128,7 @@ fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works(
     assert!(before["parent"].get("independent").is_none());
     assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
     let changed = read_until(&mut drawer, |event| {
-        event["event"] == "threads" && row(event)["parent"]["independent"] == true
+        event["event"] == "thread-changes" && row(event)["parent"]["independent"] == true
     });
     let promoted = row(&changed);
     assert_eq!(promoted["working"], true);

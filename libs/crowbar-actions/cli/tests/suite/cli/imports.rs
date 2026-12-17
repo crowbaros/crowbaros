@@ -301,3 +301,114 @@ fn base24_flags_and_json_keep_the_extended_palette_through_portable_export() {
     );
     assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
 }
+
+#[test]
+fn ghostty_flags_and_json_share_the_report_and_export_only_the_approved_colors_and_credits() {
+    let home = TempHome::new("import-ghostty");
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let create = catalog
+        .actions
+        .iter()
+        .find(|a| a.thing == "theme" && a.act == "create")
+        .unwrap();
+    let formats = &create.input_schema["properties"]["import"]["properties"]["format"]["enum"];
+    assert!(formats.as_array().unwrap().iter().any(|f| f == "ghostty"));
+    let help = String::from_utf8(home.run(&["theme", "create", "--help"], None).stdout).unwrap();
+    assert!(help.contains("--import ghostty") && help.contains("Ghostty"));
+    let path = home.root.join("Source colors.ghostty");
+    fs::write(
+        &path,
+        include_str!("../../../../src/appearance/drafts/tests/ghostty/harbor.ghostty"),
+    )
+    .unwrap();
+    let config = home.xdg_config.join("ghostty/config");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "font-size = 14\n").unwrap();
+    let before = success(&home, &["appearance", "get", "--json"]);
+    let flags = [
+        "theme",
+        "create",
+        "Gull",
+        "--import",
+        "ghostty",
+        path.to_str().unwrap(),
+        "--json",
+    ];
+    let one = success(&home, &flags);
+    let input = json!({"name":"Gale","import":{"format":"ghostty","path":path}});
+    let two = success(&home, &["theme", "create", "--input", &input.to_string(), "--json"]);
+    assert_eq!(one["import"], two["import"]);
+    assert_eq!(one["import"]["source"], "Ghostty · Harbor Light");
+    assert_eq!(one["import"]["export"], "private-pictures");
+    assert_eq!(one["pictures"], 0);
+    fs::remove_file(&path).unwrap();
+    let output = home.run(&["theme", "drafts", "--colors", "gull"], None);
+    assert!(output.status.success());
+    let message = String::from_utf8(output.stdout).unwrap();
+    for text in [
+        "Ghostty · Harbor Light",
+        "Cursor → Accent",
+        "ANSI 0–15",
+        "config-file",
+        "permission",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    let detail = success(&home, &["theme", "drafts", "--colors", "gull", "--json"]);
+    assert_eq!(detail["drafts"][0]["import"], one["import"]);
+    let roles = &detail["colors"]["roles"];
+    for (role, color) in [
+        ("on-accent", "#123140"),
+        ("selection", "#445d84"),
+        ("ansi4", "#609cee"),
+        ("ansi12", "#97c5ff"),
+    ] {
+        assert_eq!(roles[role]["value"], color);
+        assert_eq!(roles[role]["link"], "custom");
+    }
+    let target = home.root.join("Portable");
+    let export = [
+        "theme",
+        "export",
+        "--draft",
+        "gull",
+        "--expected-revision",
+        "1",
+        "--author",
+        "Signal House",
+        "--license",
+        "CC-BY-4.0",
+        "--to",
+        target.to_str().unwrap(),
+        "--json",
+    ];
+    let review = success(&home, &export);
+    assert!(!target.exists());
+    success(
+        &home,
+        &[&export[..], &["--confirm", review["review"].as_str().unwrap()]].concat(),
+    );
+    let data = fs::read_to_string(target.join("theme.json")).unwrap();
+    assert!(data.contains("Harbor Light · Signal House · Breakwater · CC-BY-4.0"));
+    for private in [
+        "Source colors",
+        "command",
+        "config-file",
+        "unused",
+        "selection-foreground",
+        "private-pictures",
+    ] {
+        assert!(!data.contains(private));
+    }
+    let manifest: Value = serde_json::from_str(&data).unwrap();
+    let colors = &manifest["variants"]["dark"]["colors"];
+    assert_eq!(colors["details"]["selection"], "#445d84");
+    assert_eq!(colors["ansi"][12], "#97c5ff");
+    assert_eq!(
+        success(&home, &["theme", "validate", target.to_str().unwrap(), "--json"])["id"],
+        "gull"
+    );
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
+    assert_eq!(fs::read_to_string(config).unwrap(), "font-size = 14\n");
+    assert!(!home.appearance_paths().config_dir().join("ghostty.conf").exists());
+}

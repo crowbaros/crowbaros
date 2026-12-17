@@ -229,12 +229,13 @@ required. Reject duplicate or unknown keys and unsupported versions.
 - Import v1 as one variant, preserving its ID, label, colors, original tone
   and background order. Keep reading `backgrounds/` for v1 and the built-in
   asset mapping. Leave the original bundle alone. Export v2 to a new target.
-- Translate Omarchy, Base16, Base24, VS Code, Ghostty, Alacritty, Kitty
-  and Windows Terminal data through allowlisted readers. Never run upstream
-  installation steps. Preview inferred roles and skipped fields. Keep credits
-  and show which assets must be omitted. A repository URL selects a reviewed
-  revision for download. Verify contents against the pinned digest before
-  installing. Local packages use the same validation.
+- Translate [Omarchy](#omarchy-import), [Base16](#base16-import),
+  [Base24](#base24-import) and [Ghostty](#ghostty-import) colors through
+  allowlisted readers. Never run upstream installation steps. Preview
+  inferred roles and skipped fields. Keep credits and show which assets
+  must be omitted. A repository URL selects a reviewed revision for
+  download. Verify contents against the pinned digest before installing.
+  Local packages use the same validation.
 - An ID collision at installation requires a new ID. A
   [reviewed update](architecture.md#release-updates) keeps the installed
   ID, original family and default variant. Use the same repository for
@@ -396,6 +397,65 @@ All sixteen terminal slots, Focus and On accent start as **Custom**
 in the imported tone. Editing Accent or a status color leaves those
 values alone. Check the contrast of On accent after changing the fill.
 Hover and Pressed use the [linked fills](#optional-color-details).
+
+### Ghostty import
+
+Open one local `.ghostty` or `.conf` file or a theme without a filename
+extension in [Theme Studio](../../apps/theme-studio/README.md#import-a-ghostty-theme).
+The [command](../../libs/crowbar-actions/README.md#import-local-colors)
+takes `--import ghostty` and a file with any name. Only the selected file
+is read. It must be regular, with no executable bits, symbolic links or
+extra hard links. The desktop and terminal configuration stay untouched.
+
+Use UTF-8 up to 256 KiB, with one `key = value` per line. A leading byte
+order mark, CRLF, blank lines, full-line `#` comments and double quotes
+around a value are fine. Keys take up to 32 ASCII letters, digits,
+hyphens or underscores. Allow up to 128 settings besides palette entries.
+Use six hex digits with an optional `#` for RGB. Named X11 colors,
+inline comments on colors and script headers are unsupported.
+
+| Ghostty setting | Draft roles |
+| --- | --- |
+| `background`, `foreground` | Canvas and Text. Both are required. Higher luminance for Text gives Dark, otherwise Light |
+| `cursor-color` | Accent and initial Focus. Fall back to ANSI 4, then Text |
+| `cursor-text` | On accent. If absent, use black or white for better contrast |
+| `selection-background` | Line for terminal selection and Selection in the desktop editor. Without it, mix Canvas toward Text by 40% for Line and let Selection follow Focus |
+| `selection-foreground` | Show the source color under **Terminal** and list the setting under **Skipped**. CrowbarOS derives terminal selection text from Text for 4.5:1 contrast against Line |
+| `palette` | Map indices 0 through 15 directly to ANSI slots, in any order |
+
+For cursor and selection settings, `cell-foreground` and `cell-background`
+use Text and Canvas as approximations. The report lists applied cell
+references under **Inferred**. For `selection-foreground`, **Terminal**
+shows the reference and an approximate color. **Skipped** names the
+setting. Explicit cursor text, desktop Selection and supplied ANSI slots
+start as **Custom**. Editing Accent leaves those values alone.
+
+Use [Ghostty palette indices](https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/config/Config.zig#L786-L802)
+from 0 through 255. For example, `palette = 12=#97c5ff` sets bright blue.
+Use unsigned decimal digits or the lowercase prefixes `0x`, `0o` and
+`0b` for hex, octal and binary. Omit digit separators.
+Repeating an index, even as `12` and `0x0c`, stops the import. So does
+an invalid index, a malformed color or a repeated color setting. Check
+colors at indices 16 through 255 and report those slots as skipped,
+grouping consecutive indices or giving a count for long lists.
+
+List imported indices under **Terminal**. Fill missing ANSI slots from
+the Natural study for the accent and tone and list those indices under
+**Inferred**. If no slots from 0 through 15 were supplied, **Terminal**
+identifies Natural as the source. Danger, Success and Warning start
+with slots 1, 2 and 3. Muted uses slot 8 when supplied, otherwise a mix
+of Canvas and Text. Focus starts with Accent. The reader infers the
+other surfaces, linked fills and syntax colors.
+
+For attribution use `# Name:` or `# Theme:`, `# Author:`, `# Credits:`
+and `# License:` headers, or the settings `name`, `author`, `credits`
+and `license`. Give each label at most once. Keep the combined public
+credit within 128 characters and omit paths, addresses and controls.
+Without a name, the draft can suggest a suitable filename stem. The
+credit uses “Ghostty” in that case. Check the draft name and sharing
+rights before export. Other settings contribute only their names to
+**Skipped**. The reader never follows `theme` or `config-file`, runs
+commands or imports neighboring files.
 
 ### Installable packages
 

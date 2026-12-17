@@ -1,0 +1,29 @@
+# Name: Harbor Light
+# Author: Signal House
+# Credits: Breakwater
+# License: CC-BY-4.0
+palette = 12=#97c5ff
+palette = 4=#609cee
+background = #102133
+foreground = #d8e9fa
+cursor-color = #69dbcf
+cursor-text = #123140
+selection-background = #445d84
+selection-foreground = #eff7ff
+palette = 15=#fbfeff
+palette = 7=#aabbce
+palette = 3=#e9be68
+palette = 1=#f2808d
+palette = 10=#93efbf
+palette = 6=#5eced0
+palette = 9=#ffa2ad
+palette = 13=#e2b9ff
+palette = 8=#8195af
+palette = 5=#c59cee
+palette = 0=#142539
+palette = 11=#ffda8e
+palette = 2=#74d2a2
+palette = 14=#97f6f8
+palette = 237=#303030
+command = unused
+config-file = unused

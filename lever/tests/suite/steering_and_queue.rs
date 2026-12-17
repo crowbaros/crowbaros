@@ -241,7 +241,7 @@ fn stop_drops_what_waits_behind_the_turn_it_stops() {
     let queued = send_while_working(&mut peer, &thread, "Change of plan");
     assert_eq!(queued["reply"], "queued", "{queued}");
     let waiting = read_until(&mut drawer, |f| {
-        f["event"] == "threads" && f["threads"][0]["queued"] == true
+        f["event"] == "thread-changes" && f["threads"][0]["queued"] == true
     });
     assert_eq!(waiting["threads"][0]["thread"], thread);
 
@@ -251,7 +251,7 @@ fn stop_drops_what_waits_behind_the_turn_it_stops() {
     read_until(&mut peer, |f| f["event"] == "stopped");
 
     let stopped = read_until(&mut drawer, |f| {
-        f["event"] == "threads" && f["threads"][0]["working"] == false
+        f["event"] == "thread-changes" && f["threads"][0]["working"] == false
     });
     assert!(stopped["threads"][0].get("queued").is_none());
     let record = resume(&mut peer, &thread);

@@ -341,3 +341,133 @@ fn compact_import_refuses_bad_extended_colors_and_recognizes_a_flat_base24_schem
     assert_eq!(saved.colors().ansi[15], 0x001122);
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+#[gpui::test]
+fn ghostty_shows_the_source_and_saves_cursor_edits_independently_of_the_indexed_colors(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let file = dir.path().join("Harbor Light");
+    fs::write(
+        &file,
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty"),
+    )
+    .unwrap();
+    let live = paths.config_dir().join("ghostty.conf");
+    fs::create_dir_all(paths.config_dir()).unwrap();
+    fs::write(&live, "background = #181819\n").unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    let tree = assert_window_tree(cx);
+    let import = tree.find(Role::Button, "Import colors…").unwrap();
+    let update = crowbar_ui::capture_window_tree(cx).unwrap();
+    let (_, node) = update.nodes.iter().find(|(id, _)| *id == import.id).unwrap();
+    assert!(node.description().unwrap().contains("Ghostty"));
+    click(cx, "Import colors…");
+    choose(cx, Some(&file));
+    let tree = assert_window_tree(cx);
+    for (title, content) in [
+        ("Source", "Ghostty · Harbor Light"),
+        ("Credits", "Signal House"),
+        ("Desktop", "Cursor → Accent"),
+        ("Terminal", "ANSI 0–15"),
+        ("Inferred", "Tone"),
+        ("Skipped", "config-file"),
+        ("Export", "permission"),
+    ] {
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.starts_with(title) && c.name.contains(content)),
+            "{title}"
+        );
+    }
+    cx.update(|w, cx| {
+        let view = studio.read(cx);
+        assert!(view.draft.is_dirty());
+        assert!(view.name.read(cx).focus_handle(cx).is_focused(w));
+        let draft = view.design.as_ref().unwrap();
+        assert!(draft.id().is_none());
+        assert_eq!(draft.colors().accent, 0x69dbcf);
+        assert_eq!(draft.colors().inks().selection, 0x445d84);
+    });
+    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+    fs::remove_file(file).unwrap();
+    keys(cx, "ctrl-a q u a y ctrl-e ctrl-a");
+    cx.simulate_input("#89e8cf");
+    keys(cx, "enter escape ctrl-s");
+    let saved = drafts::open_draft(&paths, "quay").unwrap();
+    assert_eq!(saved.colors().accent, 0x89e8cf);
+    assert_eq!(saved.colors().ansi[6], 0x5eced0);
+    assert_eq!(saved.colors().ansi[14], 0x97f6f8);
+    keys(cx, "ctrl-n ctrl-b home enter");
+    cx.update(|_, cx| {
+        let draft = studio.read(cx).design.as_ref().unwrap();
+        assert_eq!(draft.colors(), saved.colors());
+        assert_eq!(draft.import_report(), saved.import_report());
+    });
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert_eq!(fs::read_to_string(live).unwrap(), "background = #181819\n");
+}
+
+#[gpui::test]
+fn a_bad_ghostty_index_keeps_unsaved_work_open_until_a_valid_palette_is_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let file = dir.path().join("Theme.CONF");
+    let invalid =
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/invalid.ghostty");
+    let valid = include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/shell.conf");
+    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    keys(cx, "ctrl-n b a y ctrl-p enter");
+    assert!(!cx.did_prompt_for_paths());
+    let duplicate = format!("{valid}\npalette = 0x0c=#112233");
+    let mut clipped = Vec::new();
+    for (source, reason) in [
+        (invalid, "0 to 255"),
+        (&duplicate, "index 12"),
+        ("foreground = #fefefe", "background"),
+        ("background = #fefefe", "foreground"),
+    ] {
+        fs::write(&file, source).unwrap();
+        keys(cx, "ctrl-p tab enter");
+        choose(cx, Some(&file));
+        let (message, scale) = cx.update(|w, cx| {
+            let view = studio.read(cx);
+            assert!(view.error && view.message.contains(reason));
+            assert!(view.draft.is_dirty());
+            assert_eq!(view.design.as_ref().unwrap().name, "bay");
+            (view.message.clone(), f64::from(w.scale_factor()))
+        });
+        let tree = assert_window_tree(cx);
+        let status = tree.find(Role::Status, &message).unwrap().bounds.unwrap();
+        let save = tree.find(Role::Button, "Save draft").unwrap().bounds.unwrap();
+        let text = cx.debug_bounds("Draft message").unwrap();
+        if status.x1 > save.x0 || f64::from(f32::from(text.size.height)) * scale > status.height() {
+            clipped.push(message);
+        }
+    }
+    assert!(clipped.is_empty(), "{clipped:?}");
+    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    fs::write(&file, valid).unwrap();
+    keys(cx, "ctrl-p tab enter");
+    choose(cx, Some(&file));
+    let tree = assert_window_tree(cx);
+    assert!(tree.controls.iter().any(|c| c.name.contains("Ghostty · Sand Dollar")));
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.name.contains("ANSI 0, 4, 7, 12 from palette"))
+    );
+    assert!(tree.controls.iter().any(|c| c.name.contains("ANSI 1–3")));
+    let offset = cx.update(|_, cx| studio.read(cx).editor_scroll.offset());
+    keys(cx, "shift-pagedown shift-pagedown");
+    cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < offset.y));
+    keys(cx, "ctrl-s");
+    let saved = drafts::open_draft(&paths, "sand-dollar").unwrap();
+    assert_eq!(saved.variant, crowbar_theme::Appearance::Light);
+    assert_eq!(saved.colors().ansi[12], 0x206bb0);
+    assert!(store.saved_appearance().unwrap().is_none());
+}

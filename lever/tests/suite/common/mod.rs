@@ -380,7 +380,8 @@ fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_protocol::lever:
     }
 
     match parsed {
-        ServerMessage::Reply(Reply::List { threads }) | ServerMessage::Event(Event::Threads { threads, .. }) => {
+        ServerMessage::Reply(Reply::List { threads })
+        | ServerMessage::Event(Event::Threads { threads, .. } | Event::ThreadChanges { threads, .. }) => {
             assert_eq!(threads.len(), array_len(raw, "threads"), "dropped thread in {raw}");
         }
         ServerMessage::Reply(Reply::Models(offer)) | ServerMessage::Event(Event::Models(offer)) => {

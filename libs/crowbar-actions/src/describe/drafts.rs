@@ -209,11 +209,11 @@ pub(super) fn create(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Create an editable Theme Studio draft.",
-        "Start blank or use one source. Use from for a catalog variant, image for a picture or import for Base16 or Base24 YAML, an Omarchy folder or colors.toml. Review the mapping, inferred roles and skipped data. No scripts run. Pictures stay private. Check permission and keep credits when sharing colors. The source, catalog and desktop stay unchanged.",
+        "Start blank or use one source. Choose from for a catalog variant, image for a picture or import for Base16 or Base24 YAML, Ghostty themes or Omarchy folders and colors.toml. Review mappings, inferred roles and skipped fields. No scripts run. Pictures stay private. Keep credits and check sharing rights. Source, catalog and desktop stay unchanged.",
         json!({"type":"object","additionalProperties":false,"required":["name"],
             "properties":{"name":name(),"from":super::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent(),
                 "import":{"type":"object","required":["format","path"],"additionalProperties":false,
-                    "properties":{"format":{"enum":["omarchy","base16","base24"]},"path":{"type":"string","pattern":"^/"}}}}}),
+                    "properties":{"format":{"enum":["omarchy","base16","base24","ghostty"]},"path":{"type":"string","pattern":"^/"}}}}}),
         info(),
     )
 }

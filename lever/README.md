@@ -1458,7 +1458,7 @@ ACP today:
     are never listed twice or promoted to threads.
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
-    started in, and appears in `list` and live `threads` updates. The first
+    started in, and appears in `list` and live `thread-changes` updates. The first
     `resume` (or a direct `send` before `resume`) loads the session through ACP
     `session/load`, records its replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
@@ -1858,7 +1858,7 @@ its source. Give a [review](#review) or a [research task](#research).
 For research, both the summary and the child’s `parent` link carry
 `"kind":"research"`. An omitted `kind` means `review`. While research is
 active, the first `tasks` page for the parent carries `parent_activity`.
-The active child’s entry in `list` and watched `threads` events carries
+The active child’s entry in `list` and thread list updates carries
 the same value in `parent.activity`. It is `working`, `waiting-for-person`
 or `waiting-for-research`. Lever omits the status for a task whose
 automatic return Stop suppressed, even after the parent resumes work.
@@ -2739,7 +2739,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"list","threads":[{"thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"turns":1,"state":"done","working":false,"waiting":false,"mode":"ask-first"}]}
+{"reply":"list","threads":[{"thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"order":1,"turns":1,"state":"done","working":false,"waiting":false,"mode":"ask-first"}]}
 ```
 
 - `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
@@ -2768,17 +2768,31 @@ Reply:
 
 A `list` request with `watch: true` also subscribes this connection to metadata
 updates for **all** threads, including archived threads so their work can drive
-the Mark. The reply is the initial snapshot; later `threads` events replace it:
+the Mark. The reply is the complete list. Each entry has an `archived` boolean
+and an `order` number that breaks ties in `updated`.
+
+A `thread-changes` event carries only the affected summaries and the IDs
+of threads to remove. It can cover several events at once.
+
+```json
+{"event":"thread-changes","threads":[],"removed":["t-01a2b3c4d5e6"],"finished":false}
+```
+
+Remove the IDs in `removed` and replace or insert each summary by `thread`.
+Keep the list in descending order by `updated`, then by `order`. If an
+update could not be sent, a `threads` event with `threads` and `finished`
+replaces the entire list on the next successful update. Watch again after
+reconnecting to receive a fresh list.
 
 ```json
 {"event":"threads","threads":[],"finished":false}
 ```
 
-Entries have an `archived` boolean. The array has the same newest-first order
-and fields as `list`. `finished` says a turn ended in this update. The service
-sends snapshots on lifecycle/title changes, not every text token. This watch
-never starts a harness and does not subscribe to thread contents. `resume`
-still reads and subscribes to one full record.
+In both events `finished` says a turn or subagent ended. Lever sends updates
+on lifecycle, title, harness name, project membership, queue and request
+changes. Only the surface receives pending request links in either event.
+Lever does not send an update for each piece of text. Watching never starts a harness
+or subscribes to thread contents. Use `resume` for one thread's record.
 
 #### `archive` and `delete`
 
@@ -3872,8 +3886,8 @@ which the examples below leave out:
   `session_instance`, `harness_name`, `pending_move`, `mode`, `model`,
   `effort` (which is `null` for a thread that now has none), `unread`, and
   `titling`. When Stop or Stop All suppresses a task return, the parent
-  can receive this event with no changed fields. List watchers get a
-  fresh `threads` snapshot so they can clear the parent’s activity.
+  can receive this event with no changed fields. List watchers get the
+  affected summaries in `thread-changes` so they can clear the parent’s activity.
   Lever reports a thread's Model and effort as soon as it knows them,
   first when the thread’s initial session begins.
 
