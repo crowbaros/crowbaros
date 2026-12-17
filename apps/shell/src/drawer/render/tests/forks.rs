@@ -1034,3 +1034,33 @@ fn a_command_that_stays_in_the_list_returns_to_the_row_ctrl_k_came_from(cx: &mut
         );
     }
 }
+
+#[gpui::test]
+fn ctrl_k_ignores_every_key_held_with_ctrl_alt_or_super(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    for key in [
+        "ctrl-backspace",
+        "ctrl-space",
+        "alt-space",
+        "super-space",
+        "ctrl-enter",
+        "alt-enter",
+    ] {
+        win.simulate_keystrokes("ctrl-k a");
+        win.run_until_parked();
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.thread_menu.is_some()), "{key}");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let items = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::MenuItem)
+            .filter_map(|(_, n)| n.label())
+            .collect::<Vec<_>>();
+        assert!(items.contains(&"New thread"), "{key}: {items:?}");
+        assert!(!items.iter().any(|item| item.starts_with("Fork")), "{key}: {items:?}");
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+    }
+}
