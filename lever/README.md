@@ -3332,9 +3332,12 @@ fresh session with a bounded handoff. An old link confers no access.
 ```
 
 For immediate Undo, exchange `from` and `to`, keeping the reviewed turn
-count and the original subfolder. This cannot undo information already
-read or restore access grants. If the connection breaks, read `list`
-before choosing another destination. A move never sends a message.
+count and the original subfolder. Moving out of a managed copy releases
+it without changing its files. Undo can reclaim the original copy only
+if it still matches and no other thread has claimed it. Undo cannot
+take back information already read or restore access grants. If the
+connection breaks, read `list` before choosing another destination.
+A move never sends a message.
 **Start fresh there** stages only the person’s excerpt in a separate
 drawer draft. Its [first send](#send) creates a different thread.
 

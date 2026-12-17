@@ -132,6 +132,13 @@ impl<'a> Recorded<'a> {
         self.store.thread_copy(thread)
     }
 
+    pub(super) fn copy_for_move(
+        &self,
+        request: &crowbar_protocol::lever::MoveToProject,
+    ) -> Result<Option<Box<crate::project::CopyReturn>>, ProjectError> {
+        self.store.copy_for_move(request)
+    }
+
     pub(super) fn copy_setup(&self, copy: &ProjectCopy) -> Result<Option<CopySetup>, ProjectError> {
         self.store.copy_setup(copy)
     }
@@ -1024,9 +1031,11 @@ impl<'a> Recorder<'a> {
         &self,
         request: &crowbar_protocol::lever::MoveToProject,
         folders: &[Folder],
+        returning: Option<&crate::project::CopyReturn>,
         old_session: Option<&str>,
     ) -> Result<Vec<WaitRecord>, ProjectError> {
-        self.store.move_to_project(request, folders, old_session, unix_now())
+        self.store
+            .move_to_project(request, folders, returning, old_session, unix_now())
     }
 
     pub(super) fn match_projects(

@@ -5,7 +5,7 @@ mod folders;
 pub(crate) mod history;
 
 pub(crate) use folders::{
-    CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectTarget, RecoveredFolder,
+    CheckedFolders, CopyReturn, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectTarget, RecoveredFolder,
 };
 
 use crowbar_protocol::lever::ErrorCode;

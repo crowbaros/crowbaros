@@ -1,8 +1,8 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
-use crate::project::RecoveredFolder;
+use crate::project::{CopyReturn, FolderFingerprint, RecoveredFolder};
 use crate::store::{RecoveredThread, WaitRecord};
 use crowbar_protocol::lever::{FolderRecovery, MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -18,6 +18,56 @@ fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
 }
 
 impl Store {
+    fn copy_path(&self, cwd: &str) -> Result<bool, ProjectError> {
+        let state = self
+            .path()
+            .parent()
+            .ok_or_else(|| ProjectError::Storage("Cannot find the copies folder.".into()))?;
+        Ok(Path::new(cwd).starts_with(std::path::absolute(state)?.join("copies")))
+    }
+
+    pub(crate) fn copy_for_move(&self, request: &MoveToProject) -> Result<Option<Box<CopyReturn>>, ProjectError> {
+        if !self.copy_path(&request.to.cwd)? {
+            return Ok(None);
+        }
+        let unavailable = || ProjectError::Filesystem("The original copy changed or is already in use.".into());
+        let (receipt, identity, fingerprint) = self
+            .conn
+            .query_row(
+                "SELECT receipt,folder_identity,folder_fingerprint FROM thread_launches WHERE thread=?1",
+                [&request.thread],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        FolderFingerprint::from_bytes(row.get(2)?),
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(unavailable)?;
+        let launch: crowbar_protocol::lever::ThreadLaunch = serde_json::from_str(&receipt)
+            .map_err(|_| ProjectError::Storage("Could not read the original launch.".into()))?;
+        let project = request.to.project.as_deref().ok_or_else(unavailable)?;
+        let location = launch.copy.ok_or_else(unavailable)?;
+        if launch.thread_id != request.thread
+            || launch.project_id.as_deref() != Some(project)
+            || launch.cwd != request.to.cwd
+        {
+            return Err(unavailable());
+        }
+        let copy = self.managed_copy(project, &location.copy_id)?;
+        if copy.working.identity != identity || copy.working.path != request.to.cwd {
+            return Err(unavailable());
+        }
+        let other_folders = self.other_working_folders(&copy)?.ok_or_else(unavailable)?;
+        Ok(Some(Box::new(CopyReturn {
+            copy,
+            fingerprint,
+            other_folders,
+        })))
+    }
+
     fn reset_project_session(
         &self,
         thread: &str,
@@ -52,6 +102,7 @@ impl Store {
         &self,
         request: &MoveToProject,
         folders: &[Folder],
+        returning: Option<&CopyReturn>,
         old_session: Option<&str>,
         now: i64,
     ) -> Result<Vec<WaitRecord>, ProjectError> {
@@ -71,17 +122,39 @@ impl Store {
                 "The thread or project changed. Review the destination again.".into(),
             ));
         }
-        if let Some(id) = &request.to.project
-            && !candidates(&tx, folders)?.contains(id)
-        {
-            return Err(ProjectError::Filesystem(
-                "The destination is outside this project. Choose its folder again.".into(),
-            ));
-        }
+        let copy_id = if let Some(checked) = returning {
+            let current = self.copy_for_move(request)?;
+            if current.is_none_or(|current| {
+                checked.copy != current.copy
+                    || checked.fingerprint != current.fingerprint
+                    || !current.other_folders.is_subset(&checked.other_folders)
+            }) {
+                return Err(ProjectError::Filesystem(
+                    "The original copy changed. Check it again.".into(),
+                ));
+            }
+            Some(&checked.copy.id)
+        } else {
+            if let Some(folder) = folders.first()
+                && self.copy_path(&folder.path)?
+            {
+                return Err(ProjectError::Filesystem(
+                    "Choose a folder outside the managed copies.".into(),
+                ));
+            }
+            if let Some(id) = &request.to.project
+                && !candidates(&tx, folders)?.contains(id)
+            {
+                return Err(ProjectError::Filesystem(
+                    "The destination is outside this project. Choose its folder again.".into(),
+                ));
+            }
+            None
+        };
         let held = self.reset_project_session(thread, &request.to.cwd, turns != 0, old_session, now)?;
         tx.execute(
-            "UPDATE threads SET project_id=?2,project_state='chosen',project_choices=NULL WHERE id=?1",
-            params![thread, request.to.project],
+            "UPDATE threads SET project_id=?2,project_state='chosen',project_choices=NULL,copy_id=?3 WHERE id=?1",
+            params![thread, request.to.project, copy_id],
         )?;
         tx.commit()?;
         Ok(held)
@@ -90,6 +163,7 @@ impl Store {
 
 const RECOVERY_THREADS: &str = "SELECT id,cwd,project_id FROM threads WHERE project_id IN
     (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)
+    AND copy_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=threads.id)
     AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=threads.id)";
 

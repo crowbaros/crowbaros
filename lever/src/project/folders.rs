@@ -451,9 +451,35 @@ impl MatchBatch {
 }
 
 #[derive(Clone)]
+pub(crate) struct CopyReturn {
+    pub(crate) copy: Box<ProjectCopy>,
+    pub(crate) fingerprint: FolderFingerprint,
+    pub(crate) other_folders: BTreeSet<String>,
+}
+
+impl CopyReturn {
+    fn verify(&self, folders: &[Folder], home: &Path, reserved: &[Folder]) -> Result<(), ProjectError> {
+        let copy = &self.copy;
+        copies::verify_launch(copy)?;
+        let source = Folder::for_start(&copy.source.path, home, reserved)?;
+        if source
+            .first()
+            .is_none_or(|f| f.path != copy.source.path || f.identity != copy.source.identity)
+            || self.fingerprint != FolderFingerprint::checked(folders)
+            || copies::used_through_alias(copy, &self.other_folders)
+        {
+            return Err(ProjectError::Filesystem(
+                "The original copy changed or is already in use.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum FolderJob {
     Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
-    Move(Box<MoveToProject>, Vec<Folder>),
+    Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage),
     ReopenCopy(Box<ProjectCopy>),
     Browse {
@@ -481,7 +507,7 @@ pub(crate) enum FolderJob {
 
 pub(crate) enum CheckedFolders {
     Recovered(Box<RecoverProjectFolder>, RecoveredFolder),
-    Move(Box<MoveToProject>, Vec<Folder>),
+    Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     Copies {
         copies: Vec<ProjectCopyStatus>,
         before: Option<String>,
@@ -520,14 +546,17 @@ impl FolderJob {
                 }
                 CheckedFolders::Recovered(request, RecoveredFolder { folder, working })
             }
-            Self::Move(request, reserved) => {
+            Self::Move(request, reserved, returning) => {
                 let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;
                 if folders.is_empty() && Path::new(&request.to.cwd) != home {
                     return Err(ProjectError::Filesystem(
                         "Choose a working folder other than the filesystem root.".into(),
                     ));
                 }
-                CheckedFolders::Move(request, folders)
+                if let Some(target) = &returning {
+                    target.verify(&folders, home, reserved.as_slice())?;
+                }
+                CheckedFolders::Move(request, folders, returning)
             }
             Self::InspectCopies(page) => CheckedFolders::Copies {
                 copies: page.copies.into_iter().map(copies::inspect).collect(),

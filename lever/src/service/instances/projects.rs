@@ -737,7 +737,7 @@ impl Service {
         let pending = &self.instances.projects;
         let moving = match &check {
             ProjectCheck::Make(request) => Some(request.thread.clone()),
-            ProjectCheck::Folders(FolderJob::Move(request, _)) => Some(request.thread.clone()),
+            ProjectCheck::Folders(FolderJob::Move(request, ..)) => Some(request.thread.clone()),
             _ => None,
         };
         if moving.is_some() && pending.iter().any(|job| job.moving == moving) {

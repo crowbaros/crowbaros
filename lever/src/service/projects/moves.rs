@@ -105,8 +105,13 @@ impl Service {
         if let Err(error) = self.idle_for_move(&request.thread, false, log) {
             return error_outcome(ErrorCode::ProjectError, error.message());
         }
-        match self.recorded().reserved_project_folders() {
-            Ok(roots) => self.check_folders(peer, FolderJob::Move(request, roots)),
+        let record = self.recorded();
+        let returning = match record.copy_for_move(&request) {
+            Ok(copy) => copy,
+            Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
+        };
+        match record.reserved_project_folders() {
+            Ok(roots) => self.check_folders(peer, FolderJob::Move(request, roots, returning)),
             Err(error) => error_outcome(ErrorCode::ProjectError, error.message()),
         }
     }
@@ -115,11 +120,14 @@ impl Service {
         &mut self,
         request: MoveToProject,
         folders: &[Folder],
+        returning: Option<&crate::project::CopyReturn>,
         log: &mut Log,
     ) -> Result<RequestOutcome, ProjectError> {
         let meta = self.idle_for_move(&request.thread, false, log)?;
         let session = self.project_session(&request.thread, &meta);
-        let held = self.record().move_to_project(&request, folders, session.as_deref())?;
+        let held = self
+            .record()
+            .move_to_project(&request, folders, returning, session.as_deref())?;
         let mut broadcasts = self.moved_waits(&held);
         broadcasts.extend(self.moved_thread(&request.thread, meta.latest_turn, request.to.cwd, log));
         Ok(RequestOutcome {
