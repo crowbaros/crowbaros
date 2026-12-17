@@ -924,6 +924,35 @@ fn request_source(owner: &str) -> Value {
 }
 
 #[gpui::test]
+fn a_request_withdrawn_as_the_count_is_pressed_leaves_the_other_choice_available(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, waiting_threads(true, true));
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Status, "2 waiting"));
+    let links = model.read_with(win, |m, _| {
+        crate::drawer::rows::Activity::all(m.agent.state().threads()).links
+    });
+    deliver(&view, win, waiting_threads(false, true));
+    win.update(|w, cx| view.update(cx, |v, cx| v.show_requests(&links, w, cx)));
+    win.run_until_parked();
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    assert!(control_bounds(&view, win, "waiting:second:1:request:same").is_some());
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, request_source("second"));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+        "second"
+    );
+}
+
+#[gpui::test]
 fn using_the_list_cancels_a_project_request_still_on_its_way(cx: &mut TestAppContext) {
     bind(cx);
     for action in ["project-heading:one", "thread-details:other", "down", "filter"] {
@@ -1245,8 +1274,8 @@ fn the_counts_include_requests_beyond_the_last_visible_heading_and_outside_the_f
                 row["working"] = json!(true);
                 row["waiting"] = json!(true);
                 row["pending"] = json!([
-                    {"link":{"thread":thread,"turn":1,"request":"one"},"title":"First question"},
-                    {"link":{"thread":thread,"turn":1,"request":"two"},"title":"Second question"}
+                    {"link":{"thread":thread,"turn":1,"request":"one"},"title":"Same question"},
+                    {"link":{"thread":thread,"turn":1,"request":"two"},"title":"Same question"}
                 ]);
             } else if id == 568 {
                 row["working"] = json!(true);
@@ -1284,6 +1313,13 @@ fn the_counts_include_requests_beyond_the_last_visible_heading_and_outside_the_f
     win.simulate_keystrokes("ctrl-shift-l");
     for request in ["one", "two"] {
         assert!(control_bounds(&view, win, &format!("waiting:notes-599:1:request:{request}")).is_some());
+    }
+    for n in [1, 2] {
+        assert!(has(
+            win,
+            Role::Button,
+            &format!("Request {n} · Same question, Workshop 29 · Route 599 · Turn 1")
+        ));
     }
     win.simulate_keystrokes("escape");
     win.update(|w, cx| assert!(view.read(cx).filter_input.focus_handle(cx).is_focused(w)));

@@ -959,8 +959,10 @@ historical behavior evidence, not a current Fedora workflow.
   across threads. Press a project's waiting count to visit requests there,
   or press the count above the list or `Ctrl+Shift+L` for all projects.
   One request opens directly. For several, click a request or use Up,
-  Down and Enter. A withdrawn request stays in its place as **No longer
-  waiting**. Escape closes the chooser. **Back** or `Alt+Left` returns
+  Down and Enter. The chooser numbers requests from the same thread
+  so you can tell matching titles apart. A request withdrawn while
+  the chooser is open stays in its place as **No longer waiting**.
+  Escape closes the chooser. **Back** or `Alt+Left` returns
   from a request to the draft or passage you left. If the drawer reopened
   on the list after a restart, Back returns to your place in the list.
 - A right click on a row, or the Menu key or `Shift+F10` on a row that has

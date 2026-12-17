@@ -53,7 +53,7 @@ impl AgentSurface {
         true
     }
 
-    pub(super) fn show_requests(&mut self, links: &[RequestLink], w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::drawer) fn show_requests(&mut self, links: &[RequestLink], w: &mut Window, cx: &mut Context<Self>) {
         if !links.is_empty() && self.model.read(cx).agent.state().list_view() {
             self.remember_list(Some(w), cx);
         }
@@ -71,7 +71,11 @@ impl AgentSurface {
             .iter()
             .filter_map(|link| {
                 let thread = threads.get(link.thread.as_str())?;
-                let request = thread.pending.iter().find(|request| request.link == *link)?;
+                let (index, request) = thread
+                    .pending
+                    .iter()
+                    .enumerate()
+                    .find(|(_, request)| request.link == *link)?;
                 let parent = thread
                     .parent
                     .as_ref()
@@ -101,6 +105,11 @@ impl AgentSurface {
                 } else {
                     request.title.clone()
                 };
+                let title = if thread.pending.len() > 1 {
+                    format!("Request {} · {title}", index + 1)
+                } else {
+                    title
+                };
                 Some(Choice {
                     link: link.clone(),
                     title,
@@ -108,7 +117,7 @@ impl AgentSurface {
                 })
             })
             .collect::<Vec<_>>();
-        if choices.len() != links.len() {
+        if choices.is_empty() {
             return;
         }
         if !state.list_view() {
