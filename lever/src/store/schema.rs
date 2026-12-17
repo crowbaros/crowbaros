@@ -700,10 +700,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                      AND NOT EXISTS(SELECT 1 FROM launch_requests r WHERE r.preparing_copy=e.copy_id)
                      AND e.thread_id=(SELECT min(g.thread_id) FROM chosen g
                        WHERE g.copy_id=e.copy_id AND g.cwd=e.cwd AND g.project_id=e.project_id);
-                 UPDATE project_copies SET setup='\"used\"' WHERE setup IS NULL
-                   AND id IN (SELECT copy_id FROM earlier_fork_copies);
                  UPDATE threads SET copy_id=(SELECT copy_id FROM earlier_fork_copies WHERE thread_id=threads.id)
                    WHERE id IN (SELECT thread_id FROM earlier_fork_copies);
+                 UPDATE project_copies SET setup='\"used\"' WHERE setup IS NULL
+                   AND id IN (SELECT copy_id FROM thread_forks WHERE copy_id IS NOT NULL)
+                   AND id IN (SELECT copy_id FROM threads WHERE copy_id IS NOT NULL);
                  UPDATE thread_forks SET folder_identity=(SELECT identity FROM earlier_fork_copies e WHERE e.thread_id=thread_forks.thread_id)
                    WHERE thread_id IN (SELECT thread_id FROM earlier_fork_copies);
                  DROP TABLE earlier_fork_copies;
