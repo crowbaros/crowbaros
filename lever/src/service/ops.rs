@@ -27,8 +27,8 @@ use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    HandoffKind, NewThread, QueuedFolder, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence,
-    ThreadMeta, ThreadRecord, WaitRecord,
+    HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn,
+    TaskEvidence, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -620,6 +620,30 @@ impl Service {
         }
     }
 
+    fn drop_thread_send(
+        &mut self,
+        thread_id: &str,
+        behind: u64,
+        mut queued: QueuedRecord,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
+        match self.record().settle_steer(thread_id, &queued, &QueuedState::Dropped) {
+            Ok(true) => {
+                queued.state = QueuedState::Dropped;
+                broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: queued_event(thread_id, behind, &queued),
+                });
+            }
+            Ok(false) => {}
+            Err(err) => {
+                store_failed(log, &err);
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+            }
+        }
+    }
+
     fn drain_queue(&mut self, thread_id: &str, drain: Drain<'_>, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
         if self.turns.has_working_turn(thread_id) {
             self.turns.drain_done(thread_id);
@@ -683,21 +707,7 @@ impl Service {
                 }
             }
             if permission.is_none() {
-                match self.record().settle_steer(thread_id, &queued, &QueuedState::Dropped) {
-                    Ok(true) => {
-                        let mut dropped = queued;
-                        dropped.state = QueuedState::Dropped;
-                        broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: queued_event(thread_id, behind, &dropped),
-                        });
-                    }
-                    Ok(false) => {}
-                    Err(err) => {
-                        store_failed(log, &err);
-                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
-                    }
-                }
+                self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
                 return;
             }
         }
@@ -767,13 +777,17 @@ impl Service {
             Err(outcome) => outcome,
         };
         if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
-            if let Some(share) = queued_share {
-                self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
-            }
             let retry = matches!(
                 outcome.reply.as_ref().and_then(ReplyFrame::refusal_code),
                 Some(ErrorCode::StorageError)
             );
+            if queued.requires_caller && !retry {
+                self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                return;
+            }
+            if let Some(share) = queued_share {
+                self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
+            }
             if retry {
                 self.retry_delivery(&queued.id, permission);
                 self.turns.retry_drain(thread_id, UNSAVED_RETRY);

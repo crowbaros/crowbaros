@@ -842,6 +842,69 @@ fn a_message_from_the_person_follows_a_dropped_thread_send_in_the_same_queue() {
 }
 
 #[test]
+fn a_thread_send_refused_at_its_turn_is_dropped_and_the_persons_message_goes_next() {
+    let mut pair = Pair::new("full-access");
+    let queued = result(&pair.response(&pair.send("queue")));
+    let id = queued["queued_id"].as_str().unwrap().to_owned();
+    let message = json!({"op":"send","thread":pair.target,"text":"Keep the conclusion."});
+    let person = pair
+        .service
+        .handle_request(3, true, false, &message, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(person["reply"], "queued", "{person}");
+    let target = pair.target.clone();
+    let models = |catalog: ModelCatalog| HarnessEvent::CatalogUpdated {
+        thread_id: target.clone(),
+        catalog: Some(catalog),
+        current_model: None,
+        current_mode: None,
+        effort_changed: false,
+    };
+    let mut empty = one_model_catalog("alpha");
+    empty.models.clear();
+    empty.default_model = None;
+    let unsupported = ModelCatalog {
+        supported: false,
+        ..empty.clone()
+    };
+    pair.harness.push_event(models(empty));
+    pair.service.on_harness_readable(&mut pair.log);
+    pair.finish();
+    let state = |db: &rusqlite::Connection, id: &str| {
+        db.query_row("SELECT state FROM queued WHERE id=?1", [id], |r| r.get::<_, String>(0))
+            .unwrap()
+    };
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state(&pair.db, &id) == "queued" && Instant::now() < deadline {
+        events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(state(&pair.db, &id), "dropped");
+    assert!(events.iter().any(|event| event.message["event"] == "queued"
+        && event.message["thread"] == pair.target
+        && event.message["queued"] == id.as_str()
+        && event.message["state"] == "dropped"));
+    assert_eq!(pair.service.poll_timeout_ms(), 0);
+    pair.harness.push_event(models(unsupported));
+    pair.service.on_harness_readable(&mut pair.log);
+    let prompt = pair.wait_for(|c| matches!(c, RecordedCall::SendPrompt { .. }));
+    assert!(
+        matches!(&prompt, RecordedCall::SendPrompt { thread_id, turn: 2, text, .. }
+        if *thread_id == pair.target && text == "Keep the conclusion."),
+        "{prompt:?}"
+    );
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued WHERE state='queued'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn restart_waits_for_stop_and_rechecks_permissions_before_starting() {
     for blocked in [false, true] {
         let mut pair = Pair::new("full-access");
