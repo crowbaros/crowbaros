@@ -248,6 +248,20 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
         expanded.bottom() <= viewport.bottom() - px(28.),
         "The open comparison should clear the fade above the composer, {expanded:?} {viewport:?}"
     );
+    win.simulate_keystrokes("shift-tab");
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    check_button(win, "Added pages/edition-22-draft.txt", true);
+    receive(
+        &view,
+        win,
+        json!({"reply":"changes","thread":"parent","turn":1,"file":22,"diff":"@@ -0,0 +1 @@\n+page 22\n"}),
+    );
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focused = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+    assert_eq!(focused.label(), Some("Added pages/edition-22-draft.txt"));
+    win.update(|w, _| assert!(w.last_input_was_keyboard()));
     win.simulate_keystrokes("home");
     win.run_until_parked();
     assert!(bounds(win, "change-file:1:0").0.top() >= viewport.top());

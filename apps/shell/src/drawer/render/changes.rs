@@ -97,7 +97,6 @@ impl AgentSurface {
                 p.text,
                 16.,
             )))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
