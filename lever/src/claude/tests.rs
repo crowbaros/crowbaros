@@ -1,6 +1,7 @@
 //! Unit tests for Claude Code protocol builders, formatters, permission
 //! filtering, and private `0600` MCP configuration handling.
 
+use super::events::usable_task_title;
 use super::format::{
     CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, normalize_tool_name, parse_account_auth, parse_ask_user_question,
@@ -19,6 +20,16 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+#[test]
+fn ignores_shell_scripts_as_subagent_titles() {
+    assert_eq!(
+        usable_task_title(Some("Check the wallpaper")),
+        Some("Check the wallpaper".into())
+    );
+    assert_eq!(usable_task_title(Some("cd /tmp/work\npython3 render.py")), None);
+    assert_eq!(usable_task_title(Some("rev=1")), None);
+}
 
 #[test]
 fn maps_all_five_modes_bidirectionally() {

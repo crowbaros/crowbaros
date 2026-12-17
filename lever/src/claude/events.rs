@@ -3,6 +3,23 @@
 use super::*;
 use crate::harness::REVIEW_ACCESS;
 
+pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    let first = value.lines().next()?.trim();
+    if first.is_empty()
+        || value.contains('\n')
+        || first.len() > 120
+        || [
+            "bash ", "cat ", "cd ", "for ", "python", "rev=", "s=", "sh ", "S=", "/bin/",
+        ]
+        .iter()
+        .any(|prefix| first.starts_with(prefix))
+    {
+        return None;
+    }
+    Some(first.to_string())
+}
+
 fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
     let used = body["totalTokens"].as_u64()?;
     let window = body["maxTokens"].as_u64().filter(|n| *n > 0)?;
@@ -1012,8 +1029,16 @@ impl ClaudeHarness {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let title = desc
-                    .or_else(|| launch.as_ref().and_then(|l| l.title.clone()))
+                let prompt = value
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| launch.as_ref().and_then(|l| l.prompt.clone()));
+                let title = usable_task_title(desc.as_deref())
+                    .or_else(|| usable_task_title(launch.as_ref().and_then(|l| l.title.as_deref())))
+                    .or_else(|| usable_task_title(prompt.as_deref()))
                     .unwrap_or_else(|| "Subagent".to_string());
                 self.task_titles.insert(task_id.clone(), title.clone());
 
@@ -1026,13 +1051,6 @@ impl ClaudeHarness {
                     from_launcher: false,
                 });
 
-                let prompt = value
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| launch.and_then(|l| l.prompt));
                 if let Some(prompt_text) = prompt
                     && self.prompted_subagents.insert(task_id.clone())
                 {
@@ -1066,14 +1084,14 @@ impl ClaudeHarness {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                if let Some(ref t) = new_title
-                    && self.task_titles.get(raw_task_id) != Some(t)
+                if let Some(t) = new_title.as_deref().and_then(|title| usable_task_title(Some(title)))
+                    && self.task_titles.get(raw_task_id) != Some(&t)
                 {
                     self.task_titles.insert(raw_task_id.to_string(), t.clone());
                     events.push(HarnessEvent::SubagentUpdated {
                         thread_id,
                         harness_subagent_id: raw_task_id.to_string(),
-                        title: new_title,
+                        title: Some(t),
                         state: None,
                         error: None,
                         from_launcher: false,
