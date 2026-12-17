@@ -853,7 +853,10 @@ fn a_list_watcher_sees_the_launch_and_stopping_the_source_leaves_it_running_unti
     let result = tool_results(&mut peer, &parent, n);
     let id = result["replies"][0]["thread_id"].as_str().unwrap();
     let update = read_until(&mut watcher, |event| {
-        event["event"] == "threads" && event["threads"].as_array().unwrap().len() == 2
+        event["event"] == "thread-changes"
+            && event["threads"]
+                .as_array()
+                .is_some_and(|threads| threads.iter().any(|row| row["thread"] == id))
     });
     let row = update["threads"]
         .as_array()
