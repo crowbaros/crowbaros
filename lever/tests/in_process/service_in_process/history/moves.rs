@@ -74,6 +74,8 @@ fn moving_an_idle_thread_changes_discovery_and_hands_off_the_next_turn_without_m
         current_model: None,
     });
     h.svc.on_harness_readable(&mut h.log);
+    let target = h.target.clone();
+    wait_for_project_prompt(&mut h.svc, &h.handle, &mut h.log, &target, 2);
     assert!(h.handle.take_calls().iter().any(|call| matches!(call,
         RecordedCall::SendPrompt { turn: 2, context: Some(text), .. }
             if text.contains("<thread-history>") && text.contains("Private draft") && !text.contains("Caller")
