@@ -187,7 +187,7 @@ fn convert(base: [u32; 16], extended: Option<[u32; 8]>) -> ThemeColors {
     palette
 }
 
-pub(super) fn keep_independent_colors(draft: &mut super::Draft) -> Result<(), ActionError> {
+fn keep_independent_colors(draft: &mut super::Draft) -> Result<(), ActionError> {
     use crowbar_theme::editing::{Group, Role};
 
     let colors = draft.colors();
@@ -206,7 +206,28 @@ pub(super) enum System {
     Base24,
 }
 
-pub(super) fn read(path: &Path, system: System) -> Result<Palette, ActionError> {
+fn system(fields: &mut BTreeMap<String, String>, requested: Option<System>) -> Result<System, ActionError> {
+    let declared = match fields.remove("system").as_deref() {
+        Some("base16") => Some(System::Base16),
+        Some("base24") => Some(System::Base24),
+        None => None,
+        _ => return Err(malformed()),
+    };
+    if requested.is_some() && declared.is_some() && requested != declared {
+        return Err(ActionError::invalid_input(
+            "Choose the same format as the scheme’s system field.",
+        ));
+    }
+    Ok(requested.or(declared).unwrap_or_else(|| {
+        if fields.keys().any(|key| color_key(key) && key.starts_with("base1")) {
+            System::Base24
+        } else {
+            System::Base16
+        }
+    }))
+}
+
+pub(super) fn read(path: &Path, requested: Option<System>) -> Result<super::Draft, ActionError> {
     let path = local(path)?;
     let root = path.parent().ok_or_else(invalid)?;
     let file = Path::new(path.file_name().ok_or_else(invalid)?);
@@ -214,13 +235,11 @@ pub(super) fn read(path: &Path, system: System) -> Result<Palette, ActionError> 
         ActionError::invalid_input("Choose a regular YAML file up to 256 KiB, without links or executable permissions.")
     })?;
     let mut fields = fields(&bytes)?;
+    let system = system(&mut fields, requested)?;
     let title = match system {
         System::Base16 => "Base16",
         System::Base24 => "Base24",
     };
-    if fields.remove("system").is_some_and(|s| s != title.to_ascii_lowercase()) {
-        return Err(malformed());
-    }
     let name = match (fields.remove("scheme"), fields.remove("name")) {
         (Some(name), None) | (None, Some(name)) => label(&name)?,
         _ => return Err(malformed()),
@@ -266,7 +285,7 @@ pub(super) fn read(path: &Path, system: System) -> Result<Palette, ActionError> 
             })
         }
     };
-    Ok(Palette {
+    let mut draft = super::draft(Palette {
         source,
         mapping,
         name,
@@ -276,5 +295,9 @@ pub(super) fn read(path: &Path, system: System) -> Result<Palette, ActionError> 
         inferred,
         skipped: fields.into_keys().collect(),
         pictures: Vec::new(),
-    })
+    })?;
+    if system == System::Base24 {
+        keep_independent_colors(&mut draft)?;
+    }
+    Ok(draft)
 }

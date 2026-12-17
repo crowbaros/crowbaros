@@ -122,11 +122,7 @@ fn flat_and_nested_base24_schemes_keep_the_same_roles_regardless_of_field_order(
     let file = home.path().join("salt.yml");
     let load = |text: &str| {
         fs::write(&file, text).unwrap();
-        let source = ImportSource {
-            format: ImportFormat::Base24,
-            path: file.clone(),
-        };
-        let draft = import_palette(&source).unwrap();
+        let draft = import_palette(&file, Some(ImportFormat::Base24)).unwrap();
         (draft.variant, draft.colors(), draft.import_report().unwrap().clone())
     };
     let original = load(SALT);

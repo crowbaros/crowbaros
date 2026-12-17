@@ -39,26 +39,6 @@ pub struct ImportSource {
     pub path: PathBuf,
 }
 
-impl ImportSource {
-    /// Select a reader for one file chosen in Theme Studio.
-    pub fn from_file(path: PathBuf) -> Result<Self, ActionError> {
-        let format = if path.ends_with(omarchy::FILE) {
-            ImportFormat::Omarchy
-        } else if path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
-        {
-            ImportFormat::Base16
-        } else {
-            return Err(ActionError::invalid_input(
-                "Choose an Omarchy colors.toml or a Base16 .yaml or .yml file.",
-            ));
-        };
-        Ok(Self { format, path })
-    }
-}
-
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
     let fields = serde_json::Map::deserialize(d)?;
     if fields.get("format").is_some_and(|v| !v.is_string()) {
@@ -140,13 +120,27 @@ struct Palette {
     pictures: Vec<Picture>,
 }
 
-/// Read a local palette and approved artwork into an unsaved draft for review.
-pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
-    let palette = match source.format {
-        ImportFormat::Omarchy => omarchy::read(&source.path)?,
-        ImportFormat::Base16 => scheme::read(&source.path, scheme::System::Base16)?,
-        ImportFormat::Base24 => scheme::read(&source.path, scheme::System::Base24)?,
-    };
+/// Preview an explicit format, or recognize one file chosen in Theme Studio.
+pub fn import_palette(path: &Path, format: Option<ImportFormat>) -> Result<Draft, ActionError> {
+    match format {
+        Some(ImportFormat::Omarchy) => omarchy::read(path),
+        Some(ImportFormat::Base16) => scheme::read(path, Some(scheme::System::Base16)),
+        Some(ImportFormat::Base24) => scheme::read(path, Some(scheme::System::Base24)),
+        None if path.ends_with(omarchy::FILE) => omarchy::read(path),
+        None if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")) =>
+        {
+            scheme::read(path, None)
+        }
+        None => Err(ActionError::invalid_input(
+            "Choose an Omarchy colors.toml or a Base16 or Base24 YAML file.",
+        )),
+    }
+}
+
+fn draft(palette: Palette) -> Result<Draft, ActionError> {
     let report = ImportReport {
         source: palette.source,
         mapping: palette.mapping,
@@ -170,9 +164,6 @@ pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
         "Imported colors".into()
     };
     let mut draft = Draft::from_palette(name, palette.tone, palette.colors, None);
-    if matches!(source.format, ImportFormat::Base24) {
-        scheme::keep_independent_colors(&mut draft)?;
-    }
     draft.import = Some(Box::new(report));
     draft.pictures = palette.pictures;
     Ok(draft)

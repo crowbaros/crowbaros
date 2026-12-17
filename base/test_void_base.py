@@ -1099,10 +1099,11 @@ class Desktop(BuildFixture):
         commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme [^`]+)`', section)]
         self.assertEqual(commands, [
             ['crowbar', 'theme', 'create', '$name', '--import', 'base16', '$path', '--json'],
+            ['crowbar', 'theme', 'create', '$name', '--import', 'base24', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
             ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
         ])
-        for text in ('private draft', 'Never run', 'credits', 'Apply separately'):
+        for text in ('private draft', 'Never run', 'credits', 'mapping', 'Apply separately'):
             self.assertIn(text, ' '.join(section.split()))
 
     def test_installed_guides_keep_theme_download_review_and_install_separate(self):
