@@ -694,10 +694,21 @@ impl<'a> Recorded<'a> {
         self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
     }
 
-    /// Every thread as the list shows it, each with the ends the store has
+    pub(super) fn threads_for_instances(&self, ids: &HashSet<String>) -> Result<Vec<String>, String> {
+        self.store.threads_for_instances(ids)
+    }
+
+    pub(super) fn take_list_changes(&self) -> Result<HashSet<String>, String> {
+        self.store.take_list_changes()
+    }
+
+    /// The requested threads as the list shows them, with the ends the store has
     /// yet to take and with what works and waits now.
-    pub(super) fn threads(&self) -> Result<Vec<ThreadSummary>, String> {
-        let mut threads = self.store.list_threads()?;
+    pub(super) fn threads(&self, changed: Option<&HashSet<String>>) -> Result<Vec<ThreadSummary>, String> {
+        let mut threads = match changed {
+            Some(ids) => self.store.changed_threads(ids)?,
+            None => self.store.list_threads()?,
+        };
         let collecting = self.store.collecting_research(None)?;
         for thread in &mut threads {
             if let Some(parent) = &mut thread.parent

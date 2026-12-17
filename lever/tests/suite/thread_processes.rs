@@ -457,7 +457,7 @@ fn external_session_started_by_hand_is_listed_and_its_process_is_not_moved_or_en
         tid.to_string()
     } else {
         let frame = read_until(&mut watcher, |f| {
-            f["event"] == "threads" && f["threads"].as_array().is_some_and(|a| !a.is_empty())
+            f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|a| !a.is_empty())
         });
         frame["threads"][0]["thread"].as_str().unwrap().to_string()
     };

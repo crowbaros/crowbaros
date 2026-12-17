@@ -7,7 +7,7 @@ pub use crate::channel::Deadlines;
 pub use crate::service::{DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET};
 
 use crate::cgroup::CgroupManager;
-use crate::channel::{Broadcast, Channel, Effects, EventFrame, Peer, PeerReply};
+use crate::channel::{Broadcast, Channel, Effects, EventFrame, MissedList, Peer, PeerReply};
 use crate::factory::{ALL_HARNESS_SPECS, ProductionHarnessFactory};
 use crate::keyring::{Keyring, KeyringSignal, SecretServiceKeyring};
 use crate::log::{Event, Log};
@@ -171,7 +171,7 @@ fn deliver(
     peers: &mut [Peer],
     keep: &[bool],
     log: &mut Log,
-    service: &Service,
+    service: &mut Service,
 ) {
     let (resumes, others): (Vec<&PeerReply>, Vec<&PeerReply>) =
         replies.iter().partition(|reply| Service::is_held_resume(reply));
@@ -208,6 +208,7 @@ fn changes_thread_list(message: &EventFrame) -> bool {
         EventFrame::Event(event) => matches!(
             event,
             WireEvent::Projects { .. }
+                | WireEvent::Instances(_)
                 | WireEvent::Request { .. }
                 | WireEvent::ShareRequest { .. }
                 | WireEvent::Message { .. }
@@ -242,23 +243,36 @@ fn finishes_work(message: &EventFrame) -> bool {
     }
 }
 
-fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool], log: &mut Log, service: &Service) {
+fn deliver_broadcasts(
+    broadcasts: &[Broadcast],
+    peers: &mut [Peer],
+    keep: &[bool],
+    log: &mut Log,
+    service: &mut Service,
+) {
     if broadcasts.is_empty() {
         return;
     }
-    let list_changed = broadcasts.iter().any(|b| changes_thread_list(&b.message));
-    let snapshot = if list_changed && peers.iter().any(|p| p.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)) {
-        service.thread_list_event().map(|mut snapshot| {
-            if let EventFrame::Event(WireEvent::Threads { finished, .. }) = &mut snapshot {
-                *finished = broadcasts.iter().any(|b| finishes_work(&b.message));
-            }
-            snapshot
-        })
+    let changes: Vec<_> = broadcasts.iter().filter(|b| changes_thread_list(&b.message)).collect();
+    let watches = |p: &Peer| p.is_subscribed(service::THREAD_LIST_SUBSCRIPTION);
+    let finished = changes.iter().any(|b| finishes_work(&b.message));
+    let mut watchers = peers.iter().zip(keep).filter(|(peer, kept)| **kept && watches(peer));
+    let watching = watchers.clone().any(|(peer, _)| peer.missed_list.is_none());
+    let mut update = if changes.is_empty() {
+        Ok(None)
     } else {
-        None
+        service.thread_list_changes(&changes, finished, watching)
     };
+    let mut catch_up = if !changes.is_empty() && watchers.any(|(peer, _)| peer.missed_list.is_some()) {
+        service.thread_list_snapshot(false).map(Some)
+    } else {
+        Ok(None)
+    };
+    if watching && let Err(error) = &update {
+        let _ = log.write(Event::Error, error);
+    }
     let seqs: Vec<u64> = broadcasts.iter().map(|_| service.next_event_seq()).collect();
-    let snapshot_seq = if snapshot.is_some() {
+    let list_seq = if matches!(update, Ok(Some(_))) || matches!(catch_up, Ok(Some(_))) {
         service.next_event_seq()
     } else {
         0
@@ -274,16 +288,29 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
                     EventFrame::Event(WireEvent::Instances(instances)) if !peer.is_person() => {
                         peer.queue_event(&Service::instances_event_for_surface(instances), seq);
                     }
-                    message => peer.queue_event(message, seq),
+                    message => {
+                        peer.queue_event(message, seq);
+                    }
                 }
                 queued = true;
             }
         }
-        if peer.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)
-            && let Some(snapshot) = &snapshot
-        {
-            peer.queue_event(snapshot, snapshot_seq);
-            queued = true;
+        if watches(peer) {
+            let (event, finished) = match peer.missed_list {
+                Some(missed) => (&mut catch_up, finished || missed.finished),
+                None => (&mut update, finished),
+            };
+            match event {
+                Ok(Some(event)) => {
+                    if let EventFrame::Event(WireEvent::Threads { finished: flag, .. }) = event {
+                        *flag = finished;
+                    }
+                    peer.missed_list = (!peer.queue_event(event, list_seq)).then_some(MissedList { finished });
+                    queued = true;
+                }
+                Err(_) => peer.missed_list = Some(MissedList { finished }),
+                Ok(None) => {}
+            }
         }
         // Defer dropping unwriteable peers to the next loop turn so queued incoming requests run first.
         if queued && !(peer.on_writable() && peer.keeps_up(log)) {
@@ -655,7 +682,14 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         }
         let woke = service.frames_on_wake(log);
         let everyone = vec![true; peers.len()];
-        deliver(&woke.replies, &woke.broadcasts, &mut peers, &everyone, log, &service);
+        deliver(
+            &woke.replies,
+            &woke.broadcasts,
+            &mut peers,
+            &everyone,
+            log,
+            &mut service,
+        );
 
         let now = Instant::now();
         let next_peer_deadline = peers
@@ -949,7 +983,14 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
-        deliver(&effects.replies, &effects.broadcasts, &mut peers, &keep, log, &service);
+        deliver(
+            &effects.replies,
+            &effects.broadcasts,
+            &mut peers,
+            &keep,
+            log,
+            &mut service,
+        );
         let mut broadcasts: Vec<Broadcast> = Vec::new();
 
         // Flush broadcasts after each peer so subsequent peers resuming a thread do not see duplicate turn events.
@@ -988,7 +1029,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             }
             keep[idx] = alive;
             let extra_replies = service.take_reply_frames();
-            deliver(&extra_replies, &broadcasts, &mut peers, &keep, log, &service);
+            deliver(&extra_replies, &broadcasts, &mut peers, &keep, log, &mut service);
         }
 
         let mut iter = keep.into_iter();
@@ -1076,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn the_thread_list_goes_out_again_after_the_events_that_change_it_and_says_when_work_finished() {
+    fn the_thread_list_tracks_events_that_can_change_it_and_says_when_work_finished() {
         fn event(frame: Value) -> EventFrame {
             let event: WireEvent = serde_json::from_value(frame).unwrap();
             assert_ne!(event, WireEvent::Unknown, "the wire contract names this event");
@@ -1138,7 +1179,7 @@ mod tests {
                 false,
                 false,
             ),
-            (event(json!({ "event": "instances" })), false, false),
+            (event(json!({ "event": "instances" })), true, false),
             (event(json!({ "event": "activity" })), false, false),
         ] {
             assert_eq!(changes_thread_list(&frame), changes, "{frame:?}");

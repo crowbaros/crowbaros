@@ -183,7 +183,7 @@ impl Review {
             AgentEvent::Resumed(r) | AgentEvent::Recovered(r) if state.thread() == Some(&r.thread) => {
                 self.open(r, effects);
             }
-            AgentEvent::Threads { threads, .. }
+            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. }
                 if let Some(link) = state.task_parent()
                     && let Some(selected) = threads.iter().find(|t| state.thread() == Some(&t.thread))
                     && selected.parent.as_ref().is_none_or(|p| p.task != link.task) =>

@@ -295,6 +295,15 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
         WireEvent::Projects { projects } => Some(AgentEvent::Projects(projects, None)),
+        WireEvent::ThreadChanges {
+            threads,
+            removed,
+            finished,
+        } => Some(AgentEvent::ThreadChanges {
+            threads,
+            removed,
+            finished,
+        }),
         WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
         WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
         WireEvent::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {

@@ -90,3 +90,70 @@ fn reading_turns_skips_other_threads_on_new_and_reopened_stores() {
     assert_eq!(recovered.requests[1].state, RequestState::Withdrawn);
     assert_eq!(recovered.queued, turn.queued);
 }
+
+#[test]
+fn one_changed_summary_skips_unrelated_threads_and_finished_tasks() {
+    thread_local! {
+        static SCANS: Cell<i32> = const { Cell::new(0) };
+    }
+    let store = store_in_temp("list-changes");
+    store
+        .conn
+        .execute_batch(
+            "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<500)
+         INSERT INTO threads (id,title,cwd,created_at,updated_at)
+         SELECT 'book-' || n,'Book','/tmp',1,2 FROM numbers;
+         INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+         SELECT id,1,'Question','Answer','done',1,2 FROM threads;
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         SELECT 'g-' || id,id,1,'caller','hash',1 FROM threads;
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+         SELECT 't-' || id,'g-' || id,0,'one','model','/tmp','read-only','refused',1,2 FROM threads;
+         UPDATE threads SET updated_at=5 WHERE id='book-27';
+         UPDATE threads SET updated_at=6 WHERE id='book-27';",
+        )
+        .unwrap();
+    let ids = store.take_list_changes().unwrap();
+    assert_eq!(ids, ["book-27".to_string()].into());
+    assert!(store.take_list_changes().unwrap().is_empty());
+    SCANS.set(0);
+    store.conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(|event| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                SCANS.set(SCANS.get() + stmt.get_status(rusqlite::StatementStatus::FullscanStep));
+            }
+        }),
+    );
+    let rows = store.changed_threads(&ids).unwrap();
+    assert!(store.collecting_research(None).unwrap().is_empty());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "book-27");
+    assert_eq!(SCANS.get(), 0);
+    store.list_threads().unwrap();
+    assert!(SCANS.get() >= 499);
+}
+
+#[test]
+fn retrying_an_ending_in_the_same_second_tracks_the_unread_change() {
+    let store = store_in_temp("retry-unread");
+    let turn = begin_thread(&store, "target", "Review");
+    store.take_list_changes().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_unread BEFORE UPDATE OF unread ON threads
+         BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+    let finish = || store.finish_turn("target", turn, &TurnState::Done, None, 10);
+    assert!(finish().is_err());
+    assert!(store.take_list_changes().unwrap().is_empty());
+    store.conn.execute_batch("DROP TRIGGER refuse_unread").unwrap();
+    finish().unwrap();
+    let changed = store.take_list_changes().unwrap();
+    assert_eq!(changed, ["target".to_string()].into());
+    let rows = store.changed_threads(&changed).unwrap();
+    assert!(rows[0].unread);
+    assert_eq!(rows[0].updated, 10);
+}

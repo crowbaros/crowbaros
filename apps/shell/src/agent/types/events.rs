@@ -68,6 +68,11 @@ pub(crate) enum AgentEvent {
         turn: u64,
         text: Option<String>,
     },
+    ThreadChanges {
+        threads: Vec<ThreadSummary>,
+        removed: Vec<String>,
+        finished: bool,
+    },
     Threads {
         threads: Vec<ThreadSummary>,
         finished: bool,
