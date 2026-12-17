@@ -72,6 +72,11 @@ impl PendingLaunch {
                         .map_err(project_error)?
                         .is_none()
                 {
+                    if !service.cgroups.project_action_idle(thread) {
+                        return Err(refused(
+                            "Lever could not confirm that the setup control group is empty. Check for running commands before trying again.",
+                        ));
+                    }
                     return Ok(());
                 }
                 let reason = result.as_deref().unwrap_or("Setup is running or was interrupted.");

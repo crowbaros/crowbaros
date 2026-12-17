@@ -416,6 +416,46 @@ fn stopping_or_losing_a_launch_during_setup_keeps_the_copy_and_never_replays_aft
 }
 
 #[test]
+fn an_interrupted_copy_waits_for_the_setup_group_to_empty_before_recovery() {
+    let dir = TempDir::new();
+    let command = "printf once >> runs; printf ready; exec sleep 4";
+    let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
+    let args = launch(&action["project"]);
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    let mut watcher = watch(&lever);
+    write_frame(&mut peer, &args).unwrap();
+    read_until(&mut watcher, |v| {
+        v["event"] == "project-script" && v["stdout"] == "ready"
+    });
+    lever.kill_and_wait();
+    let events = dir
+        .0
+        .join("groups/threads")
+        .join(&thread)
+        .join("project-action/cgroup.events");
+    fs::write(&events, "populated 1\n").unwrap();
+    let (_lever, mut person) = restart(&dir.0);
+    let recover = reopen(&path, &action["project"]);
+    for status in ["populated 1\n", "frozen 0\n"] {
+        fs::write(&events, status).unwrap();
+        let refused = call(&mut person, recover.clone());
+        assert_eq!(refused["reply"], "error", "{refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains("control group"),
+            "{refused}"
+        );
+    }
+    fs::remove_file(&events).unwrap();
+    assert_eq!(call(&mut person, recover.clone())["reply"], "error");
+    fs::write(&events, "populated 0\nfrozen 0\n").unwrap();
+    let opened = call(&mut person, recover.clone());
+    assert_eq!(opened["state"], "idle", "{opened}");
+    assert_eq!(call(&mut person, recover), opened);
+    assert_eq!(prompts(&dir.0), 0);
+    assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
+}
+
+#[test]
 fn setup_honors_the_target_mode_and_limits_on_both_the_source_and_the_copy() {
     for restriction in ["plan", "source", "copy"] {
         let dir = TempDir::new();

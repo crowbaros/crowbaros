@@ -95,6 +95,23 @@ impl CgroupManager {
         self.thread_dir(owner).filter(|_| !self.placement_disabled)
     }
 
+    pub(crate) fn project_action_idle(&self, owner: &str) -> bool {
+        let Some(group) = self.project_action_dir(owner) else {
+            return false;
+        };
+        let action = group.join("project-action");
+        match fs::read_to_string(action.join("cgroup.events")) {
+            Ok(events) => events.lines().any(|line| line == "populated 0"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.root_dir
+                    .as_ref()
+                    .is_some_and(|root| root.join(ipc_cgroup::THREADS_DIR_NAME).is_dir())
+                    && action.try_exists().is_ok_and(|exists| !exists)
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Ensures `threads/<thread_id>` exists and returns its path. On failure
     /// (or when placement has been disabled), returns `None` so Lever still
     /// runs the thread on its own process.

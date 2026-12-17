@@ -3613,7 +3613,11 @@ project or launching in the original folder never runs setup.
 Watch [project script events](#run-project-script-and-cancel-project-script)
 for the reserved thread ID, output and status. Stop by run ID, by
 thread or with Stop All. Lever also stops pending setup when the
-caller disconnects. Setup requires a mode whose limits the command
+caller disconnects. Each command can run for up to 170 seconds. The
+Agent's bridge waits up to 210 seconds for the whole launch, including
+approvals, copy preparation and every setup command. If the bridge
+disconnects, check the copy before asking for more work.
+Setup requires a mode whose limits the command
 worker can honor. Lever rechecks access, folders, branch and reviewed
 settings before the next command and before starting the thread.
 
@@ -3621,7 +3625,8 @@ If a command fails, the launch reports the action, folder, diagnostic
 and bounded output. Lever keeps the copy and sends no message. A retry
 after an attempted command without a launch receipt cannot replay the
 command or send the prompt, even after a restart. Inspect the files.
-Once setup has stopped, the person can recover that `existing_copy`
+Once Lever confirms the setup control group is empty or gone, the
+person can recover that `existing_copy`
 with a new `request_id` and no `message`, even if an Agent reserved it.
 Declining setup before any command starts keeps the original
 reservation. Review and run any remaining actions
