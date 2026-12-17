@@ -13,8 +13,7 @@ use crowbar_protocol::lever::{
 pub(super) const PART_BYTES: usize = 1024 * 1024;
 /// A text of a turn that has ended is cut to this many bytes in a part.
 pub(super) const CUT_BYTES: usize = 64 * 1024;
-/// How many turns `read-turns` reads from the store at once, newest first,
-/// until its part is full.
+/// The ordinary turn limit for `resume` and the batch size for `read-turns`.
 pub(super) const TURNS_READ_AT_ONCE: u64 = 64;
 /// The most bytes of a text's JSON string, escapes counted, one `read-text`
 /// reply holds.

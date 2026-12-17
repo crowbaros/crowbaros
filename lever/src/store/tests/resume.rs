@@ -49,7 +49,7 @@ fn reader(store: Store) -> impl FnMut(Value) -> Value {
 
 fn measured_resume(count: i64) -> i32 {
     thread_local! {
-        static ROWS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+        static ROWS: Cell<[usize; 4]> = const { Cell::new([0; 4]) };
         static STEPS: Cell<i32> = const { Cell::new(0) };
     }
     let store = history(count);
@@ -60,6 +60,8 @@ fn measured_resume(count: i64) -> i32 {
              SELECT 'r-' || turn_number,thread_id,turn_number,'question','First','[]','answered',1 FROM turns;
              INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
              SELECT 'q-' || turn_number,thread_id,turn_number,'Later','dropped',1 FROM turns;
+             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,ended_at,seq)
+             SELECT 's-' || turn_number,thread_id,turn_number,'session-' || turn_number,'Check','done',1,2,1 FROM turns;
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
              SELECT 'g-' || turn_number,thread_id,turn_number,'caller','hash',1 FROM turns;
              INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
@@ -74,7 +76,7 @@ fn measured_resume(count: i64) -> i32 {
             } else if let TraceEvent::Row(stmt) = event {
                 let sql = stmt.sql();
                 if sql.starts_with("SELECT turn_number,")
-                    && let Some(i) = [" FROM turns ", " FROM requests ", " FROM queued "]
+                    && let Some(i) = [" FROM turns ", " FROM requests ", " FROM queued ", " FROM subagents "]
                         .iter()
                         .position(|s| sql.contains(s))
                 {
@@ -86,11 +88,11 @@ fn measured_resume(count: i64) -> i32 {
         }),
     );
     let mut ask = reader(store);
-    ROWS.set([0; 3]);
+    ROWS.set([0; 4]);
     STEPS.set(0);
     let reply = ask(json!({"op":"resume","thread":"book"}));
     let turns = reply["turns"].as_array().unwrap();
-    assert_eq!(ROWS.get(), [64; 3]);
+    assert_eq!(ROWS.get(), [64; 4]);
     assert_eq!(turns.len(), 64);
     assert_eq!(turns[0]["turn"], count - 63);
     assert_eq!(turns[63]["turn"], count);
