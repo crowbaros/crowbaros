@@ -698,7 +698,11 @@ impl Codex {
                         .clone()
                         .ok_or("The session ended before its access was checked.")?;
                     if selected.id() != p.mode || check.require_review_access && !selected.covers_review() {
-                        self.stop_for_access("The session's access changed before the task evidence could be sent.");
+                        self.stop_for_access(if check.require_review_access {
+                            "The session's access changed before the task evidence could be sent."
+                        } else {
+                            "The session's access changed before the message could be sent."
+                        });
                         return Ok(());
                     }
                     p.events.push(Event::AccessChanged {

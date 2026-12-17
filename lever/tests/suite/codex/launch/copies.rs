@@ -884,6 +884,37 @@ fn replacing_the_copy_source_or_git_branch_at_session_open_withholds_the_prompt(
 }
 
 #[test]
+fn a_copy_follow_up_with_tighter_access_reports_the_unsent_message() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let first = request(json!({"project":project, "message":"Read chapter one", "workspace":{"type":"copy"}}));
+    let receipt = call(&mut peer, first);
+    assert_eq!(receipt["mode"], "unrestricted", "{receipt}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    finished(&mut peer, id);
+    fs::write(dir.0.join("tighten-before-prompt"), "").unwrap();
+    let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Check chapter two"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let events = turn_events(&mut peer, id, 2);
+    let failure = events.last().unwrap();
+    assert_eq!(failure["event"], "failed", "{events:?}");
+    assert_eq!(
+        failure["message"],
+        "The session's access changed before the message could be sent."
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+        "[\"Read chapter one\"]\n"
+    );
+}
+
+#[test]
 fn a_resumed_copy_rechecks_its_branch_before_delivering_a_follow_up() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
