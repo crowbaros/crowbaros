@@ -655,7 +655,8 @@ The starting palette uses the same color plan as a duplicate. The
 optional `design.import` report records the original source label,
 credits, inferred roles, skipped fields and export restrictions. It
 travels with the draft across edits and participates in revision
-checks. Individual draft queries include it. Pages of summaries omit
+checks. The stored `private-pictures` rule determines the sharing notice.
+Individual draft queries include it. Pages of summaries omit
 the report. A catalog save or portable export retains the public
 credits. The source path and unconverted settings stay out of both.
 

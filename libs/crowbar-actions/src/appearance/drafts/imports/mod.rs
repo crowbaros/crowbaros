@@ -19,7 +19,6 @@ const MAX_ENTRIES: usize = 64;
 const MAX_FIELDS: usize = 128;
 const MAX_KEY: usize = 32;
 const MAX_DETAIL: usize = MAX_FIELDS * (MAX_KEY + 2) + 256;
-const EXPORT: &str = "Imported pictures stay private. Share colors only with permission and keep the credits.";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +43,12 @@ pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSou
         .map_err(serde::de::Error::custom)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ExportPolicy {
+    PrivatePictures,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportReport {
@@ -51,23 +56,27 @@ pub struct ImportReport {
     pub(super) credits: String,
     inferred: String,
     skipped: String,
-    export: String,
+    export: ExportPolicy,
 }
 
 impl ImportReport {
     pub fn rows(&self) -> [(&'static str, &str); 5] {
+        let export = match self.export {
+            ExportPolicy::PrivatePictures => {
+                "Imported pictures stay private. Share colors only with permission and keep the credits."
+            }
+        };
         [
             ("Source", &self.source),
             ("Credits", &self.credits),
             ("Inferred", &self.inferred),
             ("Skipped", &self.skipped),
-            ("Export", &self.export),
+            ("Export", export),
         ]
     }
 
     pub(super) fn valid(&self) -> bool {
-        self.export == EXPORT
-            && public_label_issue(&self.credits).is_none()
+        public_label_issue(&self.credits).is_none()
             && self
                 .rows()
                 .iter()
@@ -100,7 +109,7 @@ pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
         } else {
             palette.skipped.join(", ")
         },
-        export: EXPORT.to_owned(),
+        export: ExportPolicy::PrivatePictures,
     };
     if !report.valid() {
         return Err(ActionError::invalid_input(

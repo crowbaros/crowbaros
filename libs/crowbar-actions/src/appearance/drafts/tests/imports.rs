@@ -42,11 +42,23 @@ fn omarchy_keeps_the_palette_credits_and_two_pictures_in_an_editable_private_cop
     assert_eq!(draft["accent"], "#8edced");
     let report = &draft["import"];
     assert!(report["source"].as_str().unwrap().contains("Estuary"));
+    assert_eq!(report["export"], "private-pictures");
+    let record = paths.config_dir().join("theme-drafts/delta/draft.json");
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    assert_eq!(stored["design"]["import"], *report);
     for value in ["Harbor Studio", "Sunrise collective", "CC-BY-4.0"] {
         assert!(report["credits"].as_str().unwrap().contains(value));
     }
     let message = format_human(action, &draft);
-    for value in ["Omarchy", "colors.toml", "Focus", "splash_accent", "scripts", "private"] {
+    for value in [
+        "Omarchy",
+        "colors.toml",
+        "Focus",
+        "splash_accent",
+        "scripts",
+        "stay private",
+        "permission",
+    ] {
         assert!(message.contains(value), "{message}");
     }
     assert!(!draft.to_string().contains(home.path().to_str().unwrap()));

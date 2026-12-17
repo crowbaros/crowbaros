@@ -763,7 +763,7 @@ impl Studio {
                     .child(self.choose_source(self.previews.is_empty(), w, cx))
                     .child(self.compare_button(scene_width, w, cx)),
             )
-            .child(self.import_palette(w,cx));
+            .child(self.import_palette(w, cx));
         let controls = self.palette_editor(draft, panel_width, w, cx);
         div().w_full().flex().flex_col().items_center().py_4().child(
             div()

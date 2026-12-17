@@ -1392,8 +1392,8 @@ and paths stay private. Imported pictures have no recipe.
 
 Review the design in [Theme Studio](../../apps/theme-studio/README.md#import-an-omarchy-theme).
 Saving to the catalog and applying to the desktop are separate choices.
-Portable exports keep the credit and omit the imported pictures. Check
-permission before sharing the palette.
+The `private-pictures` export rule keeps the public credit and omits
+imported pictures. Check permission before sharing the palette.
 
 #### Agent artwork
 
