@@ -1147,14 +1147,14 @@ impl AgentSurface {
                         .model
                         .as_deref()
                         .and_then(|model| state.offered_model_label(draft.instance.as_deref(), model));
-                    let row = rows::draft_row(draft, state.instances(), model_name);
+                    let row = rows::draft_row(draft, state.instances(), &controller.project.saved, model_name);
                     let place = RowPlace {
                         id: &draft.id,
                         project: group.id,
                         draft: true,
                         current: state.thread().is_none() && controller.active_unsent.as_ref() == Some(&draft.id),
                         enabled: ready,
-                        folder: draft.project.as_ref().map_or("Home folder", |p| p.primary.as_str()),
+                        folder: draft.folder().unwrap_or("Home folder"),
                         model: draft.model.as_deref(),
                         effort: draft.effort.as_deref(),
                         state,

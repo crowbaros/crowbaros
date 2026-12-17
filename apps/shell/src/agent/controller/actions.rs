@@ -867,12 +867,7 @@ impl AgentController {
         let id = self.composer.allocate_unsent();
         self.composer.unsent_threads.insert(
             0,
-            UnsentThreadDraft {
-                id: id.clone(),
-                side: Some(Box::new(source)),
-                text: text.unwrap_or_default(),
-                ..Default::default()
-            },
+            UnsentThreadDraft::for_side(id.clone(), source, text.unwrap_or_default()),
         );
         if !self.apply_action(ThreadAction::OpenDraft(id), effects) {
             return false;

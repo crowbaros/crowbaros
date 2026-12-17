@@ -507,18 +507,23 @@ impl Composer {
 
     fn draft_metadata(&self, state: &AgentState, id: &str) -> UnsentThreadDraft {
         let active = self.active_unsent.as_deref() == Some(id);
+        if active && let Some(source) = state.side_draft() {
+            return UnsentThreadDraft::for_side(id.to_owned(), source.clone(), String::new());
+        }
         let mut draft = UnsentThreadDraft {
             id: id.to_owned(),
             ..Default::default()
         };
         if active {
-            draft.side = state.side_draft().cloned().map(Box::new);
             Self::save_picks(&mut draft, state);
         }
         draft
     }
 
     fn save_picks(draft: &mut UnsentThreadDraft, state: &AgentState) {
+        if draft.side.is_some() {
+            return;
+        }
         let picks = state.draft_picks();
         draft.project = state.draft_project().cloned();
         draft.inherited_instance = picks.instance.is_none();
@@ -535,7 +540,8 @@ impl Composer {
             {
                 old.clone_from(current);
             }
-            if (draft.inherited_instance || draft.instance.is_none())
+            if draft.side.is_none()
+                && (draft.inherited_instance || draft.instance.is_none())
                 && let Some(id) = state.inherited_instance(draft.project.as_ref().map(|p| &p.start))
             {
                 draft.inherited_instance = true;

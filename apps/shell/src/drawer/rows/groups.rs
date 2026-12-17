@@ -181,7 +181,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
             if !name_matches {
                 group
                     .drafts
-                    .retain(|d| thread_matches(&d.title(), d.project.as_ref().map_or("", |p| &p.primary), query));
+                    .retain(|d| thread_matches(&d.title(), d.folder().unwrap_or_default(), query));
                 group
                     .threads
                     .retain(|t| thread_matches(&t.title, &display_folder_path(&t.cwd, home), query));

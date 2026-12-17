@@ -350,8 +350,10 @@ pub(crate) fn thread_row(
 pub(crate) fn draft_row(
     draft: &UnsentThreadDraft,
     instances: &[HarnessInstanceStatus],
+    projects: &[ProjectSummary],
     model_name: Option<String>,
 ) -> ThreadRow {
+    let project = draft.project_in(projects);
     let harness = draft
         .instance
         .as_deref()
@@ -378,11 +380,8 @@ pub(crate) fn draft_row(
         })
         .unwrap_or_else(|| harness.name.clone());
     ThreadRow {
-        project: draft
-            .project
-            .as_ref()
-            .map_or_else(|| "No project".to_string(), |p| p.name.clone()),
-        has_project: draft.project.is_some(),
+        project: project.map_or_else(|| "No project".to_string(), |p| p.name.clone()),
+        has_project: project.is_some(),
         title: draft.title(),
         stand: Stand::Draft,
         model,
@@ -1225,7 +1224,7 @@ mod tests {
             instance: Some("claude-code".into()),
             model: Some("claude-sonnet-5-5".into()),
         };
-        let drow = draft_row(&unsent, &instances(), Some("Claude Sonnet 5.5".into()));
+        let drow = draft_row(&unsent, &instances(), &[], Some("Claude Sonnet 5.5".into()));
         assert_eq!(drow.title, "First line of draft");
         assert_eq!(drow.project, "No project");
         assert_eq!(drow.stand, Stand::Draft);

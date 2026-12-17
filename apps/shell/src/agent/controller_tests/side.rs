@@ -494,3 +494,59 @@ fn side_keeps_the_parents_harness_over_a_different_default_or_new_thread_pick() 
         );
     }
 }
+
+#[test]
+fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_project() {
+    for (project, slash) in [(None, true), (Some("book"), false)] {
+        let mut ctrl = connect(DraftArchive::default());
+        two_harnesses(&mut ctrl, "claude");
+        ctrl.handle_event(AgentEvent::Projects(
+            vec![crowbar_protocol::lever::ProjectSummary {
+                id: "book".into(),
+                name: "Books".into(),
+                primary: "/work".into(),
+                folder_identities: Default::default(),
+                start: Default::default(),
+                folders: vec![],
+            }],
+            None,
+        ));
+        list(&mut ctrl, project, &[]);
+        act(&mut ctrl, ThreadAction::Open("source".into()));
+        resume(&mut ctrl, parent());
+        let query = if slash {
+            ctrl.handle_intent(AgentIntent::DraftChanged("/side Why Monday?".into()));
+            ctrl.handle_intent(AgentIntent::Enter);
+            "why monday"
+        } else {
+            start(&mut ctrl, Some(quote()));
+            "monday"
+        };
+        assert!(ctrl.state().in_side(), "{project:?}");
+        let snapshot = ctrl.render_snapshot();
+        let groups = crate::drawer::rows::groups(&snapshot, query);
+        let mut drafts = groups.iter().flat_map(|g| g.drafts.iter().map(move |d| (g, *d)));
+        let (group, draft) = drafts.next().unwrap_or_else(|| panic!("no draft for {query}"));
+        assert!(drafts.next().is_none());
+        assert_eq!(group.id, project);
+        let model = draft
+            .model
+            .as_deref()
+            .and_then(|m| snapshot.state.offered_model_label(draft.instance.as_deref(), m));
+        let row = crate::drawer::rows::draft_row(draft, snapshot.state.instances(), &snapshot.project.saved, model);
+        assert_eq!(row.harness.name, "OpenCode", "{project:?}");
+        assert_eq!(row.model, "example", "{project:?}");
+        assert_eq!(row.has_project, project.is_some());
+        assert_eq!(row.project, if project.is_some() { "Books" } else { "No project" });
+        assert_eq!(row.notes.as_deref(), Some("Side"));
+        assert_eq!(draft.effort.as_deref(), Some("high"));
+        assert_eq!(draft.folder(), Some("/work/site"));
+        assert_eq!(
+            crate::drawer::rows::groups(&snapshot, "/work/site")
+                .iter()
+                .map(|g| g.drafts.len())
+                .sum::<usize>(),
+            1
+        );
+    }
+}

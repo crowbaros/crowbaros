@@ -654,6 +654,35 @@ pub(crate) struct UnsentThreadDraft {
 }
 
 impl UnsentThreadDraft {
+    pub(crate) fn for_side(id: String, source: crowbar_protocol::lever::SideSource, text: String) -> Self {
+        Self {
+            instance: Some(source.instance.clone()),
+            model: Some(source.model.clone()),
+            effort: Some(source.effort.clone()),
+            side: Some(Box::new(source)),
+            id,
+            text,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn project_in<'a>(
+        &'a self,
+        projects: &'a [crowbar_protocol::lever::ProjectSummary],
+    ) -> Option<&'a crowbar_protocol::lever::ProjectSummary> {
+        match &self.side {
+            Some(side) => projects.iter().find(|p| side.project.as_deref() == Some(p.id.as_str())),
+            None => self.project.as_ref(),
+        }
+    }
+
+    pub(crate) fn folder(&self) -> Option<&str> {
+        self.side
+            .as_deref()
+            .map(|s| s.cwd.as_str())
+            .or_else(|| self.project.as_ref().map(|p| p.primary.as_str()))
+    }
+
     /// First non-empty trimmed line of the draft text (or first quote fallback), used as the row's title.
     pub(crate) fn title(&self) -> String {
         self.text
