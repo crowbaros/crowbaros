@@ -1,3 +1,5 @@
+mod history;
+
 use super::*;
 
 fn assert_continued(handle: &FakeHarnessHandle) {

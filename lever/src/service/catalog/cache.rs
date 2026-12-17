@@ -4,7 +4,7 @@ use super::{
     Service, default_cwd, store_failed,
 };
 use crate::store::Store;
-use crowbar_protocol::lever::{ClientRequest, HarnessInstanceConfig};
+use crowbar_protocol::lever::{ClientRequest, ErrorCode, HarnessInstanceConfig};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -173,20 +173,35 @@ impl Service {
                 || self.harness_would_start(&HarnessKey::Thread(thread.into()), instance))
     }
 
-    pub(in super::super) fn session_folder_changed(
-        &self,
+    pub(in super::super) fn select_session_folder(
+        &mut self,
         thread: &str,
         instance: &str,
+        dir: &str,
         folder: FolderFingerprint,
-    ) -> bool {
-        self.catalog
+    ) -> Result<(), (ErrorCode, String)> {
+        if self.models_dir(instance, Some(dir)) == default_cwd() {
+            return Ok(());
+        }
+        if self
+            .catalog
             .session_folders
             .get(thread)
             .is_some_and(|saved| *saved != folder)
-            && !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
-            && self
-                .thread_harness(thread)
-                .is_some_and(|h| h.session_for_thread(thread).is_some())
+            && (self.loading_history(thread)
+                || !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
+                    && self
+                        .thread_harness(thread)
+                        .is_some_and(|h| h.session_for_thread(thread).is_some()))
+        {
+            return Err((
+                ErrorCode::ProjectError,
+                "The working folder changed while the session was open. Restore the folder or start a new thread."
+                    .into(),
+            ));
+        }
+        self.select_catalog_folder(instance, dir, folder);
+        Ok(())
     }
 
     pub(in super::super) fn cached_selection_dir(&self, thread: &str, instance: Option<&str>) -> Option<String> {

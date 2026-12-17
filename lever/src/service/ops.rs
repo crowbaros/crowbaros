@@ -293,12 +293,13 @@ impl TurnFiles {
 impl Service {
     /// Handles a `set-model` request, pre-loading unloaded thread history
     /// across non-shared continuation keys before delegating to catalog state.
-    pub(super) fn handle_set_model_request(
+    fn handle_set_model_request(
         &mut self,
         client: SendClient,
         thread_id: &str,
         requested_instance: Option<&str>,
         model: &str,
+        folder: Option<FolderFingerprint>,
         log: &mut Log,
     ) -> RequestOutcome {
         self.record().save_endings();
@@ -351,7 +352,7 @@ impl Service {
                 let old_runnable = self.resolve_runnable_instance(&old_id, true, old_recorded_name).is_ok();
                 if old_runnable && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
                     if let Err((code, msg)) =
-                        self.ensure_history_load_on(thread_id, session_id, &meta.cwd, &old_id, log)
+                        self.ensure_history_load_on(thread_id, session_id, &meta.cwd, &old_id, folder, log)
                     {
                         return error_outcome(code, &msg);
                     }
@@ -834,6 +835,17 @@ impl Service {
         }
     }
 
+    fn history_catalog_dir(&self, thread: &str) -> Option<String> {
+        let meta = self.recorded().meta(thread).ok()??;
+        if !meta.needs_history || meta.harness_session_id.as_deref().is_none_or(str::is_empty) {
+            return None;
+        }
+        let instance = self.history_instance(&meta)?;
+        self.resolve_runnable_instance(&instance, true, meta.harness_name.as_deref())
+            .ok()?;
+        Some(self.models_dir(&instance, Some(&meta.cwd)))
+    }
+
     pub(super) fn route_in_directory(
         &mut self,
         client: SendClient,
@@ -849,9 +861,16 @@ impl Service {
             {
                 return error_outcome(code, &message);
             }
-            self.cached_selection_dir(thread, instance)
+            match self.cached_selection_dir(thread, instance) {
+                Some(dir) if dir != default_cwd() => Some(dir),
+                _ if matches!(request, ClientRequest::SetModel { .. }) && !self.thread_busy(thread) => {
+                    self.history_catalog_dir(thread)
+                }
+                _ => None,
+            }
         } else {
             match &request {
+                ClientRequest::Resume { thread } => self.history_catalog_dir(thread),
                 ClientRequest::Send { thread: None, cwd, .. }
                 | ClientRequest::Models { cwd, .. }
                 | ClientRequest::Efforts { cwd, .. } => cwd.clone(),
@@ -896,10 +915,12 @@ impl Service {
                         return error_outcome(code, &message);
                     }
                     Some(thread)
-                } else if let ClientRequest::Send { thread, .. } = &request {
-                    thread.as_deref()
                 } else {
-                    None
+                    match &request {
+                        ClientRequest::Send { thread, .. } => thread.as_deref(),
+                        ClientRequest::Resume { thread } => Some(thread.as_str()),
+                        _ => None,
+                    }
                 };
                 if let Some(thread) = target {
                     let meta = match self.recorded().meta(thread) {
@@ -919,8 +940,10 @@ impl Service {
                         && let Some(instance) = instance
                             .map(str::to_owned)
                             .or_else(|| self.resolve_thread_instance(&meta))
+                        && let Err((code, message)) =
+                            self.select_session_folder(thread, &instance, cwd, FolderFingerprint::checked(&folders))
                     {
-                        self.select_catalog_folder(&instance, cwd, FolderFingerprint::checked(&folders));
+                        return error_outcome(code, &message);
                     }
                 }
                 self.send_or_query(client, request, Some(&folders), log)
@@ -942,12 +965,22 @@ impl Service {
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
         match request {
+            ClientRequest::Resume { thread } => {
+                self.handle_resume(client.peer_id, &thread, folders.map(FolderFingerprint::checked), log)
+            }
             ClientRequest::SetMode { thread, mode } => self.handle_set_mode(client.peer_id, &thread, &mode, log),
             ClientRequest::SetModel {
                 thread,
                 model,
                 instance,
-            } => self.handle_set_model_request(client, &thread, instance.as_deref(), &model, log),
+            } => self.handle_set_model_request(
+                client,
+                &thread,
+                instance.as_deref(),
+                &model,
+                folders.map(FolderFingerprint::checked),
+                log,
+            ),
             ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
             ClientRequest::Models {
                 instance,
@@ -1218,7 +1251,13 @@ impl Service {
         )
     }
 
-    pub(super) fn handle_resume(&mut self, peer_id: u64, thread_id: &str, log: &mut Log) -> RequestOutcome {
+    fn handle_resume(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        folder: Option<FolderFingerprint>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
@@ -1227,7 +1266,12 @@ impl Service {
         if meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
-            if let Err((code, msg)) = self.ensure_history_load(thread_id, session_id, &meta.cwd, log) {
+            let Some(instance) = self.history_instance(&meta) else {
+                return error_outcome(ErrorCode::NoHarness, "No harness is available.");
+            };
+            if let Err((code, msg)) =
+                self.ensure_history_load_on(thread_id, session_id, &meta.cwd, &instance, folder, log)
+            {
                 if matches!(
                     code,
                     ErrorCode::InstanceOff
@@ -1604,18 +1648,14 @@ impl Service {
         let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
         let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
         if let Some(folder) = request.catalog_folder {
-            if self.session_folder_changed(tid, &instance_id, folder) {
-                return Err(error_outcome(
-                    ErrorCode::ProjectError,
-                    "The working folder changed while the session was open. Restore the folder or start a new thread.",
-                ));
-            }
-            self.select_catalog_folder(&instance_id, &meta.cwd, folder);
+            self.select_session_folder(tid, &instance_id, &meta.cwd, folder)
+                .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
             && !busy
             && request.recheck.is_none()
             && queued_share.is_none()
-            && self.needs_send_folder_check(tid, &instance_id, &meta.cwd)
+            && (self.needs_send_folder_check(tid, &instance_id, &meta.cwd)
+                || meta.needs_history && self.history_catalog_dir(tid).is_some_and(|dir| dir != default_cwd()))
         {
             let reserved = self
                 .recorded()
@@ -1680,10 +1720,10 @@ impl Service {
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
-            let loading = if is_cross_instance_move && shared_continuation_key {
-                self.ensure_history_load_on(tid, session_id, &meta.cwd, &instance_id, log)
-            } else if is_cross_instance_move {
-                let old_id = session_inst.as_deref().unwrap_or(&instance_id);
+            let source = if let Some(old_id) = session_inst
+                .as_deref()
+                .filter(|_| is_cross_instance_move && !shared_continuation_key)
+            {
                 let old_recorded_name = meta
                     .pending_move
                     .as_ref()
@@ -1698,13 +1738,13 @@ impl Service {
                         &format!("Turn {old_name} back on to load this thread's history before moving it."),
                     ));
                 }
-                self.ensure_history_load_on(tid, session_id, &meta.cwd, old_id, log)
+                old_id
             } else {
-                self.ensure_history_load(tid, session_id, &meta.cwd, log)
+                &instance_id
             };
-            loading.map_err(|(code, msg)| error_outcome(code, &msg))?;
             let mut pending = request.clone();
-            self.note_starting_session_folder(tid, pending.catalog_folder.take());
+            self.ensure_history_load_on(tid, session_id, &meta.cwd, source, pending.catalog_folder.take(), log)
+                .map_err(|(code, msg)| error_outcome(code, &msg))?;
             self.discovery.hold_send(client, tid, pending);
             return Err(RequestOutcome::default());
         }

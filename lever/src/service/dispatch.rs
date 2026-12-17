@@ -344,6 +344,7 @@ impl Service {
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
             ClientRequest::Send { .. }
+            | ClientRequest::Resume { .. }
             | ClientRequest::Models { .. }
             | ClientRequest::Efforts { .. }
             | ClientRequest::SetModel { .. }
@@ -364,7 +365,6 @@ impl Service {
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
-            ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
             ClientRequest::ReviewParent { .. }
             | ClientRequest::ReviewEvidence { .. }
             | ClientRequest::Recheck { .. }

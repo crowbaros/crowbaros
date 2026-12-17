@@ -1463,7 +1463,11 @@ ACP today:
     `session/load`, records its replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
     resumes read straight from SQLite without starting the harness, and a
-    follow-up message continues the same harness session. The thread takes
+    follow-up message continues the same harness session. When projects
+    are registered and Models depend on the folder, Lever checks the
+    working folder before loading history. The session's Models and efforts
+    stay with that folder, including when a move to another harness needs
+    history from the original harness. The thread takes
     the session's Model and effort, except one the person chose for it before
     opening it, and keeps the mode it was found with: a mode is chosen for
     each message, and OpenCode reports its own default for a loaded session. A thread is not opened while it is being deleted. Deleting a thread deletes the harness's
