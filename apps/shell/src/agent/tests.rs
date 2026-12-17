@@ -3593,6 +3593,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             "entries": [{ "name": "demo", "path": "/home/crowbar/Code/demo" }]
         })),
         Some(AgentEvent::Dirs(DirListing {
+            identity: None,
             repository: None,
             path: "/home/crowbar/Code".into(),
             home: "/home/crowbar".into(),

@@ -1,8 +1,11 @@
 use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
-use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, ProjectCopy, ProjectCopyStatus};
+use crowbar_protocol::lever::{
+    DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy, ProjectCopyStatus,
+    RecoverProjectFolder,
+};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +15,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct Folder {
     pub(crate) path: String,
     pub(crate) identity: String,
+}
+
+pub(crate) struct RecoveredFolder {
+    pub(crate) folder: Folder,
+    pub(crate) enclosing: Vec<Folder>,
+    pub(crate) working: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -167,6 +176,33 @@ impl Folder {
         })
     }
 
+    pub(crate) fn matches_saved(&self, request: &RecoverProjectFolder) -> bool {
+        self.path == request.path && self.identity == request.identity.0
+    }
+
+    fn recover(request: &RecoverProjectFolder, home: &Path, mut reserved: Vec<Folder>) -> Result<Self, ProjectError> {
+        let (path, identity) = match &request.action {
+            FolderRecovery::TryAgain => (&request.path, &request.identity),
+            FolderRecovery::Locate { path } => (path, &request.identity),
+            FolderRecovery::Change { path, identity } => (path, identity),
+        };
+        reserved.retain(|saved| saved.path != request.path || saved.identity != request.identity.0);
+        let folder = Self::open(path, home, &reserved)?;
+        if folder.path != *path || folder.identity != identity.0 {
+            let message = match request.action {
+                FolderRecovery::TryAgain => {
+                    "The saved folder was replaced or redirected. Locate the original or choose Change folder."
+                }
+                FolderRecovery::Locate { .. } => {
+                    "This is a different folder. Locate the original or choose Change folder."
+                }
+                FolderRecovery::Change { .. } => "This folder changed after you chose it. Check its location again.",
+            };
+            return Err(ProjectError::Filesystem(message.into()));
+        }
+        Ok(folder)
+    }
+
     fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
         check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
@@ -230,6 +266,10 @@ impl Folder {
         Ok(folder)
     }
 
+    fn enclosing(&self) -> Result<Vec<Self>, ProjectError> {
+        Path::new(&self.path).ancestors().skip(1).map(Self::inspect).collect()
+    }
+
     pub(crate) fn ancestors(cwd: &str) -> Vec<Self> {
         let path = Path::new(cwd);
         if !path.is_absolute() {
@@ -280,6 +320,11 @@ fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, Pr
         })
     });
     Ok(DirListing {
+        identity: listing
+            .path
+            .metadata()
+            .ok()
+            .map(|metadata| DirectoryIdentity::from(&metadata)),
         path: checked_text(&listing.path)?.to_owned(),
         home: checked_text(home)?.to_owned(),
         parent: listing
@@ -351,11 +396,7 @@ impl ProjectTarget {
         if expected.is_some_and(|path| path != Path::new(&folder.path)) {
             return Err(ProjectError::needs_choice());
         }
-        let enclosing = Path::new(&folder.path)
-            .ancestors()
-            .skip(1)
-            .map(Folder::inspect)
-            .collect::<Result<_, _>>()?;
+        let enclosing = folder.enclosing()?;
         Ok(PreparedProject {
             maker,
             cwd: text.to_owned(),
@@ -410,8 +451,41 @@ impl MatchBatch {
     }
 }
 
+pub(crate) struct CheckedMove {
+    pub(crate) folders: Vec<Folder>,
+    pub(crate) origin: Option<FolderFingerprint>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CopyReturn {
+    pub(crate) copy: Box<ProjectCopy>,
+    pub(crate) fingerprint: FolderFingerprint,
+    pub(crate) other_folders: BTreeSet<String>,
+}
+
+impl CopyReturn {
+    fn verify(&self, folders: &[Folder], home: &Path, reserved: &[Folder]) -> Result<(), ProjectError> {
+        let copy = &self.copy;
+        copies::verify_launch(copy)?;
+        let source = Folder::for_start(&copy.source.path, home, reserved)?;
+        if source
+            .first()
+            .is_none_or(|f| f.path != copy.source.path || f.identity != copy.source.identity)
+            || self.fingerprint != FolderFingerprint::checked(folders)
+            || copies::used_through_alias(copy, &self.other_folders)
+        {
+            return Err(ProjectError::Filesystem(
+                "The original copy changed or is already in use.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
+    Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage),
     ReopenCopy(Box<ProjectCopy>),
     Browse {
@@ -438,6 +512,8 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Recovered(Box<RecoverProjectFolder>, RecoveredFolder),
+    Move(Box<MoveToProject>, CheckedMove, Option<Box<CopyReturn>>),
     Copies {
         copies: Vec<ProjectCopyStatus>,
         before: Option<String>,
@@ -457,6 +533,52 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
+            Self::Recover(request, reserved, paths) => {
+                let folder = Folder::recover(&request, home, reserved)?;
+                let mut working = BTreeMap::new();
+                if !folder.matches_saved(&request) {
+                    for cwd in paths {
+                        let path = Path::new(&cwd);
+                        let resolved = if path.starts_with(&request.path)
+                            && !path.components().any(|part| part == Component::ParentDir)
+                        {
+                            path.to_owned()
+                        } else {
+                            resolve_location(path, &[])?.0
+                        };
+                        checked_text(&resolved)?;
+                        working.insert(cwd, resolved);
+                    }
+                }
+                let enclosing = folder.enclosing()?;
+                CheckedFolders::Recovered(
+                    request,
+                    RecoveredFolder {
+                        folder,
+                        enclosing,
+                        working,
+                    },
+                )
+            }
+            Self::Move(request, reserved, returning) => {
+                let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;
+                if folders.is_empty() && Path::new(&request.to.cwd) != home {
+                    return Err(ProjectError::Filesystem(
+                        "Choose a working folder other than the filesystem root.".into(),
+                    ));
+                }
+                if let Some(target) = &returning {
+                    target.verify(&folders, home, reserved.as_slice())?;
+                }
+                let origin = request
+                    .from
+                    .project
+                    .is_none()
+                    .then(|| Folder::for_start(&request.from.cwd, home, &[]).ok())
+                    .flatten()
+                    .map(|folders| FolderFingerprint::checked(&folders));
+                CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
+            }
             Self::InspectCopies(page) => CheckedFolders::Copies {
                 copies: page.copies.into_iter().map(copies::inspect).collect(),
                 before: page.before,

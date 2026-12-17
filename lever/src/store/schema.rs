@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 36;
+pub(super) const SCHEMA_VERSION: u32 = 37;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -608,6 +608,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not prepare independent launches: {e}"))?;
     ensure_column(&migration, "thread_launches", "project_baseline", "TEXT")?;
     ensure_column(&migration, "threads", "copy_id", "TEXT REFERENCES project_copies(id)")?;
+    ensure_column(&migration, "threads", "moved_from_cwd", "TEXT")?;
+    ensure_column(&migration, "threads", "moved_from_folder", "BLOB")?;
     ensure_column(&migration, "project_copies", "setup", "TEXT")?;
     if prev_schema_version.is_some_and(|v| v < 36) {
         migration

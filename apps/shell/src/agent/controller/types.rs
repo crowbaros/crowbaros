@@ -183,6 +183,16 @@ pub(crate) enum ThreadAction {
         path: String,
         app: crowbar_protocol::launcher::FolderApp,
     },
+    AskMove(Option<std::sync::Arc<str>>),
+    SetMoveExcerpt(String),
+    MoveConversation,
+    StartFresh,
+    UndoMove,
+    RecoverFolder(String),
+    BrowseRecovery {
+        locate: bool,
+    },
+    ConfirmRecovery,
     AskChooseProject,
     ChooseProject(Option<String>),
     AskMakeProject,
@@ -581,6 +591,18 @@ pub(crate) struct GlobalQuoteInput {
     pub(crate) comment: String,
     pub(crate) source: Option<QuoteSource>,
     pub(crate) images: Vec<StagedImage>,
+}
+
+pub(super) struct NewStagedQuote {
+    pub(super) target: QuoteTarget,
+    pub(super) preview: String,
+    pub(super) markdown: String,
+    pub(super) is_code: bool,
+    pub(super) code_language: Option<String>,
+    pub(super) comment: String,
+    pub(super) source: Option<QuoteSource>,
+    pub(super) images: Vec<StagedImage>,
+    pub(super) set_sticky: bool,
 }
 
 /// One quoted excerpt paired with an optional comment, staged above the message box.

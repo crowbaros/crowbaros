@@ -399,6 +399,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
         AgentCommand::ListDirs { path, exact: false } if path.as_deref() == Some("~/Projects/notes")
     )));
     let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
+        identity: None,
         repository: None,
         path: "/home/person/Projects".into(),
         home: "/home/person".into(),

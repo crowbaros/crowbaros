@@ -592,17 +592,16 @@ impl Store {
         now: i64,
     ) -> Result<(), String> {
         let (instance_id, continuation_key) = self.thread_session_scope(thread_id)?;
-        let existing: Option<(bool, Option<String>, Option<String>)> = self
+        let (cur_needs, cur_kind, cur_from, needs_history): (bool, Option<String>, Option<String>, bool) = self
             .conn
             .query_row(
-                "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
+                "SELECT needs_handoff, handoff_kind, handoff_from_harness, needs_history FROM threads WHERE id = ?1",
                 params![thread_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .optional()
             .map_err(|e| format!("could not read thread handoff state: {e}"))?;
+        let needs_handoff = needs_handoff || needs_history;
         let (next_kind, next_from) = if needs_handoff {
-            let (cur_needs, cur_kind, cur_from) = existing.unwrap_or((false, None, None));
             let kind = if cur_needs {
                 HandoffKind::from_column(cur_kind.as_deref())
                     .unwrap_or(HandoffKind::Project)
@@ -617,7 +616,8 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE threads SET cwd = ?1, \
-                     harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
+                     harness_session_id = CASE WHEN needs_history THEN harness_session_id END, \
+                     access_session_id = NULL, needs_handoff = ?2, \
                      handoff_kind = ?3, handoff_from_harness = ?4, updated_at = ?5 WHERE id = ?6",
                 params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
             )
@@ -1873,22 +1873,24 @@ impl Store {
         history: &SessionHistory,
         fallback_title: Option<&str>,
         now: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.all_or_none("import thread history", || {
-            let row: Option<(String, i64, i64, bool)> = self
+            let row: Option<(String, i64, i64, bool, bool)> = self
                 .conn
                 .query_row(
-                    "SELECT title, created_at, updated_at, needs_history FROM threads WHERE id = ?1",
+                    "SELECT title, created_at, updated_at, needs_history,
+                            needs_handoff AND handoff_kind IN ('project','project-and-harness')
+                     FROM threads WHERE id = ?1",
                     params![thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(|e| format!("could not query thread for history import: {e}"))?;
-            let Some((cur_title, created_at, updated_at, needs_history)) = row else {
+            let Some((cur_title, created_at, updated_at, needs_history, retire)) = row else {
                 return Err(format!("there is no thread {thread_id}"));
             };
             if !needs_history {
-                return Ok(());
+                return Ok(false);
             }
 
             let turn_time = updated_at.max(created_at);
@@ -2027,6 +2029,7 @@ impl Store {
                 .execute(
                     "UPDATE threads \
                      SET needs_history = 0, \
+                         harness_session_id = CASE WHEN NOT ?6 THEN harness_session_id END, \
                          title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
                          model = COALESCE(model, ?2), \
                          effort = COALESCE(effort, ?3), \
@@ -2038,10 +2041,11 @@ impl Store {
                         history.effort.as_deref(),
                         now.min(turn_time.max(created_at)),
                         thread_id,
+                        retire,
                     ],
                 )
                 .map_err(|e| format!("could not finalize imported thread: {e}"))?;
-            Ok(())
+            Ok(retire)
         })
     }
 

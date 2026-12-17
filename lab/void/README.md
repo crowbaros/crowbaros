@@ -22,6 +22,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
+| [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -382,6 +383,40 @@ the person chooses CrowbarOS and disappears on archive and deletion.
 The scenario checks the scripted Model's new requests and tool results.
 Keep raw logs local. Pair this with Lever's in-process history and
 assignment tests for session replacement, Stop and task returns.
+
+### Review project moves and folder recovery
+
+```sh
+lab/void/desktop_check.py --only project-moves
+```
+
+The [scenario](scenarios/project_moves.py) runs OpenCode with a local
+scripted Model in a disposable guest. Open `drawer-moves-*.png` in order.
+The manuscript starts in a subfolder. Each repository gives the harness
+a different instruction through `AGENTS.md`. Only matching instructions
+let the scripted Model ask the shell for `pwd`. When Ask first pauses
+that command, the scenario answers **Allow once** for that turn alone.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Copy the code block, Ctrl+Shift+M, Edition, Paste excerpt | 01-compare | Both paths, who can read the history and the chosen line “A blue heron”. |
+| Start fresh there, type a question | 02-draft | Edition and one quote. Neither adjacent sentence, no attachment and no send yet. |
+| Send, return to Chapter notes, grant a clipboard allowance and move to Edition | 03-undo | The new destination and Undo. No active allowance. Undo returns to the manuscript subfolder. |
+| Move again through a relay that drops the saved reply, reconnect and restart Lever | 04-restarted | One Chapter notes thread with its original history, in Edition. |
+| Take Edition away and press Try again | 05-missing | A readable error, the recovery choices and no new folder. Restore Edition and retry. |
+| Rename Edition, choose Locate folder and visit the renamed folder | 06-locate | Review the old and new paths before accepting the same folder. |
+| Put a different folder at the saved path and press Try again | 07-replaced | The drawer refuses the replacement. |
+| Choose Change folder and review the replacement | 08-change | The review calls out the different folder at the same path. |
+| Confirm and continue Chapter notes | 09-recovered | The saved conversation and the working folder returned by the latest turn. |
+
+Check `results.json` for the separate first send, the old and new
+projects’ access to the same reference, the unchanged file, thread IDs
+and turn counts across the interruption, and each working folder.
+The relay records operation names and the moved thread ID locally.
+Taking a folder away uses a rename in the guest. This exercises a
+missing path and its return without unplugging a physical drive.
+Pair the run with Lever’s in-process `history::moves` tests for queued
+work, limits, held waits, shared folders and transaction rollback.
 
 ### Review an Editor change
 

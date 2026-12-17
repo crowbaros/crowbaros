@@ -964,18 +964,28 @@ impl Service {
             .ok()
             .flatten()
             .and_then(|meta| meta.effort);
-        if let Err(err) = self
+        let retired = match self
             .record()
             .history_imported(thread_id, &history, fallback_title.as_deref())
         {
-            store_failed(log, &err);
-            if let Some(h) = self.thread_harness_mut(thread_id) {
-                h.forget_session(thread_id);
+            Ok(retired) => retired,
+            Err(err) => {
+                store_failed(log, &err);
+                if let Some(h) = self.thread_harness_mut(thread_id) {
+                    h.forget_session(thread_id);
+                }
+                effects.extend(self.fail_history_waiters(thread_id, ErrorCode::StorageError, &err));
+                return effects;
             }
-            effects.extend(self.fail_history_waiters(thread_id, ErrorCode::StorageError, &err));
-            return effects;
-        }
-        if chosen_effort.is_none() {
+        };
+        if retired {
+            self.retire_session_for_move(thread_id, None, false);
+            self.stop_harness_slot(
+                &HarnessKey::Thread(thread_id.into()),
+                "after importing a recovered thread",
+                log,
+            );
+        } else if chosen_effort.is_none() {
             effects.broadcasts.extend(self.mirror_effort(thread_id, log));
         } else {
             self.note_session_efforts(thread_id, log);
@@ -2223,6 +2233,12 @@ impl Service {
             return Err(RequestOutcome::default());
         }
 
+        if meta.needs_history && meta.needs_handoff {
+            return Err(error_outcome(
+                ErrorCode::NeedsHistory,
+                "Open this thread to import its history before continuing in the recovered folder.",
+            ));
+        }
         let catalog_folder = outside_home.then(|| {
             request
                 .catalog_folder

@@ -1,3 +1,5 @@
+mod moves;
+
 use super::*;
 use crowbar_lever::channel::PeerProcess;
 use rusqlite::Connection;
@@ -130,6 +132,9 @@ impl History {
         let alias = dir.0.join("Current");
         std::fs::create_dir_all(&nested).unwrap();
         std::os::unix::fs::symlink(&nested, &alias).unwrap();
+        if target_folder == "Manual/Link" {
+            std::os::unix::fs::symlink(&nested, dir.0.join(target_folder)).unwrap();
+        }
         let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
         let mut start = |cwd: &PathBuf, name: &str| {
             let request = json!({"op":"send","text":name,"cwd":cwd});

@@ -1059,6 +1059,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "update-project"
                     | "run-project-script"
                     | "cancel-project-script"
+                    | "move-to-project"
+                    | "recover-project-folder"
             )
         })
         .collect();

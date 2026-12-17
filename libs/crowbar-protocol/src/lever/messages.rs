@@ -17,7 +17,7 @@ use super::thread::{
     ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire,
     PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument,
     SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
-    TurnText, TurnsWire, WaitWire,
+    TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -115,6 +115,44 @@ impl ReviewAssignment {
     pub fn has_conditions(&self) -> bool {
         self.done_when.is_some() || self.stop_when.is_some()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadLocation {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub project: Option<String>,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_identity: Option<WorkingFolderIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveToProject {
+    pub thread: String,
+    pub turns: u64,
+    pub from: ThreadLocation,
+    pub to: ThreadLocation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverProjectFolder {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<String>,
+    pub path: String,
+    pub identity: DirectoryIdentity,
+    pub action: FolderRecovery,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum FolderRecovery {
+    TryAgain,
+    Locate { path: String },
+    Change { path: String, identity: DirectoryIdentity },
 }
 
 /// Every client-to-Lever request frame.
@@ -291,6 +329,8 @@ pub enum ClientRequest {
         thread: String,
         project: Option<String>,
     },
+    RecoverProjectFolder(Box<RecoverProjectFolder>),
+    MoveToProject(Box<MoveToProject>),
     MakeProject {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

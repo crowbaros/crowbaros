@@ -790,7 +790,11 @@ impl AgentSurface {
         &self.project_folder_input
     }
 
-    fn scroll_clone(&self, key: &str, cx: &mut Context<Self>) -> bool {
+    fn project_review_scroll(&self) -> &ScrollHandle {
+        &self.project_folder_input.review_scroll
+    }
+
+    fn scroll_project_review(&self, key: &str, cx: &mut Context<Self>) -> bool {
         use agent::controller::{CloneStep, ProjectPanel};
         if matches!(
             self.model.read(cx).agent.project().panel,
@@ -890,10 +894,11 @@ impl AgentSurface {
                 }
             }
             ViewEffect::ProjectFormOpened => {
-                self.project_step = if matches!(
-                    self.model.read(cx).agent.project().panel,
-                    agent::controller::ProjectPanel::Clone(_)
-                ) {
+                self.project_folder_input.review_scroll.set_offset(Point::default());
+                let project = self.model.read(cx).agent.project();
+                self.project_step = if project.browse_open {
+                    ProjectStep::Folder
+                } else if matches!(project.panel, agent::controller::ProjectPanel::Clone(_)) {
                     ProjectStep::Clone
                 } else {
                     ProjectStep::Sources
@@ -936,6 +941,13 @@ impl AgentSurface {
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         self.question_advance_task = None;
+        let action = if let ThreadAction::AskMove(None) = action {
+            let excerpt = self.selection_pill_snapshot().map(|s| s.extracted.plain.into());
+            self.clear_text_selection(cx);
+            ThreadAction::AskMove(excerpt)
+        } else {
+            action
+        };
         if matches!(action, ThreadAction::BrowseProjectDir(_)) {
             self.project_row.reset();
             self.project_search.update(cx, |input, cx| input.set_text("", cx));
@@ -968,6 +980,15 @@ impl AgentSurface {
         self.project_search.update(cx, |input, cx| input.set_text("", cx));
         self.project_row.reset();
         match source {
+            "paste-excerpt" => {
+                self.project_folder_input.review_scroll.set_offset(Point::default());
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                self.action(ThreadAction::SetMoveExcerpt(text), window, cx);
+                window.focus(&self.focus, cx);
+            }
             "new" => {
                 self.project_step = ProjectStep::Name;
                 self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
@@ -993,6 +1014,26 @@ impl AgentSurface {
     /// Back a step in the project popup, and out of it from its first.
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use agent::controller::{CloneStep, ProjectPanel};
+        let project = self.model.read(cx).agent.project();
+        if self.project_step == ProjectStep::Sources && !project.saving {
+            match &project.panel {
+                ProjectPanel::ReviewMove { excerpt, .. } => {
+                    self.action(ThreadAction::AskMove(excerpt.clone()), window, cx);
+                    return;
+                }
+                ProjectPanel::Recover { request, .. } => {
+                    let id = request.project.clone();
+                    let path = request.path.clone();
+                    let review = !matches!(request.action, crowbar_protocol::lever::FolderRecovery::TryAgain);
+                    self.action(ThreadAction::InspectProject(id), window, cx);
+                    if review {
+                        self.action(ThreadAction::RecoverFolder(path), window, cx);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match self.project_step {
             ProjectStep::Clone => {
                 let agent = &self.model.read(cx).agent;

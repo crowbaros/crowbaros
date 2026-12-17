@@ -943,6 +943,11 @@ historical behavior evidence, not a current Fedora workflow.
   `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
   `project-name`, `confirm-make-project`, `project-dir:<path>`,
   `project-use-folder`, `choose-project:<id>` and `choose-project:none`.
+  `move-thread` offers `destination:<id>` and `destination:none`. Review
+  uses `move-conversation`, `start-fresh` and `project-source:paste-excerpt`.
+  A saved move offers `undo-move`. Each `recover-folder:<path>` offers
+  `locate-folder`, `change-folder` and `confirm-recovery`. A failed folder
+  check shows `project-error`.
   `project-source:clone` opens `project-clone-remote` and
   `project-clone-destination`. The steps offer `project-clone-review`,
   `project-clone-edit`, `project-clone-confirm`, `project-clone-cancel`,
@@ -1119,6 +1124,33 @@ historical behavior evidence, not a current Fedora workflow.
   When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
   keeps the thread’s working folder. Stop remains available in the picker.
+- In an idle thread, choose **Move…** or press `Ctrl+Shift+M`. Search for a
+  project or choose **No project** to work at home. Read the old and new
+  paths and who can find the history. Page Up and Page Down scroll the
+  review. The destination’s instructions and access limits apply on the
+  next turn. Files stay where they are.
+  - **Move conversation** keeps the thread and its history. Agents in the
+    destination project can find it. Agents in the old project lose that
+    access. At home the thread shares no history with other home threads.
+    Finish current work and requests first. Shares and root allowances
+    end. Waits pause until your next message. **Undo move** returns to
+    the previous folder if the thread and folder still match. It cannot
+    recall information already read, restore grants or replay work.
+  - **Start fresh there** opens an independent draft with just the text
+    you selected in the conversation before pressing `Ctrl+Shift+M`, or
+    supplied with **Paste excerpt** during review. Check the excerpt
+    and add a message. Sending starts the new thread. The original
+    conversation, its draft and any attachments stay in place.
+- If a saved folder is missing, the conversation is still readable.
+  Open its project with `Ctrl+Shift+P` and choose **Recover folder** for
+  the affected path. **Try again** checks the original after reconnecting
+  a drive. **Locate folder** follows the same folder after a rename.
+  **Change folder** accepts a different existing folder, including a
+  replacement at the same path. In the browser, Enter visits a folder
+  and `Ctrl+Enter` opens the review. Check every project listed before
+  confirming. Threads keep their relative subfolders. Restore any that
+  are missing before continuing. Retry creates nothing. If a move loses
+  its reply, check the saved destination after Lever reconnects.
 - **Make a project** in a thread’s bar or menu, or `/project`, changes that
   thread’s working folder. Choose **New project** to name a folder under
   `~/Projects`, or **Local folder** to browse from there and confirm with

@@ -661,6 +661,15 @@ impl Service {
         self.instances.settings.project_revision()
     }
 
+    pub(in super::super) fn checking_thread_send(&self, thread: &str) -> bool {
+        self.instances.projects.iter().any(|job| match &job.request {
+            Some((_, ProjectCheck::Destination { request, .. })) => {
+                request.send_thread().and_then(Option::as_deref) == Some(thread)
+            }
+            _ => false,
+        })
+    }
+
     pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
         ReviewFolders {
             cwd,
@@ -728,11 +737,16 @@ impl Service {
         let pending = &self.instances.projects;
         let moving = match &check {
             ProjectCheck::Make(request) => Some(request.thread.clone()),
+            ProjectCheck::Folders(FolderJob::Move(request, ..)) => Some(request.thread.clone()),
             _ => None,
         };
         if moving.is_some() && pending.iter().any(|job| job.moving == moving) {
             return error_outcome(
-                ErrorCode::Working,
+                if matches!(check, ProjectCheck::Folders(_)) {
+                    ErrorCode::ProjectError
+                } else {
+                    ErrorCode::Working
+                },
                 "Lever is already preparing a folder for this thread.",
             );
         }

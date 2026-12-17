@@ -1067,6 +1067,22 @@ today from the deliveries that establish these guarantees.
   activity or a handoff. On client sockets, keep the person's broad reads
   and subscriptions out of thread processes. These [history checks](../lever/README.md#who-can-read-a-thread)
   govern what Lever supplies under the [shared account](#what-is-not-separated).
+- **Move an idle conversation in one transaction.** The person reviews
+  both destinations and the change in history access. A folder worker
+  verifies the destination. Lever rechecks outstanding work, the thread,
+  turn count and registered folders, then saves the owner, working path,
+  retired session, pending handoff and held waits together. Revoke the
+  thread’s shares and root allowance before admitting more work. Refresh
+  the list and check history access against the saved owner. Undo reverses
+  the reviewed locations and goes through the same checks. A fresh draft
+  takes only the person’s excerpt through the shell’s quote facility.
+- **Recover a folder without creating one.** Retry checks the saved path
+  and identity. Locate requires the same identity at the chosen path.
+  Change requires the identity seen during review. Update all reviewed
+  owners of a shared folder together. Preserve relative working paths
+  under that registration and leave separately registered roots alone.
+  A changed path or identity requires idle threads and retires their
+  sessions just as a move does.
 - **Wait on the observed turn.** Lever keeps a `wait_thread` call with
   the caller's in-turn waits. Its deadline bounds the service loop's
   sleep. On every wake, check the live caller and both threads through

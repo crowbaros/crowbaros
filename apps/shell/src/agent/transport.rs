@@ -313,6 +313,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::OpenProject { .. } => "open-project",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
+                AgentCommand::MoveToProject(_) => "move-to-project",
+                AgentCommand::RecoverProjectFolder(_) => "recover-project-folder",
                 AgentCommand::ChooseProject { .. } => "choose-project",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
@@ -378,6 +380,8 @@ pub(super) fn start_with_stream_clone(
                     expected_identity,
                 },
                 AgentCommand::AddProjectFolder { project, path } => ClientRequest::AddProjectFolder { project, path },
+                AgentCommand::MoveToProject(request) => ClientRequest::MoveToProject(request),
+                AgentCommand::RecoverProjectFolder(request) => ClientRequest::RecoverProjectFolder(request),
                 AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
                 AgentCommand::MakeProject {
                     thread,

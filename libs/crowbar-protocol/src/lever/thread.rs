@@ -170,6 +170,23 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkingFolderIdentity {
+    Registered(DirectoryIdentity),
+    Alias(BTreeMap<String, DirectoryIdentity>),
+}
+
+impl ProjectSummary {
+    pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {
+        if let Some(identity) = self.folder_identities.get(cwd) {
+            return Some(WorkingFolderIdentity::Registered(identity.clone()));
+        }
+        self.folder_identities.get(&self.primary)?;
+        Some(WorkingFolderIdentity::Alias(self.folder_identities.clone()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RequestLink {
     pub thread: String,
@@ -761,6 +778,8 @@ pub struct DirEntry {
 /// Directory listing returned by `list-dirs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirListing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<DirectoryIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub path: String,

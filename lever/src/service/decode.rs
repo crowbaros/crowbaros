@@ -246,6 +246,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
         | ClientRequest::ChooseProject { .. }
+        | ClientRequest::RecoverProjectFolder(_)
+        | ClientRequest::MoveToProject(_)
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::LaunchThread(_)
@@ -671,7 +673,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request) => request,
             Err(_) => return refused("Check the project, its current choices and the new starting choices."),
         },
-        "projects" | "open-project" | "add-project-folder" | "choose-project" => {
+        "projects"
+        | "open-project"
+        | "add-project-folder"
+        | "choose-project"
+        | "move-to-project"
+        | "recover-project-folder" => {
             if op == "choose-project" && value.get("project").is_none() {
                 return refused("Choose a project or explicitly choose No project.");
             }
@@ -1478,6 +1485,29 @@ mod tests {
                 thread: thread(),
                 project: some("p-book"),
             },
+            ClientRequest::RecoverProjectFolder(Box::new(crowbar_protocol::lever::RecoverProjectFolder {
+                project: "p-book".into(),
+                shared: Vec::new(),
+                path: "/work/book".into(),
+                identity: crowbar_protocol::lever::DirectoryIdentity("1:2".into()),
+                action: crowbar_protocol::lever::FolderRecovery::TryAgain,
+            })),
+            ClientRequest::MoveToProject(Box::new(crowbar_protocol::lever::MoveToProject {
+                thread: thread(),
+                turns: 2,
+                from: crowbar_protocol::lever::ThreadLocation {
+                    project: None,
+                    cwd: "/home/person".into(),
+                    folder_identity: None,
+                },
+                to: crowbar_protocol::lever::ThreadLocation {
+                    project: Some("p-book".into()),
+                    cwd: "/work/book".into(),
+                    folder_identity: Some(crowbar_protocol::lever::WorkingFolderIdentity::Registered(
+                        crowbar_protocol::lever::DirectoryIdentity("1:2".into()),
+                    )),
+                },
+            })),
             ClientRequest::MakeProject {
                 thread: thread(),
                 name: some("project"),

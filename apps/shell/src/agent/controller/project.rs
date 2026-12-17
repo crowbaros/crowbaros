@@ -4,10 +4,11 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, CloneJob, DirEntry, DirListing};
 use crowbar_actions::git::ClonedRepository;
 use crowbar_protocol::launcher::GitCloneArgs;
-use crowbar_protocol::lever::ProjectSummary;
+use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, RecoverProjectFolder};
 use std::sync::Arc;
 
 mod clone;
+mod moves;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CloneStep {
@@ -23,6 +24,19 @@ pub(crate) enum ProjectPanel {
     Closed,
     Destination {
         new_thread: bool,
+    },
+    Move {
+        thread: String,
+        excerpt: Option<Arc<str>>,
+    },
+    ReviewMove {
+        request: Box<MoveToProject>,
+        excerpt: Option<Arc<str>>,
+    },
+    Moved(Box<MoveToProject>),
+    Recover {
+        request: Box<RecoverProjectFolder>,
+        locate: bool,
     },
     Add,
     Clone(CloneStep),
@@ -51,6 +65,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) browse_loading: bool,
     pub(crate) browse_failed: bool,
     pub(crate) browse_again: bool,
+    pub(crate) browse_identity: Option<DirectoryIdentity>,
     pub(crate) browse_dir: Option<String>,
     pub(crate) browse_parent: Option<String>,
     pub(crate) browse_home: Option<String>,
@@ -86,7 +101,7 @@ impl ProjectFormState {
     }
 
     pub(crate) fn picking_destination(&self) -> bool {
-        matches!(self.panel, ProjectPanel::Destination { .. })
+        matches!(self.panel, ProjectPanel::Destination { .. } | ProjectPanel::Move { .. })
     }
 
     pub(crate) fn making(&self) -> bool {
@@ -261,7 +276,11 @@ impl ProjectFormState {
         if !std::mem::take(&mut self.saving) || !self.is_open() {
             return;
         }
-        if matches!(self.panel, ProjectPanel::Choose { .. }) {
+        if let ProjectPanel::ReviewMove { request, .. } = &self.panel
+            && request.to.project == project
+        {
+            self.open(ProjectPanel::Moved(request.clone()), effects);
+        } else if matches!(self.panel, ProjectPanel::Choose { .. } | ProjectPanel::Moved(_)) {
             self.close();
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else if let Some(id) = project {
@@ -352,6 +371,7 @@ impl ProjectFormState {
             Ok(listing) => {
                 self.browse_home = Some(listing.home);
                 self.repository = listing.repository.filter(|root| *root != listing.path);
+                self.browse_identity = listing.identity;
                 self.browse_dir = Some(listing.path);
                 self.browse_parent = listing.parent;
                 self.browse_entries = listing.entries;
@@ -363,6 +383,17 @@ impl ProjectFormState {
 
     pub(super) fn disconnected(&mut self) -> bool {
         let pending = self.saving || self.browse_loading;
+        if pending {
+            let message = match self.panel {
+                ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. }
+                    if self.saving =>
+                {
+                    "Lever disconnected before confirming. Check the saved destination after reconnecting."
+                }
+                _ => "Lever disconnected. Try again when it reconnects.",
+            };
+            self.error = Some(message.into());
+        }
         self.saving = false;
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;

@@ -260,6 +260,8 @@ impl AgentController {
         {
             self.unfolded.changes = None;
         }
+        self.shares
+            .check_destinations(&self.state, &self.project.saved, &event, &mut effects);
         match event {
             AgentEvent::Changes {
                 thread,
@@ -321,7 +323,26 @@ impl AgentController {
         }
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let mut event = self.state.placed(event);
+        if let AgentEvent::Error {
+            code: ErrorCode::ProjectError,
+            request: None,
+            message,
+        } = &mut event
+            && self.state.sending()
+            && self.project.can_recover_folder(&self.state)
+        {
+            message.push_str(" Press Ctrl+Shift+P and choose Recover folder.");
+        }
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
+        if let AgentEvent::ThreadUpdated {
+            thread, cwd: Some(_), ..
+        } = &event
+        {
+            self.shares.forget_ended_thread(thread, &mut effects);
+            if self.state.thread() == Some(thread) {
+                self.fetches.forget_commands();
+            }
+        }
         if let AgentEvent::Lifecycle { thread, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);
             self.forget_ended_thread(thread, &mut effects);
@@ -523,7 +544,6 @@ impl AgentController {
 
         let mut notify_drawer = review_changed;
         if is_disconnected && self.project.disconnected() {
-            self.project.error = Some("Lever disconnected. Try again when it reconnects.".into());
             notify_drawer = true;
         }
         if self.drawer_up {
@@ -1093,7 +1113,7 @@ impl AgentController {
                 } = *input;
                 self.composer.add_quote_to_target(
                     &self.state,
-                    super::composer::NewStagedQuote {
+                    super::types::NewStagedQuote {
                         target,
                         preview,
                         markdown,

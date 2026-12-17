@@ -757,10 +757,12 @@ impl AgentState {
                     return changed;
                 }
                 let prev_active = self.active_instance().map(str::to_string);
-                if let Some(cwd) = cwd
-                    && self.cwd() != Some(cwd.as_str())
-                {
-                    self.set_cwd(Some(cwd));
+                if let Some(cwd) = cwd {
+                    if self.cwd() == Some(cwd.as_str()) {
+                        self.forget_folder_catalog();
+                    } else {
+                        self.set_cwd(Some(cwd));
+                    }
                     changed = true;
                 }
                 let mut instance_changed = false;
@@ -1364,6 +1366,7 @@ impl AgentState {
                     }
                     return true;
                 }
+                let project_send_refused = self.sending && code == ErrorCode::ProjectError;
                 self.loading = false;
                 self.sending = false;
                 for turn in &mut self.turns {
@@ -1375,6 +1378,7 @@ impl AgentState {
                     }
                 }
                 if self.modes_loading
+                    && !project_send_refused
                     && !(matches!(code, ErrorCode::NoModel | ErrorCode::NoThread) || code.as_str() == DISCONNECTED)
                 {
                     self.modes_loading = false;

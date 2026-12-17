@@ -420,6 +420,8 @@ pub(crate) enum AgentCommand {
         project: String,
         path: String,
     },
+    MoveToProject(Box<crowbar_protocol::lever::MoveToProject>),
+    RecoverProjectFolder(Box<crowbar_protocol::lever::RecoverProjectFolder>),
     ChooseProject {
         thread: String,
         project: Option<String>,

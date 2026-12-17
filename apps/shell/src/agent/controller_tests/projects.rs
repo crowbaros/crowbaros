@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod drafts;
+mod moves;
 
 use super::*;
 use crate::agent::controller::ProjectPanel;
@@ -19,6 +20,7 @@ fn saved(id: &str, primary: &str) -> ProjectSummary {
 
 fn listing(path: &str, repository: Option<&str>) -> AgentEvent {
     AgentEvent::Dirs(DirListing {
+        identity: None,
         path: path.into(),
         home: "/home/person".into(),
         parent: None,

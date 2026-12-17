@@ -37,6 +37,14 @@ The drawer opens the completed checkout as an ordinary project.
 and recognizes work in its folders. **Make a project** can move an
 existing thread and prepare a [session handoff](../../lever/README.md#make-project).
 
+In an idle conversation, **Move…** or `Ctrl+Shift+M` compares
+[keeping its history](../../lever/README.md#move-to-project) with
+**Start fresh there** from selected text. **Undo move** can return the
+same thread to its previous folder. In the project menu, **Recover folder**
+checks a reconnected drive, locates a renamed folder or lets the person
+review a replacement. The [move check](../../lab/void/README.md#review-project-moves-and-folder-recovery)
+covers both choices and a lost reply.
+
 Find a saved project in the launcher by name or folder. Open its
 primary or additional folders in Files or a terminal. From Files,
 Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)

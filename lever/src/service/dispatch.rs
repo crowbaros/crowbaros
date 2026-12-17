@@ -282,6 +282,8 @@ impl Service {
                     | ClientRequest::OpenProject { .. }
                     | ClientRequest::AddProjectFolder { .. }
                     | ClientRequest::ChooseProject { .. }
+                    | ClientRequest::RecoverProjectFolder(_)
+                    | ClientRequest::MoveToProject(_)
             )
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage projects.");
@@ -399,6 +401,8 @@ impl Service {
                 self.handle_open_project(peer_id, path, false, None, Some(project))
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
+            ClientRequest::RecoverProjectFolder(request) => self.handle_recover_project_folder(peer_id, request),
+            ClientRequest::MoveToProject(request) => self.handle_move_to_project(peer_id, request, log),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
             ClientRequest::ResolveDraft { key } => self.resolve_draft(key),
             ClientRequest::SetProjectStart(_)

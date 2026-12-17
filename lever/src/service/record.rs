@@ -132,6 +132,17 @@ impl<'a> Recorded<'a> {
         self.store.thread_copy(thread)
     }
 
+    pub(super) fn child_thread(&self, thread: &str) -> Result<bool, ProjectError> {
+        self.store.child_thread(thread)
+    }
+
+    pub(super) fn copy_for_move(
+        &self,
+        request: &crowbar_protocol::lever::MoveToProject,
+    ) -> Result<Option<Box<crate::project::CopyReturn>>, ProjectError> {
+        self.store.copy_for_move(request)
+    }
+
     pub(super) fn copy_setup(&self, copy: &ProjectCopy) -> Result<Option<CopySetup>, ProjectError> {
         self.store.copy_setup(copy)
     }
@@ -261,6 +272,21 @@ impl<'a> Recorded<'a> {
         self.store.catalog_folder_matches(thread, folders)
     }
 
+    pub(super) fn recovery_paths(
+        &self,
+        request: &crowbar_protocol::lever::RecoverProjectFolder,
+    ) -> Result<BTreeSet<String>, ProjectError> {
+        self.store.recovery_paths(request)
+    }
+
+    pub(super) fn recovery_threads(
+        &self,
+        request: &crowbar_protocol::lever::RecoverProjectFolder,
+        recovered: &crate::project::RecoveredFolder,
+    ) -> Result<Vec<crate::store::RecoveredThread>, ProjectError> {
+        self.store.recovery_threads(request, recovered)
+    }
+
     pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         self.store.reserved_project_folders()
     }
@@ -314,6 +340,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
         Ok(self.store.task_handoff_pending(thread)? || self.review_count(thread, None)? != 0)
+    }
+
+    pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.store.tasks_collecting(thread)? || self.review_count(thread, None)? != 0)
     }
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
@@ -996,6 +1026,27 @@ impl<'a> Recorder<'a> {
         self.store.open_project(folder, project)
     }
 
+    pub(super) fn recover_project_folder(
+        &self,
+        request: &crowbar_protocol::lever::RecoverProjectFolder,
+        recovered: &crate::project::RecoveredFolder,
+        threads: &[crate::store::RecoveredThread],
+    ) -> Result<Vec<WaitRecord>, ProjectError> {
+        self.store
+            .recover_project_folder(request, recovered, threads, unix_now())
+    }
+
+    pub(super) fn move_to_project(
+        &self,
+        request: &crowbar_protocol::lever::MoveToProject,
+        checked: &crate::project::CheckedMove,
+        returning: Option<&crate::project::CopyReturn>,
+        old_session: Option<&str>,
+    ) -> Result<Vec<WaitRecord>, ProjectError> {
+        self.store
+            .move_to_project(request, checked, returning, old_session, unix_now())
+    }
+
     pub(super) fn match_projects(
         &self,
         paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
@@ -1272,7 +1323,7 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         history: &SessionHistory,
         fallback_title: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.store
             .import_thread_history(thread_id, history, fallback_title, unix_now())
     }
