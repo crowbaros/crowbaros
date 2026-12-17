@@ -360,7 +360,11 @@ impl AgentController {
         );
         let opening = connected && self.drawer_up && self.state.thread().is_none();
         let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
+        let listing = matches!(event, AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. });
         let changed = self.state.apply(event, self.drawer_up);
+        if listing && self.unfolded.changes.is_some() && self.state.change_turns().next().is_none() {
+            self.unfolded.changes = None;
+        }
         if earlier
             && changed
             && let Some(command) = self.unfolded.earlier_changes(&self.state)

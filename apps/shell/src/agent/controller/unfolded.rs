@@ -46,17 +46,6 @@ impl OpenChanges {
             AgentEvent::TurnChanges { thread, turn, changes } => {
                 self.thread == *thread && self.turn == *turn && self.summary != *changes
             }
-            AgentEvent::Threads { threads, .. } => {
-                let old = state.threads().iter().find(|t| t.thread == self.thread);
-                let new = threads.iter().find(|t| t.thread == self.thread);
-                match (old, new) {
-                    (Some(a), Some(b)) => {
-                        b.archived || !b.project_choices.is_empty() || a.project != b.project || a.cwd != b.cwd
-                    }
-                    (None, None) => false,
-                    _ => true,
-                }
-            }
             _ => false,
         }
     }

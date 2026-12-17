@@ -76,9 +76,10 @@ impl AgentState {
         {
             if selected.archived
                 || !selected.project_choices.is_empty()
-                || self.threads.iter().any(|old| {
-                    old.thread == selected.thread && old.project.is_some() && old.project != selected.project
-                })
+                || self
+                    .threads
+                    .iter()
+                    .any(|old| old.thread == selected.thread && old.project != selected.project)
             {
                 self.forget_changes();
             }
@@ -99,6 +100,13 @@ impl AgentState {
             if selected.harness_name.is_some() {
                 self.thread_harness_name = selected.harness_name.clone();
             }
+        } else if let Some(active) = &self.thread
+            && removed.as_ref().map_or_else(
+                || self.threads.iter().any(|old| &old.thread == active),
+                |ids| ids.contains(active),
+            )
+        {
+            self.forget_changes();
         }
         if let Some(removed) = removed {
             let removed: std::collections::HashSet<_> = removed.into_iter().collect();

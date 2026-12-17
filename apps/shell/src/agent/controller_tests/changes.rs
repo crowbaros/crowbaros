@@ -203,6 +203,9 @@ fn moving_a_thread_or_losing_its_project_choice_removes_the_old_summary_and_diff
         json!({"event":"thread-updated","thread":"t-1","cwd":"/work/other"}),
         json!({"event":"threads","threads":[{"thread":"t-1","project":"other","cwd":"/work/book"}]}),
         json!({"event":"threads","threads":[{"thread":"t-1","project_choices":["book","other"],"cwd":"/work/book"}]}),
+        json!({"event":"thread-changes","threads":[{"thread":"t-1","project":"other","cwd":"/work/book"}]}),
+        json!({"event":"thread-changes","threads":[{"thread":"t-1","project":"book","archived":true}]}),
+        json!({"event":"thread-changes","removed":["t-1"]}),
     ] {
         let mut ctrl = controller_with_two_threads();
         let listing = json!({"event":"threads","threads":[{"thread":"t-1","project":"book","cwd":"/work/book"}]});
@@ -215,7 +218,11 @@ fn moving_a_thread_or_losing_its_project_choice_removes_the_old_summary_and_diff
         act(&mut ctrl, read(None));
         ctrl.handle_event(files());
         ctrl.handle_event(event(listing));
+        ctrl.handle_event(event(
+            json!({"event":"thread-changes","threads":[{"thread":"t-2","project":"site"}],"removed":["t-3"]}),
+        ));
         assert!(ctrl.render_snapshot().changes.is_some());
+        assert!(ctrl.state().turns()[0].changes.is_some());
         ctrl.handle_event(event(moved.clone()));
         assert!(ctrl.state().turns()[0].changes.is_none(), "{moved}");
         assert!(ctrl.render_snapshot().changes.is_none());
