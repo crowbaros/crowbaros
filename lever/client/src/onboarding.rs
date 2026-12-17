@@ -381,6 +381,47 @@ fn check_project_effort(
     Ok(false)
 }
 
+enum HiddenChoice {
+    Empty,
+    Selected,
+    Refused,
+}
+
+fn hidden_choice(
+    lever: &mut Connection,
+    offer: &Offer,
+    target: Option<&HarnessInstanceConfig>,
+    selection: &Selection<'_>,
+) -> Result<HiddenChoice> {
+    if target.is_none_or(|i| i.models.hidden.is_empty()) {
+        return Ok(HiddenChoice::Empty);
+    }
+    let Some(project) = selection.project.as_deref() else {
+        return Ok(HiddenChoice::Empty);
+    };
+    let Some(checked) = complete_offer(lever, offer, project)? else {
+        return Ok(HiddenChoice::Refused);
+    };
+    if checked.models.is_empty() {
+        return Ok(HiddenChoice::Empty);
+    }
+    let Some(model) = selection
+        .model
+        .or_else(|| project.model.as_deref().filter(|_| project.instance == offer.instance))
+    else {
+        eprintln!("crowbar-agent: {ALL_HIDDEN}");
+        return Ok(HiddenChoice::Refused);
+    };
+    if checked.models.iter().any(|m| m.id == model) {
+        return Ok(HiddenChoice::Selected);
+    }
+    eprintln!(
+        "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
+        crate::connection::plain(model)
+    );
+    Ok(HiddenChoice::Refused)
+}
+
 /// Before starting a fresh interactive thread, checks whether any Model is
 /// available. When OpenCode's free hosted Models are off and no provider is
 /// signed in, offers the choice on a terminal: enable free hosted Models, or
@@ -430,29 +471,10 @@ pub(crate) fn ensure_model_choice(
         return Ok(None);
     }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
-    if target.as_ref().is_some_and(|i| !i.models.hidden.is_empty())
-        && let Some(project) = selection.project.as_deref()
-    {
-        let Some(checked) = complete_offer(lever, &offer, project)? else {
-            return Ok(Some(Ended::Failed));
-        };
-        if !checked.models.is_empty() {
-            let Some(model) = selection
-                .model
-                .or_else(|| project.model.as_deref().filter(|_| project.instance == offer.instance))
-            else {
-                eprintln!("crowbar-agent: {ALL_HIDDEN}");
-                return Ok(Some(Ended::Failed));
-            };
-            if checked.models.iter().any(|m| m.id == model) {
-                return Ok(None);
-            }
-            eprintln!(
-                "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
-                crate::connection::plain(model)
-            );
-            return Ok(Some(Ended::Failed));
-        }
+    match hidden_choice(lever, &offer, target.as_ref(), selection)? {
+        HiddenChoice::Selected => return Ok(None),
+        HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
+        HiddenChoice::Empty => {}
     }
     if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
         return Ok(None);
@@ -495,7 +517,7 @@ pub(crate) fn ensure_model_choice(
         eprintln!("crowbar-agent: The harness settings changed. Try again.");
         return Ok(Some(Ended::Failed));
     }
-    match choice.trim() {
+    let after = match choice.trim() {
         "1" => {
             let reply = lever.request(&ClientRequest::SetFreeModels {
                 instance: resolved_instance.clone(),
@@ -505,21 +527,7 @@ pub(crate) fn ensure_model_choice(
                 return Ok(Some(Ended::Failed));
             }
             eprintln!("Enabled OpenCode's free hosted Models.");
-            let refreshed = lever.request(&ClientRequest::Models {
-                instance: resolved_instance.clone(),
-                cwd: Some(crate::connection::current_cwd()?),
-                refresh: true,
-                include_hidden: false,
-            })?;
-            if refused(&refreshed).is_some() {
-                return Ok(Some(Ended::Failed));
-            }
-            let now_has_models = matches!(refreshed, Reply::Models { offer: ref o, .. } if !o.models.is_empty());
-            if !now_has_models {
-                eprintln!("crowbar-agent: No Model is available after enabling free hosted Models.");
-                return Ok(Some(Ended::Failed));
-            }
-            Ok(None)
+            "enabling free hosted Models"
         }
         "2" => {
             let code = run_harness_login(Some(&target));
@@ -532,27 +540,38 @@ pub(crate) fn ensure_model_choice(
             let _ = lever.request(&ClientRequest::CheckInstances {
                 id: resolved_instance.clone(),
             });
-            let refreshed = lever.request(&ClientRequest::Models {
-                instance: resolved_instance,
-                cwd: Some(crate::connection::current_cwd()?),
-                refresh: true,
-                include_hidden: false,
-            })?;
-            if refused(&refreshed).is_some() {
-                return Ok(Some(Ended::Failed));
-            }
-            let now_has_models = matches!(refreshed, Reply::Models { offer: ref o, .. } if !o.models.is_empty());
-            if !now_has_models {
-                eprintln!("crowbar-agent: No Model is available after sign-in.");
-                return Ok(Some(Ended::Failed));
-            }
-            Ok(None)
+            "sign-in"
         }
         _ => {
             eprintln!("crowbar-agent: No Model chosen. {hint}");
-            Ok(Some(Ended::Failed))
+            return Ok(Some(Ended::Failed));
+        }
+    };
+    let refreshed = lever.request(&ClientRequest::Models {
+        instance: resolved_instance.clone(),
+        cwd: Some(crate::connection::current_cwd()?),
+        refresh: true,
+        include_hidden: false,
+    })?;
+    if refused(&refreshed).is_some() {
+        return Ok(Some(Ended::Failed));
+    }
+    if let Reply::Models { offer, project_start } = refreshed {
+        if offer.instance != resolved_instance || selection.project.as_deref() != Some(&project_start) {
+            eprintln!("crowbar-agent: The project or harness changed. Check the folder and try again.");
+            return Ok(Some(Ended::Failed));
+        }
+        if !offer.models.is_empty() {
+            return Ok(None);
+        }
+        match hidden_choice(lever, &offer, Some(&target), selection)? {
+            HiddenChoice::Selected => return Ok(None),
+            HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
+            HiddenChoice::Empty => {}
         }
     }
+    eprintln!("crowbar-agent: No Model is available after {after}.");
+    Ok(Some(Ended::Failed))
 }
 
 #[cfg(test)]

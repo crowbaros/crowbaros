@@ -2111,12 +2111,31 @@ fn a_changed_harness_cannot_take_a_choice_from_an_earlier_prompt() {
 
 #[test]
 fn an_explicit_model_with_a_truly_empty_catalog_still_offers_connection_choices() {
+    connect_with_explicit_model(false);
+}
+
+#[test]
+fn connecting_can_offer_a_hidden_model_chosen_explicitly() {
+    connect_with_explicit_model(true);
+}
+
+fn connect_with_explicit_model(hidden: bool) {
     let lab = Lab::with_script(json!({
         "no_models_when_free_disabled": true,
         "models":[{"id":"stub/stub-1","name":"Stub One"}],
         "default_model":"stub/stub-1",
         "turns":[{"steps":[{"kind":"text","text":"Reply from {model}"}]}]
     }));
+    if hidden {
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"instances"}));
+        let mut instance = read_framed(&mut person)["instances"][0].clone();
+        instance["models"] = json!({"hidden":["stub/stub-1"]});
+        write_framed(&mut person, &json!({"op":"update-instance","instance":instance}));
+        assert_eq!(read_framed(&mut person)["reply"], "instance");
+    }
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&["--model", "stub/stub-1"]);
     cmd.stdin(Stdio::from(screen));
