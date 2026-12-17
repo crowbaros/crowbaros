@@ -2478,8 +2478,9 @@ The result includes `thread_id`, `link`, `state` and `delivered`. A
 `started` or `steered` message includes `turn`. A `queued` message includes
 `queued_id` and a `note` to keep the calling turn open. Lever checks
 the caller's session and authority again before delivery. Ending the
-calling turn or restarting Lever drops the message. Use the returned
-link verbatim in a reply.
+calling turn or restarting Lever drops the message, and so does a
+refusal when its turn comes. Check the thread before sending again.
+Use the returned link verbatim in a reply.
 
 ```json
 {"thread_id":"t-01a2b3c4d5e6","link":"[Chapter two](crowbar-thread://t-01a2b3c4d5e6)","delivered":"started","turn":2,"state":"working"}
