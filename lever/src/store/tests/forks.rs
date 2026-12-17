@@ -64,17 +64,22 @@ fn check_earlier_fork_upgrade(version: u32) {
         .unwrap();
     open_side(&store, 1);
     let (earlier, _) = store.fork_thread(&request('a'), 13).unwrap();
+    let (twin, _) = store.fork_thread(&request('t'), 13).unwrap();
     store
         .conn
         .execute_batch(
             "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
-             VALUES ('copy-2','p-notes','second','{}','folder','draft','{\"source\":{\"path\":\"/work/Notes\"}}');
+             VALUES ('copy-2','p-notes','second','{}','folder','draft',
+                 '{\"source\":{\"path\":\"/work/Notes\"},\"working\":{\"path\":\"/work/Notes-draft\",\"identity\":\"draft-folder\"}}');
              ALTER TABLE thread_forks DROP COLUMN folder_identity;
              ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
              ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
-             UPDATE thread_forks SET copy_id='copy-2';",
+             UPDATE thread_forks SET copy_id='copy-2';
+             UPDATE threads SET project_id='p-notes',cwd='/work/Notes-draft'
+                 WHERE id IN (SELECT thread_id FROM thread_forks);",
         )
         .unwrap();
+    let owner = earlier.clone().min(twin.clone());
     let icon = if version >= 39 {
         store
             .conn
@@ -123,7 +128,16 @@ fn check_earlier_fork_upgrade(version: u32) {
         let saved = store.get_thread(&earlier).unwrap().unwrap();
         let origin = saved.fork.unwrap();
         assert_eq!(origin.thread, "parent");
-        assert!(origin.copy.is_none() && saved.copy.is_none());
+        let owned = |thread: &str| store.get_thread(thread).unwrap().unwrap().copy.map(|c| c.copy_id);
+        assert_eq!(owned(&owner).as_deref(), Some("copy-2"));
+        assert_eq!(owned(if owner == earlier { &twin } else { &earlier }), None);
+        assert!(
+            store
+                .reserved_project_folders()
+                .unwrap()
+                .iter()
+                .any(|f| f.path == "/work/Notes-draft" && f.identity == "draft-folder")
+        );
         assert_eq!(saved.turns.len(), 1);
         assert_eq!(saved.turns[0].answer, "Monday");
         assert_eq!(store.fork_thread(&request('a'), now + 1).unwrap().0, earlier);

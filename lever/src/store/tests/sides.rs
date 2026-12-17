@@ -69,7 +69,8 @@ pub(super) fn save_copy_and_actions(store: &Store) {
         .execute_batch(
             "INSERT INTO projects(id,name) VALUES ('p-notes','Notes');
              INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
-             VALUES ('copy-1','p-notes','first','{}','folder','chapter','{\"source\":{\"path\":\"/work/Notes\"}}');
+             VALUES ('copy-1','p-notes','first','{}','folder','chapter',
+                 '{\"source\":{\"path\":\"/work/Notes\"},\"working\":{\"path\":\"/work/Notes-chapter\",\"identity\":\"chapter-folder\"}}');
              UPDATE threads SET project_id='p-notes',project_state='chosen',copy_id='copy-1' WHERE id='worker';",
         )
         .unwrap();
