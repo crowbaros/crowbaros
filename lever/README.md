@@ -3149,7 +3149,10 @@ Crowbar bridge. It sees only its verified project, with the same
 [thread count boundary](#who-can-read-a-thread) as `list_threads`.
 An unassigned thread sees an empty list. An assignment has no general
 project lookup. A harness helper can look up a project when it has
-the same discovery access as the thread.
+the same discovery access as the thread. Lever checks the live
+session's working folder, including a subfolder of a registered project.
+If a project was registered mid-turn and the session's folder cannot
+be verified, try again on the next turn.
 
 ```json
 {"op":"list-projects","search":"Book","pinned_only":true,"limit":8}

@@ -98,3 +98,61 @@ fn plan_and_read_only_sessions_can_look_up_actions_and_workspace_limits_survive_
         assert!(!book.join("result").exists());
     }
 }
+
+#[test]
+fn project_tools_require_the_callers_checked_subfolder_even_when_the_project_is_new() {
+    for registered in [false, true] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        let chapter = book.join("Chapter");
+        let original = book.join("Original");
+        fs::create_dir_all(&chapter).unwrap();
+        fs::write(dir.0.join("full"), "").unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let mut person = handshake(&lever.person);
+        let project = registered.then(|| open(&mut person, &book));
+        let parent = send_in_mode(&mut peer, &chapter, "unrestricted", "Read this chapter");
+        if let Some(project) = &project {
+            wait_for_project(&mut person, &parent, project);
+        }
+        let calls = json!([
+            {"name":"list_projects","arguments":{}},
+            {"name":"update_project","arguments":{"project":"Book","pinned":true}},
+            {"name":"run_project_script","arguments":{"project":"Book","script_id":"print"}}
+        ]);
+        let hold = dir.0.join("hold-check");
+        fs::write(&hold, "").unwrap();
+        let turn = send_calls(&dir.0, &mut peer, &parent, calls);
+        wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
+        fs::rename(&chapter, &original).unwrap();
+        fs::create_dir(&chapter).unwrap();
+        let project = project.unwrap_or_else(|| open(&mut person, &book));
+        wait_for_project(&mut person, &parent, &project);
+        let saved = call(
+            &mut person,
+            json!({"op":"update-project","project":project,"scripts":[{"id":"print","name":"Print","command":"printf page > result"}]}),
+        );
+        assert_eq!(saved["reply"], "project-updated", "{saved}");
+        fs::remove_file(hold).unwrap();
+        let result = tool_results(&mut peer, &parent, turn);
+        let replies = result["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 3);
+        for reply in replies {
+            assert!(reply["error"].is_string(), "registered={registered} {reply}");
+        }
+        let page = call(&mut person, json!({"op":"list-projects"}));
+        assert_eq!(page["projects"][0]["revision"], saved["revision"]);
+        assert!(!book.join("result").exists());
+        fs::remove_dir(&chapter).unwrap();
+        fs::rename(&original, &chapter).unwrap();
+        let turn = send_calls(
+            &dir.0,
+            &mut peer,
+            &parent,
+            json!([{"name":"list_projects","arguments":{}}]),
+        );
+        let result = tool_results(&mut peer, &parent, turn);
+        assert_eq!(result["replies"][0]["projects"][0]["id"], project, "{result}");
+    }
+}

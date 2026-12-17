@@ -83,13 +83,7 @@ impl VerifiedScope {
         ]
         .into_iter()
         .all(|(thread, cwd, folders)| {
-            let current = match service.session_catalog_folder(thread) {
-                Some(expected) => expected == FolderFingerprint::checked(folders),
-                None => service.thread_harness(thread).is_none_or(|harness| {
-                    harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
-                }),
-            };
-            current
+            service.session_matches_folders(thread, folders)
                 && record
                     .verified_project(thread, cwd, folders)
                     .is_ok_and(|owner| owner.as_ref() == Some(&scope.id))
@@ -609,6 +603,15 @@ impl Service {
         self.instances.projects.iter().any(
             |job| matches!(&job.request, Some((_, ProjectCheck::Automatic { start, .. })) if start.thread == thread),
         )
+    }
+
+    pub(in super::super) fn session_matches_folders(&self, thread: &str, folders: &[Folder]) -> bool {
+        match self.session_catalog_folder(thread) {
+            Some(expected) => expected == FolderFingerprint::checked(folders),
+            None => self.thread_harness(thread).is_none_or(|harness| {
+                harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
+            }),
+        }
     }
 
     pub(in super::super) fn project_scope(&self, caller: &str, target: &str) -> Option<ProjectScope> {

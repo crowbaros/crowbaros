@@ -118,11 +118,12 @@ impl Caller {
     fn check(&mut self, service: &Service, checked: &CheckedActions) -> Result<(), RequestOutcome> {
         if let Some((thread, cwd)) = self.thread() {
             let owner = self.owner(service)?.ok_or_else(|| refused(UNAVAILABLE))?;
-            if service
-                .recorded()
-                .verified_project(thread, cwd, &checked.source)
-                .map_err(project_error)?
-                != Some(owner)
+            if !service.session_matches_folders(thread, &checked.source)
+                || service
+                    .recorded()
+                    .verified_project(thread, cwd, &checked.source)
+                    .map_err(project_error)?
+                    != Some(owner)
             {
                 return Err(refused(UNAVAILABLE));
             }
