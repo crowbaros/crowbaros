@@ -101,6 +101,15 @@ fn prepare_changes(store: &Store, project: &str, version: u32) {
 
 #[test]
 fn upgrading_version_34_does_not_offer_setup_again_on_a_copy_already_assigned_to_a_thread() {
+    check_setup_upgrade(false);
+}
+
+#[test]
+fn upgrading_version_34_preserves_a_used_copy_after_its_thread_was_deleted() {
+    check_setup_upgrade(true);
+}
+
+fn check_setup_upgrade(delete: bool) {
     use crate::project::actions::CopySetup;
     let store = store_in_temp("setup-upgrade");
     let db = store.path().to_owned();
@@ -119,6 +128,9 @@ fn upgrading_version_34_does_not_offer_setup_again_on_a_copy_already_assigned_to
          UPDATE meta SET value='34' WHERE key='schema_version';",
         )
         .unwrap();
+    if delete {
+        store.conn.execute("DELETE FROM threads WHERE id='t-sent'", []).unwrap();
+    }
     store.close().unwrap();
     for now in [2, 3] {
         let store = Store::open(&db, now).unwrap();

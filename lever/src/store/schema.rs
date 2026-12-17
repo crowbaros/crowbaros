@@ -611,10 +611,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "project_copies", "setup", "TEXT")?;
     if prev_schema_version.is_some_and(|v| v < 35) {
         migration
-            .execute(
-                "UPDATE project_copies SET setup='\"used\"' WHERE id IN (SELECT copy_id FROM threads WHERE copy_id IS NOT NULL)",
-                [],
-            )
+            .execute("UPDATE project_copies SET setup='\"used\"' WHERE setup IS NULL", [])
             .map_err(|e| format!("could not identify copies already in use: {e}"))?;
     }
     ensure_column(

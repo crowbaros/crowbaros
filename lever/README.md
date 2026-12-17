@@ -3607,7 +3607,8 @@ project or launching in the original folder never runs setup.
 * A copy prepared separately with `create-project-copy` can receive
   grants before its first launch. Without a grant or pending review,
   choosing an existing copy leaves setup to the person. A copy that has
-  already belonged to a thread never runs automatic setup again.
+  already belonged to a thread never runs automatic setup again. Copies
+  saved before Lever recorded setup history are treated as already used.
 
 Watch [project script events](#run-project-script-and-cancel-project-script)
 for the reserved thread ID, output and status. Stop by run ID, by
