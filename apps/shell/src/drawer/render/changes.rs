@@ -18,6 +18,7 @@ pub(super) fn label(summary: ChangeSummary) -> String {
 }
 
 fn diff_text(scope: String, text: &str, sel: &SelectionRenderCtx<'_>, p: Palette) -> AnyElement {
+    let text = text.strip_suffix('\n').unwrap_or(text);
     let ink =
         |color| HighlightStyle::color(rgb(crowbar_theme::ensure_contrast(color, style::block_fill(p), 4.5)).into());
     let (added, deleted, hunk) = (ink(p.success()), ink(p.danger()), ink(p.muted));
@@ -121,7 +122,10 @@ impl AgentSurface {
                 .text_color(rgb(tone))
                 .child(icon(glyph, tone, 15.))
                 .when(state.task_parent().is_none(), |button| button.child(title))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into()),
+                .when(state.task_parent().is_some(), |button| {
+                    button.tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
+                })
+                .when(open, |button| button.aria_keyshortcuts("Escape")),
         )
     }
 
@@ -143,39 +147,45 @@ impl AgentSurface {
         let previous = earlier
             .map(jump)
             .or_else(|| state.earlier_before().map(|_| ThreadAction::EarlierTurns));
-        let mut row = div()
+        let row = div()
             .flex()
             .items_center()
             .gap(px(4.))
             .text_size(px(style::UI))
             .text_color(rgb(p.muted));
-        for (action, id, glyph, title) in [
-            (
-                previous,
-                "earlier-change",
-                "chevron-left",
-                if earlier.is_some() {
-                    "Previous turn"
-                } else {
-                    "Load earlier turns"
-                },
-            ),
-            (later.map(jump), "later-change", "chevron-right", "Next turn"),
-        ] {
-            if id == "later-change" {
-                row = row.child(format!("Turn {turn}"));
-            }
-            if let Some(action) = action {
-                row = row.child(
-                    self.button(id, "", action, true, p, cx)
-                        .aria_label(title)
-                        .px(px(5.))
-                        .child(icon(glyph, p.text, 15.))
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title, p)).into()),
-                );
-            }
+        let number = format!("Turn {turn}");
+        if previous.is_none() && later.is_none() {
+            return row.child(number);
         }
-        row
+        let mut arrow = |action: Option<ThreadAction>, id: &'static str, glyph, title: &'static str| {
+            let Some(action) = action else {
+                return div()
+                    .w(px(27.))
+                    .flex()
+                    .justify_center()
+                    .opacity(0.4)
+                    .child(icon(glyph, p.muted, 15.))
+                    .into_any_element();
+            };
+            self.button(id, "", action, true, p, cx)
+                .aria_label(title)
+                .px(px(5.))
+                .child(icon(glyph, p.text, 15.))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title, p)).into())
+                .into_any_element()
+        };
+        row.child(arrow(
+            previous,
+            "earlier-change",
+            "chevron-left",
+            if earlier.is_some() {
+                "Previous turn"
+            } else {
+                "Load earlier turns"
+            },
+        ))
+        .child(number)
+        .child(arrow(later.map(jump), "later-change", "chevron-right", "Next turn"))
     }
 
     pub(super) fn change_page(
@@ -252,7 +262,7 @@ impl AgentSurface {
                         .text_size(px(style::SMALL))
                         .line_height(px(18.))
                         .text_color(rgb(p.muted))
-                        .child("Changes during this turn may include edits by others."),
+                        .child("Includes edits by anyone during this turn."),
                 )
             })
     }
@@ -314,7 +324,7 @@ impl AgentSurface {
                 .w_full()
                 .min_w_0()
                 .border_t_1()
-                .border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
+                .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
                 .py(px(4.));
             if extra.is_some() {
                 let id = if file.detail == ChangeDetail::Binary {
@@ -380,6 +390,6 @@ impl AgentSurface {
             }
             list = list.child(row);
         }
-        list.border_b_1().border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
+        list.border_b_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
     }
 }

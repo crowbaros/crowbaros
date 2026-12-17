@@ -125,8 +125,8 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     view.read_with(win, |v, cx| {
         let frame = v.quotes.last_frame.borrow();
         let segment = frame.scope_segments("change-diff:1:0")[0];
-        assert_eq!(segment.display_text, diff);
-        let rects = selection_rects(&segment.layout, 0..diff.len());
+        assert_eq!(segment.display_text, diff.strip_suffix('\n').unwrap());
+        let rects = selection_rects(&segment.layout, 0..segment.display_text.len());
         assert!(
             rects.len() > 3 && rects.iter().all(|r| r.left() >= px(0.) && r.right() <= px(360.)),
             "{rects:?}"
