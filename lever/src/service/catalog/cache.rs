@@ -167,14 +167,13 @@ impl Service {
         self.catalog.session_folders.get(thread).copied()
     }
 
-    pub(in super::super) fn needs_send_folder_check(&self, thread: &str, instance: &str, dir: &str) -> bool {
-        self.models_dir(instance, Some(dir)) != default_cwd()
-            && (self.catalog.session_folders.contains_key(thread)
-                || self
-                    .catalog
-                    .instance(instance)
-                    .is_some_and(|slot| slot.offers.contains_key(dir) || slot.unverified.contains_key(dir))
-                || self.harness_would_start(&HarnessKey::Thread(thread.into()), instance))
+    fn reuses_session(&self, thread: &str, instance: &str) -> bool {
+        self.loading_history(thread)
+            || !self.recorded().holds_old_session(thread)
+                && !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
+                && self
+                    .thread_harness(thread)
+                    .is_some_and(|h| h.session_for_thread(thread).is_some())
     }
 
     pub(in super::super) fn automatic_folder_matches(
@@ -188,12 +187,8 @@ impl Service {
         if queued_folder.is_some_and(|expected| expected != folder) {
             return false;
         }
-        if !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
-            && self
-                .thread_harness(thread)
-                .is_some_and(|h| h.session_for_thread(thread).is_some())
-        {
-            return self.catalog.session_folders.get(thread) == Some(&folder);
+        if self.reuses_session(thread, instance) {
+            return self.session_catalog_folder(thread) == Some(folder);
         }
         queued_folder.is_some()
             || self
@@ -213,26 +208,32 @@ impl Service {
         instance: &str,
         dir: &str,
         folder: FolderFingerprint,
+        log: &mut Log,
     ) -> Result<(), (ErrorCode, String)> {
         if self.models_dir(instance, Some(dir)) == default_cwd() {
             return Ok(());
         }
-        if self
-            .catalog
-            .session_folders
-            .get(thread)
-            .is_some_and(|saved| *saved != folder)
-            && (self.loading_history(thread)
-                || !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
-                    && self
-                        .thread_harness(thread)
-                        .is_some_and(|h| h.session_for_thread(thread).is_some()))
-        {
-            return Err((
-                ErrorCode::ProjectError,
-                "The working folder changed while the session was open. Restore the folder or start a new thread."
-                    .into(),
-            ));
+        if self.reuses_session(thread, instance) {
+            match self.session_catalog_folder(thread) {
+                Some(saved) if saved != folder => {
+                    return Err((
+                        ErrorCode::ProjectError,
+                        "The working folder changed while the session was open. Restore the folder or start a new thread."
+                            .into(),
+                    ));
+                }
+                None => {
+                    let key = HarnessKey::Thread(thread.into());
+                    if self.slot_has_active_work(&key) {
+                        return Err((
+                            ErrorCode::Working,
+                            "Wait for this session to finish before reopening it in the checked folder.".into(),
+                        ));
+                    }
+                    self.stop_harness_slot(&key, "to reopen the session in the checked folder", log);
+                }
+                Some(_) => {}
+            }
         }
         self.select_catalog_folder(instance, dir, folder);
         Ok(())
@@ -272,6 +273,15 @@ impl Service {
                     .get(thread)
                     .copied()
                     .filter(|_| dir != default_cwd());
+                if folder.is_none()
+                    && dir != default_cwd()
+                    && !self
+                        .recorded()
+                        .reserved_project_folders()
+                        .is_ok_and(|roots| roots.is_empty())
+                {
+                    return None;
+                }
                 if let Some(slot) = self.catalog.instance(instance)
                     && (slot.offers.get(&dir).is_some_and(|entry| entry.folder != folder)
                         || slot

@@ -2513,6 +2513,12 @@ been replaced, Lever asks the harness again. It also asks again for
 choices it read without a folder check before the first project was
 registered.
 
+An open session can predate the first project. Its live updates cannot
+supply offers for a checked folder. On the next idle send, Lever
+reopens the session by its saved ID in the checked folder. If a helper
+still needs the session, Lever asks you to try again when it finishes.
+A move that detached the session starts a new one there.
+
 Before a queued message, a wait or a task result starts a turn with
 per-folder Models, Lever checks the working folder again. While the
 check runs, the message stays in the queue, the wait keeps its event

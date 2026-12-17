@@ -999,7 +999,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
             &mut log,
         )
         .reply
-        .unwrap();
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
     assert_eq!(sent2["turn"], 2);
     let ensure_calls = handle.take_calls();
     assert!(ensure_calls.iter().any(|c| matches!(
@@ -2732,13 +2732,15 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
     assert!(mp.reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "project-made");
 
-    let _ = svc.handle_request(
+    let send = svc.handle_request(
         1,
         false,
         false,
         &json!({ "op": "send", "thread": tid, "text": "after handoff" }),
         &mut log,
     );
+    assert!(send.reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["turn"], 2);
     handle.set_session_mode("s-2", "ask-first");
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: tid.clone(),

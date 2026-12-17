@@ -255,6 +255,117 @@ fn switching_a_live_thread_keeps_the_new_sessions_offers_in_its_project() {
 }
 
 #[test]
+fn registering_the_first_project_reopens_an_unchecked_session_in_the_verified_folder() {
+    for prior_offers in [false, true] {
+        let dir = TempDir::new();
+        let original = TempDir::new();
+        let book = TempDir::new();
+        let chapter = TempDir(book.0.join("Chapter"));
+        std::fs::create_dir(&chapter.0).unwrap();
+        let alias = TempDir(dir.0.join("Current"));
+        point_to(&alias, &original);
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let caller = Caller::start(&mut svc, &handle, &mut log, &alias);
+        if prior_offers {
+            offer_neon(&mut svc, &handle, &mut log, &caller);
+        }
+        let idle = svc.wait_poll_fds().len();
+        point_to(&alias, &chapter);
+        register(&mut svc, &mut log, &book);
+        finish_checks(&mut svc, &mut log, idle);
+        finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+        handle.take_calls();
+        let send = json!({"op":"send","thread":caller.thread,"text":"continue"});
+        assert!(svc.handle_request(4, true, false, &send, &mut log).reply.is_none());
+        let reply = project_reply(&mut svc, &mut log, 4);
+        assert_eq!(reply["turn"], 2, "{reply}");
+        assert!(handle.calls().contains(&RecordedCall::Stopped));
+        assert!(
+            !handle
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+        );
+        resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+        assert!(handle.calls().contains(&RecordedCall::EnsureSession {
+            thread_id: caller.thread.clone(),
+            turn: 2,
+            cwd: alias.0.to_str().unwrap().into(),
+            existing_session_id: Some("main".into()),
+        }));
+        check_offers(&mut svc, &mut log, &alias, "org/neon-8", "Neon 8", "low");
+        finish_turn(&mut svc, &handle, &mut log, &caller.thread, 2);
+        handle.take_calls();
+        replace_project(&dir, &chapter);
+        assert_eq!(send_reply(&mut svc, &mut log, &send)["code"], "project-error");
+        assert!(handle.take_calls().is_empty());
+    }
+}
+
+#[test]
+fn registering_a_project_preserves_a_helper_still_using_the_unchecked_session() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &book);
+    handle.push_event(task_helper(&caller.thread, "working"));
+    svc.on_harness_readable(&mut log);
+    let idle = svc.wait_poll_fds().len();
+    register(&mut svc, &mut log, &book);
+    finish_checks(&mut svc, &mut log, idle);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    handle.take_calls();
+    let send = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    let reply = send_reply(&mut svc, &mut log, &send);
+    assert_eq!(reply["code"], "working", "{reply}");
+    assert!(handle.take_calls().is_empty());
+    handle.push_event(task_helper(&caller.thread, "done"));
+    svc.on_harness_readable(&mut log);
+    assert_eq!(send_reply(&mut svc, &mut log, &send)["reply"], "sent");
+    assert!(handle.calls().contains(&RecordedCall::Stopped));
+}
+
+#[test]
+fn a_newly_registered_project_cannot_be_replaced_under_an_unchecked_session() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &book);
+    let idle = svc.wait_poll_fds().len();
+    register(&mut svc, &mut log, &book);
+    finish_checks(&mut svc, &mut log, idle);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    replace_project(&dir, &book);
+    handle.take_calls();
+    let send = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    let reply = send_reply(&mut svc, &mut log, &send);
+    assert_eq!(reply["code"], "project-error", "{reply}");
+    assert!(handle.take_calls().is_empty());
+}
+
+#[test]
+fn a_detached_session_cannot_start_in_a_replaced_project_after_a_move() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    let moved = json!({"op":"make-project","thread":caller.thread,"path":book.0});
+    assert_eq!(send_reply(&mut svc, &mut log, &moved)["reply"], "project-made");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::DetachSession { .. }))
+    );
+    replace_project(&dir, &book);
+    let send = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    let reply = send_reply(&mut svc, &mut log, &send);
+    assert_eq!(reply["code"], "project-error", "{reply}");
+    assert!(handle.take_calls().is_empty());
+}
+
+#[test]
 fn a_live_session_cannot_move_its_offers_into_a_replaced_working_folder() {
     let dir = TempDir::new();
     let book = TempDir::new();

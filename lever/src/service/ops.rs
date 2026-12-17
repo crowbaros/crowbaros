@@ -1053,8 +1053,13 @@ impl Service {
                         && let Some(instance) = instance
                             .map(str::to_owned)
                             .or_else(|| self.resolve_thread_instance(&meta))
-                        && let Err((code, message)) =
-                            self.select_session_folder(thread, &instance, cwd, FolderFingerprint::checked(&folders))
+                        && let Err((code, message)) = self.select_session_folder(
+                            thread,
+                            &instance,
+                            cwd,
+                            FolderFingerprint::checked(&folders),
+                            log,
+                        )
                     {
                         return error_outcome(code, &message);
                     }
@@ -1766,13 +1771,13 @@ impl Service {
         let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
         let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
         if let Some(folder) = request.catalog_folder {
-            self.select_session_folder(tid, &instance_id, &meta.cwd, folder)
+            self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
             && !busy
             && request.recheck.is_none()
             && queued_share.is_none()
-            && (self.needs_send_folder_check(tid, &instance_id, &meta.cwd)
+            && (self.models_dir(&instance_id, Some(&meta.cwd)) != default_cwd()
                 || meta.needs_history && self.history_catalog_dir(tid).is_some_and(|dir| dir != default_cwd()))
         {
             let reserved = self

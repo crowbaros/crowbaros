@@ -1076,7 +1076,7 @@ impl Service {
             ));
         }
         if let Some(folder) = folder {
-            self.select_session_folder(thread_id, instance_id, cwd, folder)?;
+            self.select_session_folder(thread_id, instance_id, cwd, folder, log)?;
         }
         if let Some((loading, dir)) = self.discovery.loading_history.get(thread_id) {
             return if loading == session_id && dir == cwd {
