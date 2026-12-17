@@ -272,6 +272,122 @@ fn an_unrelated_error_cannot_settle_a_sending_draft_or_revoke_its_share() {
     assert!(done.pending.is_none() && done.drafts.is_empty());
 }
 
+fn delayed_grant(thread: &str, request: Option<&str>) -> AgentIntent {
+    AgentIntent::ShareGrantFailed {
+        thread: Some(thread.into()),
+        request: request.map(str::to_owned),
+        kind: Some(ShareKind::Clipboard),
+        target: None,
+        message: "Clipboard unavailable".into(),
+    }
+}
+
+fn submitted_share(ctrl: &mut AgentController, drafts: &DraftArchive) -> String {
+    ctrl.handle_event(saved_event(drafts, true))
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendWithShare { grants, .. } => Some(grants[0].thread.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_delayed_grant_failure_leaves_the_new_draft_and_its_pending_share_alone() {
+    let mut ctrl = restored();
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "earlier".into(),
+        turn: 1,
+    });
+    let granted = act(
+        &mut ctrl,
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance),
+    );
+    assert!(granted.iter().any(|effect| matches!(effect,
+        AgentEffect::GrantShare(grant) if grant.thread == "earlier")));
+    let drafts = start(&mut ctrl, true);
+    let pending = submitted_share(&mut ctrl, &drafts);
+    for failure in [delayed_grant("earlier", None), delayed_grant("earlier", Some("ask"))] {
+        let effects = ctrl.handle_intent(failure);
+        assert!(!has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::ResolveDraft { .. }
+        )));
+        assert!(ctrl.state().sending());
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AgentEffect::RevokeShare { thread, .. } if thread == &pending))
+        );
+    }
+    let effects = ctrl.handle_event(AgentEvent::Sent {
+        thread: "later".into(),
+        turn: 1,
+    });
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, AgentEffect::BindShare { from, thread }
+        if from == &pending && thread == "later"))
+    );
+    assert!(archive(&effects).pending.is_none());
+}
+
+#[test]
+fn a_failed_grant_for_the_submitted_draft_releases_only_its_share_and_checks_its_receipt() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, true);
+    let pending = submitted_share(&mut ctrl, &drafts);
+    let effects = ctrl.handle_intent(delayed_grant(&pending, None));
+    assert!(!ctrl.state().sending());
+    assert!(effects.iter().any(|effect| matches!(effect,
+        AgentEffect::RevokeShare { thread, .. } if thread == &pending)));
+    assert!(has_command(&effects, |cmd| matches!(cmd,
+        AgentCommand::ResolveDraft { key } if Some(key.as_str()) == drafts.key())));
+    let done = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: None,
+    });
+    assert!(archive(&done).pending.is_none());
+    assert_eq!(ctrl.current_draft(), "Original");
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+}
+
+#[test]
+fn a_delayed_worker_stop_cannot_cancel_a_newer_first_send() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, true);
+    let pending = submitted_share(&mut ctrl, &drafts);
+    for draft_key in [None, Some("earlier".into())] {
+        let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+            draft_key,
+            message: "Stopped before sending".into(),
+        });
+        assert!(ctrl.state().sending());
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AgentEffect::RevokeShare { thread, .. } if thread == &pending))
+        );
+        assert!(!has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::ResolveDraft { .. }
+        )));
+    }
+    let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: drafts.key().map(str::to_owned),
+        message: "Stopped before sending".into(),
+    });
+    assert!(!ctrl.state().sending());
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::RevokeShare { thread, .. } if thread == &pending))
+    );
+    assert!(archive(&effects).pending.is_none());
+    assert_eq!(ctrl.current_draft(), "Original");
+}
+
 #[test]
 fn only_the_refusal_for_the_submitted_draft_checks_its_receipt() {
     let mut ctrl = restored();

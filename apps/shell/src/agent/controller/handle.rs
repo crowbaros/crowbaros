@@ -855,7 +855,7 @@ impl AgentController {
                 target,
                 message,
             } => {
-                self.shares.grant_failed(
+                let pending_grant_failed = self.shares.grant_failed(
                     &self.state,
                     thread.as_deref(),
                     request.as_deref(),
@@ -863,16 +863,23 @@ impl AgentController {
                     target.as_deref(),
                     &mut effects,
                 );
-                self.state.share_grant_failed(request.as_deref(), message);
-                if request.is_none() {
-                    self.request_receipt(&mut effects);
+                if self.composer.pending_key().is_some() && !pending_grant_failed {
+                    self.state.show_error(message);
+                } else {
+                    self.state.share_grant_failed(request.as_deref(), message);
+                    if pending_grant_failed {
+                        self.request_receipt(&mut effects);
+                    }
                 }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::SendNotSent { message } => {
+            AgentIntent::SendNotSent { draft_key, message } => {
+                if draft_key.as_deref() != self.composer.pending_key() {
+                    return effects;
+                }
                 // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
                 self.state.mark_hands_stopped();
                 self.cancel_before_send(&message, &mut effects);

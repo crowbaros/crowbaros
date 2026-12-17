@@ -3565,6 +3565,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     assert!(ctrl.state().sending());
 
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
     assert!(
@@ -3640,6 +3641,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         })
         .unwrap_or_else(|| panic!("an existing thread's once use share is granted by token: {send_effects:?}"));
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "Could not give the Agent its hands back: timed out".into(),
     });
     assert!(
@@ -3667,6 +3669,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     );
 
     let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
@@ -3691,6 +3694,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         "the new Allowance attaches to the next message: {first:?}"
     );
     let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
     let again = ctrl.handle_intent(AgentIntent::Enter);
