@@ -1,0 +1,88 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+
+import desktop_check
+from desktop_session import qmp_keys_for_text
+from scenarios import turn_changes as changes
+from scenarios.agent_threads import StubModelSession
+import stub_model
+
+
+class TurnChanges(unittest.TestCase):
+    def drive(self, *, incomplete=False, outside=False, stale=False, extra_send=False):
+        session = Mock()
+        session.person.return_value = ('person', '/home/person')
+        session.check.side_effect = lambda name, passed: self.assertTrue(passed, name)
+
+        def wait(name, probe, **_):
+            value = probe()
+            self.assertTrue(value, name)
+            return value
+
+        session.wait.side_effect = wait
+        stub = StubModelSession(session)
+        stub.click_control = Mock()
+        stub.stub_requests = Mock(side_effect=[[dict(has_tools=True)], [dict(has_tools=True)] * (2 if extra_send else 1)])
+        files = dict(files=[dict(path=changes.CHAPTER, kind='modified', detail='text'),
+                            dict(path='map.bin', kind='added', detail='binary')])
+        diff = f'@@ -1 +1 @@\n-{changes.BEFORE}\n+{changes.AFTER}\n'
+        stub.lever_surface = Mock(side_effect=[
+            dict(project='book'), files, dict(diff=diff), files, dict(diff=diff + ('+Later edit\n' if stale else '')),
+            dict(harness_started=False),
+        ])
+        chapter = 'change-file:1:0'
+
+        def view(*ids, x=925, connected=True):
+            turn = dict(changes=dict(files=2, incomplete=incomplete))
+            return dict(draft=changes.PROMPT, state=dict(thread='t-1', connected=connected, turns=[turn]),
+                        controls=[dict(id=key, x=x, w=100) for key in ids])
+
+        summary = view('changes:1')
+        listing = view(chapter, 'change-binary:1:1')
+        opened = view('change-diff:1:0', x=1200 if outside else 925)
+        with tempfile.TemporaryDirectory() as tmp:
+            stub.tmp = tmp
+            book = Path(tmp) / 'Book'
+            session.python.side_effect = lambda code, user: exec(code, {})
+            draft = view('send')
+            draft['state']['cwd'] = str(book)
+            session.agent_view.side_effect = [draft, draft, draft, view('resize', x=901), view('resize', x=920),
+                                              summary, listing, opened, summary, view(connected=False),
+                                              summary, listing, opened]
+
+            def run_command(*args, **kwargs):
+                self.assertTrue(qmp_keys_for_text(changes.PROMPT))
+                arguments = {'tools': ['shell'], 'messages': [dict(role='user', content=changes.PROMPT)]}
+                decision = stub_model.decide_response({'rules': [changes.RULE]}, arguments)
+                self.assertEqual(decision['name'], 'shell')
+                self.assertEqual((book / changes.CHAPTER).read_text(), changes.BEFORE + '\n')
+                subprocess.run(['/bin/sh', '-c', json.loads(decision['arguments'])['command']], check=True, cwd=book)
+                self.assertEqual((book / changes.CHAPTER).read_text(), changes.AFTER + '\n')
+                self.assertEqual((book / 'notes.txt').read_text(), 'Keep')
+                self.assertEqual((book / 'map.bin').read_bytes(), b'\0west')
+
+            stub.finish_pwd_turn = run_command
+            with patch.object(changes, 'frame') as frame:
+                changes.exercise(stub)
+            self.assertEqual((book / changes.CHAPTER).read_text(), 'Later edit')
+        self.assertEqual([c.args[1] for c in frame.call_args_list],
+                         ['changes-01-summary', 'changes-02-files', 'changes-03-diff', 'changes-04-restored'])
+        self.assertEqual(session.key.call_args_list.count(call('ctrl', 'alt', 'right')), 2)
+        self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
+                         ['new-thread-in:book', 'changes:1', chapter, 'changes:1', 'changes:1', chapter])
+        self.assertEqual(session.run.call_args_list,
+                         [call('sv stop /var/service/crowbar-lever'), call('sv start /var/service/crowbar-lever')])
+
+    def test_the_focused_route_checks_the_narrow_drawer_and_reopens_the_saved_diff(self):
+        self.assertIs(desktop_check.ONLY['turn-changes'], desktop_check.run_turn_changes)
+        self.drive()
+
+    def test_the_check_rejects_incomplete_clipped_or_recomputed_results_and_extra_messages(self):
+        for error, name in [('incomplete', 'folded summary'), ('outside', 'change-diff'),
+                            ('stale', 'original and final'), ('extra_send', 'sends no message')]:
+            with self.subTest(error=error), self.assertRaisesRegex(AssertionError, name):
+                self.drive(**{error: True})

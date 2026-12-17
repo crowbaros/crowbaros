@@ -1,0 +1,110 @@
+from desktop_session import drawer_reached_lever_idle
+from scenarios.agent_threads import StubModelSession
+from scenarios.drawer import frame
+
+
+CHAPTER = 'chapters/04-the-ferry-crossing-at-dawn.txt'
+PROMPT = 'Revise the crossing and add a map'
+BEFORE = 'The ferry leaves at dawn.'
+AFTER = 'The ferry leaves at noon.'
+COMMAND = (f"printf 'Early draft.\\n' > {CHAPTER} && printf '{AFTER}\\n' > {CHAPTER} && "
+           "printf 'Changed' > notes.txt && printf 'Keep' > notes.txt && printf '\\000west' > map.bin")
+RULE = {'match': PROMPT, 'tool_call': {'name': 'shell', 'arguments': {
+    'command': COMMAND, 'description': PROMPT}},
+    'after_tool': 'The chapter and map are ready.'}
+
+
+def run(session):
+    with StubModelSession(session, seed_clipboard=False, rules=[RULE]) as stub:
+        session.key('meta_l', 'spc')
+        session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
+        stub.write_opencode_cfg(include_spare=False)
+        stub.refresh_lever_models()
+        session.wait('the local Model is ready', lambda: (v := session.agent_view()) and stub.control(v, 'send')
+                     and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
+        exercise(stub)
+
+
+def saved_diff(stub, thread):
+    request = {'op': 'read-changes', 'thread': thread, 'turn': 1}
+    files = stub.lever_surface(request)
+    stub.session.check('only the revised chapter and added binary map remain in the file list',
+                       files.get('files') == [dict(path=CHAPTER, kind='modified', detail='text'),
+                                              dict(path='map.bin', kind='added', detail='binary')]
+                       and 'diff' not in files)
+    patch = stub.lever_surface(dict(request, file=0)).get('diff', '')
+    stub.session.check('the saved diff shows only the original and final lines',
+                       [line for line in patch.splitlines() if line.startswith(('-', '+'))
+                        and not line.startswith(('---', '+++'))] == ['-' + BEFORE, '+' + AFTER])
+    return patch
+
+
+def exercise(stub):
+    session = stub.session
+    book = stub.tmp + '/Book'
+    session.python(f"""
+from pathlib import Path
+book = Path({book!r})
+(book / 'chapters').mkdir(parents=True)
+(book / {CHAPTER!r}).write_text({BEFORE!r} + '\\n')
+(book / 'notes.txt').write_text('Keep')
+""", stub.person)
+    project = stub.lever_surface({'op': 'open-project', 'path': book})['project']
+    session.key('ctrl', 'l')
+    stub.click_control('new-thread-in:' + project, click=session.click)
+    session.wait('the draft targets the book', lambda: (v := session.agent_view())
+                 and v['state'].get('cwd') == book and stub.control(v, 'send'))
+    session.type(PROMPT)
+    session.wait('the chapter request is ready to send', lambda: session.agent_view()['draft'] == PROMPT)
+    session.key('ret')
+    thread = session.wait('Lever starts the project thread', lambda: session.agent_view()['state']['thread'])
+    stub.finish_pwd_turn(thread, book, PROMPT, first=True, click=session.click)
+    for width in (379, 360):
+        session.key('ctrl', 'alt', 'right')
+        session.wait(f'the drawer narrows to {width} pixels', lambda: (edge := stub.control(session.agent_view(), 'resize'))
+                     and edge['x'] == 1280 - width)
+
+    def visible(control):
+        return session.wait('the saved turn shows ' + control, lambda: (v := session.agent_view())
+                            and v['state']['connected'] and v['state']['thread'] == thread
+                            and (item := stub.control(v, control)) and 920 <= item['x'] < item['x'] + item['w'] <= 1280
+                            and v)
+
+    def expand():
+        stub.click_control('changes:1', click=session.click)
+        listed = visible('change-file:1:0')
+        session.check('the chapter diff stays folded and the map is marked binary',
+                      not stub.control(listed, 'change-diff:1:0') and stub.control(listed, 'change-binary:1:1'))
+
+    def show_diff():
+        stub.click_control('change-file:1:0', click=session.click)
+        visible('change-diff:1:0')
+
+    summary = visible('changes:1')
+    session.check('the narrow drawer shows two changes in a folded summary',
+                  summary['state']['turns'][0]['changes'] == dict(files=2, incomplete=False)
+                  and not stub.control(summary, 'change-file:1:0'))
+    folded = frame(session, 'changes-01-summary', min_canvas=0.25)
+    expand()
+    files = frame(session, 'changes-02-files', previous=folded, min_canvas=0.25)
+    show_diff()
+    frame(session, 'changes-03-diff', previous=files, min_canvas=0.25)
+    patch = saved_diff(stub, thread)
+    sends = sum(r['has_tools'] for r in stub.stub_requests())
+
+    stub.click_control('changes:1', click=session.click)
+    session.wait('the file list folds', lambda: not stub.control(session.agent_view(), 'change-file:1:0'))
+    session.python(f"from pathlib import Path\nPath({book + '/' + CHAPTER!r}).write_text('Later edit')", stub.person)
+    session.run('sv stop /var/service/crowbar-lever')
+    try:
+        session.wait('the drawer loses its connection', lambda: not session.agent_view()['state']['connected'])
+    finally:
+        session.run('sv start /var/service/crowbar-lever')
+    visible('changes:1')
+    expand()
+    show_diff()
+    frame(session, 'changes-04-restored', min_canvas=0.25)
+    session.check('a later edit and Lever restart leave the saved comparison intact', saved_diff(stub, thread) == patch)
+    session.check('opening the saved comparison starts no harness and sends no message',
+                  not stub.lever_surface({'op': 'status'})['harness_started']
+                  and sum(r['has_tools'] for r in stub.stub_requests()) == sends)
