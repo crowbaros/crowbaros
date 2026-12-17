@@ -3,68 +3,24 @@
 //! finds the entry to start.
 
 use crate::sys::Account;
+pub(super) use actions_apps::FolderApps as Places;
 use crowbar_actions::apps as actions_apps;
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Where the default terminal is looked for. Tests give their own.
-pub(super) struct Places {
-    /// The person's home.
-    home: PathBuf,
-    /// The person's user ID, who must own what is read in the home.
-    uid: u32,
-    /// The system's folders of launcher entries, in the order they are read.
-    system_applications: Vec<PathBuf>,
-    /// The system's `mimeapps.list`.
-    system_mimeapps: PathBuf,
-}
-
-impl Places {
-    /// Base's folders, as the shell's catalog reads them, for this person.
-    pub(super) fn for_person(person: &Account) -> Self {
-        Self {
-            home: person.dir.clone(),
-            uid: person.uid,
-            system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
-            system_mimeapps: actions_apps::SYSTEM_MIMEAPPS.into(),
-        }
+pub(super) fn for_person(person: &Account) -> Places {
+    Places {
+        home: person.dir.clone(),
+        uid: person.uid,
+        system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
+        system_mimeapps: actions_apps::SYSTEM_MIMEAPPS.into(),
     }
 }
 
-/// The full path of the desktop entry of the person's default terminal, with
-/// `path` the person's `PATH` for each entry's `TryExec`.
 pub(super) fn entry(places: &Places, path: &str) -> Result<PathBuf, String> {
-    let locale = crate::app::system_locale(Path::new(crate::app::LOCALE));
-    let runs = |program: &str| actions_apps::try_exec_runs(program, OsStr::new(path), Some(&places.home));
-    let personal_entries = actions_apps::read_personal_entries_in(
-        &places.home,
-        Path::new(actions_apps::PERSONAL_APPLICATIONS),
-        places.uid,
-        &locale,
-        runs,
-    );
-    let system_entries = actions_apps::discover_system_in(&places.system_applications, &locale, runs);
-    let installed = actions_apps::merge_entries(&personal_entries, system_entries.clone(), &locale);
-    let personal_mimeapps = personal_mimeapps(places);
-    let system_mimeapps = std::fs::read_to_string(&places.system_mimeapps).ok();
-    actions_apps::default_terminal(personal_mimeapps.as_deref(), system_mimeapps.as_deref(), &installed)
-        .or_else(|| actions_apps::default_terminal(None, None, &system_entries))
-        .map(|entry| entry.path.clone())
-        .ok_or_else(|| "No terminal is installed".into())
-}
-
-/// The person's `mimeapps.list`, if it is a regular file of theirs with no
-/// link along its path.
-fn personal_mimeapps(places: &Places) -> Option<String> {
-    let relative = Path::new(actions_apps::PERSONAL_MIMEAPPS);
-    let text = actions_apps::read_personal_entry_text(&places.home, relative, places.uid);
-    if text.is_none() && std::fs::symlink_metadata(places.home.join(relative)).is_ok() {
-        eprintln!(
-            "crowbar-launcher: ~/{} could not be read safely, so it names no default terminal",
-            actions_apps::PERSONAL_MIMEAPPS
-        );
-    }
-    text
+    places.terminal(
+        path.as_ref(),
+        &crate::app::system_locale(std::path::Path::new(crate::app::LOCALE)),
+    )
 }
 
 #[cfg(test)]

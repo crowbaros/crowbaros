@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 pub(super) enum Action {
     AppsList,
     AppsStart,
+    AppsOpenFolder,
     WindowsList,
     WorkspacesShow,
     WindowsMove,
@@ -85,6 +86,34 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 },
                 "required": ["apps"],
                 "additionalProperties": false
+            }),
+        },
+        Action::AppsOpenFolder => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Open an existing folder in Files or the default terminal.".into(),
+            description: "The terminal starts in this folder. A thread opens its own window by default. Choose 'person' to open it on the person's desktop without sharing it.".into(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "app": {"type":"string","enum":["files","terminal"]},
+                    "path": {"type":"string","minLength":1,"description":"Absolute folder path."},
+                    "for": {"type":"string","enum":["agent","person"],"description":"Only a thread may choose agent."}
+                },
+                "required":["app","path"],
+                "additionalProperties":false
+            }),
+            output_schema: json!({
+                "type":"object",
+                "properties":{
+                    "app":{"type":"string","enum":["files","terminal"]},
+                    "path":{"type":"string","description":"Resolved folder path."},
+                    "for":{"type":"string","enum":["agent","person"]}
+                },
+                "required":["app","path","for"],
+                "additionalProperties":false
             }),
         },
         Action::AppsStart => ActionDescriptor {

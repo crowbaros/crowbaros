@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
-use super::types::{ShareableWindow, VisualShareTarget, WINDOW_APP_ID};
+use super::types::{QuoteSource, ShareableWindow, VisualShareTarget, WINDOW_APP_ID};
 use crate::compositor::Snapshot;
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub(super) struct Desktop {
     /// Whether at least one `DesktopSnapshot` has been observed.
     desktop_known: bool,
+    quote_windows: HashMap<String, (String, String)>,
     /// Active workspace reported by Fulcrum's latest snapshot.
     active_workspace: i32,
     /// Last non-Agent active window ID behind the Agent's surface (default when
@@ -24,12 +26,37 @@ impl Desktop {
     pub(super) fn new() -> Self {
         Self {
             desktop_known: false,
+            quote_windows: HashMap::new(),
             active_workspace: 1,
             last_active_window: None,
             shareable_windows: Vec::new(),
             shareable_displays: Vec::new(),
             displays_authoritative: false,
         }
+    }
+
+    pub(super) fn remember_source(&mut self, thread: &str, source: &QuoteSource) {
+        self.forget_source(thread);
+        if let (Some(id), Some(app)) = (&source.window_id, &source.app_id)
+            && source.is_native_document()
+            && self
+                .shareable_windows
+                .iter()
+                .any(|window| window.personal && window.id == *id && window.app_id == *app)
+        {
+            self.quote_windows.insert(thread.into(), (id.clone(), app.clone()));
+        }
+    }
+
+    pub(super) fn forget_source(&mut self, thread: &str) {
+        self.quote_windows.remove(thread);
+    }
+
+    pub(super) fn source_window(&self, thread: &str) -> Option<&ShareableWindow> {
+        let (id, app) = self.quote_windows.get(thread)?;
+        self.shareable_windows
+            .iter()
+            .find(|window| window.personal && window.id == *id && window.app_id == *app)
     }
 
     pub(super) fn active_workspace(&self) -> i32 {
@@ -116,6 +143,15 @@ impl Desktop {
     pub(super) fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
         let mut changed = !self.desktop_known;
         self.desktop_known = true;
+        let before = self.quote_windows.len();
+        self.quote_windows.retain(|_, (id, app)| {
+            snapshot.connected
+                && snapshot
+                    .clients
+                    .iter()
+                    .any(|window| window.address == *id && window.class == *app && window.thread.is_none())
+        });
+        changed |= self.quote_windows.len() != before;
         if self.active_workspace != snapshot.workspace {
             self.active_workspace = snapshot.workspace;
             changed = true;
@@ -127,6 +163,7 @@ impl Desktop {
             .map(|c| ShareableWindow {
                 id: c.address.clone(),
                 app_id: c.class.clone(),
+                personal: snapshot.connected && c.thread.is_none(),
                 title: c.title.clone(),
                 workspace: c.workspace.id,
                 output: c.output.clone(),

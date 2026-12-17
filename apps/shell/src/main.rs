@@ -172,8 +172,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 drawer::sync_mark_overlay(model, cx);
             }
             Event::Agent(agent_event) => {
+                let projects = matches!(*agent_event, agent::AgentEvent::Projects(..));
                 if drawer::handle_agent_event(model, *agent_event, cx) {
                     refresh = true;
+                }
+                if projects {
+                    launcher::refresh_entries(model, cx);
                 }
             }
             Event::AsksWaiting(threads) => {
@@ -297,6 +301,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::FolderLaunch(request, result) => {
+                let effects = model.update(cx, |m, _| {
+                    m.agent.handle_intent(AgentIntent::FolderLaunchResult(request, result))
+                });
+                refresh |= drawer::apply_effects_from_app(model, effects, cx);
+            }
             Event::TerminalLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL terminal launched=true"),
                 Err(error) => log::warn!("SHELL terminal launched=false error={error}"),
@@ -316,10 +326,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 for image in gone {
                     cx.drop_image(image, None);
                 }
-                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
-                    let apps = model.read(cx).apps.clone();
-                    let _ = w.update(cx, |v, _, cx| v.set_apps(apps, cx));
-                }
+                launcher::refresh_entries(model, cx);
                 refresh = true;
             }
             Event::Launch(result) => {
@@ -775,6 +782,31 @@ mod tests {
                 agent_surface_moved: |_, _| {},
                 person: "crowbar".into(),
             })
+        })
+    }
+
+    pub(super) fn start_clone(model: &Entity<Model>, cx: &mut gpui::TestAppContext) -> crate::agent::types::CloneJob {
+        use crate::agent::{
+            AgentIntent, ThreadAction,
+            controller::{CloneStep, ProjectPanel},
+        };
+
+        cx.update(|cx| crate::drawer::open_to_target(model, None, "Virtual-1".into(), 1280., cx));
+        model.update(cx, |m, _| {
+            for intent in [
+                AgentIntent::Action(ThreadAction::AddProject),
+                AgentIntent::Action(ThreadAction::CloneProject),
+                AgentIntent::ProjectRemoteChanged("/source/Book.git".into()),
+                AgentIntent::ProjectFolderChanged("/work/Book".into()),
+                AgentIntent::Action(ThreadAction::ReviewClone),
+                AgentIntent::Action(ThreadAction::ConfirmClone),
+            ] {
+                m.agent.handle_intent(intent);
+            }
+            let ProjectPanel::Clone(CloneStep::Running(job)) = &m.agent.project().panel else {
+                panic!("Expected a running clone");
+            };
+            job.clone()
         })
     }
 

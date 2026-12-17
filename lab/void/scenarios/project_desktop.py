@@ -1,0 +1,392 @@
+import json
+import shlex
+import time
+
+import guest
+from desktop_session import drawer_reached_lever_idle, frames_differ
+from scenarios import apps, documents
+from scenarios.agent_threads import StubModelSession
+
+ROOT = '/tmp/crowbar-project-desktop'
+ATLAS = ROOT + '/Atlas'
+FILES = (ATLAS + '/A  B.txt', ATLAS + '/chapter.txt')
+MAPS = ROOT + '/Field Maps'
+BEACON = ROOT + '/Beacon'
+NOTES = BEACON + '/field  notes.txt'
+HELD = 'Private planning for the lighthouse'
+PASSAGE = 'The river flows north'
+REVISION = 'A ferry crosses here'
+TITLE = 'River crossing review'
+OPEN = 'Open Atlas in Files on your workspace'
+MOVE = 'Move the notes editor to workspace 2'
+READ = 'Read the map terminal'
+
+
+def script():
+    return [
+        {'match': READ, 'tool_call': {'name': 'crowbar_read_terminal', 'arguments_file': ROOT + '/read.json'},
+         'after_tool': 'Read result {tool_output}'},
+        {'match': MOVE, 'tool_call': {'name': 'crowbar_windows_move', 'arguments_file': ROOT + '/move.json'},
+         'after_tool': 'Move result {tool_output}'},
+        {'match': OPEN, 'tool_call': {'name': 'crowbar_apps_open_folder', 'arguments': {'path': ATLAS, 'app': 'files'}},
+         'after_tool': 'Open result {tool_output}'},
+    ]
+
+
+def fixture(stub):
+    session = stub.session
+    session.python(f"""
+from pathlib import Path
+for directory in ({ATLAS!r}, {MAPS!r}, {BEACON!r}):
+    Path(directory).mkdir()
+for path in {FILES!r}:
+    Path(path).write_text({stub.clipboard_secret!r})
+Path({NOTES!r}).write_text({PASSAGE!r} + '\\n' + {REVISION!r} + '\\n' + {stub.clipboard_secret!r})
+""", stub.person)
+    apps.write_viewer_fixtures(session, MAPS)
+    projects = {}
+    for path in [ATLAS, BEACON]:
+        saved = stub.lever_surface({'op': 'open-project', 'path': path})
+        session.check('Lever saved the project in ' + path, saved['reply'] == 'project-saved')
+        projects[path] = saved['project']
+    added = stub.lever_surface({'op': 'add-project-folder', 'project': projects[ATLAS], 'path': MAPS})
+    session.check('Only Atlas includes the maps folder',
+                  added['reply'] == 'project-saved' and added['project'] == projects[ATLAS]
+                  and projects[ATLAS] != projects[BEACON])
+    expected = {ATLAS: (projects[ATLAS], [MAPS]), BEACON: (projects[BEACON], [])}
+    session.wait('the shell knows both saved projects and their folders',
+                 lambda: {p['primary']: (p['id'], p.get('folders', []))
+                          for p in session.agent_view().get('projects', [])} == expected)
+    return projects
+
+
+def capture(session, name):
+    previous = None
+
+    def painted():
+        nonlocal previous
+        session.capture('projects-' + name)
+        width, height, rows = guest.png_pixels(session.work / f'projects-{name}.png')
+        if (width, height) != (1280, 960):
+            raise AssertionError(f'Expected 1280 × 960, received {width} × {height}')
+        body = rows[30:]
+        settled = previous and not frames_differ(previous, body)
+        previous = body
+        return settled
+
+    session.wait(name + ' settles', painted, timeout=15)
+
+
+def click(stub, control):
+    stub.click_control(control, click=stub.session.click)
+
+
+def close_drawer(stub):
+    session = stub.session
+    if session.agent_view()['drawer_up']:
+        click(stub, 'close')
+        session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
+
+
+def launcher(stub, query, project, *, pointer=False, stage=None):
+    session = stub.session
+    opens = session.shell_log().count('SHELL launcher open=true')
+    session.key('meta_l')
+    session.wait('Super opens the launcher', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
+    session.type(query)
+    if stage:
+        capture(session, stage)
+    if pointer:
+        session.click(485, 130)
+    else:
+        session.key('ret')
+    return session.wait('the launcher opens the saved project ' + query,
+                        lambda: (v := session.agent_view()) and v.get('inspected_project') == project
+                        and stub.control(v, f'project-files:{project}:0') and v)
+
+
+def open_folder(stub, project, index, app, path, *, keyboard=False):
+    session = stub.session
+    before = {window['address'] for window in session.snapshot()['clients']}
+    if keyboard:
+        for _ in range(2 + 2 * index + (app == 'terminal')):
+            session.key('down')
+        session.key('ret')
+    else:
+        click(stub, f'project-{app}:{project}:{index}')
+    expected = 'foot' if app == 'terminal' else 'com.crowbaros.Files'
+
+    def started():
+        return next((c for c in session.snapshot()['clients']
+                     if c['class'] == expected and c['address'] not in before and not c.get('thread')
+                     and (app == 'terminal' or c['title'] == 'Files — ' + path)), None)
+
+    window = session.wait(f'{app} opens the chosen folder for the person', started)
+    session.wait('the completed launch clears the project menu',
+                 lambda: not session.agent_view().get('inspected_project'))
+    session.wait('the new window has the keyboard', lambda: session.snapshot()['active']['address'] == window['address'])
+    close_drawer(stub)
+    session.wait('the keyboard stays in the new window', lambda: session.snapshot()['active']['address'] == window['address'])
+    if app == 'terminal':
+        result = f'{ROOT}/pwd-{index}'
+        session.type('pwd > ' + result)
+        session.key('ret')
+        actual = session.wait('the terminal writes its working directory',
+                              lambda: session.guest.ssh('cat ' + result, check=False).stdout.strip())
+        session.check('the terminal runs in ' + path, actual == path, actual)
+    return window['address']
+
+
+def in_review(view, folder, project, thread):
+    state = view['state']
+    controls = [c['id'] for c in view['controls']]
+    return (view['drawer_up'] and not state['list_view'] and not state['loading'] and not state['sending']
+            and state.get('cwd') == folder and state['thread'] == thread and not view['draft']
+            and any(p['id'] == project and p['primary'] == folder for p in view.get('projects', []))
+            and ('project:' + project if thread else 'draft-destination') in controls
+            and sum(c.startswith('staged-quote:') for c in controls) == 1 and 'send' in controls)
+
+
+def completed(view, tid, number):
+    state = view['state']
+    return (state['thread'] == tid and len(state['turns']) == number
+            and state['turns'][-1]['state']['kind'] == 'done' and not state['sending']
+            and not any(c['id'] == 'stop' for c in view['controls']))
+
+
+def at_destination(view, folder, project):
+    state = view['state']
+    return (state.get('cwd') == folder and any(t['thread'] == state['thread']
+            and t.get('cwd') == folder and t.get('project') == project for t in state['threads']))
+
+
+def turns(stub):
+    return [r for r in stub.stub_requests() if r['has_tools']]
+
+
+def quoted_only(message, excerpt):
+    return [line for line in message.splitlines() if line.startswith('>')] == ['> ' + line for line in excerpt.splitlines()]
+
+
+def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, pointer=False):
+    session = stub.session
+    before = len(turns(stub))
+    session.check('Ask Agent starts in ' + app, session.snapshot()['active']['address'] == source)
+    session.key('ctrl', 'shift', 'a')
+    session.wait('the quote window takes the keyboard', lambda: not session.snapshot()['active']['address'])
+    session.key('ctrl', 'p')
+    session.type(TITLE if thread else 'new thread in ' + folder.rsplit('/', 1)[1])
+    session.key('ret')
+    session.type('Review the ' + app + ' reference')
+    capture(session, stage + 'a-destination')
+    session.key('ctrl', 'ret')
+    reviewed = session.wait('one quote is staged for the chosen destination',
+                            lambda: (v := session.agent_view()) and in_review(v, folder, projects[folder], thread) and v)
+    prior = len(reviewed['state']['turns'])
+    session.check('review keeps the selected project and sends nothing',
+                  before == len(turns(stub)) and (at_destination(reviewed, folder, projects[folder]) if thread else not prior))
+    capture(session, stage + 'b-review')
+    if app == 'Files':
+        row = next(c['id'] for c in reviewed['controls'] if c['id'].startswith('staged-quote:'))
+        click(stub, row)
+        session.wait('the quote opens for review', lambda: not stub.control(session.agent_view(), row))
+        capture(session, stage + 'c-paths')
+        session.key('esc')
+        session.wait('Escape keeps the quote staged', lambda: stub.control(session.agent_view(), row))
+        session.check('inspecting selected paths sends nothing', before == len(turns(stub)))
+    if pointer:
+        click(stub, 'send')
+    else:
+        session.key('ret')
+    sent = session.wait('the selected thread receives the quote and finishes',
+                        lambda: (v := session.agent_view()) and (tid := v['state']['thread'])
+                        and (not thread or thread == tid) and completed(v, tid, prior + 1)
+                        and at_destination(v, folder, projects[folder]) and stub.control(v, 'quote-window') and v, timeout=60)
+    message = sent['state']['turns'][-1]['message']
+    requests = turns(stub)[before:]
+    session.check('the selected thread received exactly the quoted material from ' + app,
+                  len(requests) == 1 and f'app_id: com.crowbaros.{app}' in message
+                  and f'window id: {source}' in message
+                  and (app != 'Editor' or f'file: {NOTES}:' in message)
+                  and quoted_only(message, excerpt)
+                  and message in requests[0]['prompt'] and not sent['state']['turns'][-1].get('shares'))
+    return sent['state']['thread']
+
+
+def return_to_source(stub, source, *, keyboard=False):
+    session = stub.session
+    if keyboard:
+        session.key('ctrl', 'shift', 'j')
+    else:
+        click(stub, 'quote-window')
+    session.wait('the drawer returns to the exact personal window',
+                 lambda: not session.agent_view()['drawer_up'] and (snap := session.snapshot())
+                 and not snap.get('visiting') and snap['active']['address'] == source)
+
+
+def act(stub, tid, message, *, refuse=None):
+    session = stub.session
+    initial = session.agent_view()
+    count = len(initial['state']['turns']) + 1
+    session.check('the Agent acts in the chosen thread', initial['state']['thread'] == tid and not initial['draft'])
+    session.type(message)
+    session.wait('the composer holds the requested act', lambda: session.agent_view()['draft'] == message)
+    if message == MOVE:
+        time.sleep(5)
+        click(stub, 'send')
+    else:
+        session.key('ret')
+    answered = set()
+
+    def finish():
+        view = session.agent_view()
+        state = view['state']
+        if state['thread'] != tid or len(state['turns']) != count:
+            return None
+        last = state['turns'][-1]
+        if last['state']['kind'] not in ('working', 'done'):
+            raise AssertionError('The scripted desktop action did not finish.')
+        for ask in last.get('requests', []):
+            if ask['state'] == 'waiting' and ask['request'] not in answered:
+                answered.add(ask['request'])
+                click(stub, f"answer:{ask['request']}:once")
+        for ask in last.get('share_requests', []):
+            if ask['state'] == 'waiting' and ask['request'] not in answered:
+                session.check('the share request names the personal map terminal',
+                              bool(refuse) and ask['kind'] == 'use_window' and ask.get('target') == refuse)
+                answered.add(ask['request'])
+                capture(session, '12-share')
+                click(stub, f"share-answer:{ask['request']}:no")
+        return view if completed(view, tid, count) else None
+
+    return session.wait('the Agent finishes ' + message, finish, timeout=60)
+
+
+def refused(view, terminal, requests):
+    state = view['state']
+    turn = state['turns'][-1]
+    shares = turn.get('share_requests', [])
+    results = [r['tool_output'] for r in requests if r['has_tools'] and READ in r['prompt'] and r['tool_output']]
+    return (len(shares) == 1 and shares[0]['state'] == 'answered' and shares[0].get('answer') == 'no'
+            and shares[0]['kind'] == 'use_window' and shares[0].get('target') == terminal
+            and not turn.get('shares') and not state.get('active_allowances') and not state.get('active_uses')
+            and len(results) == 1 and 'chose not to share' in results[0]
+            and all(not r['forbidden_found'] for r in requests)
+            and all(HELD not in text and '<shared-terminal>' not in text
+                    for r in requests for text in [r['prompt'], r['tool_output'] or '', *r['history_tool_outputs']]))
+
+
+def arrange(stub, tid, editor, terminal):
+    session = stub.session
+    for name, args in [('move', {'window': editor, 'workspace': 2}), ('read', {'id': terminal, 'scope': 'visible'})]:
+        session.run(f"printf '%s' {shlex.quote(json.dumps(args))} > {ROOT}/{name}.json")
+    act(stub, tid, OPEN)
+    session.wait('Files opens in the chosen thread without taking the desktop',
+                 lambda: (snap := session.snapshot()) and not snap.get('visiting')
+                 and any(c['thread'] == tid and c['workspace']['id'] == 0
+                         and c['class'] == 'com.crowbaros.Files' and c['title'] == 'Files — ' + ATLAS
+                         for c in snap['clients']))
+    act(stub, tid, MOVE)
+    session.wait('the editor moves without switching the personal workspace',
+                 lambda: (snap := session.snapshot()) and snap['workspace'] == 1
+                 and any(c['address'] == editor and c['workspace']['id'] == 2 for c in snap['clients']))
+    capture(session, '11-arranged')
+    denied = act(stub, tid, READ, refuse=terminal)
+    session.check('the Model saw a refusal and no unshared text, file contents or unpublished draft',
+                  refused(denied, terminal, stub.stub_requests()))
+    capture(session, '13-denied')
+    click(stub, 'agent-workspace')
+    session.wait('the thread opens its own Agent workspace', lambda: session.snapshot().get('visiting') == tid)
+    capture(session, '14-agent-workspace')
+    return_to_source(stub, editor)
+    session.check('the drawer returns to the moved editor in workspace two', session.snapshot()['workspace'] == 2)
+    capture(session, '15-returned')
+
+
+def exercise(stub, projects):
+    session = stub.session
+    atlas, beacon = projects[ATLAS], projects[BEACON]
+    session.key('ctrl', 'l')
+    click(stub, 'new-thread-in:' + beacon)
+    session.wait('a new Beacon draft opens', lambda: session.agent_view()['state'].get('cwd') == BEACON)
+    session.type(HELD)
+    session.wait('the draft is unpublished', lambda: session.agent_view()['draft'] == HELD)
+    close_drawer(stub)
+    opened = launcher(stub, 'atlas', atlas, stage='01-launcher')
+    session.check('inspecting Atlas leaves the Beacon draft alone',
+                  opened['state'].get('cwd') == BEACON and opened['draft'] == HELD and not turns(stub))
+    capture(session, '02-project')
+    files = open_folder(stub, atlas, 0, 'files', ATLAS, keyboard=True)
+    session.key('home')
+    session.key('shift', 'down')
+    capture(session, '03-files')
+    tid = quote(stub, projects, ATLAS, files, 'Files', '\n'.join(FILES), '04', pointer=True)
+    reply = stub.lever_surface({'op': 'rename', 'thread': tid, 'title': TITLE})
+    session.check('the Files thread has a distinct name', reply['reply'] == 'ok')
+    session.wait('the drawer lists the named Files thread',
+                 lambda: any(t['thread'] == tid and t['title'] == TITLE for t in session.agent_view()['state']['threads']))
+    return_to_source(stub, files, keyboard=True)
+
+    launcher(stub, 'field maps', atlas, pointer=True, stage='05-second-folder')
+    open_folder(stub, atlas, 1, 'files', MAPS)
+    capture(session, '06-maps')
+    launcher(stub, 'atlas', atlas)
+    open_folder(stub, atlas, 0, 'terminal', ATLAS)
+    launcher(stub, 'atlas', atlas)
+    terminal = open_folder(stub, atlas, 1, 'terminal', MAPS, keyboard=True)
+    session.type(f'echo {stub.window_secret} ; touch {ROOT}/shown')
+    session.key('ret')
+    session.wait('the map terminal contains an unshared marker',
+                 lambda: session.guest.ssh(f'test -f {ROOT}/shown', check=False).returncode == 0)
+    capture(session, '07-terminal')
+
+    viewer_log = ROOT + '/viewer.log'
+    viewer = documents.open_document(session, 'Viewer', MAPS + '/sample.pdf', viewer_log)
+    session.wait('the first page is displayed', lambda: 'VIEWER page=1' in session.run('cat ' + viewer_log))
+    pdf_tid = quote(stub, projects, ATLAS, viewer, 'Viewer', MAPS + '/sample.pdf', '08')
+    session.check('the Viewer thread starts afresh and names page one',
+                  pdf_tid != tid and 'page: 1' in session.agent_view()['state']['turns'][0]['message'])
+    return_to_source(stub, viewer)
+
+    editor = documents.open_document(session, 'Editor', NOTES, ROOT + '/editor.log')
+    session.key('ctrl', 'home')
+    session.key('shift', 'end')
+    notes = quote(stub, projects, BEACON, editor, 'Editor', PASSAGE, '09', pointer=True)
+    session.check('the Editor thread belongs to the second project', notes not in {tid, pdf_tid})
+    return_to_source(stub, editor, keyboard=True)
+    session.key('ctrl', 'home')
+    session.key('down')
+    session.key('home')
+    session.key('shift', 'end')
+    quote(stub, projects, ATLAS, editor, 'Editor', REVISION, '10', thread=tid)
+    session.check('the Beacon selection reached only the chosen Atlas thread',
+                  len(turns(stub)) == 4 and sum(REVISION in r['prompt'] for r in turns(stub)) == 1
+                  and len(session.agent_view()['state']['threads']) == 3)
+    arrange(stub, tid, editor, terminal)
+    session.key('meta_l', 'spc')
+    session.wait('the drawer reopens in the chosen thread', lambda: session.agent_view()['drawer_up'])
+    session.key('ctrl', 'l')
+    draft = session.wait('the unsent Beacon draft remains available',
+                         lambda: next((c['id'] for c in session.agent_view()['controls'] if c['id'].startswith('draft:')), None))
+    click(stub, draft)
+    session.wait('the original Beacon text and destination are intact',
+                 lambda: (v := session.agent_view()) and v['draft'] == HELD and v['state'].get('cwd') == BEACON
+                 and not v['state']['thread'] and not v['state']['turns']
+                 and not any(c['id'].startswith('staged-quote:') for c in v['controls']))
+    capture(session, '16-original-draft')
+    session.check('all three threads remain and the original draft was never sent',
+                  len(session.agent_view()['state']['threads']) == 3
+                  and all(HELD not in r['prompt'] and not r['forbidden_found'] for r in stub.stub_requests()))
+
+
+def run(session):
+    with StubModelSession(session, ROOT, seed_clipboard=False, rules=script(), forbidden=(HELD,)) as stub:
+        session.key('meta_l', 'spc')
+        session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
+        projects = fixture(stub)
+        stub.write_opencode_cfg(include_spare=False)
+        stub.refresh_lever_models()
+        session.wait('only the scripted local Model is available',
+                     lambda: (v := session.agent_view()) and stub.control(v, 'send')
+                     and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
+        exercise(stub, projects)

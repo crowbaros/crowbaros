@@ -14,7 +14,6 @@ pub(crate) trait ExternalLauncher: Send + Sync {
     fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
 }
 
-/// Production launcher invoking `xdg-open`, `foot`, and `xdg-terminal-exec`.
 #[derive(Default)]
 pub(crate) struct SystemLauncher;
 
@@ -38,24 +37,13 @@ impl ExternalLauncher for SystemLauncher {
     }
 
     fn open_terminal(&self, dir: &Path) -> Result<(), String> {
-        let child = Command::new("foot")
-            .arg("-D")
-            .arg(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .or_else(|_| {
-                Command::new("xdg-terminal-exec")
-                    .current_dir(dir)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-            })
-            .map_err(|e| format!("Could not open terminal: {e}"))?;
-        reap(child);
-        Ok(())
+        crowbar_actions::apps::open_folder(&crowbar_actions::apps::OpenFolderArgs {
+            app: crowbar_actions::apps::FolderApp::Terminal,
+            path: dir.to_str().ok_or("Choose a folder with a displayable path.")?.into(),
+            start_for: None,
+        })
+        .map(|_| ())
+        .map_err(|error| error.message)
     }
 }
 

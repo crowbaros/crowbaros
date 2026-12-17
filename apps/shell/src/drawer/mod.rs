@@ -24,9 +24,10 @@ pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mar
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
 #[cfg(all(test, feature = "gallery"))]
 pub(crate) use render::TRAY_ROWS;
+pub(crate) use render::quote_preview;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_to_target, put_agent_surface_away, put_drawer_away, reconcile_drawer_window,
+    handle_agent_event, open_project, open_to_target, put_agent_surface_away, put_drawer_away, reconcile_drawer_window,
     spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
@@ -632,6 +633,38 @@ impl AgentSurface {
                 }
             });
         }));
+    }
+
+    fn return_to_source(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let Some(source) = m.agent.quote_window().filter(|source| source.id == address) else {
+            return;
+        };
+        if !m.snapshot.connected
+            || m.snapshot.locked
+            || !m
+                .snapshot
+                .clients
+                .iter()
+                .any(|client| client.address == address && client.class == source.app_id && client.thread.is_none())
+        {
+            return;
+        }
+        let compositor = m.compositor.clone();
+        self.put_away(window, cx);
+        compositor.focus_window(address.into());
+    }
+
+    fn return_to_workspace(&self, thread: &str, cx: &App) {
+        let m = self.model.read(cx);
+        if !m.snapshot.locked
+            && !m.agent.state().list_view()
+            && m.agent.state().thread() == Some(thread)
+            && crate::agent_workspaces::thread_has_windows(&m.snapshot, thread)
+        {
+            log::info!("SHELL agent workspace show thread={thread}");
+            m.compositor.show_agent_workspace(thread.into());
+        }
     }
 
     pub(crate) fn near_bottom(&self) -> bool {

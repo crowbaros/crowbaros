@@ -73,7 +73,7 @@ use quotes::{
     QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
     quote_lines, scroll_thumb, tray_height, tray_row_frame, tray_stack, tray_window,
 };
-pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
+pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands, quote_preview};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
@@ -938,6 +938,32 @@ impl Render for AgentSurface {
                     )
                 };
                 if !form_open
+                    && !list_view
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                    && modifiers.control
+                    && modifiers.shift
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !event.is_held
+                    && matches!(key, "j" | "w")
+                {
+                    let agent = &this.model.read(cx).agent;
+                    if key == "j"
+                        && let Some(source) = agent.quote_window()
+                    {
+                        let address = source.id.clone();
+                        cx.stop_propagation();
+                        this.return_to_source(&address, w, cx);
+                    } else if key == "w"
+                        && let Some(thread) = agent.state().thread()
+                    {
+                        this.return_to_workspace(thread, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if !form_open
                     && key == "p"
                     && modifiers.control
                     && !modifiers.platform
@@ -951,7 +977,12 @@ impl Render for AgentSurface {
                     let action = if modifiers.shift && state.thread().is_none() && !state.list_view() {
                         ThreadAction::FindDestination { new_thread: false }
                     } else if modifiers.shift {
-                        ThreadAction::AskChooseProject
+                        state
+                            .threads()
+                            .iter()
+                            .find(|t| !state.list_view() && state.thread() == Some(t.thread.as_str()))
+                            .and_then(|t| t.project.clone())
+                            .map_or(ThreadAction::AskChooseProject, ThreadAction::InspectProject)
                     } else {
                         ThreadAction::AddProject
                     };

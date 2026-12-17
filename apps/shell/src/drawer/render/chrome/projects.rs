@@ -21,6 +21,7 @@ impl ProjectItem {
     fn id(&self) -> String {
         match &self.pick {
             Pick::Source(key) => format!("project-source:{key}"),
+            Pick::Action(ThreadAction::NewInProject(id)) => format!("project-new-thread:{id}"),
             Pick::Action(action) => control_id(action),
         }
     }
@@ -33,6 +34,7 @@ impl ProjectItem {
     ) {
         let agent = &surface.model.read(cx).agent;
         if agent.project().saving
+            || agent.project().opening_folder
             || agent.state().is_busy()
             || (!agent.state().connected() && !agent.project().picking_destination())
         {
@@ -67,10 +69,12 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                 .iter()
                 .filter(|p| {
                     p.name.to_lowercase().contains(&query)
-                        || p.primary.to_lowercase().contains(&query)
-                        || display_folder_path(&p.primary, proj.browse_home.as_deref())
-                            .to_lowercase()
-                            .contains(&query)
+                        || std::iter::once(&p.primary).chain(&p.folders).any(|path| {
+                            path.to_lowercase().contains(&query)
+                                || display_folder_path(path, proj.browse_home.as_deref())
+                                    .to_lowercase()
+                                    .contains(&query)
+                        })
                 })
                 .map(|p| entry(p, ThreadAction::SetDestination(Some(p.id.clone()))))
                 .collect::<Vec<_>>();
@@ -116,18 +120,44 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
             );
             items
         }
-        ProjectPanel::Inspect(id) => proj
-            .get(id)
-            .map(|_| {
+        ProjectPanel::Inspect(id) => {
+            use crowbar_protocol::launcher::FolderApp;
+
+            let Some(project) = proj.get(id) else { return Vec::new() };
+            let mut items = vec![
                 source(
                     "add-folder",
                     "folder-plus",
                     "Add folder",
                     "Include another existing folder",
-                )
-            })
-            .into_iter()
-            .collect(),
+                ),
+                ProjectItem {
+                    glyph: "plus",
+                    name: format!("New thread in {}", project.name),
+                    detail: display_folder_path(&project.primary, proj.browse_home.as_deref()),
+                    pick: Pick::Action(ThreadAction::NewInProject(id.clone())),
+                },
+            ];
+            for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
+                for (app, glyph, name) in [
+                    (FolderApp::Files, "folder", "Open in Files"),
+                    (FolderApp::Terminal, "terminal", "Open terminal here"),
+                ] {
+                    items.push(ProjectItem {
+                        glyph,
+                        name: name.into(),
+                        detail: display_folder_path(path, proj.browse_home.as_deref()),
+                        pick: Pick::Action(ThreadAction::OpenProjectFolder {
+                            project: id.clone(),
+                            index,
+                            path: path.clone(),
+                            app,
+                        }),
+                    });
+                }
+            }
+            items
+        }
         ProjectPanel::Choose { choices, .. } => {
             let mut items = choices
                 .iter()
@@ -224,7 +254,6 @@ impl AgentSurface {
                     (name.clone(), format!("{name}, {}", project.primary))
                 },
             );
-            let help = format!("Change destination · {label} (Ctrl+Shift+P)");
             bar = bar.child(
                 self.button(
                     "draft-destination",
@@ -243,7 +272,10 @@ impl AgentSurface {
                 .child(icon("folder", p.muted, 14.).flex_none())
                 .child(div().min_w_0().text_ellipsis().child(name))
                 .child(icon("chevron-down", p.muted, 12.).flex_none())
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(help.clone(), p)).into()),
+                .tooltip(move |_, cx| {
+                    cx.new(|_| style::Tip::new("Change destination (Ctrl+Shift+P)", p))
+                        .into()
+                }),
             );
         } else if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
@@ -255,6 +287,7 @@ impl AgentSurface {
                     .px(px(6.))
                     .gap(px(6.))
                     .aria_label(label.clone())
+                    .aria_keyshortcuts("Control+Shift+P")
                     .child(icon("folder", p.muted, 14.).flex_none())
                     .child(div().min_w_0().text_ellipsis().child(name))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
@@ -289,6 +322,16 @@ impl AgentSurface {
                     .child(label),
             );
         }
+        if let Some(source) = self.model.read(cx).agent.quote_window() {
+            let address = source.id.clone();
+            let label = format!("Return to {}", source.short_label());
+            bar = bar.child(
+                style::icon_button("quote-window", "reply", label, true, p)
+                    .aria_keyshortcuts("Control+Shift+J")
+                    .child(tracked(&self.frame, "quote-window".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| this.return_to_source(&address, w, cx))),
+            );
+        }
         bar.child(div().flex_1()).child(
             self.button("add-project", "", ThreadAction::AddProject, enabled, p, cx)
                 .flex_none()
@@ -316,7 +359,7 @@ impl AgentSurface {
         let home = proj.browse_home.as_deref();
         let step = self.project_step;
         let query = self.project_search.read(cx).text().to_string();
-        let busy = state.loading() || proj.saving;
+        let busy = state.is_busy() || proj.saving || proj.opening_folder;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
         let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
@@ -826,7 +869,7 @@ impl AgentSurface {
             card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
         }
         let shortcuts: &[&str] = match step {
-            ProjectStep::Sources if inspecting => &["Enter add folder", "Esc back"],
+            ProjectStep::Sources if inspecting => &["↑↓ move", "Enter pick", "Esc back"],
             ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
             ProjectStep::Clone => match &proj.panel {
                 ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],

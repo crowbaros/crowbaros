@@ -169,6 +169,10 @@ def exercise_projects(stub, first):
                             lambda: (v := session.agent_view()) and stub.control(v, 'project-source:add-folder')
                             and any(p['id'] == v.get('inspected_project') and p['primary'] == primary
                                     and p.get('folders', []) == list(folders) for p in v.get('projects', [])) and v)
+        project = view['inspected_project']
+        session.check('the folder actions cover each saved location',
+                      all(stub.control(view, f'project-{app}:{project}:{index}')
+                          for index in range(len(folders) + 1) for app in ('files', 'terminal')))
         session.check('project changes leave the harness idle and create no thread',
                       drawer_reached_lever_idle(view) and not view['state'].get('thread')
                       and not view['state'].get('threads') and not stub.stub_requests())
@@ -194,7 +198,7 @@ def exercise_projects(stub, first):
     go(drawings, drawings + '/Sketches')
     click('project-use-folder')
     extended = details(book, [drawings])
-    folders = frame(session, '01d-folders', previous=folder)
+    folders = frame(session, '01d-folders', previous=folder, min_canvas=0.32)
     click('project-close')
     click('add-project')
     click('project-source:folder')
@@ -300,7 +304,7 @@ def exercise_projects(stub, first):
     session.key('ctrl', 'p')
     click('project:' + catalog[book][0])
     details(book, [drawings])
-    restored = frame(session, '01g-restored', previous=opened)
+    restored = frame(session, '01g-restored', previous=opened, min_canvas=0.32)
     click('project-close')
     wait_control('open-lever-settings')
     return restored

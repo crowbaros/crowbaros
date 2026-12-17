@@ -98,6 +98,17 @@ impl AgentController {
         effects.push(AgentEffect::RefreshWindows);
     }
 
+    pub(crate) fn quote_window(&self) -> Option<&ShareableWindow> {
+        if self.state.list_view() || self.state.is_busy() {
+            return None;
+        }
+        self.desktop.source_window(self.state.thread()?)
+    }
+
+    pub(super) fn forget_quote_window(&mut self, thread: &str) {
+        self.desktop.forget_source(thread);
+    }
+
     pub(super) fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
         let mut changed = self.desktop.apply_desktop_snapshot(snapshot, displays);
         if self.shares.prune_stale_visual_targets(&self.desktop) {

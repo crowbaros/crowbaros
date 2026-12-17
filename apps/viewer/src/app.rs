@@ -602,6 +602,26 @@ impl Viewer {
         })
         .detach();
     }
+    pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
+        let page = match self.document {
+            Some(Document::Pdf(_)) => Some(u32::try_from(self.page + 1).map_err(|_| "Invalid page number.")?),
+            Some(Document::Image(..)) => None,
+            None => return Err("Open a document to quote it.".into()),
+        };
+        let selection = (page.is_some() && self.text && self.text_page == Some(self.page)).then(|| {
+            let input = self.text_field.read(cx);
+            (input.text(), input.selected_range())
+        });
+        crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
+    }
+
+    pub(crate) fn ask_agent(&mut self, _: &AskAgent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
+        crowbar_ui::quote::open(self.quote(cx), cx, |viewer, error| viewer.status = error);
+    }
+
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(Document::Image(loaded, _)) = &self.document else {
             return;

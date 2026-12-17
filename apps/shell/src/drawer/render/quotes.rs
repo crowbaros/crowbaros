@@ -9,14 +9,22 @@ const POPOVER_EST_HEIGHT: f32 = 228.;
 
 /// Compact preview of a quoted excerpt: collapses blank runs and trims to `max_chars`.
 pub(crate) fn preview_snippet(text: &str, max_chars: usize) -> String {
-    let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = compact.chars().count();
-    if count <= max_chars {
-        compact
-    } else {
-        let head: String = compact.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{}…", head.trim_end())
+    quote_preview(text, None, max_chars)
+}
+
+pub(crate) fn quote_preview(text: &str, source: Option<&agent::QuoteSource>, max_chars: usize) -> String {
+    let native = source.filter(|s| s.is_native_document());
+    let compact = match native {
+        Some(s) if s.app_id.as_deref() == Some("com.crowbaros.Files") => text.replace('\n', " · "),
+        Some(_) => text.replace(['\r', '\n'], " "),
+        None => text.split_whitespace().collect::<Vec<_>>().join(" "),
+    };
+    if compact.chars().nth(max_chars).is_none() {
+        return compact;
     }
+    let head: String = compact.chars().take(max_chars.saturating_sub(1)).collect();
+    let head = if native.is_some() { &head } else { head.trim_end() };
+    format!("{head}…")
 }
 
 /// Whether `anchor` vertically intersects `area` (used to hide floating pills scrolled out of view).
@@ -86,7 +94,7 @@ pub(crate) enum QuoteLine {
 /// The two lines of a staged quote's row: what it quotes, and the person's
 /// comment on it, if they made one.
 pub(crate) fn quote_lines(quote: &agent::StagedQuote) -> (QuoteLine, Option<String>) {
-    let words = preview_snippet(&quote.preview, 160);
+    let words = quote_preview(&quote.preview, quote.source.as_ref(), 160);
     let quoted = if words.is_empty() {
         let from = quote.source.clone().unwrap_or_default().card_label();
         QuoteLine::Source(match quote.images.len() {
@@ -797,6 +805,7 @@ impl AgentSurface {
         };
         div()
             .id(SharedString::from(format!("staged-quote-{q_id}")))
+            .child(self.control(format!("staged-quote:{q_id}"), false))
             .map(tray_row_frame)
             .p(px(4.))
             .rounded(px(style::RADIUS_M))
@@ -886,7 +895,7 @@ impl AgentSurface {
             .source
             .as_ref()
             .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
-        let words = preview_snippet(&quote.preview, 420);
+        let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
         let beside = quote.images.len() == 1 && words.is_empty();
         let removable = picture_removable(quote);
         let frame = |image: &agent::StagedImage| {

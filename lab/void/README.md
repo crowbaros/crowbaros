@@ -17,6 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
@@ -210,6 +211,37 @@ Use the full desktop check for requests, locking, two displays and recovery.
 20 threads or 30 projects and 600 threads. Repeat the baseline before
 comparing the list, scrolling, a new draft and its first letter.
 
+### Review projects on the desktop
+
+```sh
+lab/void/desktop_check.py --only project-desktop
+```
+
+The [scenario](scenarios/project_desktop.py) uses two synthetic projects
+and the local scripted Model on one 1280 × 960 display. Lever, OpenCode,
+the launcher, Files, the terminal, Editor and Viewer run in the guest.
+Keep the raw logs local. Open `projects-*.png` in order and compare
+them with `results.json`.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Leave a Beacon draft unsent. Press Super, type Atlas and press Enter. | 01–02 | Both Atlas folders have Files and terminal actions. The draft still belongs to Beacon. |
+| Use Down and Enter to open Files. Select both files with Home and Shift+Down. Press Ctrl+Shift+A, choose a new Atlas thread with Ctrl+P and review it with Ctrl+Enter. | 03–04c | Check **From**, **To** and both paths. Open the staged quote and check the two spaces in `A  B.txt`. Press Escape before clicking Send. Ctrl+Shift+J returns to Files. |
+| Search for Field Maps, click Atlas, open the additional folder and start a terminal in each folder. | 05–07 | Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
+| Quote a PDF in Viewer and selected words in Editor. Choose a new thread each time. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
+| Select a second line in Beacon's Editor and choose River crossing review. | 10a–10b | Check the existing Atlas thread and its earlier message. The source and destination belong to different projects. |
+| Ask the Agent to open Atlas and move Editor. Click **Not now** on the terminal share request. | 11–13 | The Agent has its own Files window. The terminal request names the right window. The answer reports a refusal. |
+| Click the thread's workspace button, return to the source and reopen the saved draft. | 14–16 | Check the Agent's Files window, the same Editor on workspace two and the original Beacon draft with no added quotes. |
+
+Before requesting the window move, stop typing for five seconds and
+click **Send**. Fulcrum leaves the keyboard where it is while the
+person types.
+
+The check matches the saved project IDs and working folders, counts
+requests before and after Send, and checks every scripted Model request
+for the unshared terminal line and unselected file contents. It also
+checks the refusal in the tool result and that no share remains active.
+
 ### Review a thread link
 
 Run `lab/void/desktop_check.py --only thread-links`. The
@@ -307,7 +339,7 @@ tag.
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
 | `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
+| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |

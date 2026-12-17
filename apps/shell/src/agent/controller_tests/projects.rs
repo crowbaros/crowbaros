@@ -10,6 +10,7 @@ fn saved(id: &str, primary: &str) -> ProjectSummary {
         id: id.into(),
         name: "Books".into(),
         primary: primary.into(),
+        folder_identities: Default::default(),
         folders: vec![],
     }
 }
@@ -892,4 +893,310 @@ fn a_project_draft_does_not_fall_back_to_another_harness_after_a_disconnect_or_r
         &effects,
         |c| matches!(c,AgentCommand::Send{project:Some(p),thread:None,instance:Some(id),..} if id=="opencode" && p.id=="one")
     ));
+}
+
+#[test]
+fn folder_actions_only_launch_the_inspected_location_and_leave_other_drafts_and_replies_alone() {
+    use crowbar_protocol::launcher::{FolderApp, FolderLaunch};
+    use crowbar_protocol::lever::DirectoryIdentity;
+
+    let mut ctrl = project_controller();
+    let mut books = saved("one", "/work/Books");
+    books.folders.push("/docs".into());
+    books.folder_identities = [
+        ("/work/Books".into(), DirectoryIdentity("1:2".into())),
+        ("/docs".into(), DirectoryIdentity("1:3".into())),
+    ]
+    .into();
+    ctrl.handle_event(AgentEvent::Projects(vec![books, saved("two", "/other/Books")], None));
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Hold this thought".into()));
+    let before = ctrl.render_snapshot();
+    let launch = |app, index, path: &str| ThreadAction::OpenProjectFolder {
+        project: "one".into(),
+        index,
+        path: path.into(),
+        app,
+    };
+    let files = launch(FolderApp::Files, 0, "/work/Books");
+    let terminal = launch(FolderApp::Terminal, 1, "/docs");
+    let launches = |effects: &[AgentEffect]| {
+        no_start(effects);
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                AgentEffect::OpenFolder(request, folder) => Some((*request, folder.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(launches(&act(&mut ctrl, files.clone())).is_empty());
+    act(&mut ctrl, ThreadAction::InspectProject("one".into()));
+    for stale in [
+        launch(FolderApp::Files, 1, "/work/Books"),
+        launch(FolderApp::Files, 0, "/other/Books"),
+    ] {
+        let effects = act(&mut ctrl, stale);
+        assert!(launches(&effects).is_empty());
+        assert!(!effects.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(false))));
+        assert!(ctrl.project().error.is_some());
+    }
+    let effects = act(&mut ctrl, files.clone());
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(false))));
+    let first = launches(&effects);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0].1,
+        FolderLaunch {
+            app: FolderApp::Files,
+            path: "/work/Books".into(),
+            identity: DirectoryIdentity("1:2".into())
+        }
+    );
+    assert!(ctrl.project().opening_folder);
+    assert!(!ctrl.can_open_project_panel());
+    assert!(launches(&act(&mut ctrl, files)).is_empty());
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    act(&mut ctrl, ThreadAction::InspectProject("one".into()));
+    let second = launches(&act(&mut ctrl, terminal));
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0].1,
+        FolderLaunch {
+            app: FolderApp::Terminal,
+            path: "/docs".into(),
+            identity: DirectoryIdentity("1:3".into())
+        }
+    );
+    let stale = ctrl.handle_intent(AgentIntent::FolderLaunchResult(first[0].0, Err("Stale".into())));
+    assert!(!stale.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(true))));
+    assert!(ctrl.project().opening_folder && ctrl.project().error.is_none());
+    let failure = ctrl.handle_intent(AgentIntent::FolderLaunchResult(second[0].0, Err("Moved".into())));
+    assert!(failure.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(true))));
+    assert_eq!(ctrl.project().error.as_deref(), Some("Moved"));
+    assert!(!ctrl.project().opening_folder);
+    let retry = launches(&act(&mut ctrl, launch(FolderApp::Terminal, 1, "/docs")));
+    let success = ctrl.handle_intent(AgentIntent::FolderLaunchResult(retry[0].0, Ok(())));
+    assert!(!success.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(true))));
+    assert!(!ctrl.project_form_open());
+    assert_eq!(ctrl.current_draft(), "Hold this thought");
+    assert_eq!(ctrl.render_snapshot().active_unsent, before.active_unsent);
+    assert_eq!(ctrl.state().draft_project().unwrap().id, "two");
+}
+
+fn quote_for(target: crate::agent::QuoteTarget) -> AgentIntent {
+    AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
+        target,
+        preview: "Selected paragraph".into(),
+        markdown: "Selected paragraph".into(),
+        is_code: false,
+        code_language: None,
+        comment: "Review this".into(),
+        source: Some(crate::agent::QuoteSource {
+            app_id: Some("com.crowbaros.Editor".into()),
+            file_path: Some("/other/Books/notes.txt".into()),
+            window_id: Some("source".into()),
+            line_start: Some(2),
+            line_end: Some(2),
+            ..Default::default()
+        }),
+        images: Vec::new(),
+    }))
+}
+
+#[test]
+fn a_project_quote_stages_separately_from_the_source_app_and_preserves_each_unpublished_draft() {
+    use crate::agent::{QuoteTarget, slash::Run};
+
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unpublished notes".into()));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    let original = ctrl.render_snapshot().active_unsent.unwrap();
+    let target = QuoteTarget::NewInProject(Box::new(saved("one", "/work/Books")));
+    let choices = ctrl.quote_target_options();
+    assert!(
+        choices
+            .iter()
+            .any(|c| c.target == target && c.title == "New thread in Books" && c.detail == "/work/Books")
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|c| c.target == QuoteTarget::Draft(original.clone()) && c.detail.contains("/other/Books"))
+    );
+    no_start(&ctrl.handle_intent(quote_for(target)));
+    let staged = ctrl.sticky_quote_target().unwrap().to_string();
+    assert_ne!(staged, original);
+    assert_eq!(ctrl.current_draft(), "Unpublished notes");
+    assert_eq!(ctrl.state().cwd(), Some("/other/Books"));
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+    no_start(&act(&mut ctrl, ThreadAction::OpenDraft(staged.clone())));
+    assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    assert_eq!(ctrl.state().pending_mode(), None);
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    let checked = ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    no_start(&checked);
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send {
+        thread: None, project: Some(p), text, ..
+    } if p.id == "one" && p.primary == "/work/Books" && text.contains("Selected paragraph") && text.contains("Review this") && !text.contains("Unpublished"))),
+        "{sent:?}"
+    );
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "sent".into(),
+        turn: 1,
+    });
+    act(&mut ctrl, ThreadAction::OpenDraft(original));
+    assert_eq!(ctrl.current_draft(), "Unpublished notes");
+    assert_eq!(ctrl.state().pending_mode(), Some("full-access"));
+    assert_eq!(ctrl.state().cwd(), Some("/other/Books"));
+    no_start(&ctrl.handle_intent(quote_for(QuoteTarget::NewThread)));
+    let home = ctrl.sticky_quote_target().unwrap().to_string();
+    act(&mut ctrl, ThreadAction::OpenDraft(home));
+    assert!(ctrl.state().draft_project().is_none() && ctrl.state().cwd().is_none());
+}
+
+#[test]
+fn an_older_thread_is_a_distinct_quote_target_and_removed_projects_cannot_receive_a_new_draft() {
+    use crate::agent::QuoteTarget;
+
+    let mut ctrl = project_controller();
+    let mut threads = (0..12)
+        .map(|i| {
+            let mut t = listed_thread(&format!("t-{i}"), "Review", "/work/Books");
+            t.project = Some("one".into());
+            t
+        })
+        .collect::<Vec<_>>();
+    threads[1].archived = true;
+    ctrl.handle_event(AgentEvent::Threads {
+        threads,
+        finished: false,
+    });
+    let choices = ctrl.quote_target_options();
+    assert!(!choices.iter().any(|c| c.target == QuoteTarget::Thread("t-1".into())));
+    let picked = choices
+        .iter()
+        .find(|c| c.target == QuoteTarget::Thread("t-11".into()))
+        .unwrap();
+    assert!(picked.detail.contains("t-11") && picked.detail.contains("Books"));
+    no_start(&ctrl.handle_intent(quote_for(picked.target.clone())));
+    assert_eq!(ctrl.staged_quotes_for_key("t-11"), 1);
+    assert_eq!(ctrl.staged_quotes_for_key("t-0"), 0);
+    let removed = QuoteTarget::NewInProject(Box::new(saved("one", "/work/Books")));
+    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/replaced")], None));
+    assert!(ctrl.handle_intent(quote_for(removed)).is_empty());
+    assert_eq!(ctrl.total_staged_quotes(), 1);
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+}
+
+#[test]
+fn a_clipboard_quote_does_not_return_to_the_document_that_had_focus() {
+    use crate::agent::QuoteTarget;
+    use crate::compositor::{Client, Snapshot, Workspace};
+
+    let mut ctrl = controller_with_two_threads();
+    let editor = Client {
+        address: "source".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.txt".into(),
+        workspace: Workspace { id: 1 },
+        ..Default::default()
+    };
+    ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            connected: true,
+            active: editor.clone(),
+            clients: vec![editor],
+            workspace: 1,
+            ..Default::default()
+        },
+        displays: vec![],
+    });
+    let AgentIntent::AddGlobalQuote(mut quote) = quote_for(QuoteTarget::Thread("t-1".into())) else {
+        unreachable!()
+    };
+    quote.source.as_mut().unwrap().from_clipboard = true;
+    no_start(&ctrl.handle_intent(AgentIntent::AddGlobalQuote(quote)));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text.starts_with("From clipboard:") && !text.contains("notes.txt"))
+    ));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.quote_window().is_none());
+}
+
+#[test]
+fn returning_to_a_sent_quote_uses_its_live_window_even_after_focus_and_workspace_changes() {
+    use crate::agent::QuoteTarget;
+    use crate::compositor::{Client, Snapshot, Workspace};
+
+    let client = |id: &str, workspace| Client {
+        address: id.into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.txt".into(),
+        workspace: Workspace { id: workspace },
+        ..Default::default()
+    };
+    let snapshot = |clients| AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            connected: true,
+            active: client("other", 1),
+            clients,
+            workspace: 1,
+            ..Default::default()
+        },
+        displays: vec![],
+    };
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(snapshot(vec![client("source", 1), client("other", 1)]));
+    no_start(&ctrl.handle_intent(quote_for(QuoteTarget::Thread("t-1".into()))));
+    assert!(ctrl.quote_window().is_none());
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { thread: Some(thread), .. } if thread == "t-1")
+    ));
+    assert!(!sent.iter().any(|e| matches!(e, AgentEffect::SendWithShare { .. })));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert_eq!(ctrl.quote_window().unwrap().id, "source");
+    ctrl.handle_intent(snapshot(vec![client("other", 1), client("source", 3)]));
+    assert_eq!(ctrl.quote_window().unwrap().workspace, 3);
+    assert!(ctrl.active_visual_allowances().is_empty() && ctrl.active_use_allowances().is_empty());
+    act(&mut ctrl, ThreadAction::List);
+    assert!(ctrl.quote_window().is_none());
+    act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    ctrl.handle_event(
+        crate::agent::wire::parse_agent_event(&serde_json::json!({
+            "reply":"resumed","thread":"t-1","turns":[]
+        }))
+        .unwrap(),
+    );
+    assert_eq!(ctrl.quote_window().unwrap().id, "source");
+    ctrl.handle_intent(snapshot(vec![client("other", 1)]));
+    assert!(ctrl.quote_window().is_none());
+    ctrl.handle_intent(snapshot(vec![client("source", 1)]));
+    assert!(ctrl.quote_window().is_none());
+    let mut occupied = client("source", 2);
+    occupied.thread = Some("t-2".into());
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(snapshot(vec![occupied]));
+    ctrl.handle_intent(quote_for(QuoteTarget::Thread("t-1".into())));
+    ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.quote_window().is_none());
+    ctrl.handle_intent(snapshot(vec![client("source", 2)]));
+    assert!(ctrl.quote_window().is_none());
 }

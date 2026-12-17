@@ -304,11 +304,6 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/studio-settings", "base/helpers"],
     },
     OutsideInterface {
-        name: "foot",
-        spelled_by: &[],
-        started_by: &["apps/files"],
-    },
-    OutsideInterface {
         name: "gdbus",
         spelled_by: &[],
         started_by: &["base/launcher"],
@@ -365,11 +360,6 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "xdg-open",
-        spelled_by: &[],
-        started_by: &["apps/files"],
-    },
-    OutsideInterface {
-        name: "xdg-terminal-exec",
         spelled_by: &[],
         started_by: &["apps/files"],
     },

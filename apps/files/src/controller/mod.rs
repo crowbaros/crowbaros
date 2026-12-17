@@ -878,6 +878,18 @@ impl FilesController {
         }
     }
 
+    pub(crate) fn quote(&self) -> Result<crowbar_ui::quote::QuoteRequest, String> {
+        let pane = self.pane();
+        if pane.location.is_trash() || pane.loading {
+            return Err("Choose a file or folder in an open location.".into());
+        }
+        let entries = pane.selected_entries();
+        if entries.is_empty() {
+            return crowbar_ui::quote::paths("com.crowbaros.Files", pane.location.directory());
+        }
+        crowbar_ui::quote::paths("com.crowbaros.Files", entries.iter().map(|entry| entry.path.as_path()))
+    }
+
     pub(crate) fn open_terminal_here(&mut self) -> LaunchJob {
         let dir = self
             .pane()

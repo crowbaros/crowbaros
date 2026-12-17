@@ -510,11 +510,11 @@ impl AgentSurface {
         if let Some(thread) = workspace_thread {
             bar = bar.child(
                 style::icon_button("agent-workspace", "display", "Go to the Agent's workspace", true, p)
+                    .aria_keyshortcuts("Control+Shift+W")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(tracked(&self.frame, "agent-workspace".into(), false))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        log::info!("SHELL agent workspace show thread={thread}");
-                        this.model.read(cx).compositor.show_agent_workspace(thread.clone());
+                        this.return_to_workspace(&thread, cx);
                     })),
             );
         }

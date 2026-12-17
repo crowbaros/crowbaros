@@ -244,12 +244,7 @@ impl AgentController {
             | ThreadAction::InspectProject(_)
             | ThreadAction::AskChooseProject
             | ThreadAction::AskMakeProject => {
-                if !self.state.connected()
-                    || self.project.saving
-                    || self.confirm_delete()
-                    || self.confirm_promotion()
-                    || self.state.task_parent().is_some()
-                {
+                if !self.can_open_project_panel() {
                     return false;
                 }
                 let panel = match action {
@@ -285,6 +280,16 @@ impl AgentController {
                 self.fetches.picker_put_away();
                 self.state.clear_error();
                 self.project.open(panel, effects);
+            }
+            ThreadAction::OpenProjectFolder {
+                project,
+                index,
+                path,
+                app,
+            } => {
+                if self.state.connected() {
+                    self.project.open_folder(project, index, path, app, effects);
+                }
             }
             ThreadAction::ChooseProject(project) => self.project.choose(project, &self.state, effects),
             ThreadAction::ReviewClone => self.project.review_clone(effects),

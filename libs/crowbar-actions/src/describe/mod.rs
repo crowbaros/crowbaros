@@ -105,11 +105,12 @@ pub enum ActionId {
     ThemeInstall,
     ThemeDownload,
     ThemeUpdate,
+    AppsOpenFolder,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 70;
+    pub const COUNT: usize = 71;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -183,6 +184,7 @@ impl ActionId {
         Self::ThemeInstall,
         Self::ThemeDownload,
         Self::ThemeUpdate,
+        Self::AppsOpenFolder,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -258,6 +260,7 @@ impl ActionId {
             Self::ThemeInstall => 67,
             Self::ThemeDownload => 68,
             Self::ThemeUpdate => 69,
+            Self::AppsOpenFolder => 70,
         }
     }
 
@@ -271,7 +274,7 @@ impl ActionId {
             | Self::AppearancePin
             | Self::AppearanceRestore
             | Self::AppearanceRemove => "appearance",
-            Self::AppsList | Self::AppsStart => "apps",
+            Self::AppsList | Self::AppsStart | Self::AppsOpenFolder => "apps",
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
@@ -333,6 +336,7 @@ impl ActionId {
             | Self::VendorAppsList
             | Self::ThemeList => "list",
             Self::AppsStart | Self::ServicesStart => "start",
+            Self::AppsOpenFolder => "open-folder",
             Self::ServicesStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
@@ -435,6 +439,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::AppsList => apps_windows::describe(id, apps_windows::Action::AppsList),
         ActionId::AppsStart => apps_windows::describe(id, apps_windows::Action::AppsStart),
+        ActionId::AppsOpenFolder => apps_windows::describe(id, apps_windows::Action::AppsOpenFolder),
         ActionId::WindowsList => apps_windows::describe(id, apps_windows::Action::WindowsList),
         ActionId::WorkspacesShow => apps_windows::describe(id, apps_windows::Action::WorkspacesShow),
         ActionId::WindowsMove => apps_windows::describe(id, apps_windows::Action::WindowsMove),

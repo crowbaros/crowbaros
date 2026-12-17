@@ -466,7 +466,8 @@ impl Composer {
                     self.allocate_unsent()
                 }
             }
-            QuoteTarget::NewThread => self.allocate_unsent(),
+            QuoteTarget::NewThread => self.new_quoted_draft(None),
+            QuoteTarget::NewInProject(project) => self.new_quoted_draft(Some(*project)),
         };
         let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());
         self.quotes.entry(key.clone()).or_default().push(StagedQuote {
@@ -490,6 +491,20 @@ impl Composer {
 }
 
 impl Composer {
+    fn new_quoted_draft(&mut self, project: Option<crowbar_protocol::lever::ProjectSummary>) -> String {
+        let id = self.allocate_unsent();
+        self.unsent_threads.insert(
+            0,
+            UnsentThreadDraft {
+                destination_chosen: project.is_some(),
+                project,
+                id: id.clone(),
+                ..Default::default()
+            },
+        );
+        id
+    }
+
     fn ensure_unsent_row(&mut self, state: &AgentState, id: &str, fallback_title: Option<String>) {
         if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
             if existing.fallback_title.is_none() {
@@ -822,6 +837,8 @@ pub(crate) fn compose_message_with_quotes(quotes: &[StagedQuote], draft: &str) -
             None
         } else if quote.is_code {
             Some(quote.markdown.trim_end().to_string())
+        } else if quote.source.as_ref().is_some_and(QuoteSource::is_native_document) {
+            Some(blockquote_lines(&quote.markdown))
         } else {
             Some(blockquote_lines(quote.markdown.trim_end()))
         };

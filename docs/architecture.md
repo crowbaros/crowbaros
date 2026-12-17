@@ -862,6 +862,21 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **Opening a project folder is a desktop action.** Lever supplies the
+  saved paths and their directory identities with each project. The
+  shell checks the selected project and folder against that list.
+  `apps open-folder` rechecks the path and identity in the account that
+  starts Files or the terminal. Starts for the person go through Base's
+  launcher. A thread's own starts stay on its Wayland socket and in its
+  control group. Neither opening a folder nor arranging its windows
+  authorizes reading the person's window contents.
+- **The shell owns a quote's destination.** Files, Editor and Viewer
+  provide selected paths or text over the quote intake socket. The shell
+  shows the source and a separate choice of project, draft or thread.
+  It checks that choice against the current list before staging. Only
+  Send delivers it. A link back to the source is local to the shell
+  session and follows a successful send to that thread. It needs a
+  matching personal window ID and app and grants no access to contents.
 - **Lever prepares its own [managed copies](../lever/README.md#create-project-copy-project-copies-cancel-project-copy).**
   The person chooses one registered folder. A bounded worker verifies
   its identity and builds a private directory in Lever's state. Ordinary

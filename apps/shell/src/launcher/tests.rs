@@ -482,7 +482,7 @@ fn empty_search_and_math_errors_can_be_edited_and_only_a_result_copies(cx: &mut 
     win.simulate_input("missing");
     win.simulate_keystrokes("enter pagedown shift-f10");
     let empty = crowbar_ui::assert_window_tree(&mut win);
-    assert!(empty.find(gpui::Role::Status, "No applications found").is_some());
+    assert!(empty.find(gpui::Role::Status, "No results found").is_some());
     assert!(empty.controls.iter().all(|c| c.role != gpui::Role::ListBoxOption));
     let clear = control_center(&mut win, gpui::Role::Button, "Clear search");
     win.simulate_click(clear, Default::default());
@@ -649,4 +649,98 @@ fn spelling_skips_launcher_search_and_calculations(cx: &mut gpui::TestAppContext
             })
             .unwrap();
     }
+}
+
+#[gpui::test]
+fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retargeting_a_draft(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, controller::ProjectPanel};
+    use crowbar_protocol::lever::ProjectSummary;
+
+    let (model, handle, mut win) = opened(cx);
+    let books = |id: &str, primary: &str, folders| ProjectSummary {
+        id: id.into(),
+        name: "Books".into(),
+        primary: primary.into(),
+        folders,
+        folder_identities: Default::default(),
+    };
+    model.update(cx, |m, _| {
+        m.agent = crate::agent::connected_controller();
+        m.agent.handle_event(AgentEvent::Projects(
+            vec![
+                books("one", "/work/Books", vec!["/docs/Notes".into()]),
+                books("two", "/other/Books", vec![]),
+            ],
+            None,
+        ));
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::NewInProject("two".into())));
+        m.agent
+            .handle_intent(AgentIntent::DraftChanged("A separate draft".into()));
+    });
+    cx.update(|cx| super::refresh_entries(&model, cx));
+    win.simulate_input("project notes");
+    win.simulate_keystrokes("shift-f10");
+    handle
+        .read_with(cx, |view, _| {
+            assert!(view.menu.is_none());
+            assert_eq!(view.matches.len(), 1);
+            assert_eq!(view.selected_app().unwrap().name, "work/Books");
+        })
+        .unwrap();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_none());
+        assert!(m.agent_window.is_some());
+        assert_eq!(m.agent.project().panel, ProjectPanel::Inspect("one".into()));
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "two");
+        assert_eq!(m.agent.current_draft(), "A separate draft");
+    });
+    cx.update(|cx| toggle(model.clone(), cx));
+    win.simulate_input("Books");
+    win.run_until_parked();
+    let at = control_center(&mut win, gpui::Role::ListBoxOption, "other/Books");
+    win.simulate_click(at, Default::default());
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.agent.project().panel.clone()),
+        ProjectPanel::Inspect("two".into())
+    );
+}
+
+#[gpui::test]
+fn choosing_a_project_in_the_launcher_cannot_cancel_a_running_clone(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+
+    cx.update(crowbar_ui::bind_text_input_keys);
+    cx.update(crate::ui::bind_keys);
+    let model = test_model(Vec::new(), cx);
+    model.update(cx, |m, _| {
+        m.agent = crate::agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&json!({"event":"projects","projects":[
+                {"id":"notes","name":"Notes","primary":"/work/Notes"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    let job = crate::tests::start_clone(&model, cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    let mut win = gpui::VisualTestContext::from_window(*kept_handle(&model, cx), cx);
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    win.run_until_parked();
+    win.simulate_input("Notes");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(!job.cancelled());
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(gpui::Role::Alert, "Projects are unavailable. Check the Agent drawer.")
+            .is_some()
+    );
 }

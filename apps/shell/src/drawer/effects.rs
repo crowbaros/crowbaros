@@ -76,6 +76,7 @@ pub(super) enum ShellEffect {
         answer: String,
     },
     LaunchSignIn(Option<String>),
+    OpenFolder(u64, crowbar_protocol::launcher::FolderLaunch),
     LaunchSettings {
         page: Option<String>,
     },
@@ -155,6 +156,9 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             answer,
         })),
         AgentEffect::LaunchSignIn(instance) => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn(instance))),
+        AgentEffect::OpenFolder(request, folder) => {
+            RoutedEffect::Shell(Box::new(ShellEffect::OpenFolder(request, folder)))
+        }
         AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
         AgentEffect::OpenFile(path) => RoutedEffect::Shell(Box::new(ShellEffect::OpenFile(path))),
         AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
@@ -538,6 +542,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
             };
             launcher.launch_agent_sign_in(instance.as_deref(), compositor, tx);
+            false
+        }
+        ShellEffect::OpenFolder(request, folder) => {
+            let m = model.read(cx);
+            m.launcher_client
+                .open_folder(request, folder, m.compositor.clone(), m.tx.carrying());
             false
         }
         ShellEffect::LaunchSettings { page } => {

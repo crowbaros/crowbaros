@@ -401,6 +401,23 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Opening folders from Files and the Agent's surface",
+        actions: &["AppsOpenFolder"],
+        required_calls: &[
+            ("apps/files/src/launcher.rs", &["crowbar_actions::apps::open_folder"]),
+            (
+                "apps/shell/src/launcher_client.rs",
+                &["crowbar_actions::apps::open_folder_at"],
+            ),
+        ],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/files/src", "apps/shell/src"]),
+            &["Command::new(\"foot\")", "xdg-terminal-exec"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Create a theme from Files",
         actions: &["AppsStart"],
         required_calls: &[("apps/files/src/launcher.rs", &["crowbar_actions::apps::start"])],

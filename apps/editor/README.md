@@ -5,6 +5,11 @@ opens an empty document. Files and other desktop clients can use `xdg-open`
 for plain text, Markdown, and JSON. Editor reads UTF-8 regular files up to
 32 MiB. A dot beside a tab name marks unsaved edits.
 
+Use **Ask Agent** to quote selected text, including unsaved edits.
+With no selection or in Markdown preview, Editor offers the saved file's
+path. Check **To** in the [quote window](../shell/README.md#ask-agent)
+before staging. Editor keeps the selection and leaves the file alone.
+
 | Keys | Action |
 | --- | --- |
 | Ctrl+N, Ctrl+O | Create a tab, or choose a document in Files |
@@ -18,6 +23,7 @@ for plain text, Markdown, and JSON. Editor reads UTF-8 regular files up to
 | Ctrl+F | Find text, then Enter or Shift+Enter to move between matches |
 | Ctrl+H | Type the search text, press Enter, type its replacement, then press Enter to replace the next match |
 | Ctrl+G | Go to a line by its one-based number |
+| Ctrl+Shift+A | Ask Agent about a selection or file |
 | Ctrl+Shift+P | Switch between the buffer and Markdown preview |
 | Alt+L, Alt+Z | Toggle line numbers or soft wrap |
 | Esc | Cancel a prompt |

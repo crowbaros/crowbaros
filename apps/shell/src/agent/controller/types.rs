@@ -100,6 +100,7 @@ pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
 /// One live non-Agent window available for visual sharing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ShareableWindow {
+    pub(crate) personal: bool,
     pub(crate) id: String,
     pub(crate) app_id: String,
     pub(crate) title: String,
@@ -169,6 +170,12 @@ pub(crate) enum ThreadAction {
     CancelClone,
     OpenClone,
     InspectProject(String),
+    OpenProjectFolder {
+        project: String,
+        index: usize,
+        path: String,
+        app: crowbar_protocol::launcher::FolderApp,
+    },
     AskChooseProject,
     ChooseProject(Option<String>),
     AskMakeProject,
@@ -294,6 +301,17 @@ pub(crate) struct QuoteSource {
 }
 
 impl QuoteSource {
+    pub(crate) fn is_native_document(&self) -> bool {
+        !self.from_clipboard && self.app_id.as_deref().is_some_and(Self::is_document_app)
+    }
+
+    pub(crate) fn is_document_app(app: &str) -> bool {
+        matches!(
+            app,
+            "com.crowbaros.Files" | "com.crowbaros.Editor" | "com.crowbaros.Viewer"
+        )
+    }
+
     fn app_label(&self) -> Option<String> {
         let raw = sanitize_single_line(self.app_id.as_deref()?);
         if raw.is_empty() {
@@ -330,13 +348,17 @@ impl QuoteSource {
         (!stripped.is_empty()).then(|| stripped.to_string())
     }
 
+    pub(crate) fn displayable_file_path(path: &str) -> bool {
+        !path.trim().is_empty() && path.chars().count() <= MAX_PATH_CHARS && !path.chars().any(char::is_control)
+    }
+
     fn clean_file_ref(&self) -> Option<String> {
         use std::fmt::Write as _;
-        let path = sanitize_single_line(self.file_path.as_deref()?);
-        if path.is_empty() {
-            return None;
-        }
-        let mut out = truncate_chars(&path, MAX_PATH_CHARS);
+        let mut out = self
+            .file_path
+            .as_deref()
+            .filter(|p| Self::displayable_file_path(p))?
+            .to_owned();
         if let Some(start) = self.line_start.filter(|&n| n > 0) {
             match self.line_end.filter(|&end| end > start) {
                 Some(end) => {
@@ -352,7 +374,7 @@ impl QuoteSource {
 
     fn file_card_detail(&self) -> Option<String> {
         use std::fmt::Write as _;
-        let path = sanitize_single_line(self.file_path.as_deref()?);
+        let path = self.file_path.as_deref().filter(|p| Self::displayable_file_path(p))?;
         let trimmed = path.trim_end_matches('/');
         if trimmed.is_empty() {
             return None;
@@ -372,6 +394,19 @@ impl QuoteSource {
             let _ = write!(out, " p.{page}");
         }
         Some(out)
+    }
+
+    pub(crate) fn review_label(&self) -> String {
+        if self.is_native_document()
+            && let Some(path) = self.clean_file_ref()
+            && let Some(app) = self.app_label()
+        {
+            return match self.page.filter(|&n| n > 0) {
+                Some(page) => format!("{app}\n{path} p.{page}"),
+                None => format!("{app}\n{path}"),
+            };
+        }
+        self.card_label()
     }
 
     pub(crate) fn card_label(&self) -> String {
@@ -510,6 +545,15 @@ pub(crate) enum QuoteTarget {
     Thread(String),
     Draft(String),
     NewThread,
+    NewInProject(Box<crowbar_protocol::lever::ProjectSummary>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuoteChoice {
+    pub(crate) target: QuoteTarget,
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(super) project: Option<String>,
 }
 
 /// Payload for staging a global quote (with optional external source and images).
@@ -539,7 +583,7 @@ pub(crate) struct StagedQuote {
 }
 
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UnsentThreadDraft {
     pub(crate) destination_chosen: bool,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
@@ -718,6 +762,7 @@ pub(crate) enum AgentIntent {
     /// A pick made in that picker. What the message box holds stays.
     Pick(Run),
     SignInLaunchResult(Result<(), String>),
+    FolderLaunchResult(u64, Result<(), String>),
     /// Fulcrum reported the current set of live thread Allowances.
     #[cfg(any(test, feature = "gallery"))]
     SharesChanged(Vec<ShareAllowance>),
@@ -883,6 +928,7 @@ pub(crate) enum AgentEffect {
         answer: String,
     },
     LaunchSignIn(Option<String>),
+    OpenFolder(u64, crowbar_protocol::launcher::FolderLaunch),
     LaunchSettings {
         page: Option<String>,
     },

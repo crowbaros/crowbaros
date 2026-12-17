@@ -20,7 +20,7 @@ use crate::appearance::{
     ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
     WallpaperSetArgs,
 };
-use crate::apps::{self, AppsListArgs, AppsStartArgs};
+use crate::apps::{self, AppsListArgs, AppsStartArgs, OpenFolderArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
 use crate::error::ActionError;
@@ -411,6 +411,11 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for apps list: {e}")))?;
             let result = apps::list();
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::AppsOpenFolder => {
+            let parsed: OpenFolderArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for apps open-folder: {e}")))?;
+            serde_json::to_value(apps::open_folder(&parsed)?).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::AppsStart => {
             let parsed: AppsStartArgs = serde_json::from_value(args)

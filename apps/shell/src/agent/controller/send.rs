@@ -5,6 +5,25 @@ use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
 impl AgentController {
+    pub(super) fn take_sent_quotes(&mut self, thread: &str) -> Option<(String, Vec<u64>)> {
+        let submitted_quotes = self.composer.submitted_quotes.take();
+        if let Some((key, ids)) = &submitted_quotes
+            && let Some(source) = self
+                .composer
+                .quotes
+                .get(key)
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter(|quote| ids.contains(&quote.id))
+                .filter_map(|quote| quote.source.as_ref())
+                .find(|source| source.is_native_document())
+        {
+            self.desktop.remember_source(thread, source);
+        }
+        submitted_quotes
+    }
+
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
         self.composer.said_of = Some(self.composer.current_draft.clone());
         self.state.show_error(why);

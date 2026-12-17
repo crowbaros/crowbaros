@@ -329,6 +329,15 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                     this.open_quick_preview_for(e_preview.clone(), cx);
                 })),
             )
+            .when(app.picker.is_none(), |menu| {
+                menu.child(
+                    row("ctx-ask-agent", "Ask Agent", "Ctrl+Shift+A")
+                        .role(gpui::Role::Button)
+                        .aria_label("Ask Agent")
+                        .aria_keyshortcuts("Control+Shift+A")
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_agent(cx))),
+                )
+            })
             .when_some(ctrl.theme_picture(app.picker.is_some()), |menu, shown| {
                 menu.child(
                     row("ctx-theme", "Create theme…", "Ctrl+Shift+P")
@@ -749,6 +758,7 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("Ctrl+Alt+W", "Follow theme wallpaper"),
         ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),
         ("Alt+Enter", "Context menu"),
+        ("Ctrl+Shift+A", "Ask Agent about selected paths"),
         ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),
     ];
     let mut rows = div().flex().flex_col().gap(px(6.));

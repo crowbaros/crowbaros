@@ -72,11 +72,14 @@ fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart()
     assert_eq!(fs::read_dir(&first).unwrap().count(), 3);
     assert_eq!(fs::read_dir(&art).unwrap().count(), 0);
     let saved = ask_lever(&mut person, json!({"op":"projects"}));
+    let identity = |path: &Path| DirectoryIdentity::from(&fs::metadata(path).unwrap());
     assert_eq!(
         saved["projects"],
         json!([
-            {"id":id,"name":"Book","primary":first,"folders":[art]},
-            {"id":created["project"],"name":"Book","primary":second}
+            {"id":id,"name":"Book","primary":first,"folders":[art],
+             "folder_identities":{(first.to_str().unwrap()):identity(&first),(art.to_str().unwrap()):identity(&art)}},
+            {"id":created["project"],"name":"Book","primary":second,
+             "folder_identities":{(second.to_str().unwrap()):identity(&second)}}
         ])
     );
     lever.signal(libc::SIGTERM);
@@ -141,7 +144,8 @@ fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
     let projects = ask_lever(&mut drawer, json!({"op":"projects"}));
     assert_eq!(
         projects["projects"],
-        json!([{"id":saved["project"],"name":"Book","primary":target}])
+        json!([{"id":saved["project"],"name":"Book","primary":target,
+                "folder_identities":{(target.to_str().unwrap()):identity}}])
     );
     assert!(threads(&mut drawer).is_empty());
     lever.signal(libc::SIGTERM);

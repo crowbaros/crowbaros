@@ -2405,6 +2405,44 @@ fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_
 }
 
 #[test]
+fn a_clipboard_quote_with_files_focused_is_not_a_list_of_paths() {
+    let source = agent::QuoteSource {
+        app_id: Some("com.crowbaros.Files".into()),
+        from_clipboard: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::quotes::quote_preview("  Two\n  lines  ", Some(&source), 220),
+        "Two lines"
+    );
+}
+
+#[test]
+fn the_tray_and_open_card_preserve_native_paths_and_selected_text() {
+    use super::{QuoteLine, quote_lines, quotes::quote_preview};
+
+    for (app, text, expected) in [
+        ("Files", "/work/A  B.txt\n/work/C.txt ", "/work/A  B.txt · /work/C.txt "),
+        ("Editor", "A  B\nC ", "A  B C "),
+        ("Viewer", "A  B", "A  B"),
+    ] {
+        let mut quote = staged_quote(text, "Check   both", 0);
+        quote.source = Some(agent::QuoteSource {
+            app_id: Some(format!("com.crowbaros.{app}")),
+            ..Default::default()
+        });
+        assert_eq!(
+            quote_lines(&quote),
+            (QuoteLine::Excerpt(format!("“{expected}”")), Some("Check both".into()))
+        );
+        for limit in [220, 420] {
+            assert_eq!(quote_preview(&quote.preview, quote.source.as_ref(), limit), expected);
+        }
+        assert_eq!(quote_preview("Δ  B file.txt", quote.source.as_ref(), 4), "Δ  …");
+    }
+}
+
+#[test]
 fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_of_the_surface() {
     use super::{picture_column, picture_size, scroll_thumb, tray_height};
     use crate::drawer::selection::crop_to_shape;

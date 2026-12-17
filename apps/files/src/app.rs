@@ -680,6 +680,18 @@ impl FilesApp {
         cx.notify();
     }
 
+    pub(crate) fn ask_agent(&mut self, cx: &mut Context<Self>) {
+        if self.picker.is_some() || self.controller.prompt.is_some() {
+            return;
+        }
+        let quote = self.controller.quote();
+        self.dismiss_overlay(cx);
+        crowbar_ui::quote::open(quote, cx, |app, error| {
+            app.controller.status = None;
+            app.controller.error = Some(error);
+        });
+    }
+
     pub(crate) fn open_terminal_here(&mut self, cx: &mut Context<Self>) {
         let job = self.controller.open_terminal_here();
         self.spawn_launch(job, cx);
@@ -1448,6 +1460,7 @@ impl FilesApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal_here(cx)))
+            .on_action(cx.listener(|this, _: &crate::AskAgent, _, cx| this.ask_agent(cx)))
             .on_action(cx.listener(|this, _: &OpenContextMenu, _, cx| {
                 if let Some(entry) = this.controller.pane().selected_entry().cloned() {
                     this.controller.show_context_menu(entry);

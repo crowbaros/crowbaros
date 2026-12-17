@@ -767,6 +767,7 @@ mod tests {
             id: "p-1".into(),
             name: "crowbaros".into(),
             primary: "/home/crowbar/Code/crowbaros".into(),
+            folder_identities: Default::default(),
             folders: vec![],
         };
         let row = thread_row(
@@ -812,6 +813,7 @@ mod tests {
             id: path.into(),
             name: "Manuscript".into(),
             primary: path.into(),
+            folder_identities: Default::default(),
             folders: Vec::new(),
         });
         assert_eq!(project_name(&saved[0], &saved), "notes/Folders/Manuscript");
@@ -827,6 +829,7 @@ mod tests {
             id: folder.into(),
             name: name.into(),
             primary: format!("/work/{folder}/{name}"),
+            folder_identities: Default::default(),
             folders: Vec::new(),
         });
         for project in &saved {
@@ -849,6 +852,7 @@ mod tests {
             id: id.into(),
             name: "Site".into(),
             primary: format!("/{id}/site"),
+            folder_identities: Default::default(),
             folders: vec!["/srv/site".into()],
         });
         terminal.project = Some("p-2".into());

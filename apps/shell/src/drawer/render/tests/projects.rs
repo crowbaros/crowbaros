@@ -285,9 +285,14 @@ fn a_short_drawer_keeps_the_keyboard_row_visible_when_entering_and_leaving_long_
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    let projects: Vec<_> = (0..24)
+    let mut projects: Vec<_> = (0..24)
         .map(|i| json!({"id":format!("p-{i}"), "name":"Books", "primary":format!("/work/collection-{i}/Books")}))
         .collect();
+    projects[23]["folders"] = json!(
+        (0..12)
+            .map(|i| format!("/work/collection-23/Book {i}/Chapters/Maps"))
+            .collect::<Vec<_>>()
+    );
     deliver(&view, win, json!({"reply":"projects","projects":projects}));
     let visible = |win: &mut VisualTestContext, control: &str| {
         win.update(gpui::Window::simulate_next_frame);
@@ -321,6 +326,12 @@ fn a_short_drawer_keeps_the_keyboard_row_visible_when_entering_and_leaving_long_
     }));
     win.simulate_keystrokes("enter");
     visible(win, "project-source:add-folder");
+    win.simulate_keystrokes("up");
+    visible(win, "project-terminal:p-23:12");
+    win.simulate_keystrokes("up");
+    visible(win, "project-files:p-23:12");
+    win.simulate_keystrokes("down down down");
+    visible(win, "project-new-thread:p-23");
     win.simulate_keystrokes("escape");
     visible(win, "project-source:folder");
     win.simulate_keystrokes("enter");
@@ -594,6 +605,10 @@ fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(c
     win.simulate_input("books");
     assert!(has(win, Role::Button, "Books, /other/Books"));
     assert!(has(win, Role::Button, "Books, /work/Books"));
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("/DOCS");
+    assert!(has(win, Role::Button, "Books, /work/Books"));
+    assert!(!has(win, Role::Button, "Books, /other/Books"));
     click_drawer_control(&view, win, "destination:one");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().cwd(), Some("/work/Books")));
     win.simulate_keystrokes("ctrl-shift-p");
@@ -610,4 +625,159 @@ fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(c
         model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
         "Keep this text"
     );
+}
+
+#[gpui::test]
+fn project_folder_controls_expose_both_locations_to_keyboard_and_pointer(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_input("Keep me");
+    win.simulate_keystrokes("ctrl-p down down down enter");
+    for path in ["/work/Books", "/docs"] {
+        for name in ["Open in Files", "Open terminal here"] {
+            assert!(has(win, Role::Button, &format!("{name}, {path}")));
+        }
+    }
+    win.simulate_keystrokes("up enter");
+    model.read_with(win, |m, _| {
+        assert!(m.agent.project().error.is_some());
+        assert!(!m.agent.project().opening_folder);
+        assert_eq!(m.agent.current_draft(), "Keep me");
+    });
+    win.simulate_keystrokes("escape down down down enter");
+    click_drawer_control(&view, win, "project-files:one:0");
+    assert!(model.read_with(win, |m, _| m.agent.project().error.is_some()));
+    click_drawer_control(&view, win, "project-new-thread:one");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "one");
+        assert_eq!(m.agent.current_draft(), "");
+        assert!(
+            m.agent
+                .render_snapshot()
+                .unsent_threads
+                .iter()
+                .any(|row| row.text == "Keep me")
+        );
+    });
+}
+
+#[gpui::test]
+fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_source(cx: &mut TestAppContext) {
+    use crate::{
+        agent::{QuoteSource, QuoteTarget, ThreadAction, controller::GlobalQuoteInput},
+        compositor::{
+            Client, Compositor, CompositorClient, Snapshot,
+            test_support::{exchange_versions, framed, read_frame},
+        },
+    };
+    use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Duration};
+
+    bind(cx);
+    for keyboard in [true, false] {
+        let model = new_thread_before_inventory(cx);
+        let editor = |id: &str| Client {
+            class: "com.crowbaros.Editor".into(),
+            address: id.into(),
+            title: "chapter.txt".into(),
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            connected: true,
+            active: editor("0x2"),
+            clients: vec![
+                editor("0x1"),
+                editor("0x2"),
+                Client {
+                    thread: Some("t-2".into()),
+                    ..editor("0x3")
+                },
+                Client {
+                    thread: Some("t-1".into()),
+                    ..editor("0x4")
+                },
+            ],
+            ..Default::default()
+        };
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let compositor = Compositor::new(ours, None).unwrap();
+        exchange_versions(&mut peer);
+        model.update(cx, |m, _| {
+            m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+            m.snapshot = snapshot.clone();
+            let ctrl = &mut m.agent;
+            ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+                snapshot,
+                displays: vec![],
+            });
+            ctrl.handle_event(parse_agent_event(&projects()).unwrap());
+            ctrl.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"t-1","title":"First","cwd":"/work/Books","project":"one"},
+                    {"thread":"t-2","title":"Second","cwd":"/other/Books","project":"two"}
+                ]}))
+                .unwrap(),
+            );
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+            ctrl.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"t-1","cwd":"/work/Books","turns":[]
+                }))
+                .unwrap(),
+            );
+            ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+                target: QuoteTarget::Thread("t-1".into()),
+                preview: "Selected".into(),
+                markdown: "Selected".into(),
+                is_code: false,
+                code_language: None,
+                comment: String::new(),
+                source: Some(QuoteSource {
+                    app_id: Some("com.crowbaros.Editor".into()),
+                    window_id: Some("0x1".into()),
+                    ..Default::default()
+                }),
+                images: vec![],
+            })));
+            ctrl.handle_intent(AgentIntent::Enter);
+            ctrl.handle_event(AgentEvent::Sent {
+                thread: "t-1".into(),
+                turn: 1,
+            });
+            assert_eq!(ctrl.quote_window().unwrap().id, "0x1");
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(936.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        let mut next = || {
+            loop {
+                let request: Value = serde_json::from_str(&read_frame(&mut peer)).unwrap();
+                peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+                if request["op"] != "focus_agent" {
+                    break request;
+                }
+            }
+        };
+        if keyboard {
+            win.simulate_keystrokes("ctrl-shift-w");
+        } else {
+            click_drawer_control(&view, win, "agent-workspace");
+        }
+        assert_eq!(next(), json!({"op":"show_agent_workspace","thread":"t-1"}));
+        if keyboard {
+            win.simulate_keystrokes("ctrl-shift-j");
+        } else {
+            click_drawer_control(&view, win, "quote-window");
+        }
+        let requests = [next(), next()];
+        assert!(requests.contains(&json!({"op":"focus_window","id":"0x1"})));
+        assert!(requests.contains(&json!({"op":"unfocus_agent"})));
+    }
 }

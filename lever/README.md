@@ -2823,7 +2823,10 @@ explains how a choice changes what the Agent can find.
   `projects` and the home directory in `home`. It subscribes to
   `event: "projects"` with the latest list.
   Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
-  and an optional `folders` array of additional paths.
+  and an optional `folders` array of additional paths. The
+  `folder_identities` map keys the saved directory identity by path for
+  the primary and additional folders. The desktop launcher checks this
+  value before opening a saved folder in Files or a terminal.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and

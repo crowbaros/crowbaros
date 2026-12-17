@@ -450,6 +450,7 @@ impl Render for Viewer {
             .text_size(p.interface.px(13.))
             .key_context("Viewer")
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::ask_agent))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.2, cx)))
@@ -583,6 +584,19 @@ impl Render for Viewer {
                     .text_color(rgb(p.muted))
                     .text_size(p.interface.px(12.))
                     .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
+                    .when(has, |footer| {
+                        footer.child(
+                            self.button(
+                                "ask-agent",
+                                "Ask Agent",
+                                AskAgent,
+                                !self.busy && self.prompt.is_none(),
+                                w,
+                            )
+                            .aria_keyshortcuts("Control+Shift+A")
+                            .mr_2(),
+                        )
+                    })
                     .when(has && !pdf, |footer| {
                         footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
                     })

@@ -364,6 +364,15 @@ pub(crate) fn toggle_from_bar(model: &Entity<Model>, bar_width: f32, cx: &mut Ap
     open_to_target(model, target, output, width, cx);
 }
 
+pub(crate) fn open_project(model: &Entity<Model>, id: String, output: String, width: f32, cx: &mut App) {
+    open_to_target(model, None, output, width, cx);
+    if let Some(w) = agent_window(model.read(cx)) {
+        let _ = w.update(cx, |surface, window, cx| {
+            surface.action(agent::ThreadAction::InspectProject(id), window, cx);
+        });
+    }
+}
+
 /// Opens (or focuses) the Agent drawer directly onto `target_key` (thread ID or
 /// `draft:...` ID), focusing the composer ready to review or send.
 pub(crate) fn open_to_target(
@@ -389,7 +398,9 @@ pub(crate) fn open_to_target(
         let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
         let _ = apply_effects_from_app(model, effects, cx);
     }
-    if let Some(key) = target_key {
+    if let Some(key) = target_key
+        && model.read(cx).agent.can_open_desktop_target()
+    {
         let action = if key.starts_with("draft:") {
             Some(agent::ThreadAction::OpenDraft(key))
         } else {
@@ -397,14 +408,21 @@ pub(crate) fn open_to_target(
             let state = m.agent.state();
             if state.list_view() || state.thread() != Some(key.as_str()) {
                 Some(agent::ThreadAction::Open(key))
+            } else if m.agent.project_form_open() {
+                Some(agent::ThreadAction::CancelMakeProject)
             } else {
                 None
             }
         };
-        if let Some(action) = action
-            && let Some(w) = agent_window(model.read(cx))
-        {
-            let _ = w.update(cx, |surface, window, cx| surface.action(action, window, cx));
+        if let Some(w) = agent_window(model.read(cx)) {
+            let _ = w.update(cx, |surface, window, cx| {
+                if let Some(action) = action {
+                    surface.action(action, window, cx);
+                }
+                if model.read(cx).agent.has_staged_quotes() {
+                    surface.focus_composer(window, cx);
+                }
+            });
         }
     }
     cx.refresh_windows();

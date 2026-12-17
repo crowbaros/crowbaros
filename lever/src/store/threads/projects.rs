@@ -3,7 +3,7 @@ mod copies;
 use super::{HistoryAccess, Store, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
 use crate::sys;
-use crowbar_protocol::lever::ProjectSummary;
+use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -16,22 +16,26 @@ impl From<rusqlite::Error> for ProjectError {
 
 fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
-        "SELECT p.id,p.name,f.path,f.main FROM projects p JOIN project_folders f ON f.project=p.id
+        "SELECT p.id,p.name,f.path,f.main,f.identity FROM projects p JOIN project_folders f ON f.project=p.id
          ORDER BY p.rowid,f.main DESC,f.rowid",
     )?;
     let mut rows = query.query([])?;
     let mut list: Vec<ProjectSummary> = Vec::new();
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
+        let path: String = row.get(2)?;
+        let identity = DirectoryIdentity(row.get(4)?);
         if row.get::<_, bool>(3)? {
             list.push(ProjectSummary {
                 id,
                 name: row.get(1)?,
-                primary: row.get(2)?,
+                primary: path.clone(),
+                folder_identities: BTreeMap::from([(path, identity)]),
                 folders: Vec::new(),
             });
         } else if let Some(project) = list.last_mut().filter(|p| p.id == id) {
-            project.folders.push(row.get(2)?);
+            project.folder_identities.insert(path.clone(), identity);
+            project.folders.push(path);
         } else {
             return Err(ProjectError::Storage("Missing primary project folder.".into()));
         }

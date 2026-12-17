@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
+use super::directory::DirectoryIdentity;
 use super::harness::HarnessKind;
 use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
@@ -11,6 +12,7 @@ use super::words::{
     TurnState,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const PROMOTION_EXPLANATION: &str = "Work here and in attached threads will continue with the same read-only access. \
     Stopping the parent will no longer stop this branch. Stop it here or use Super+Escape to stop all work. \
@@ -161,6 +163,8 @@ pub struct ProjectSummary {
     pub primary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
 /// One thread summary entry in a `list` reply or `threads` event.
