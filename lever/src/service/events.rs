@@ -707,9 +707,10 @@ impl Service {
             let ck_opt = session_key
                 .as_deref()
                 .or_else(|| (!ck.is_empty()).then_some(ck.as_str()));
-            let native_fork = self
-                .thread_harness(thread_id)
-                .is_some_and(|h| h.forked_session(session_id));
+            let native_fork = self.review_slot(thread_id).is_none()
+                && self
+                    .thread_harness(thread_id)
+                    .is_some_and(|h| h.forked_session(session_id));
             if let Err(err) =
                 self.record()
                     .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt, native_fork)
