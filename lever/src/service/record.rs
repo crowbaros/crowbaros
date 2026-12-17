@@ -737,6 +737,10 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn instance_names_changed(&self, ids: &[&str]) -> Result<(), String> {
+        self.store.instance_names_changed(ids)
+    }
+
     pub(super) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
         self.store.save_copy(request, copy)
     }

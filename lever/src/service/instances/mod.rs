@@ -641,6 +641,18 @@ impl Service {
     ) -> Effects {
         self.instances.refresh_continuation_keys();
         let next = self.instances.settings.settings().clone();
+        let changed_names = prev
+            .instances
+            .iter()
+            .filter(|old| next.instance(&old.id).is_none_or(|new| new.name != old.name))
+            .chain(next.instances.iter().filter(|new| prev.instance(&new.id).is_none()))
+            .map(|inst| inst.id.as_str())
+            .collect::<Vec<_>>();
+        if !changed_names.is_empty()
+            && let Err(error) = self.record().instance_names_changed(&changed_names)
+        {
+            store_failed(log, &error);
+        }
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();
 

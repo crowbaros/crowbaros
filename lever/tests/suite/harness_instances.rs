@@ -2903,3 +2903,44 @@ fn antigravity_resumes_after_restart_only_in_the_original_folder() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn renaming_a_harness_updates_the_watchers_of_its_threads() {
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("cfg/crowbaros/lever.json");
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "INSERT INTO threads (id,title,cwd,harness_instance,created_at,updated_at) VALUES
+        ('local','Local','/tmp','claude-code',1,2),
+        ('other','Other','/tmp','opencode',1,2),
+        ('older','Older','/tmp','claude-code',1,1);
+        INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+        SELECT id,1,'Question','Answer','done',1,2 FROM threads;",
+    )
+    .unwrap();
+    let mut watcher = handshake(&lever.surface);
+    let initial = ask_lever(&mut watcher, json!({"op":"list","watch":true}));
+    assert_eq!(initial["threads"].as_array().unwrap().len(), 3);
+    let mut person = handshake(&lever.person);
+    let snapshot = ask_lever(&mut person, json!({"op":"instances"}));
+    let mut instance = find_instance(&snapshot, "claude-code").clone();
+    instance["name"] = json!("Work");
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"mark-unread","thread":"other"}))["reply"],
+        "ok"
+    );
+    let change = read_frame(&mut watcher).unwrap();
+    assert_eq!(change["event"], "thread-changes");
+    let threads = change["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0]["thread"], "local");
+    assert_eq!(threads[1]["thread"], "older");
+    assert!(threads.iter().all(|t| t["harness_name"] == "Work"));
+    lever.kill_and_wait();
+}

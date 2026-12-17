@@ -2782,7 +2782,7 @@ reconnecting to receive a fresh list.
 ```
 
 In both events `finished` says a turn or subagent ended. Lever sends updates
-on lifecycle and title changes and when project membership changes. It
+on lifecycle, title, harness name and project membership changes. It
 does not send one for each piece of text. Watching never starts a harness
 or subscribes to thread contents. Use `resume` for one thread's record.
 

@@ -2286,6 +2286,18 @@ impl Store {
         Ok(changed > 0)
     }
 
+    pub(crate) fn instance_names_changed(&self, ids: &[&str]) -> Result<(), String> {
+        let ids = serde_json::to_string(ids).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO changed_threads
+             SELECT id FROM threads WHERE harness_instance IN (SELECT value FROM json_each(?1))",
+                [ids],
+            )
+            .map_err(|e| format!("could not track renamed harnesses: {e}"))?;
+        Ok(())
+    }
+
     pub(crate) fn take_list_changes(&self) -> Result<HashSet<String>, String> {
         let failed = |e| format!("could not read thread list changes: {e}");
         self.conn

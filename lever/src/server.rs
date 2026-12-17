@@ -208,6 +208,7 @@ fn changes_thread_list(message: &EventFrame) -> bool {
         EventFrame::Event(event) => matches!(
             event,
             WireEvent::Projects { .. }
+                | WireEvent::Instances(_)
                 | WireEvent::Request { .. }
                 | WireEvent::ShareRequest { .. }
                 | WireEvent::Message { .. }
