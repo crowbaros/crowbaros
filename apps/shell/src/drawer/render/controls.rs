@@ -323,6 +323,9 @@ impl AgentSurface {
                 | ThreadAction::InspectProject(_)
                 | ThreadAction::AskChooseProject
                 | ThreadAction::ConfirmMakeProject
+        ) && !matches!(
+            action,
+            ThreadAction::Changes {file: None, ..} | ThreadAction::EarlierTurns if self.showing_changes()
         );
         div()
             .id(id)

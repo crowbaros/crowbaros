@@ -254,11 +254,11 @@ impl AgentSurface {
         ))
     }
 
-    pub(super) fn change_page(
+    pub(super) fn change_heading(
         &self,
         state: &agent::AgentState,
         view: &OpenChanges,
-        sel: &SelectionRenderCtx<'_>,
+        column: f32,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -271,32 +271,12 @@ impl AgentSurface {
             .find(|t| t.turn == view.turn)
             .and_then(|t| t.message.lines().map(str::trim).find(|line| !line.is_empty()))
             .map(|line| line.chars().take(256).collect::<String>());
-        let note = |text| {
-            div()
-                .border_t_1()
-                .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
-                .pt(px(24.))
-                .text_color(rgb(p.text))
-                .child(text)
-        };
-        let content = match &view.files {
-            ChangeRead::Loading => note("Loading file changes…"),
-            ChangeRead::Unavailable => note(if summary.files == 0 {
-                "Lever couldn’t compare the files for this turn."
-            } else {
-                "The saved list couldn’t be opened. Return to the thread and try again."
-            }),
-            ChangeRead::Ready(files) if files.is_empty() => {
-                note("The project files were the same at the start and end of this turn.")
-            }
-            ChangeRead::Ready(files) => self.changed_files(view, files, sel, p, window, cx),
-        };
         div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
+            .flex_none()
+            .w(px(column))
+            .mx_auto()
+            .px(px(style::GUTTER))
+            .pt(px(16.))
             .text_size(px(style::UI))
             .line_height(px(20.))
             .child(
@@ -304,6 +284,9 @@ impl AgentSurface {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
+                    .pb(px(12.))
+                    .border_b_1()
+                    .border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
                     .child(
                         div()
                             .w_full()
@@ -326,19 +309,59 @@ impl AgentSurface {
                             .child(self.change_navigation(state, view, p, window, cx).flex_none()),
                     )
                     .when_some(prompt, |d, text| {
-                        d.child(div().text_color(rgb(p.muted)).text_ellipsis().child(format!("“{text}”")))
+                        d.child(
+                            div()
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(format!("“{text}”")),
+                        )
                     }),
             )
-            .child(content)
-            .when(matches!(&view.files, ChangeRead::Ready(files) if !files.is_empty()), |d| {
-                d.child(
+    }
+
+    pub(super) fn change_page(
+        &self,
+        view: &OpenChanges,
+        sel: &SelectionRenderCtx<'_>,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let note = |text| {
+            div()
+                .pt(px(24.))
+                .text_size(px(style::UI))
+                .line_height(px(20.))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        match &view.files {
+            ChangeRead::Loading => note("Loading file changes…"),
+            ChangeRead::Unavailable => note(if view.summary.files == 0 {
+                "Lever couldn’t compare the files for this turn."
+            } else {
+                "The saved list couldn’t be opened. Return to the thread and try again."
+            }),
+            ChangeRead::Ready(files) if files.is_empty() => {
+                note("The project files were the same at the start and end of this turn.")
+            }
+            ChangeRead::Ready(files) => div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(self.changed_files(view, files, sel, p, window, cx))
+                .child(
                     div()
                         .text_size(px(style::SMALL))
                         .line_height(px(18.))
                         .text_color(rgb(p.muted))
-                        .child("This compares the start and end of the turn. It can include edits by you or other apps."),
-                )
-            })
+                        .child(
+                            "This compares the start and end of the turn. It can include edits by you or other apps.",
+                        ),
+                ),
+        }
     }
 
     fn changed_files(
@@ -408,7 +431,8 @@ impl AgentSurface {
                 .w_full()
                 .min_w_0()
                 .when(
-                    diff.is_none()
+                    index > 0
+                        && diff.is_none()
                         && view
                             .diff
                             .as_ref()
@@ -488,6 +512,9 @@ impl AgentSurface {
             }
             list = list.child(row);
         }
-        list.border_b_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40)))
+        list.when(
+            view.diff.as_ref().is_none_or(|(i, _)| *i as usize + 1 != files.len()),
+            |d| d.border_b_1().border_color(rgb(style::mix(p.canvas, p.line, 0.40))),
+        )
     }
 }

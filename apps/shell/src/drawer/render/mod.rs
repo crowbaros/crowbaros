@@ -408,9 +408,7 @@ impl Render for AgentSurface {
             }
         } else if let Some(view) = changes {
             let selection = self.selection_render_ctx(state, &reading, p, cx);
-            body = body
-                .gap(px(16.))
-                .child(self.change_page(state, view, &selection, p, window, cx));
+            body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
         } else if state.loading() && state.turns().is_empty() {
             body = body.child(
                 div()
@@ -679,6 +677,9 @@ impl Render for AgentSurface {
             })
             .when(in_thread, |main| {
                 main.children(self.waiting_reviews(state, state.thread(), main_width, p, cx))
+            })
+            .when_some(changes, |main, view| {
+                main.child(self.change_heading(state, view, column, p, window, cx))
             })
             .child({
                 let frame = self.frame.clone();

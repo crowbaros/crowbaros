@@ -187,7 +187,8 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
         &view,
         win,
         json!({"reply":"resumed","thread":"parent","turns":[
-            {"turn":1,"message":"Lay out pages","state":"done","changes":{"files":24,"incomplete":false}}
+            {"turn":1,"message":"Lay out pages","state":"done","changes":{"files":24,"incomplete":false}},
+            {"turn":2,"message":"Read","state":"done","changes":{"files":0,"incomplete":false}}
         ]}),
     );
     click_drawer_control(&view, win, "change-view");
@@ -211,6 +212,7 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
         })
     };
     let (first, viewport) = bounds(win, "change-file:1:0");
+    let next_turn = bounds(win, "changes:2").0;
     assert!(
         first.size.height >= px(32.) && first.size.height <= px(42.),
         "{first:?}"
@@ -219,6 +221,13 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
     win.simulate_keystrokes("end");
     win.run_until_parked();
     let (last, viewport) = bounds(win, "change-file:1:23");
+    assert_eq!(bounds(win, "changes:2").0, next_turn);
+    assert!(next_turn.bottom() <= viewport.top());
+    view.read_with(win, |v, _| {
+        let visible = controls_on_display(&v.frame.borrow(), 0.);
+        assert!(visible.iter().any(|c| c.id == "changes:2"));
+        assert!(!visible.iter().any(|c| c.id == "change-file:1:0"));
+    });
     assert!(
         last.top() >= viewport.top() && last.bottom() <= viewport.bottom(),
         "{last:?}"
@@ -242,6 +251,9 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
     win.simulate_keystrokes("home");
     win.run_until_parked();
     assert!(bounds(win, "change-file:1:0").0.top() >= viewport.top());
+    click_drawer_control(&view, win, "changes:2");
+    check_button(win, "Back to thread", true);
+    view.read_with(win, |v, _| assert_eq!(v.scroll.change_turn, Some(2)));
 }
 
 #[gpui::test]

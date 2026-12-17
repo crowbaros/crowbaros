@@ -671,8 +671,12 @@ impl AgentSurface {
         self.scroll.active.near_bottom()
     }
 
+    fn showing_changes(&self) -> bool {
+        self.scroll.change_turn.is_some()
+    }
+
     fn thread_scroll(&self) -> &ScrollHandle {
-        if self.scroll.change_turn.is_some() {
+        if self.showing_changes() {
             &self.scroll.changes
         } else {
             &self.scroll.active.handle
