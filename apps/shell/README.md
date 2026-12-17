@@ -990,7 +990,9 @@ historical behavior evidence, not a current Fedora workflow.
   A Model you leave to the harness can follow the folder's defaults.
   If a choice is unavailable, choose another or return when it is available.
 - If the connection breaks on the first send, the drawer checks with
-  Lever. A saved message opens in its thread if you stayed on that draft.
+  Lever. Until the check finishes, that draft keeps its destination.
+  You can still edit it or start a separate draft in another project.
+  A saved message opens in its thread if you stayed on that draft.
   Text and attachments you added while waiting remain there for your
   next message. If Lever received nothing, the draft stays ready for you
   to send again. Recovery never sends a message or grants access.

@@ -69,7 +69,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::FindDestination { new_thread } => {
-                if self.project.saving || !new_thread && (self.state.thread().is_some() || self.state.list_view()) {
+                if self.project.saving || !new_thread && !self.can_change_destination() {
                     return false;
                 }
                 self.shares.close_share_menu();
@@ -83,7 +83,7 @@ impl AgentController {
                 if new_thread {
                     return self.apply_action(id.map_or(ThreadAction::New, ThreadAction::NewInProject), effects);
                 }
-                if self.state.thread().is_some() || self.state.list_view() {
+                if !self.can_change_destination() {
                     return false;
                 }
                 let project = match id {

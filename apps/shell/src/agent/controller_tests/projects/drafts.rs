@@ -266,6 +266,61 @@ fn the_first_send_waits_for_a_durable_record_and_stop_or_failure_cannot_release_
 }
 
 #[test]
+fn an_unresolved_first_send_keeps_its_destination_until_the_receipt_arrives() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let owner = active(&ctrl);
+    assert!(!ctrl.render_snapshot().can_change_destination);
+    for project in [Some("two"), None] {
+        no_replay(&retarget(&mut ctrl, project));
+        assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+        assert!(!ctrl.project_form_open());
+    }
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Other project".into()));
+    let other = active(&ctrl);
+    assert_ne!(other, owner);
+    assert!(ctrl.render_snapshot().can_change_destination);
+    no_replay(&retarget(&mut ctrl, None));
+    assert!(ctrl.state().draft_project().is_none());
+    no_replay(&retarget(&mut ctrl, Some("two")));
+    ctrl.handle_intent(attachment(other.clone(), "Other.pdf"));
+    ctrl.handle_event(connected(true));
+    let after = archive(&ctrl.handle_event(AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: Some("t-1".into()),
+    }));
+    assert_eq!(active(&ctrl), other);
+    assert_eq!(after.drafts.len(), 1);
+    assert_eq!(after.drafts[0].project.as_ref().unwrap().id, "two");
+    assert_eq!(after.drafts[0].text, "Other project");
+    assert_eq!(after.documents[&other][0].name, "Other.pdf");
+    assert!(after.followups.is_empty());
+}
+
+#[test]
+fn an_attachment_only_followup_does_not_resave_an_unchanged_pending_send_on_restart() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_intent(attachment(active(&ctrl), "Later.pdf"));
+    let sent = archive(&ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    }));
+    assert_eq!(sent.followups["t-1"], "");
+    assert_eq!(sent.documents["t-1"][0].name, "Later.pdf");
+    let next = start(&mut ctrl, false);
+    assert_eq!(next.followups["t-1"], "");
+    let mut ctrl = AgentController::restore(next.clone(), 17);
+    let effects = ctrl.handle_event(saved_event(&next, true));
+    assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SaveDrafts(_))));
+    assert!(ctrl.render_snapshot().draft_threads.contains("t-1"));
+}
+
+#[test]
 fn a_harness_command_gets_a_receipt_when_sent_from_an_empty_composer() {
     let mut ctrl = restored();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));

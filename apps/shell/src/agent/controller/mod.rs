@@ -192,6 +192,17 @@ impl AgentController {
         self.composer.ignored.entry(key).or_default().clone()
     }
 
+    fn can_change_destination(&self) -> bool {
+        self.state.thread().is_none()
+            && !self.state.list_view()
+            && !self.state.is_busy()
+            && !self.project.saving
+            && self
+                .composer
+                .pending_owner()
+                .is_none_or(|owner| self.composer.active_unsent.as_deref() != Some(owner))
+    }
+
     pub(crate) fn can_open_desktop_target(&self) -> bool {
         !self.state.is_busy()
             && !self.project.saving

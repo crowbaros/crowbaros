@@ -19,6 +19,7 @@ impl Composer {
         self.next_document_id = archive.last_document + 1;
         self.unsent_threads.clone_from(&archive.drafts);
         self.drafts.clone_from(&archive.followups);
+        self.drafts.retain(|_, text| !text.is_empty());
         for draft in &archive.drafts {
             if !draft.text.is_empty() {
                 self.drafts.insert(draft.id.clone(), draft.text.clone());
