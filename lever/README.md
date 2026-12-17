@@ -3174,8 +3174,10 @@ Request:
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
 - The drawer can include a fresh `draft_key` of 32 hexadecimal digits on
   a first message. Lever commits that key with the thread and its first
-  turn. A key already settled cannot start another turn. After a lost
-  reply, the drawer uses [`resolve-draft`](#resolve-draft).
+  turn. A key already settled cannot start another turn. A refusal
+  names the key in `request` so an unrelated error cannot interrupt
+  the send. After a refusal or a lost reply, the drawer uses
+  [`resolve-draft`](#resolve-draft).
 - `project` is an optional saved project ID for a new thread only.
   Include its absolute primary path in `cwd`. Lever checks the folder's
   identity and saves the project, working directory and first turn

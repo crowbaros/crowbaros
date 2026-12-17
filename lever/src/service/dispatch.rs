@@ -103,6 +103,14 @@ impl Service {
     ) -> wire::RequestOutcome {
         self.peers.request_sender = Some(sender);
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
+        if !is_person
+            && !is_tool
+            && value["op"] == "send"
+            && outcome.reply.as_ref().is_some_and(wire::ReplyFrame::is_error)
+            && let Some(key) = value.get("draft_key").and_then(|key| decode::draft_key(key).ok())
+        {
+            outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(key)));
+        }
         self.peers.request_sender = None;
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));

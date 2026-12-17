@@ -72,6 +72,15 @@ pub(in super::super) enum DirectoryRequest {
 }
 
 impl DirectoryRequest {
+    pub(in super::super) fn draft_key(&self) -> Option<String> {
+        match self {
+            Self::Client(ClientRequest::Send { draft_key, .. }) | Self::Send(SendRequest { draft_key, .. }) => {
+                draft_key.clone()
+            }
+            Self::Client(_) => None,
+        }
+    }
+
     fn send_thread(&self) -> Option<&Option<String>> {
         match self {
             Self::Client(ClientRequest::Send { thread, .. }) | Self::Send(SendRequest { thread, .. }) => Some(thread),
@@ -450,7 +459,7 @@ impl Service {
                 };
                 replies.push(PeerReply {
                     peer_id: *peer,
-                    message: error_reply(ErrorCode::Refused, message),
+                    message: error_reply(ErrorCode::Refused, message).for_draft(request.draft_key()),
                     subscribe: None,
                 });
                 pending.request = None;

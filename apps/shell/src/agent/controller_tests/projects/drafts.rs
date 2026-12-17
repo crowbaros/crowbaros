@@ -245,6 +245,59 @@ fn start(ctrl: &mut AgentController, shared: bool) -> DraftArchive {
 }
 
 #[test]
+fn an_unrelated_error_cannot_settle_a_sending_draft_or_revoke_its_share() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, true);
+    for saved in [false, true] {
+        if saved {
+            let effects = ctrl.handle_event(saved_event(&drafts, true));
+            assert!(effects.iter().any(|e| matches!(e, AgentEffect::SendWithShare { .. })));
+        }
+        let effects = ctrl.handle_event(AgentEvent::Error {
+            code: "storage-error".into(),
+            message: "Could not save the title".into(),
+            request: None,
+        });
+        assert!(ctrl.state().sending());
+        assert!(!effects.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })));
+        assert!(!has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::ResolveDraft { .. }
+        )));
+    }
+    let done = archive(&ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    }));
+    assert!(done.pending.is_none() && done.drafts.is_empty());
+}
+
+#[test]
+fn only_the_refusal_for_the_submitted_draft_checks_its_receipt() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    let key = drafts.key().unwrap();
+    let effects = ctrl.handle_event(AgentEvent::Error {
+        code: "project-error".into(),
+        message: "Check the folder.".into(),
+        request: Some(key.into()),
+    });
+    assert!(!ctrl.state().sending());
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd, AgentCommand::ResolveDraft { key: id } if id == key
+    )));
+    let done = archive(&ctrl.handle_event(AgentEvent::DraftResolved {
+        key: key.into(),
+        thread: None,
+    }));
+    assert!(done.pending.is_none());
+    assert_eq!(ctrl.current_draft(), "Original");
+    assert_eq!(ctrl.render_snapshot().staged_documents.len(), 1);
+    assert_eq!(ctrl.state().error(), Some("Check the folder."));
+}
+
+#[test]
 fn the_first_send_waits_for_a_durable_record_and_stop_or_failure_cannot_release_it() {
     for interruption in ["stop", "disk", "disconnect"] {
         let mut ctrl = restored();

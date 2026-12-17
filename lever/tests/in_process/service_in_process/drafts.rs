@@ -32,6 +32,7 @@ fn resolution_before_the_first_turn_commit_closes_the_attempt_even_if_the_old_pe
     assert!(resolve(&mut svc, &mut log).is_null());
     let refused = project_reply(&mut svc, &mut log, 2);
     assert_eq!(refused["reply"], "error");
+    assert_eq!(refused["request"], KEY);
     assert!(resolve(&mut svc, &mut log).is_null());
     assert_eq!(handle.spawns(), 0);
     let mut retry = start;
@@ -39,6 +40,23 @@ fn resolution_before_the_first_turn_commit_closes_the_attempt_even_if_the_old_pe
     assert!(svc.handle_request(3, false, false, &retry, &mut log).reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 3)["reply"], "sent");
     assert_eq!(handle.spawns(), 1);
+}
+
+#[test]
+fn stopping_a_first_send_during_its_folder_check_names_the_draft() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let start = in_project(&dir, &mut svc, &mut log);
+    assert!(svc.handle_request(2, false, false, &start, &mut log).reply.is_none());
+    let stop = json!({"op":"stop-all"});
+    assert_eq!(
+        svc.handle_request(5, true, false, &stop, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    let refused = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(refused["request"], KEY);
+    assert_eq!(handle.spawns(), 0);
 }
 
 #[test]
@@ -99,6 +117,7 @@ fn a_draft_receipt_and_its_turn_commit_together_or_neither_can_start_work() {
     let start = json!({"op":"send", "draft_key":KEY, "text":"not sent"});
     let answer = svc.handle_request(2, false, false, &start, &mut log).reply.unwrap();
     assert_eq!(answer["code"], "storage-error");
+    assert_eq!(answer["request"], KEY);
     let answer = svc
         .handle_request(3, false, false, &json!({"op":"resolve-draft", "key":KEY}), &mut log)
         .reply

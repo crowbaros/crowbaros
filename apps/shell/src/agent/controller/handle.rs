@@ -51,10 +51,33 @@ impl AgentController {
         let mut effects = match event {
             AgentEvent::DraftStorage { key, saved } => self.drafts_saved(key, saved),
             AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread),
-            AgentEvent::Error { request: Some(key), .. } if self.composer.pending_key() == Some(key.as_str()) => {
-                self.composer.checking_receipt = false;
-                self.state
-                    .show_error("Could not check whether Lever saved the first message. Try again.");
+            AgentEvent::Error {
+                request: Some(key),
+                code,
+                message,
+            } if self.composer.pending_key() == Some(key.as_str()) => {
+                if self.composer.checking_receipt {
+                    self.composer.checking_receipt = false;
+                    self.state
+                        .show_error("Could not check whether Lever saved the first message. Try again.");
+                    vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+                } else {
+                    self.update_event(AgentEvent::Error {
+                        request: None,
+                        code,
+                        message,
+                    })
+                }
+            }
+            AgentEvent::Error {
+                request: None,
+                code,
+                message,
+            } if self.composer.pending_key().is_some()
+                && self.state.sending()
+                && code.as_str() != crate::agent::types::DISCONNECTED =>
+            {
+                self.state.show_error(message);
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             event => self.update_event(event),

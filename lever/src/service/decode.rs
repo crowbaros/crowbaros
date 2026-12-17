@@ -940,7 +940,7 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
-fn draft_key(value: &Value) -> Decoded<String> {
+pub(super) fn draft_key(value: &Value) -> Decoded<String> {
     match value.as_str() {
         Some(key) if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(key.to_owned()),
         _ => refused("Expected a draft key of 32 hexadecimal digits."),

@@ -1071,7 +1071,7 @@ impl Service {
         if let Some(reply) = outcome.reply {
             effects.replies.push(PeerReply {
                 peer_id: client.peer_id,
-                message: reply,
+                message: reply.for_draft(request.draft_key),
                 subscribe: outcome.subscribe,
             });
         }
