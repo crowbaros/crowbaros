@@ -237,6 +237,34 @@ fn a_late_reply_cannot_replace_a_different_file_or_reopen_a_closed_view() {
 }
 
 #[test]
+fn a_first_listing_without_a_project_clears_the_resumed_comparison() {
+    let AgentEvent::Resumed(record) = resumed() else {
+        unreachable!()
+    };
+    let mut ctrl = AgentController::new(true);
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(reads(&act(&mut ctrl, read(None)), None));
+    ctrl.handle_event(files());
+    assert!(reads(&act(&mut ctrl, read(Some(0))), Some(0)));
+    ctrl.handle_event(event(
+        json!({"reply":"changes","thread":"t-1","turn":1,"file":0,"diff":"-old\n+new"}),
+    ));
+    assert!(matches!(
+        ctrl.render_snapshot().changes.unwrap().diff,
+        Some((0, ChangeRead::Ready(_)))
+    ));
+    ctrl.handle_event(event(json!({"event":"threads","threads":[{"thread":"t-1"}]})));
+    assert!(ctrl.state().turns()[0].changes.is_none());
+    assert!(ctrl.render_snapshot().changes.is_none());
+}
+
+#[test]
 fn moving_a_thread_or_losing_its_project_choice_removes_the_old_summary_and_diff() {
     for moved in [
         json!({"reply":"project-made","thread":"t-1","cwd":"/work/other","created":true}),

@@ -75,6 +75,7 @@ impl AgentState {
             .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
         {
             if selected.archived
+                || selected.project.is_none()
                 || !selected.project_choices.is_empty()
                 || self
                     .threads
