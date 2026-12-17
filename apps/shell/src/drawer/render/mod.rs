@@ -110,7 +110,7 @@ impl AgentSurface {
     /// quote, then the header menu, and otherwise along the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.request_key(if forward { "down" } else { "up" }, window, cx)
-            || self.thread_menu.is_some()
+            || self.thread_menu_open()
             || self.has_quote_popover()
         {
             return;

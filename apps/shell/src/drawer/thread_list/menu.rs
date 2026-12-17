@@ -289,6 +289,10 @@ impl AgentSurface {
         }
     }
 
+    pub(in crate::drawer) fn thread_menu_open(&self) -> bool {
+        self.thread_menu.is_some()
+    }
+
     pub(crate) fn close_thread_menu(&mut self, cx: &mut Context<Self>) {
         if self.thread_menu.take().is_some() {
             cx.notify();
