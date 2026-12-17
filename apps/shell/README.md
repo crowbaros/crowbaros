@@ -710,6 +710,33 @@ historical behavior evidence, not a current Fedora workflow.
   did not take this one, it waits under the turn, faded, with **Take back**
   (`unqueue`), and goes as its own turn when the turns before it end. A Stop
   drops what waits, which then shows as not sent.
+- **Side** opens a read-only question alongside a conversation, with
+  or without a project. The original turn keeps running. Choose **Side**
+  above the conversation, type `/side` or `/btw`, or select a passage and
+  choose **Ask in Side**. Words after a shortcut become the question.
+  A selection appears as a quote. Check the draft and press Enter to
+  send. The parent keeps its own draft, reading position and focus.
+- Side uses the parent’s folder, harness, Model and effort. The drawer
+  describes the [context Lever could verify](../../lever/README.md#ask-side).
+  A native copy includes the completed conversation through the named
+  reply. A handoff includes excerpts of recent text, including an answer
+  in progress. Quote more from the parent if needed. Side takes text
+  only. Attachments, Shares and root allowances stay with the parent.
+  Lever withholds the question if it cannot verify read-only access.
+- **Back** returns to the parent. At 760 pixels the parent stays beside
+  Side and **Close Side** returns to the conversation. At 1,024 pixels
+  the thread list fits too. Open **Side threads** under the parent title
+  or **Switch Side** in a question to switch between them. An empty,
+  unused Side disappears when closed. Drafts and sent questions survive
+  a restart. Search finds them even while they have no ordinary list row.
+- To use part of a Side answer, select it and choose **Add to
+  conversation**. The quote joins the parent’s draft. You decide when
+  to send it. Side returns nothing automatically. Stop in Side ends its
+  own work. **Stop all** in the parent stops attached work too and
+  keeps the records. **Make independent** asks for confirmation, gives
+  the thread its own row and lets it keep working when the parent stops.
+  It stays read-only and follows the ordinary project history rules.
+  See the [scripted drawer check](../../lab/void/README.md#review-side).
 - A thread link in an answer shows the thread's current title and status.
   Click it or use Tab or Shift+Tab and press Enter to open that thread.
   Return through **Threads** to pick up your draft. A link can only open a

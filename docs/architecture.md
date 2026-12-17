@@ -1119,6 +1119,17 @@ today from the deliveries that establish these guarantees.
   thread gets its own session, control group and thread socket under the
   person's account. Shares and root allowances never follow a link, a
   project move or a restored draft.
+- **Keep Side separate from assignments.** The drawer owns an unsent
+  Side draft and its source. On [first send](../lever/README.md#ask-side),
+  Lever checks the source again and records the Side link, parent turn,
+  bounded text and draft receipt with the first child turn. The
+  [Side store](../lever/src/store/threads/sides.rs) supplies a fixed
+  boundary to the adapter. Reuse the restricted session checks on each
+  prompt. Record whether the session got verified native history or a
+  text handoff, then discard the temporary text. Keep Side out of task
+  groups and returns. The recursive Stop query and its live fallback
+  follow attached links. Promotion preserves the link as provenance and
+  restores ordinary project visibility without widening session access.
 - **Verify what the harness offers.** Keep native Side and fork support
   behind `Harness`. Verify the history boundary, actual access, isolation
   of replies and independent cancellation. Otherwise use a separate
