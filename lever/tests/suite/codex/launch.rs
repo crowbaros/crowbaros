@@ -465,6 +465,96 @@ fn destinations_require_a_unique_current_registered_folder_and_explicit_supporte
 }
 
 #[test]
+fn a_launch_uses_only_last_picks_available_in_the_destination_folder() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    for (model, effort, expected) in [
+        ("fixture", "gone", None),
+        ("gone", "high", None),
+        ("fixture", "high", Some("high")),
+    ] {
+        let pick = json!({"instance":"fixture","model":model,"effort":effort});
+        let saved = call(&mut peer, json!({"op":"set-last-pick","last_pick":pick}));
+        assert_eq!(saved["reply"], "last-pick", "{saved}");
+        let receipt = call(&mut peer, request(json!({"project":project})));
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        assert_eq!(receipt["model"], "fixture");
+        assert_eq!(receipt["effort"].as_str(), expected, "{receipt}");
+        assert_eq!(call(&mut peer, json!({"op":"instances"}))["last_pick"], pick);
+    }
+    for model in ["gone", "fixture"] {
+        let prefs = json!({"instance":"fixture","model":model,"effort":"gone"});
+        let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":prefs}));
+        assert_eq!(saved["reply"], "new-thread", "{saved}");
+        let receipt = call(&mut peer, request(json!({"project":project})));
+        assert_eq!(receipt["model"], "fixture", "{receipt}");
+        assert!(receipt.get("effort").is_none(), "{receipt}");
+    }
+    let refused = call(&mut peer, request(json!({"project":project,"effort":"gone"})));
+    assert_eq!(refused["code"], "invalid-effort", "{refused}");
+    assert_eq!(list(&mut peer).len(), 5);
+}
+
+#[test]
+fn a_launch_does_not_take_the_implicit_harness_preferences_to_an_explicit_other_harness() {
+    let dir = TempDir::new();
+    let desk = dir.0.join("desk");
+    let book = dir.0.join("Book");
+    fs::create_dir(&desk).unwrap();
+    fs::create_dir(&book).unwrap();
+    fs::write(desk.join("second-model"), "").unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let settings = call(
+        &mut peer,
+        json!({"op":"set-new-thread","new_thread":{"instance":"desk"}}),
+    );
+    assert_eq!(settings["reply"], "new-thread", "{settings}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE projects SET default_model='basic',default_mode='read-only' WHERE id=?1",
+        [&project],
+    )
+    .unwrap();
+    let inherited = call(&mut peer, request(json!({"project":project})));
+    assert_eq!(inherited["model"], "basic", "{inherited}");
+    assert_eq!(inherited["instance"], "desk");
+    assert_eq!(inherited["mode"], "read-only");
+    let other = call(&mut peer, request(json!({"project":project,"instance":"fixture"})));
+    assert_eq!(other["model"], "fixture", "{other}");
+    assert_eq!(other["instance"], "fixture");
+    assert_eq!(other["mode"], "unrestricted");
+}
+
+#[test]
+fn a_harness_without_mode_confirmation_refuses_a_launch_before_creating_the_thread() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let script = dir.0.join("stub.json");
+    fs::write(
+        &script,
+        json!({"models":[{"id":"one","name":"One"}],"modes":false,"turns":[]}).to_string(),
+    )
+    .unwrap();
+    let external = json!({"id":"external","kind":"acp","name":"External","enabled":true,
+        "program":crate::common::stub_bin(),"args":["--script",script]});
+    let lever = start_with_instances(&dir.0, vec![external]);
+    let mut peer = handshake(&lever.person);
+    let receipt = call(
+        &mut peer,
+        request(json!({"plain_talk":true,"instance":"external","model":"one","message":"Check this"})),
+    );
+    assert_eq!(receipt["code"], "invalid-mode", "{receipt}");
+    assert!(list(&mut peer).is_empty());
+}
+
+#[test]
 fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_closed() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

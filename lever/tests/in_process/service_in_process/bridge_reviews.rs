@@ -615,7 +615,10 @@ fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_histor
         thread_id: thread.into(),
         session_id: "main".into(),
         afresh: false,
-        catalog: Some(one_model_catalog("example")),
+        catalog: Some(ModelCatalog {
+            modes: vec!["ask-first".into()],
+            ..one_model_catalog("example")
+        }),
         current_model: Some("example".into()),
     });
     svc.on_harness_readable(&mut log);

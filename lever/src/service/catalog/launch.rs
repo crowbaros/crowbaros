@@ -8,6 +8,7 @@ pub(in super::super) struct LaunchChoice {
     pub(in super::super) name: String,
     pub(in super::super) model: String,
     pub(in super::super) effort: Option<String>,
+    effort_required: bool,
     pub(in super::super) mode: String,
     pub(in super::super) configured_access: bool,
 }
@@ -57,7 +58,6 @@ impl LaunchSelection {
                 .instance
                 .clone()
                 .or_else(|| defaults.instance.clone())
-                .or_else(|| service.new_thread_start().instance.clone())
                 .or_else(|| service.default_instance_id())
                 .ok_or_else(|| error_outcome(ErrorCode::NoHarness, "Choose an enabled harness in Lever Settings."))?;
             if !allowed(&instance) {
@@ -133,16 +133,27 @@ impl LaunchSelection {
             &candidates[0]
         };
         let offered = catalog(instance)?;
-        let settings = service.new_thread_start();
-        let last = service.last_pick();
-        let compatible = |start: &&NewThreadStart| start.instance.as_ref().is_none_or(|id| id == instance);
-        let starts = [defaults, settings].into_iter().filter(compatible);
-        let last_matches = last.instance.as_ref() == Some(instance);
+        let baseline = offered.modes.first().ok_or_else(|| {
+            error_outcome(
+                ErrorCode::InvalidMode,
+                "The harness cannot confirm access for this launch. Choose another harness.",
+            )
+        })?;
+        let implicit = service.default_instance_id();
+        let compatible = |start: &NewThreadStart| start.instance.as_ref().or(implicit.as_ref()) == Some(instance);
+        let project = Some(defaults).filter(|start| compatible(start));
+        let settings = Some(service.new_thread_start()).filter(|start| compatible(start));
+        let last = Some(service.last_pick()).filter(|pick| pick.instance.as_ref() == Some(instance));
         let model = args
             .model
             .as_ref()
-            .or_else(|| starts.clone().find_map(|s| s.model.as_ref()))
-            .or_else(|| last.model.as_ref().filter(|_| last_matches))
+            .or_else(|| project.and_then(|start| start.model.as_ref()))
+            .or_else(|| {
+                settings
+                    .and_then(|start| start.model.as_ref())
+                    .or_else(|| last.and_then(|pick| pick.model.as_ref()))
+                    .filter(|id| service.check_model_offer(instance, offered, id).is_ok())
+            })
             .or(offered.default_model.as_ref())
             .ok_or_else(|| {
                 error_outcome(
@@ -150,40 +161,35 @@ impl LaunchSelection {
                     "Choose a Model. This harness has no default here.",
                 )
             })?;
-        let effort = args
+        let matching = |start: &&NewThreadStart| start.model.as_ref().is_none_or(|id| id == model);
+        let requested = args
             .effort
-            .clone()
-            .or_else(|| {
-                starts
-                    .filter(|s| s.model.as_ref().is_none_or(|m| m == model))
-                    .find_map(|s| s.effort.clone())
-            })
-            .or_else(|| {
-                last.effort
-                    .clone()
-                    .filter(|_| last_matches && last.model.as_ref() == Some(model))
-            });
-        let chosen_mode = args
-            .mode
-            .clone()
-            .or_else(|| defaults.mode.clone().filter(|_| compatible(&defaults)));
+            .as_ref()
+            .or_else(|| project.filter(matching)?.effort.as_ref());
+        let effort = requested.or_else(|| {
+            settings
+                .filter(matching)
+                .and_then(|start| start.effort.as_ref())
+                .or_else(|| {
+                    last.filter(|pick| {
+                        settings.is_none_or(|start| start.model.is_none()) && pick.model.as_ref() == Some(model)
+                    })?
+                    .effort
+                    .as_ref()
+                })
+                .filter(|id| service.check_effort(Some(instance), cwd, Some(model), id).is_ok())
+        });
+        let chosen_mode = args.mode.clone().or_else(|| project?.mode.clone());
         let mode = chosen_mode.clone().unwrap_or_else(|| service.start_access(instance));
         let configured_access = mode == CONFIGURED_ACCESS && chosen_mode.is_none();
-        let mode = if configured_access {
-            offered
-                .modes
-                .first()
-                .cloned()
-                .ok_or_else(|| error_outcome(ErrorCode::InvalidMode, "Choose access for this folder."))?
-        } else {
-            mode
-        };
+        let mode = if configured_access { baseline.clone() } else { mode };
         let inst = service.resolve_runnable_instance(instance, false, None)?;
         Ok(LaunchChoice {
             instance: instance.clone(),
             name: inst.name,
             model: model.clone(),
-            effort,
+            effort: effort.cloned(),
+            effort_required: requested.is_some(),
             mode,
             configured_access,
         })
@@ -231,7 +237,17 @@ impl LaunchSelection {
             .checking
             .as_mut()
             .ok_or_else(|| error_outcome(ErrorCode::Refused, "Check the starting choices again."))?;
-        check.validate(service, peer, Some(&self.folders), log)
+        std::task::ready!(check.validate(service, peer, Some(&self.folders), log))?;
+        if let Some(choice) = &mut self.selected
+            && !choice.effort_required
+            && let Some(effort) = &choice.effort
+            && service
+                .check_effort(Some(&choice.instance), cwd, Some(&choice.model), effort)
+                .is_err()
+        {
+            choice.effort = None;
+        }
+        Poll::Ready(Ok(()))
     }
 
     pub(in super::super) fn confirmed(
@@ -257,12 +273,17 @@ impl LaunchSelection {
 
 impl LaunchChoice {
     fn check(&self, cwd: &str) -> CatalogChoice {
-        CatalogChoice::new(
+        let check = CatalogChoice::new(
             &self.instance,
             cwd,
             Some(&self.model),
-            self.effort.as_deref(),
+            self.effort.as_deref().filter(|_| self.effort_required),
             Some(&self.mode),
-        )
+        );
+        if self.effort.is_some() && !self.effort_required {
+            check.probe_efforts()
+        } else {
+            check
+        }
     }
 }

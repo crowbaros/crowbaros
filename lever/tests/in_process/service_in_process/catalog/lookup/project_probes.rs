@@ -31,7 +31,10 @@ fn project_result_event(book: &TempDir, efforts: bool, value: &str) -> HarnessEv
     } else {
         HarnessEvent::ModelsProbed {
             cwd: cwd.into(),
-            result: Ok(one_model_catalog(value)),
+            result: Ok(ModelCatalog {
+                modes: vec!["ask-first".into(), "plan".into()],
+                ..one_model_catalog(value)
+            }),
         }
     }
 }
@@ -67,6 +70,7 @@ fn a_launch_reuses_saved_models_and_efforts_only_with_the_same_folder_and_ancest
     finish_checks(&mut svc, &mut log, idle);
     initialize_probe(&mut svc, &handle, &mut log, idle);
     let mut updated = one_model_catalog("second");
+    updated.modes.push("ask-first".into());
     updated.efforts.insert("second".into(), levels("high"));
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: book.0.to_str().unwrap().into(),

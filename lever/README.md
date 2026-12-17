@@ -3160,9 +3160,12 @@ offers for the destination folder, including the configured access for
 Codex. When access comes from that folder's configuration, Lever
 checks that the live default still agrees before the first message.
 A cached offer cannot override a change to the folder's access.
-A matching last pick and the harness default can supply an
-unspecified Model. Missing or incompatible selections fail. The only
-supported workspace is `{"type":"root"}`. A copy preference needs an
+Project defaults without a harness apply to the default harness.
+Lever skips a saved Model or effort from Lever Settings or the last
+pick when the destination does not offer it. The harness default can
+supply a missing Model. An unavailable explicit or project choice,
+or a harness that cannot confirm access, stops the launch.
+The only supported workspace is `{"type":"root"}`. A copy preference needs an
 explicit choice of the project folder to proceed. Creating folders,
 running scripts and opening copies are separate operations.
 
