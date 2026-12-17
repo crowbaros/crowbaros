@@ -22,8 +22,15 @@ fn a_failed_start_drops_the_launch_choices_before_the_session_is_used_again() {
             recovered: false,
         },
         Work::CheckPrompt(1),
+        Work::Send {
+            message: "Read this".into(),
+            input: json!([]),
+            require_review_access: false,
+        },
     ] {
+        let sending = matches!(work, Work::Send { .. });
         let mut p = Protocol {
+            turn: sending.then_some(1),
             work: Some(work),
             launch: Some(LaunchSession {
                 mode: "read-only".into(),
@@ -34,7 +41,18 @@ fn a_failed_start_drops_the_launch_choices_before_the_session_is_used_again() {
             ..Default::default()
         };
         p.fail("Could not start");
-        assert!(matches!(p.events.as_slice(), [Event::SessionFailed { turn: 1, .. }]));
+        if sending {
+            assert!(matches!(
+                p.events.as_slice(),
+                [Event::PromptFinished {
+                    turn: 1,
+                    outcome: TurnOutcome::Failed(_),
+                    ..
+                }]
+            ));
+        } else {
+            assert!(matches!(p.events.as_slice(), [Event::SessionFailed { turn: 1, .. }]));
+        }
         assert!(p.launch.is_none());
     }
 }

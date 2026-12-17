@@ -256,7 +256,7 @@ pub(crate) fn launch_tool_definition() -> Value {
     let choice = json!({"type":"string","minLength":1});
     json!({
         "name": TOOL_LAUNCH_THREAD,
-        "description": "Start an independent thread in this project or without a project at home. Choose one destination explicitly. Use a project ID or unique name for its main folder, or cwd for a registered folder. The thread starts fresh with destination preferences and Lever Settings. Give exact instance and Model IDs to carry a Model. Omit message for an idle thread. Reuse a request ID only for an identical retry. Return the thread link to the person. No history, shares, allowances, assignment or automatic return.",
+        "description": "Start an independent thread. Choose this project by ID or unique name, cwd for a registered folder, or plain_talk for No project at home. It starts fresh with destination preferences and Lever Settings. Give exact instance and Model IDs to carry a Model. Omit message to start idle. Reuse a request ID only for an identical retry. For No project, working confirms acceptance only. Give the person the link. No history, shares, allowances, assignment or automatic return.",
         "inputSchema": {
             "type":"object", "additionalProperties":false,
             "properties": {
@@ -1380,6 +1380,14 @@ fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_launch_tool_explains_what_a_no_project_receipt_confirms() {
+        let definition = launch_tool_definition();
+        let description = definition["description"].as_str().unwrap();
+        assert!(description.contains("No project"));
+        assert!(description.contains("acceptance only"));
+    }
 
     #[test]
     fn a_native_launch_card_cannot_reorder_choices_or_embed_control_sequences() {

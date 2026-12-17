@@ -305,6 +305,7 @@ impl Protocol {
         self.extras.last_usage_turn = self.turn_id.take().filter(|_| matches!(outcome, TurnOutcome::Done));
         self.completed_turn = self.extras.last_usage_turn.clone().map(|id| (turn, id));
         self.work = None;
+        self.launch = None;
         self.stopping = false;
         self.withdraw_parent();
         self.events.push(Event::PromptFinished {
