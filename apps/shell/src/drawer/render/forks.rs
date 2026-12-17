@@ -58,7 +58,9 @@ impl AgentSurface {
         let p = view.palette;
         let scroll = &view.reading.handle;
         let state = &controller.state;
-        let Some(current) = active(state).filter(|t| t.parent.is_none()) else {
+        let Some(current) =
+            active(state).filter(|t| t.parent.is_none() && t.side.as_ref().is_none_or(|s| s.independent))
+        else {
             return row;
         };
         let thread = current.thread.clone();

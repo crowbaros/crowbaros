@@ -721,6 +721,7 @@ pub(crate) fn fork_entry(thread: &ThreadSummary, connected: bool) -> MenuEntry {
         && thread.last_reply.is_some()
         && thread.project_choices.is_empty()
         && thread.parent.is_none()
+        && thread.side.as_ref().is_none_or(|side| side.independent)
         && !thread.archived;
     entry(MenuItem::Fork, "Fork", connected && enabled)
 }

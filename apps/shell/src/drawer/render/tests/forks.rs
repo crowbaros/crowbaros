@@ -402,3 +402,30 @@ fn repeated_identical_follow_ups_have_different_branch_points(cx: &mut TestAppCo
     win.run_until_parked();
     check_fork(&view, win, 1, json!({"steer":1}));
 }
+
+#[gpui::test]
+fn an_attached_side_offers_neither_fork_nor_branch_from_here_until_it_is_independent(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let mut side = rows(Some(2));
+    side["threads"][0]["side"] = json!({"thread":"child","turn":1,"independent":false,"context":"handoff"});
+    receive(&view, win, side.clone());
+    let menus = |view: &Entity<AgentSurface>, win: &mut VisualTestContext| {
+        view.read_with(win, |v, _| {
+            controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .filter(|c| c.id.starts_with("message-menu:"))
+                .count()
+        })
+    };
+    assert_eq!(menus(&view, win), 0);
+    win.simulate_keystrokes("ctrl-k f o r k");
+    win.run_until_parked();
+    check_action(win, "Fork · Through reply 2", false);
+    win.simulate_keystrokes("escape");
+    side["threads"][0]["side"]["independent"] = json!(true);
+    receive(&view, win, side);
+    assert!(menus(&view, win) > 0);
+    win.simulate_keystrokes("ctrl-k f o r k");
+    win.run_until_parked();
+    check_action(win, "Fork · Through reply 2", true);
+}
