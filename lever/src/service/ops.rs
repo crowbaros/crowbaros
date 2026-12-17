@@ -727,16 +727,6 @@ impl Service {
                 }
             },
         };
-        match self.record().queued_goes(thread_id, &queued.id) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(err) => {
-                self.retry_delivery(&queued.id, permission);
-                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
-                store_failed(log, &err);
-                return;
-            }
-        }
         let origin = match &permission {
             Some(delivery) => SendOrigin::Action {
                 permit: &delivery.permit,
@@ -770,6 +760,7 @@ impl Service {
             queued.documents.clone(),
         ) {
             Ok(mut request) => {
+                request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
                 self.send_message(origin, &request, effective_share, None, log)
             }
@@ -787,7 +778,7 @@ impl Service {
                 self.retry_delivery(&queued.id, permission);
                 self.turns.retry_drain(thread_id, UNSAVED_RETRY);
             }
-            self.record().queued_waits_again(thread_id, &queued.id, retry, log);
+            self.record().queued_waits_again(thread_id, retry, log);
             return;
         }
         self.record().queued_went(thread_id, &queued.id, log);
@@ -1407,6 +1398,7 @@ impl Service {
                 documents,
             } => {
                 let request = SendRequest {
+                    queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: None,
                     draft_key,
@@ -2937,6 +2929,7 @@ impl Service {
                 &request.text,
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
+                    queued_id: request.queued_id.as_deref(),
                     draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),

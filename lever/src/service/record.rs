@@ -1283,22 +1283,7 @@ impl<'a> Recorder<'a> {
         self.store.set_wait_next_at(wait_id, next_at)
     }
 
-    /// Marks a message that waits as going, before it is sent as a turn of
-    /// its own, and says whether it still waited.
-    pub(super) fn queued_goes(&mut self, thread_id: &str, queued_id: &str) -> Result<bool, String> {
-        self.store
-            .set_queued_state(thread_id, queued_id, &QueuedState::Queued, &QueuedState::Going)
-    }
-
-    /// A message that was going could not begin its turn: it waits again,
-    /// to be tried at the next pass, and the log says so once.
-    pub(super) fn queued_waits_again(&mut self, thread_id: &str, queued_id: &str, retry: bool, log: &mut Log) {
-        if let Err(err) = self
-            .store
-            .set_queued_state(thread_id, queued_id, &QueuedState::Going, &QueuedState::Queued)
-        {
-            store_failed(log, &err);
-        }
+    pub(super) fn queued_waits_again(&mut self, thread_id: &str, retry: bool, log: &mut Log) {
         if retry {
             self.turns.clear_drain_stuck(thread_id);
         } else if self.turns.mark_drain_stuck(thread_id.to_string()) {

@@ -18,6 +18,7 @@ type ExistingAct = (String, u64, String, String, ActState, Option<String>, Optio
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurnAttachments<'a> {
+    pub queued_id: Option<&'a str>,
     pub draft_key: Option<&'a str>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
@@ -164,6 +165,11 @@ impl Store {
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not begin a turn: {e}"))?;
+        if let Some(id) = attachments.queued_id
+            && !self.set_queued_state(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
+        {
+            return Err("The queued message is no longer waiting.".into());
+        }
         if let Some(thread) = new_thread {
             self.create_thread(thread_id, &thread, now)?;
         }

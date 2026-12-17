@@ -723,15 +723,20 @@ fn a_busy_destination_retries_a_failed_withdrawal_after_its_caller_ends() {
 
 #[test]
 fn a_transient_queue_write_failure_rechecks_the_live_caller_before_dispatch() {
-    retry_queued_after("BEFORE UPDATE OF state ON queued WHEN NEW.state='going'");
+    retry_queued_after("BEFORE UPDATE OF state ON queued WHEN NEW.state='going'", false);
 }
 
 #[test]
 fn starting_the_queued_turn_backs_off_on_storage_failure_and_rechecks_the_caller() {
-    retry_queued_after("BEFORE INSERT ON turns WHEN NEW.turn_number=2");
+    retry_queued_after("BEFORE INSERT ON turns WHEN NEW.turn_number=2", false);
 }
 
-fn retry_queued_after(problem: &str) {
+#[test]
+fn a_failed_turn_insert_and_a_failed_queue_reset_cannot_strand_a_message() {
+    retry_queued_after("BEFORE INSERT ON turns WHEN NEW.turn_number=2", true);
+}
+
+fn retry_queued_after(problem: &str, reject_reset: bool) {
     let mut pair = Pair::new("full-access");
     let queued = result(&pair.response(&pair.send("queue")));
     pair.db
@@ -739,6 +744,12 @@ fn retry_queued_after(problem: &str) {
             "CREATE TRIGGER busy {problem} BEGIN SELECT RAISE(ABORT,'busy'); END;"
         ))
         .unwrap();
+    if reject_reset {
+        pair.db.execute_batch(
+            "CREATE TRIGGER reject_reset BEFORE UPDATE OF state ON queued WHEN OLD.state='going' AND NEW.state='queued'
+             BEGIN SELECT RAISE(ABORT,'busy'); END;"
+        ).unwrap();
+    }
     pair.finish();
     let deadline = Instant::now() + Duration::from_secs(3);
     while pair.fulcrum.state.lock().unwrap().allowance_checks.len() < 2 {
@@ -757,7 +768,18 @@ fn retry_queued_after(problem: &str) {
     }
     let wait = pair.service.poll_timeout_ms();
     assert!((1..=250).contains(&wait), "expected a short retry delay, got {wait} ms");
-    pair.db.execute_batch("DROP TRIGGER busy").unwrap();
+    let state: String = pair
+        .db
+        .query_row(
+            "SELECT state FROM queued WHERE id=?1",
+            [queued["queued_id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "queued");
+    pair.db
+        .execute_batch("DROP TRIGGER busy; DROP TRIGGER IF EXISTS reject_reset;")
+        .unwrap();
     loop {
         pair.service.on_wake(&mut pair.log);
         let state = pair
