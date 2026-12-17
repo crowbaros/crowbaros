@@ -78,7 +78,7 @@ pub(crate) fn run_project_script_tool() -> Value {
                 "script_id":{"type":"string","minLength":1,"description":"Saved action ID from list_projects."},
                 "expected_revision":{"type":"string","description":"Refuse if the reviewed project definition changed."},
                 "thread_id":{"type":"string","description":"Only this calling thread. Omit for the same result."},
-                "copy_path":{"type":"string","description":"Exact working path of a managed copy of this action’s folder. Omit to use the saved folder."}
+                "copy_path":{"type":"string","description":"Exact managed copy path for this action’s folder. Omit to use this thread’s copy, or the saved folder when this thread has no copy."}
             }
         },
         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}

@@ -3245,7 +3245,10 @@ actions still require their usual Asks. Lever requires a working control
 group and stops remaining processes when the command ends.
 
 Through the bridge, `run_project_script` uses only the calling thread.
-An optional `thread_id` must identify that thread. `expected_revision`
+An optional `thread_id` must identify that thread. With no `copy_path`,
+Lever uses the calling thread's managed copy when it has one. If the
+action belongs to another source folder, choose a matching copy
+explicitly. With no copy, the action uses its saved folder. `expected_revision`
 is optional for the Agent. Only the verified main session can run an
 action. In Ask first, Accept edits or Auto, review the actual command
 and destination and decide once. Full access can run directly. A

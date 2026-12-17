@@ -658,3 +658,59 @@ fn an_enclosing_limit_on_another_registered_folder_applies_to_discovery_removal_
     assert!(!extra.join("page").exists());
     assert!(!dir.0.join("work/page").exists());
 }
+
+#[test]
+fn a_thread_working_in_a_copy_defaults_to_that_copy_and_never_runs_in_an_unrelated_source() {
+    let dir = TempDir::new();
+    let command = r#"pwd; printf '%s' "$CROWBAR_THREAD_ID" > runs"#;
+    let run = |id| action(id, "run_project_script", json!({"project":"work","script_id":id}));
+    let steps = json!([run("tests"),run("unrelated"),{"step":"text","text":"Done"}]);
+    let (lever, mut person, _, request) = launch_with_actions(&dir.0, "full-access", steps, command);
+    let id = &request["project"];
+    let extra = dir.0.join("notes");
+    fs::create_dir(&extra).unwrap();
+    assert_eq!(
+        call(
+            &mut person,
+            json!({"op":"add-project-folder","project":id,"path":extra})
+        )["reply"],
+        "project-saved"
+    );
+    let saved = project(&mut person);
+    let edited = call(
+        &mut person,
+        json!({
+            "op":"update-project","project":id,"expected_revision":saved["revision"],
+            "scripts":[saved["scripts"][0],{"name":"Other root","id":"unrelated","command":"printf wrong > runs","folder":extra}]
+        }),
+    );
+    assert_eq!(edited["reply"], "project-updated", "{edited}");
+    let copy = call(
+        &mut person,
+        json!({"op":"create-project-copy","project":id,"key":"fixture"}),
+    );
+    let path = Path::new(copy["copy"]["working"]["path"].as_str().unwrap());
+    let launched = call(
+        &mut person,
+        json!({"op":"launch-thread","project":id,"instance":"claude-code","model":"sonnet",
+        "mode":"full-access","workspace":{"type":"existing_copy","path":path}}),
+    );
+    let thread = launched["thread_id"].as_str().unwrap();
+    simulated_action_group(&dir.0.join("groups"), thread);
+    let mut drawer = watch(&lever);
+    let (_, turn) = send_to(&mut person, Some(thread), None, "Run the action", path);
+    let events = turn_events(&mut person, thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert!(!dir.0.join("work/runs").exists());
+    assert!(!extra.join("runs").exists());
+    assert_eq!(
+        calls(&dir.0),
+        json!([["tests", true], ["unrelated", false]]),
+        "{events:?}"
+    );
+    assert_eq!(fs::read_to_string(path.join("runs")).unwrap(), thread);
+    let outcome = script_event(&mut drawer, "succeeded");
+    assert_eq!(outcome["cwd"], json!(path));
+    assert_eq!(outcome["thread_id"], thread);
+    assert_eq!(outcome["stdout"], format!("{}\n", path.display()));
+}

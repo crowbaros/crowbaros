@@ -58,24 +58,30 @@ pub(super) fn prepare_run(
     }
     let script = project.script(&request.script_id).map_err(project_error)?.clone();
     let source = project.root(&script).map_err(project_error)?.clone();
-    let (destination, copy) = if let Some(path) = &request.copy_path {
-        let copy = service
-            .recorded()
-            .action_copy(&project.id, path, service.pending_copy_key(&project.id))
-            .map_err(project_error)?;
-        if copy.project != project.id || copy.source != source || &copy.working.path != path {
-            return Err(invalid("Choose a managed copy of the action’s project folder."));
-        }
-        if request.setup && !project.trusted_setup(&script, &copy) {
-            return Err(refused(TRUST));
-        }
-        (copy.working.clone(), Some(Box::new(copy)))
-    } else {
-        if request.setup {
-            return Err(refused(TRUST));
-        }
-        (source.clone(), None)
+    let copy = match (&request.copy_path, caller) {
+        (Some(path), _) => Some(Box::new(
+            service
+                .recorded()
+                .action_copy(&project.id, path, service.pending_copy_key(&project.id))
+                .map_err(project_error)?,
+        )),
+        (None, Caller::Main(main)) => service.recorded().thread_copy(&main.thread).map_err(project_error)?,
+        (None, _) => None,
     };
+    if let Some(copy) = &copy
+        && (copy.project != project.id
+            || copy.source != source
+            || request
+                .copy_path
+                .as_ref()
+                .is_some_and(|path| *path != copy.working.path))
+    {
+        return Err(invalid("Choose a managed copy of the action’s project folder."));
+    }
+    if request.setup && copy.as_ref().is_none_or(|copy| !project.trusted_setup(&script, copy)) {
+        return Err(refused(TRUST));
+    }
+    let destination = copy.as_ref().map_or(&source, |copy| &copy.working).clone();
     let mut instance = None;
     let mut fingerprint = None;
     let thread = match caller {
