@@ -422,6 +422,33 @@ fn hidden_choice(
     Ok(HiddenChoice::Refused)
 }
 
+fn check_start_choices(lever: &mut Connection, offer: &Offer, selection: &Selection<'_>) -> Result<Option<Ended>> {
+    if let Some(project) = selection.project.as_deref()
+        && !check_project_effort(lever, offer, project, selection.model)?
+    {
+        return Ok(Some(Ended::Failed));
+    }
+    if offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some()) {
+        let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+            return Ok(Some(Ended::Failed));
+        };
+        let project_mode = offer
+            .instance
+            .as_deref()
+            .and_then(|id| selection.project.as_ref()?.mode_for(id, snapshot.default_instance()));
+        if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(offer, &snapshot, mode)) {
+            return Ok(Some(Ended::Failed));
+        }
+        let requested = selection.mode.or(project_mode);
+        let Some(access) = effective_access(offer, &snapshot, requested) else {
+            eprintln!("Choose an available mode with `crowbar-agent modes`.");
+            return Ok(Some(Ended::Failed));
+        };
+        show_access(&access);
+    }
+    Ok(None)
+}
+
 /// Before starting a fresh interactive thread, checks whether any Model is
 /// available. When OpenCode's free hosted Models are off and no provider is
 /// signed in, offers the choice on a terminal: enable free hosted Models, or
@@ -445,39 +472,18 @@ pub(crate) fn ensure_model_choice(
     let Reply::Models { offer, project_start } = reply else {
         return Ok(None);
     };
-    if !check_project_effort(lever, &offer, &project_start, selection.model)? {
-        return Ok(Some(Ended::Failed));
-    }
     selection.project = Some(Box::new(project_start));
-    if offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some()) {
-        let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
-            return Ok(Some(Ended::Failed));
-        };
-        let project_mode = offer
-            .instance
-            .as_deref()
-            .and_then(|id| selection.project.as_ref()?.mode_for(id, snapshot.default_instance()));
-        if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(&offer, &snapshot, mode)) {
-            return Ok(Some(Ended::Failed));
-        }
-        let requested = selection.mode.or(project_mode);
-        let Some(access) = effective_access(&offer, &snapshot, requested) else {
-            eprintln!("Choose an available mode with `crowbar-agent modes`.");
-            return Ok(Some(Ended::Failed));
-        };
-        show_access(&access);
-    }
     if !offer.supported || !offer.models.is_empty() {
-        return Ok(None);
+        return check_start_choices(lever, &offer, selection);
     }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
     match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-        HiddenChoice::Selected => return Ok(None),
+        HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
         HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
         HiddenChoice::Empty => {}
     }
     if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
-        return Ok(None);
+        return check_start_choices(lever, &offer, selection);
     }
     let hint = crowbar_protocol::lever::model_setup_hint(target.as_ref());
     let Some(target) = target.filter(|i| interactive && i.can_enable_free_models()) else {
@@ -562,10 +568,10 @@ pub(crate) fn ensure_model_choice(
             return Ok(Some(Ended::Failed));
         }
         if !offer.models.is_empty() {
-            return Ok(None);
+            return check_start_choices(lever, &offer, selection);
         }
         match hidden_choice(lever, &offer, Some(&target), selection)? {
-            HiddenChoice::Selected => return Ok(None),
+            HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
             HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
             HiddenChoice::Empty => {}
         }

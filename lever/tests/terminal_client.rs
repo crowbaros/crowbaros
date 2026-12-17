@@ -2110,6 +2110,61 @@ fn a_changed_harness_cannot_take_a_choice_from_an_earlier_prompt() {
 }
 
 #[test]
+fn the_terminal_checks_an_effort_only_preference_against_the_models_available_after_connecting() {
+    for compatible in [true, false] {
+        let lab = Lab::with_script(json!({
+            "no_models_when_free_disabled":true,
+            "models":[{"id":"writer","name":"Writer","efforts":["high"]},{"id":"reader","name":"Reader","efforts":["low"]}],
+            "default_model":"writer",
+            "turns":[{"steps":[{"kind":"text","text":"Used {model} {effort}"}]}]
+        }));
+        let book = lab.directory.join("home/Book");
+        fs::create_dir_all(&book).unwrap();
+        assert_eq!(lab.run(&["free-models", "on"], "").status, 0);
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"open-project","path":book}));
+        let project = read_framed(&mut person)["project"].clone();
+        for request in [
+            json!({"op":"models","cwd":book}),
+            json!({"op":"efforts","cwd":book,"model":"writer"}),
+            json!({"op":"set-project-start","project":project,"expected":{},"start":{"effort":"high"}}),
+        ] {
+            write_framed(&mut person, &request);
+            let reply = read_framed(&mut person);
+            assert_ne!(reply["reply"], "error", "{reply}");
+        }
+        assert_eq!(lab.run(&["free-models", "off"], "").status, 0);
+        let (mut keys, screen) = terminal();
+        let mut cmd = lab.agent(if compatible { &[] } else { &["--model", "reader"] });
+        cmd.current_dir(&book).stdin(Stdio::from(screen));
+        let mut running = Running::start(cmd);
+        wait_for("a connection choice or a refusal", || {
+            running.err.lock().unwrap().contains("Choice [1/2]: ") || running.child.try_wait().unwrap().is_some()
+        });
+        {
+            let err = running.err.lock().unwrap();
+            assert!(err.contains("Choice [1/2]: "), "{err}");
+            assert!(!err.contains("project’s Effort"), "{err}");
+        }
+        writeln!(keys, "1").unwrap();
+        running.wait_for_err("Enabled OpenCode's free hosted Models.");
+        if compatible {
+            writeln!(keys, "Hello").unwrap();
+            running.wait_for_out("Used writer high\n");
+            keys.write_all(&[0x04]).unwrap();
+            assert_eq!(running.ended(), 0);
+        } else {
+            running.wait_for_err("does not offer the project’s Effort");
+            assert_eq!(running.ended(), 1);
+            write_framed(&mut person, &json!({"op":"list"}));
+            assert_eq!(read_framed(&mut person)["threads"], json!([]));
+        }
+    }
+}
+
+#[test]
 fn an_explicit_model_with_a_truly_empty_catalog_still_offers_connection_choices() {
     connect_with_explicit_model(false);
 }
