@@ -32,7 +32,7 @@ work. It is built only with the `gallery` feature, which Base never builds:
 
 ```sh
 cargo run --release --locked --features gallery -- --drawer-gallery thread \
-  [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
+  [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
 Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
@@ -984,10 +984,10 @@ historical behavior evidence, not a current Fedora workflow.
   `project-clone-error` and `project-clone-open`. Control IDs carry no
   remote or other input from the form.
   When there are saved projects, `projects` holds their IDs, names, primary
-  paths, any additional folders and any saved starting choices in
-  `start`. While the picker shows a project’s
-  folders, `inspected_project` holds its ID. A control scrolled out of view
-  is left out, but for a thread in the list beside the thread.
+  paths, any additional folders, pins, custom icons and any saved starting
+  choices in `start`. While the picker shows a project’s folders,
+  `inspected_project` holds its ID. A control scrolled out of view is left
+  out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
 - **Threads**, `/threads` or `Ctrl+L` brings up the thread list. Each saved
@@ -996,8 +996,26 @@ historical behavior evidence, not a current Fedora workflow.
   to a project. A folded heading shows urgent activity and identifies the
   current thread. At 760 pixels the list stays beside the thread. An open
   review gives that space to its parent until all three columns fit.
-  Filter by project, title or folder to see matches inside folded projects.
-  Clearing the filter restores the folds.
+  An expanded heading shows drafts and the five most recently active threads.
+  The selection, waiting work and threads with a draft stay visible even when
+  older. **Show more** reveals five more threads at a time. Filter by project,
+  title or folder to see matches across all pages, including folded projects.
+  Clearing the filter restores the folds and pages.
+- Open **…** beside a project name, right-click the name or press Menu or
+  `Shift+F10` on the heading. **Pin project** keeps the project above unpinned
+  projects. **Move up** and **Move down** set a manual order within those
+  groups. **Order by recent use** puts the last project you used first in its
+  group. Background activity updates the rows without reordering projects.
+- Choose **Rename project** or press `F2` on its heading. Enter saves a
+  one-line name of up to 128 bytes. Escape cancels. Renaming leaves the
+  folder in place. For matching names the drawer shows enough of each path
+  to tell them apart. **Change icon** offers Folder, Pencil, Image, Terminal
+  and File. The same icon accompanies the name in the launcher and draft.
+- Choose **Focus on project** to see just its drafts and threads. The filter
+  searches that project, while the waiting and working counts still include
+  every project. Press **All projects** to return to the full list. The
+  drawer remembers the focused project, order, expanded headings, selected
+  work, keyboard row and reading positions across restarts.
 - Each row shows the title and a state or age. **Draft** means unsent
   work. **Queued** means a message has been sent and is waiting for a
   turn. Press the chevron or use Right on a row for the full title,
@@ -1034,9 +1052,10 @@ historical behavior evidence, not a current Fedora workflow.
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
-- **New thread**, `/new`, or `Ctrl+N` opens a draft in **No project**.
-  Its first message starts in the person's home, even after working in a
-  project. A terminal thread keeps its terminal's working directory.
+- **New thread**, `/new` or `Ctrl+N` opens a draft in the focused project.
+  In **All projects** it opens a draft in **No project**. Its first message
+  starts in the person's home, even after working in a project.
+  A terminal thread keeps its terminal's working directory.
   Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls. Enter activates the focused control.

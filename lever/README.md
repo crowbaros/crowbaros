@@ -3124,11 +3124,15 @@ explains how a choice changes what the Agent can find.
   `projects` and the home directory in `home`. It subscribes to
   `event: "projects"` with the latest list.
   Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
-  and an optional `folders` array of additional paths. The
+  and an optional `folders` array of additional paths. An absent `pinned`
+  means false and an absent `icon` means `folder`. The
   `folder_identities` map keys the saved directory identity by path for
   the primary and additional folders. The desktop launcher checks this
   value before opening a saved folder in Files or a terminal.
   When present, `start` holds that project's [starting choices](#set-project-start).
+- `{"op":"update-project","project":"p-book","name":"Field notes","pinned":true,"icon":"pencil"}`
+  changes the name, pin or icon. See
+  [`update-project`](#list-projects-and-update-project).
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and
@@ -3166,8 +3170,9 @@ explains how a choice changes what the Agent can find.
   Pass an explicit `null` for **No project**. Explicit choices survive a
   restart and the addition of overlapping folders.
 
-A successful change replies with `project-saved` and the chosen `project`
-ID or `null`. On upgrade, a pending project handoff identifies a folder
+Opening a project, adding a folder or choosing a project replies with
+`project-saved` and the chosen `project` ID or `null` on success.
+On upgrade, a pending project handoff identifies a folder
 to open. Other working directories can match known folders without
 becoming projects themselves. A completed handoff alone leaves no
 durable evidence of a project. Unrecognized work stays in the list.
@@ -3256,6 +3261,12 @@ The reply includes the project's ID and its new revision.
 ```json
 {"reply":"project-updated","project":"p-book","revision":"<revision>"}
 ```
+
+A name is a single line of up to 128 bytes. The person can also set
+`icon` to `folder`, `pencil`, `image`, `terminal` or `file`. A label
+change leaves paths, folder identities and thread membership alone.
+The icon is not part of the revision. The shell keeps its own display
+order.
 
 A [project watcher](#projects-open-project-add-project-folder-choose-project)
 receives the latest summaries and can read the details again. Give
