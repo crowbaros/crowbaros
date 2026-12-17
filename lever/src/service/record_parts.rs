@@ -183,6 +183,7 @@ mod tests {
 
     fn turn(number: u64, answer: &str, state: TurnState) -> TurnRecord {
         TurnRecord {
+            changes: None,
             tasks: Vec::new(),
             turn: number,
             message: format!("message {number}"),

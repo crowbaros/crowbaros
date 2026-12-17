@@ -1,5 +1,7 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
+mod changes;
+
 use super::compaction::{COMPACT, Candidate};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
@@ -16,8 +18,8 @@ use crate::store::{
     SubagentRecord, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState, SubagentState,
-    TaskSummary, TurnOrigin, TurnState,
+    ActState, ChangeSummary, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState,
+    SubagentState, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
@@ -50,6 +52,7 @@ pub(super) enum TurnDispatch {
     WaitingForModel,
     WaitingForEffort,
     WaitingForMode,
+    WaitingForChanges,
     /// The prompt is ready, and waits while a subagent of the thread asks:
     /// harnesses with `holds_prompt_during_subagent_request` (e.g. OpenCode
     /// 2.4.1) strand a subagent's request on a new prompt.
@@ -291,6 +294,7 @@ pub(super) struct PendingDelete {
 #[derive(Default)]
 pub(super) struct TurnTracker {
     working_turns: HashMap<String, WorkingTurn>,
+    changes: changes::History,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
     working_subagents: HashMap<String, WorkingSubagent>,
     /// Requests that wait, by Lever's request ID.
@@ -662,6 +666,14 @@ impl TurnTracker {
 
     pub(super) fn drain_done(&mut self, thread_id: &str) {
         self.drain_wanted.remove(thread_id);
+    }
+
+    pub(super) fn capturing_changes(&self, thread: &str) -> bool {
+        self.changes.pending(thread)
+    }
+
+    pub(super) fn comparing_turn(&self, thread: &str, turn: u64) -> bool {
+        self.changes.has_turn(thread, turn)
     }
 
     pub(super) fn threads_wanting_drain(&self) -> hash_map::Iter<'_, String, Duration> {
@@ -1510,6 +1522,7 @@ impl Service {
             | TurnDispatch::WaitingForMode
             | TurnDispatch::WaitingForEffort
             | TurnDispatch::WaitingForModel
+            | TurnDispatch::WaitingForChanges
             | TurnDispatch::WaitingForSubagentAnswer => {
                 let waiting_for_model =
                     !stop_uncommitted_move && matches!(active.dispatch, TurnDispatch::WaitingForModel);
@@ -1840,6 +1853,12 @@ impl Service {
             return Vec::new();
         }
 
+        if self.wait_for_changes(thread_id, turn, log) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForChanges;
+            }
+            return Vec::new();
+        }
         self.catalog.forget_pending_effort(thread_id);
         if self
             .turns
@@ -1860,6 +1879,117 @@ impl Service {
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)
+    }
+
+    fn change_target(&self, thread: &str, turn: u64, log: &mut Log) -> Option<crate::store::ChangeTarget> {
+        self.recorded().change_target(thread, turn).unwrap_or_else(|error| {
+            store_failed(log, error.message());
+            None
+        })
+    }
+
+    fn registered_identities(&self, log: &mut Log) -> Option<Vec<String>> {
+        self.recorded().registered_identities().unwrap_or_else(|error| {
+            store_failed(log, error.message());
+            None
+        })
+    }
+
+    fn wait_for_changes(&mut self, thread: &str, turn: u64, log: &mut Log) -> bool {
+        if self.turns.capturing_changes(thread) {
+            return true;
+        }
+        if self.turns.changes.has_turn(thread, turn) {
+            return false;
+        }
+        let Some(target) = self.change_target(thread, turn, log) else {
+            return false;
+        };
+        if let Err(error) = self.record().begin_changes(&target) {
+            store_failed(log, error.message());
+            return false;
+        }
+        let identities = self.registered_identities(log);
+        self.turns.changes.start(thread, turn, target, identities)
+    }
+
+    pub(super) fn change_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
+        self.turns.changes.waits().map(|(fd, _)| fd)
+    }
+
+    pub(super) fn next_change_wait(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.turns
+            .changes
+            .waits()
+            .map(|(_, deadline)| deadline.saturating_duration_since(now))
+            .min()
+    }
+
+    fn record_changes(&mut self, finished: changes::Finished, log: &mut Log) -> Option<Broadcast> {
+        let changes::Finished {
+            thread,
+            turn,
+            target,
+            result,
+        } = finished;
+        let current = self.change_target(&thread, turn, log)?;
+        if current.project != target.project || current.id != target.id {
+            return None;
+        }
+        let result = result.filter(|_| current == target);
+        let ancestors = result
+            .as_ref()
+            .map_or(&[][..], |comparison| comparison.ancestors.as_slice());
+        if !self
+            .record()
+            .confirm_change_project(&thread, &target.project, ancestors)
+            .unwrap_or_else(|error| {
+                store_failed(log, error.message());
+                false
+            })
+        {
+            return None;
+        }
+        let summary = result
+            .filter(|r| !r.incomplete || !r.files.is_empty())
+            .and_then(|comparison| {
+                self.record()
+                    .save_changes(&target, &comparison)
+                    .map_err(|err| store_failed(log, err.message()))
+                    .ok()
+            });
+        Some(changes_event(&thread, turn, summary))
+    }
+
+    pub(super) fn close_changes(&mut self, log: &mut Log) {
+        for finished in self.turns.changes.close() {
+            self.record_changes(finished, log);
+        }
+    }
+
+    pub(super) fn advance_changes(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events: Vec<_> = self
+            .turns
+            .changes
+            .advance()
+            .into_iter()
+            .filter_map(|finished| self.record_changes(finished, log))
+            .collect();
+        let ready: Vec<_> = self
+            .turns
+            .working_turns()
+            .filter(|(thread, active)| {
+                matches!(active.dispatch, TurnDispatch::WaitingForChanges)
+                    && active.stop_asked.is_none()
+                    && !self.turns.capturing_changes(thread)
+            })
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        for thread in ready {
+            events.extend(self.continue_turn(&thread, log));
+        }
+        events
     }
 
     pub(super) fn send_ready_prompt(
@@ -2110,7 +2240,14 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let broadcasts = self.record().flush_turn_text(thread_id, turn, log);
+        let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
+        if self.turns.changes.has_turn(thread_id, turn) {
+            let target = self.change_target(thread_id, turn, log);
+            let identities = self.registered_identities(log);
+            if let Some(finished) = self.turns.changes.finish(thread_id, turn, target.as_ref(), identities) {
+                broadcasts.extend(self.record_changes(finished, log));
+            }
+        }
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
         self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
@@ -2455,5 +2592,20 @@ impl Service {
             .ok()
             .flatten()
             .and_then(|m| m.latest_turn)
+    }
+}
+
+fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Broadcast {
+    Broadcast {
+        thread_id: thread.to_owned(),
+        message: WireEvent::TurnChanges {
+            thread: thread.to_owned(),
+            turn,
+            changes: summary.unwrap_or(ChangeSummary {
+                files: 0,
+                incomplete: true,
+            }),
+        }
+        .into(),
     }
 }

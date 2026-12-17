@@ -13,6 +13,8 @@ impl AgentController {
                 | ThreadAction::ActWhole(_)
                 | ThreadAction::Context(_)
                 | ThreadAction::Acts(_)
+                | ThreadAction::ChangeView
+                | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
                 | ThreadAction::Subagents(_)
                 | ThreadAction::ReviewGroup { .. }
@@ -50,6 +52,7 @@ impl AgentController {
         match action {
             ThreadAction::List => {
                 let previous = self.current_destination();
+                self.unfolded.changes = None;
                 self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
@@ -497,6 +500,32 @@ impl AgentController {
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
+            ThreadAction::ChangeView => {
+                if self.unfolded.changes.take().is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                } else if let Some(thread) = self.state.thread()
+                    && let Some(turn) = self
+                        .state
+                        .change_turns()
+                        .rev()
+                        .find(|t| t.changes.is_some_and(|s| s.files > 0))
+                        .or_else(|| self.state.change_turns().next_back())
+                    && let Some(command) = self
+                        .unfolded
+                        .toggle_changes(&self.state, thread.to_owned(), turn.turn, None)
+                {
+                    effects.push(AgentEffect::SendLeverCommand(command));
+                }
+            }
+            ThreadAction::Changes { thread, turn, file } => {
+                let opening = self.unfolded.changes.is_none();
+                if let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn, file) {
+                    effects.push(AgentEffect::SendLeverCommand(command));
+                }
+                if opening && self.unfolded.changes.is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                }
+            }
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
             ThreadAction::AskPromotion(thread) => {
@@ -674,6 +703,9 @@ impl AgentController {
                 };
                 if !self.state.connected() {
                     return false;
+                }
+                if let Some(view) = &mut self.unfolded.changes {
+                    view.request_previous();
                 }
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns {
                     thread: thread.to_owned(),

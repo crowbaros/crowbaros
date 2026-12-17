@@ -223,6 +223,12 @@ pub(crate) enum ThreadAction {
     Context(u64),
     /// Open or fold the acts of a turn.
     Acts(u64),
+    ChangeView,
+    Changes {
+        thread: String,
+        turn: u64,
+        file: Option<u32>,
+    },
     /// Open or fold a subagent in its turn.
     Subagent(String),
     /// Fold or show again the list of a turn's subagents.

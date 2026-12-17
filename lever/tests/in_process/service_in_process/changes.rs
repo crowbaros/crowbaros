@@ -1,0 +1,727 @@
+use super::*;
+use rusqlite::Connection;
+use serde_json::Value;
+use std::fs;
+use std::time::Instant;
+
+struct ProjectTurn {
+    svc: Service,
+    handle: FakeHarnessHandle,
+    log: Log,
+    thread: String,
+    state: TempDir,
+    root: TempDir,
+}
+
+impl ProjectTurn {
+    fn start() -> Self {
+        let root = TempDir::new();
+        Self::start_in(TempDir::new(), root.0.clone(), root)
+    }
+
+    fn through_alias() -> Self {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let alias = state.0.join("Current");
+        std::os::unix::fs::symlink(&root.0, &alias).unwrap();
+        Self::start_in(state, alias, root)
+    }
+
+    fn start_in(state: TempDir, cwd: std::path::PathBuf, root: TempDir) -> Self {
+        Self::send_in(state, cwd, root, true)
+    }
+
+    fn send_in(state: TempDir, cwd: std::path::PathBuf, root: TempDir, choose: bool) -> Self {
+        fs::write(root.0.join("chapter"), "first draft\n").unwrap();
+        let mut caps = full_capabilities();
+        caps.supports_steering = false;
+        let (svc, handle, log, _) = build_service(&state, caps, None);
+        let mut h = Self {
+            svc,
+            handle,
+            log,
+            thread: String::new(),
+            state,
+            root,
+        };
+        let opened = h.person(json!({"op":"open-project","path":h.root.0}));
+        let mut request = json!({"op":"send","cwd":cwd,"text":"Revise"});
+        if choose {
+            request["project"] = opened["project"].clone();
+        }
+        let sent = h.person(request);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        h.thread = sent["thread"].as_str().unwrap().into();
+        drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &h.thread, "book", "ask-first");
+        h
+    }
+
+    fn person(&mut self, request: Value) -> Value {
+        self.svc
+            .handle_request(1, false, false, &request, &mut self.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 1))
+    }
+
+    fn wait_for_prompt(&mut self, expected: u64) {
+        wait_for_project_prompt(&mut self.svc, &self.handle, &mut self.log, &self.thread, expected);
+        self.handle.take_calls();
+    }
+
+    fn finish(&mut self, turn: u64, outcome: TurnOutcome) -> Value {
+        self.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: self.thread.clone(),
+            turn,
+            outcome,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut effects = self.svc.on_harness_readable(&mut self.log);
+        loop {
+            for broadcast in effects.broadcasts {
+                if broadcast.message["event"] == "turn-changes" {
+                    assert_eq!(broadcast.thread_id, self.thread);
+                    assert_eq!(broadcast.message["turn"], turn);
+                    return broadcast.message["changes"].clone();
+                }
+            }
+            assert!(
+                !self
+                    .handle
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+            );
+            assert!(Instant::now() < deadline, "missing changes for turn {turn}");
+            std::thread::sleep(Duration::from_millis(1));
+            effects = self.svc.on_wake(&mut self.log);
+        }
+    }
+
+    fn files(&mut self, turn: u64) -> Value {
+        self.person(json!({"op":"read-changes","thread":self.thread,"turn":turn}))
+    }
+
+    fn patch(&mut self, turn: u64, file: u32) -> Value {
+        self.person(json!({"op":"read-changes","thread":self.thread,"turn":turn,"file":file}))
+    }
+
+    fn restart(mut self) -> Self {
+        self.svc.shutdown(&mut self.log).unwrap();
+        (self.svc, self.handle, self.log, _) = build_service(&self.state, full_capabilities(), None);
+        self
+    }
+}
+
+#[test]
+fn a_project_opened_through_an_alias_keeps_its_comparison_after_restart() {
+    let mut h = ProjectTurn::through_alias();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "revised draft\n").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    fs::remove_file(h.state.0.join("Current")).unwrap();
+    let mut h = h.restart();
+    assert_eq!(h.files(1)["files"][0]["path"], "chapter");
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+revised draft\n");
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_aliased_state_directory_inside_the_project_stays_out_of_saved_comparisons() {
+    let root = TempDir::new();
+    let data = root.0.join("service-data");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("session"), "before").unwrap();
+    let aliases = TempDir::new();
+    let state = TempDir(aliases.0.join("current"));
+    std::os::unix::fs::symlink(&data, &state.0).unwrap();
+    let mut h = ProjectTurn::start_in(state, root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(data.join("session"), "after").unwrap();
+    fs::write(h.root.0.join("chapter"), "revision\n").unwrap();
+    let summary = h.finish(1, TurnOutcome::Done);
+    assert_eq!(
+        h.files(1)["files"],
+        json!([{"path":"chapter","kind":"modified","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+revision\n");
+    assert!(h.patch(1, 1).get("diff").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read the next chapter"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    let moved = h.root.0.join("moved-data");
+    fs::rename(&data, &moved).unwrap();
+    fs::write(moved.join("session"), "relocated").unwrap();
+    fs::write(h.root.0.join("next"), "another chapter").unwrap();
+    let summary = h.finish(2, TurnOutcome::Done);
+    fs::rename(&moved, &data).unwrap();
+    assert_eq!(
+        h.files(2)["files"],
+        json!([{"path":"next","kind":"added","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert!(h.patch(2, 1).get("diff").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_alias_retargeted_outside_the_project_cannot_supply_a_comparison() {
+    let mut h = ProjectTurn::through_alias();
+    h.wait_for_prompt(1);
+    let other = TempDir::new();
+    let alias = h.state.0.join("Current");
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&other.0, &alias).unwrap();
+    fs::write(h.root.0.join("chapter"), "changed").unwrap();
+    fs::write(alias.join("other"), "outside").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(1).get("files").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn the_summary_list_and_diff_survive_a_restart_without_reopening_the_project_or_starting_a_harness() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let chapter = h.root.0.join("chapter");
+    fs::write(&chapter, "intermediate").unwrap();
+    fs::write(&chapter, "final draft\n").unwrap();
+    fs::write(h.root.0.join("map"), b"\0map").unwrap();
+    let summary = h.finish(1, TurnOutcome::Done);
+    assert_eq!(summary, json!({"files":2,"incomplete":false}));
+    let list = h.files(1);
+    assert_eq!(
+        list["files"],
+        json!([
+            {"path":"chapter","kind":"modified","detail":"text"},
+            {"path":"map","kind":"added","detail":"binary"},
+        ])
+    );
+    assert!(list.get("diff").is_none());
+    let patch = h.patch(1, 0);
+    assert_eq!(patch["diff"], "@@ -1 +1 @@\n-first draft\n+final draft\n");
+    assert!(patch.get("files").is_none());
+    assert!(h.patch(1, 1).get("diff").is_none());
+    assert!(h.patch(1, u32::MAX).get("diff").is_none());
+    fs::write(&chapter, "next revision").unwrap();
+    let mut h = h.restart();
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["changes"], summary);
+    assert!(!resumed.to_string().contains("chapter"));
+    let older = h.person(json!({"op":"read-turns","thread":h.thread,"before":2}));
+    assert_eq!(older["turns"][0]["changes"], summary);
+    assert_eq!(h.files(1), list);
+    assert_eq!(h.patch(1, 0), patch);
+    assert_eq!(h.handle.spawns(), 0);
+    assert!(h.handle.take_calls().is_empty());
+    assert_eq!(fs::read(&chapter).unwrap(), b"next revision");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn upgrading_a_version_29_thread_keeps_old_turns_and_compares_the_next_one() {
+    upgrade_thread(29);
+}
+
+#[test]
+fn upgrading_a_version_30_thread_preserves_its_draft_receipt_and_compares_the_next_turn() {
+    upgrade_thread(30);
+}
+
+fn upgrade_thread(previous: u32) {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    h.finish(1, TurnOutcome::Done);
+    h.svc.shutdown(&mut h.log).unwrap();
+    let database = h.state.0.join("lever.db");
+    let db = Connection::open(&database).unwrap();
+    let key = "0123456789abcdef0123456789abcdef";
+    if previous == 29 {
+        db.execute_batch("DROP TABLE draft_sends;").unwrap();
+    } else {
+        db.execute("INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)", [key, &h.thread])
+            .unwrap();
+    }
+    db.execute_batch(
+        "DROP TABLE turn_diffs;
+             DROP TABLE turn_changes;
+             DROP INDEX folders_by_path;",
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE meta SET value=?1 WHERE key='schema_version'",
+        [previous.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    (h.svc, h.handle, h.log, _) = build_service(&h.state, full_capabilities(), None);
+    let version: u32 = Connection::open(&database)
+        .unwrap()
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(version > previous);
+    let receipt = h.person(json!({"op":"resolve-draft","key":key}));
+    assert_eq!(receipt["reply"], "draft-resolved");
+    if previous == 30 {
+        assert_eq!(receipt["thread"], h.thread);
+    } else {
+        assert!(receipt["thread"].is_null());
+    }
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["message"], "Revise");
+    assert!(resumed["turns"][0].get("changes").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Continue"}));
+    assert_eq!(sent["turn"], 2);
+    drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &h.thread, "book", "ask-first");
+    h.wait_for_prompt(2);
+    fs::write(h.root.0.join("chapter"), "next draft\n").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert!(
+        h.patch(2, 0)["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-first draft\n+next draft")
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_comparison_older_than_the_resume_page_stays_available_without_a_harness() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "saved line\n").unwrap();
+    let summary = h.finish(1, TurnOutcome::Done);
+    let patch = h.patch(1, 0);
+    assert!(patch["diff"].as_str().unwrap().contains("+saved line"));
+    Connection::open(h.state.0.join("lever.db"))
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE numbers(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM numbers WHERE n < 65)
+             INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+             SELECT ?1,n,'Question','Answer','done',1,2 FROM numbers",
+            [&h.thread],
+        )
+        .unwrap();
+    let mut h = h.restart();
+    let recent = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(recent["more"], true);
+    assert_eq!(recent["turns"][0]["turn"], 2);
+    assert!(recent["turns"][0].get("changes").is_none());
+    let earlier = h.person(json!({"op":"read-turns","thread":h.thread,"before":2}));
+    assert_eq!(earlier["turns"][0]["changes"], summary);
+    assert!(earlier["turns"][0].get("files").is_none());
+    assert_eq!(h.files(1)["files"][0]["path"], "chapter");
+    assert_eq!(h.patch(1, 0), patch);
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_failed_turn_finishes_comparing_before_a_queued_turn_runs_and_stop_keeps_its_writes() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let queued = h.person(json!({"op":"send","thread":h.thread,"text":"Next"}));
+    assert_eq!(queued["reply"], "queued");
+    let chapter = h.root.0.join("chapter");
+    fs::write(&chapter, "before failure\n").unwrap();
+    let one = json!({"files":1,"incomplete":false});
+    assert_eq!(h.finish(1, TurnOutcome::Failed("interrupted".into())), one);
+    h.wait_for_prompt(2);
+    fs::write(&chapter, "before stop\n").unwrap();
+    let stopped = h.person(json!({"op":"stop","thread":h.thread,"turn":2}));
+    assert_eq!(stopped["reply"], "ok");
+    assert_eq!(h.finish(2, TurnOutcome::Stopped), one);
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+before failure\n");
+    assert_eq!(h.patch(2, 0)["diff"], "@@ -1 +1 @@\n-before failure\n+before stop\n");
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read only"}));
+    assert_eq!(sent["turn"], 3);
+    h.wait_for_prompt(3);
+    assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":0,"incomplete":false}));
+    assert_eq!(h.files(3)["files"], json!([]));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn moving_a_working_thread_to_another_project_drops_the_old_comparison_without_an_event() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "old project edit").unwrap();
+    let other = TempDir::new();
+    let (auth, token) = mcp_credentials(&h.handle, &h.thread);
+    let request = json!({"op":"mcp-call","auth":auth,"session":token,"tool":"make_project",
+        "arguments":{"place":other.0,"name":"New"}});
+    let moved = h
+        .svc
+        .handle_request(2, false, true, &request, &mut h.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut h.svc, &mut h.log, 2));
+    assert_eq!(moved["ok"], true, "{moved}");
+    h.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: h.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "turn-changes"));
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["state"], "done");
+    assert!(resumed["turns"][0].get("changes").is_none());
+    assert!(h.files(1).get("files").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn archive_and_a_change_of_project_hide_the_saved_files() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "second draft").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    let patch = h.patch(1, 0);
+    assert!(patch["diff"].is_string());
+    assert_eq!(h.person(json!({"op":"archive","thread":h.thread}))["reply"], "archived");
+    assert!(h.files(1).get("files").is_none());
+    assert!(h.patch(1, 0).get("diff").is_none());
+    h.person(json!({"op":"archive","thread":h.thread,"archived":false}));
+    assert_eq!(h.patch(1, 0), patch);
+    let other = TempDir::new();
+    let moved = h.person(json!({"op":"make-project","thread":h.thread,"path":other.0.join("New")}));
+    assert_eq!(moved["reply"], "project-made", "{moved}");
+    assert!(h.files(1).get("files").is_none());
+    assert!(h.patch(1, 0).get("diff").is_none());
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert!(resumed["turns"][0].get("changes").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn pending_deletion_hides_changes_and_deletion_removes_them() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "second draft").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    assert!(h.patch(1, 0)["diff"].is_string());
+    let delete = json!({"op":"delete","thread":h.thread});
+    assert!(
+        h.svc
+            .handle_request(1, true, false, &delete, &mut h.log)
+            .reply
+            .is_none()
+    );
+    assert!(h.files(1).get("files").is_none());
+    assert!(h.patch(1, 0).get("diff").is_none());
+    let page = h.person(json!({"op":"read-turns","thread":h.thread,"before":2}));
+    assert!(page["turns"][0].get("changes").is_none());
+    h.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: h.thread.clone(),
+        result: Ok(()),
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    for table in ["turn_changes", "turn_diffs"] {
+        let count: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_clean_shutdown_immediately_after_done_keeps_the_last_comparison() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "final draft\n").unwrap();
+    h.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: h.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    let mut h = h.restart();
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+final draft\n");
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_interrupted_capture_is_unavailable_after_restart() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let working = h.person(json!({"op":"resume","thread":h.thread}));
+    assert!(working["turns"][0].get("changes").is_none());
+    fs::write(h.root.0.join("chapter"), "unfinished").unwrap();
+    let mut h = h.restart();
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["changes"], json!({"files":0,"incomplete":true}));
+    assert!(h.files(1).get("files").is_none());
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_new_nested_project_invalidates_a_capture_and_stays_out_of_the_next_turn() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let other = h.root.0.join("Other");
+    fs::create_dir(&other).unwrap();
+    let saved = h.person(json!({"op":"open-project","path":other}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    fs::write(other.join("notes"), "separate project").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(1).get("files").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    fs::write(other.join("notes"), "later change").unwrap();
+    let renamed = h.root.0.join("Renamed");
+    fs::rename(&other, &renamed).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes"), "replacement").unwrap();
+    fs::write(h.root.0.join("Other-notes"), "part of the book").unwrap();
+    let summary = h.finish(2, TurnOutcome::Done);
+    assert_eq!(
+        h.files(2)["files"],
+        json!([{"path":"Other-notes","kind":"added","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert!(!h.patch(2, 0)["diff"].as_str().unwrap().contains("later change"));
+    assert!(h.patch(2, 1).get("diff").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check once more"}));
+    assert_eq!(sent["turn"], 3);
+    h.wait_for_prompt(3);
+    fs::write(renamed.join("notes"), "changed again").unwrap();
+    assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":0,"incomplete":false}));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_automatically_matched_project_keeps_its_diff_while_an_unrelated_folder_is_registered() {
+    let book = TempDir::new();
+    let mut h = ProjectTurn::send_in(TempDir::new(), book.0.clone(), book, false);
+    h.wait_for_prompt(1);
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    let membership = || {
+        db.query_row("SELECT project_state FROM threads", [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    assert_eq!(membership(), "matched");
+    fs::write(h.root.0.join("chapter"), "second draft\n").unwrap();
+    let other = TempDir::new();
+    let saved = h.person(json!({"op":"open-project","path":other.0}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    assert_eq!(membership(), "pending");
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert_eq!(membership(), "matched");
+    drop(db);
+    let expected = "@@ -1 +1 @@\n-first draft\n+second draft\n";
+    assert_eq!(h.patch(1, 0)["diff"], expected);
+    let mut h = h.restart();
+    assert_eq!(h.patch(1, 0)["diff"], expected);
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn shutdown_while_rematching_saves_a_comparison_only_for_the_same_unambiguous_project() {
+    for enclosing in [false, true] {
+        let outer = TempDir::new();
+        let other = TempDir::new();
+        let book = TempDir(outer.0.join("Book"));
+        fs::create_dir(&book.0).unwrap();
+        let mut h = ProjectTurn::send_in(TempDir::new(), book.0.clone(), book, false);
+        h.wait_for_prompt(1);
+        fs::write(h.root.0.join("chapter"), "second draft\n").unwrap();
+        let path = if enclosing { &outer.0 } else { &other.0 };
+        assert_eq!(
+            h.person(json!({"op":"open-project","path":path}))["reply"],
+            "project-saved"
+        );
+        h.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: h.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        let effects = h.svc.on_harness_readable(&mut h.log);
+        assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+        assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "turn-changes"));
+        let mut h = h.restart();
+        let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+        let saved: (bool, i64) = db
+            .query_row(
+                "SELECT files IS NOT NULL, (SELECT COUNT(*) FROM turn_diffs) FROM turn_changes",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if enclosing {
+            assert_eq!(saved, (false, 0));
+            assert!(h.patch(1, 0).get("diff").is_none());
+        } else {
+            assert_eq!(saved, (true, 1));
+            assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+second draft\n");
+        }
+        assert_eq!(h.handle.spawns(), 0);
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
+fn bringing_a_separate_project_into_the_book_keeps_its_files_out_of_the_comparison() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let other = TempDir::new();
+    let saved = h.person(json!({"op":"open-project","path":other.0}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    fs::write(other.0.join("notes"), "separate project").unwrap();
+    fs::write(h.root.0.join("chapter"), "second draft").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Continue the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    let moved = h.root.0.join("Other");
+    fs::rename(&other.0, &moved).unwrap();
+    fs::write(moved.join("notes"), "still separate").unwrap();
+    fs::write(h.root.0.join("chapter"), "third draft").unwrap();
+    let summary = h.finish(2, TurnOutcome::Done);
+    assert_eq!(
+        h.files(2)["files"],
+        json!([{"path":"chapter","kind":"modified","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert!(h.patch(2, 1).get("diff").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_incomplete_folder_catalog_never_allows_a_partial_list_of_project_boundaries() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects VALUES ('p-other','Other');
+        WITH RECURSIVE folders(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM folders WHERE n<4095)
+        INSERT INTO project_folders SELECT 'p-other','/other/'||n,'folder-'||n,n=1 FROM folders;",
+    )
+    .unwrap();
+    fs::write(h.root.0.join("chapter"), "revision").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    db.execute("INSERT INTO project_folders VALUES ('p-other','/last','last',0)", [])
+        .unwrap();
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    fs::write(h.root.0.join("chapter"), "further revision").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(2).get("files").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
+    use crowbar_protocol::lever::DirectoryIdentity;
+    use rusqlite::params;
+
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    h.finish(1, TurnOutcome::Done);
+    let mut db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO projects VALUES ('p-other','Other')", [])
+        .unwrap();
+    for n in 0..258 {
+        let folder = h.root.0.join(format!("folder-{n:03}"));
+        fs::create_dir(&folder).unwrap();
+        let identity = DirectoryIdentity::from(&folder.metadata().unwrap());
+        let path = folder.to_str().unwrap();
+        tx.execute(
+            "INSERT INTO project_folders VALUES ('p-other',?1,?2,?3)",
+            params![path, identity.0, n == 0],
+        )
+        .unwrap();
+        if n < 2 {
+            tx.execute(
+                "INSERT INTO project_folders SELECT project_id,?1,?2,0 FROM threads WHERE id=?3",
+                params![path, identity.0, h.thread],
+            )
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    fs::write(h.root.0.join("folder-257/notes"), "other project").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(2).get("files").is_none());
+    assert!(h.patch(2, 0).get("diff").is_none());
+    db.execute(
+        "DELETE FROM project_folders WHERE project='p-other' AND path=?1",
+        [h.root.0.join("folder-002").to_str().unwrap()],
+    )
+    .unwrap();
+    let original = h.root.0.join("folder-003");
+    let nested = h.root.0.join("folder-001/other");
+    fs::rename(&original, &nested).unwrap();
+    db.execute(
+        "UPDATE project_folders SET path=?1 WHERE project='p-other' AND path=?2",
+        params![nested.to_str().unwrap(), original.to_str().unwrap()],
+    )
+    .unwrap();
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the shared folders"}));
+    assert_eq!(sent["turn"], 3);
+    h.wait_for_prompt(3);
+    fs::write(nested.join("notes"), "also separate").unwrap();
+    fs::write(h.root.0.join("folder-257/notes"), "still separate").unwrap();
+    fs::write(h.root.0.join("folder-001/page"), "shared").unwrap();
+    assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert!(
+        h.files(3)["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/folder-001/page")
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn stop_while_the_first_snapshot_waits_never_releases_the_prompt() {
+    let mut h = ProjectTurn::start();
+    let stopped = h.person(json!({"op":"stop","thread":h.thread,"turn":1}));
+    assert_eq!(stopped["reply"], "ok");
+    h.svc.on_wake(&mut h.log);
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["state"], "stopped");
+    assert_eq!(resumed["turns"][0]["changes"], json!({"files":0,"incomplete":true}));
+    assert!(
+        !h.handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn unreadable_history_completes_the_specific_request_as_unavailable() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "new draft").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    db.execute_batch("UPDATE turn_changes SET files='bad json';").unwrap();
+    assert_eq!(h.files(1), json!({"reply":"changes","thread":h.thread,"turn":1}));
+    db.execute_batch("DROP TABLE turn_diffs;").unwrap();
+    assert_eq!(
+        h.patch(1, 0),
+        json!({"reply":"changes","thread":h.thread,"turn":1,"file":0})
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}

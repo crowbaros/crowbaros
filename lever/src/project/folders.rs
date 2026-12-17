@@ -225,6 +225,16 @@ impl Folder {
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_default()
     }
+
+    pub(crate) fn for_match(cwd: &str, home: &Path) -> Option<Vec<Self>> {
+        let folders = Self::ancestors(cwd);
+        let root = Path::new(&folders.first()?.path);
+        Some(if check_root(root, home).is_ok() {
+            folders
+        } else {
+            Vec::new()
+        })
+    }
 }
 
 fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, ProjectError> {
@@ -367,12 +377,7 @@ impl MatchBatch {
     fn run(self, home: &Path) -> BTreeMap<String, Option<Vec<Folder>>> {
         let mut matches = BTreeMap::new();
         for (index, path) in self.paths.into_iter().enumerate() {
-            let folders = Folder::ancestors(&path);
-            let folders = match folders.first() {
-                None => None,
-                Some(folder) if check_root(Path::new(&folder.path), home).is_err() => Some(Vec::new()),
-                Some(_) => Some(folders),
-            };
+            let folders = Folder::for_match(&path, home);
             if self
                 .progress
                 .compare_exchange(index, index + 1, Ordering::Relaxed, Ordering::Relaxed)

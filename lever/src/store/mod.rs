@@ -26,7 +26,7 @@ pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;
 use crate::sys;
-use crowbar_protocol::lever::LastPick;
+use crowbar_protocol::lever::{DirectoryIdentity, LastPick};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::borrow::Cow;
 use std::fs::OpenOptions;
@@ -452,6 +452,7 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
 
 pub struct Store {
     path: PathBuf,
+    state_identity: DirectoryIdentity,
     conn: Connection,
 }
 
@@ -469,6 +470,19 @@ impl Store {
     /// Any turn left in `working` state by a prior Lever process is marked
     /// `interrupted`.
     pub fn open(path: &Path, now: i64) -> Result<Self, String> {
+        let name = path.file_name().ok_or("Missing database file name.")?;
+        let state = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let state = state
+            .canonicalize()
+            .map_err(|e| format!("could not resolve state directory {}: {e}", state.display()))?;
+        let metadata = state
+            .metadata()
+            .map_err(|e| format!("could not read state directory {}: {e}", state.display()))?;
+        let database = state.join(name);
+        let path = database.as_path();
         if path.exists() {
             schema::refuse_newer(path)?;
         }
@@ -486,7 +500,8 @@ impl Store {
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         Ok(Self {
-            path: path.to_path_buf(),
+            path: database,
+            state_identity: DirectoryIdentity::from(&metadata),
             conn,
         })
     }

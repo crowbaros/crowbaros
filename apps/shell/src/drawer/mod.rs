@@ -679,6 +679,22 @@ impl AgentSurface {
         self.scroll.active.near_bottom()
     }
 
+    fn showing_changes(&self) -> bool {
+        self.scroll.change_turn.is_some()
+    }
+
+    fn thread_scroll(&self) -> &ScrollHandle {
+        if self.showing_changes() {
+            &self.scroll.changes
+        } else {
+            &self.scroll.active.handle
+        }
+    }
+
+    fn reveal_thread_button(&self, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        focus::reveal_on_focus(button, &[self.thread_scroll()], window, cx)
+    }
+
     fn remember_list(&self, window: Option<&Window>, cx: &mut App) {
         let place = self.navigation().place(window, &self.filter_input, cx);
         self.model.update(cx, |model, _| {

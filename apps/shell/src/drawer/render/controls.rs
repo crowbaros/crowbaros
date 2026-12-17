@@ -100,6 +100,11 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
+        ThreadAction::ChangeView => "change-view".into(),
+        ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
+        ThreadAction::Changes {
+            turn, file: Some(file), ..
+        } => format!("change-file:{turn}:{file}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::Subagents(turn) => format!("subagents:{turn}"),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
@@ -309,6 +314,7 @@ impl AgentSurface {
         let in_thread = !matches!(
             action,
             ThreadAction::AddProject
+                | ThreadAction::ChangeView
                 | ThreadAction::CloneProject
                 | ThreadAction::ReviewClone
                 | ThreadAction::ConfirmClone
@@ -319,6 +325,9 @@ impl AgentSurface {
                 | ThreadAction::InspectProject(_)
                 | ThreadAction::AskChooseProject
                 | ThreadAction::ConfirmMakeProject
+        ) && !matches!(
+            action,
+            ThreadAction::Changes {file: None, ..} | ThreadAction::EarlierTurns if self.showing_changes()
         );
         div()
             .id(id)

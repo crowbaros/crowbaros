@@ -112,6 +112,7 @@ impl AssetSource for Assets {
             "clipboard" => include_bytes!("../assets/clipboard.svg"),
             "paperclip" => include_bytes!("../assets/paperclip.svg"),
             "file" => include_bytes!("../assets/file.svg"),
+            "file-diff" => include_bytes!("../assets/file-diff.svg"),
             "image" => include_bytes!("../assets/image.svg"),
             "quote" => include_bytes!("../assets/quote.svg"),
             "reply" => include_bytes!("../assets/reply.svg"),

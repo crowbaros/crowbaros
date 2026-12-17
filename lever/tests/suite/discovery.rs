@@ -2145,12 +2145,11 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     assert!(turn2_text.contains("<thread-history>"), "got: {turn2_text}");
     assert!(turn2_text.contains("PRIOR_CONTEXT_ALPHA"), "got: {turn2_text}");
 
-    write_frame(
+    let third = ask_lever(
         &mut client,
-        &json!({ "op": "send", "thread": tid, "text": "third turn" }),
-    )
-    .unwrap();
-    assert_eq!(read_frame(&mut client).unwrap()["reply"], "sent");
+        json!({ "op": "send", "thread": tid, "text": "third turn" }),
+    );
+    assert_eq!(third["reply"], "sent");
     let mut turn3_text = String::new();
     loop {
         let f = read_frame(&mut client).unwrap();
@@ -2167,11 +2166,16 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     );
     assert!(!turn3_text.contains("<thread-history>"), "got: {turn3_text}");
 
+    let changes = read_until(&mut client, |f| f["event"] == "turn-changes" && f["turn"] == 3);
+    assert_eq!(changes["changes"], json!({"files":0, "incomplete":false}));
     write_frame(&mut client, &json!({ "op": "resume", "thread": tid })).unwrap();
     let resumed = read_frame(&mut client).unwrap();
     assert_eq!(resumed["reply"], "resumed");
     assert_eq!(resumed["cwd"], expected_str);
     assert_eq!(resumed["turns"].as_array().unwrap().len(), 3);
+    assert!(resumed["turns"][0].get("changes").is_none());
+    assert_eq!(resumed["turns"][1]["changes"], changes["changes"]);
+    assert_eq!(resumed["turns"][2]["changes"], changes["changes"]);
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

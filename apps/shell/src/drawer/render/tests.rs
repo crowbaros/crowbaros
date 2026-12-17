@@ -8,6 +8,7 @@ use crate::agent;
 use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
 
+mod changes;
 mod thread_links;
 
 #[test]
@@ -121,6 +122,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         from_wait: false,
         from_task: false,
         assignment: None,
+        changes: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
@@ -232,6 +234,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         from_wait: false,
         from_task: false,
         assignment: None,
+        changes: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
@@ -591,6 +594,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         from_wait: false,
         from_task: false,
         assignment: None,
+        changes: None,
         cut_answer: None,
         steered: vec![crate::agent::types::Steer {
             text: "look at ws 2".into(),
@@ -846,6 +850,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         from_wait: false,
         from_task: false,
         assignment: None,
+        changes: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),

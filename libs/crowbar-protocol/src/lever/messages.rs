@@ -13,10 +13,10 @@ use super::serde_helpers::{
     deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
 use super::thread::{
-    ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, ProjectSummary,
-    QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage, SteerWire,
-    SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire,
-    WaitWire,
+    ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire,
+    PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument,
+    SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
+    TurnText, TurnsWire, WaitWire,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -157,6 +157,12 @@ pub enum ClientRequest {
     ReadTurns {
         thread: String,
         before: u64,
+    },
+    ReadChanges {
+        thread: String,
+        turn: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<u32>,
     },
     ReadText {
         thread: String,
@@ -442,6 +448,16 @@ pub enum ClientRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "kebab-case")]
 pub enum Reply {
+    Changes {
+        thread: String,
+        turn: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<ChangedFile>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+    },
     Ok,
     Error {
         #[serde(default = "default_error_code")]
@@ -707,6 +723,11 @@ pub struct WaitMessage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum Event {
+    TurnChanges {
+        thread: String,
+        turn: u64,
+        changes: ChangeSummary,
+    },
     PromptSuggestion {
         thread: String,
         turn: u64,

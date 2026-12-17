@@ -209,7 +209,32 @@ impl AgentController {
             }
             other => other,
         };
+        if self
+            .unfolded
+            .changes
+            .as_ref()
+            .is_some_and(|open| open.stale(&self.state, &event))
+        {
+            self.unfolded.changes = None;
+        }
         match event {
+            AgentEvent::Changes {
+                thread,
+                turn,
+                file,
+                files,
+                diff,
+            } => {
+                if self.state.thread() == Some(&thread)
+                    && let Some(view) = self.unfolded.changes.as_mut()
+                    && view.thread == thread
+                    && view.turn == turn
+                    && view.receive(file, files, diff)
+                {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+                return effects;
+            }
             AgentEvent::CloneFinished(job, result) => {
                 self.project.finish_clone(job, result, &self.state, &mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -379,7 +404,18 @@ impl AgentController {
                 self.in_hand.opening_request = None;
             }
         }
+        let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
+        let listing = matches!(event, AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. });
         let changed = self.state.apply(event, self.drawer_up);
+        if listing && self.unfolded.changes.is_some() && self.state.change_turns().next().is_none() {
+            self.unfolded.changes = None;
+        }
+        if earlier
+            && changed
+            && let Some(command) = self.unfolded.earlier_changes(&self.state)
+        {
+            effects.push(AgentEffect::SendLeverCommand(command));
+        }
         if self
             .in_hand
             .opening_request
@@ -482,6 +518,7 @@ impl AgentController {
             self.request_receipt(&mut effects);
         }
         if is_sent {
+            self.unfolded.changes = None;
             self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
             if let Some(next) = self.acknowledge_message(&new_key, self.drawer_up) {
@@ -758,6 +795,8 @@ impl AgentController {
                     self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
+                } else if self.unfolded.changes.is_some() {
+                    self.apply_action(ThreadAction::ChangeView, &mut effects);
                 } else if self.suggestion().is_some() {
                     self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);

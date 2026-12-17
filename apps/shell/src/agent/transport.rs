@@ -304,6 +304,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ReviewParent { .. } => "review-parent",
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
+                AgentCommand::ReadChanges { .. } => "read-changes",
                 AgentCommand::ReadAnswer { .. } => "read-text",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
                 AgentCommand::Rename { .. } => "rename",
@@ -342,6 +343,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
+                AgentCommand::ReadChanges { thread, turn, file } => ClientRequest::ReadChanges { thread, turn, file },
                 AgentCommand::ReadAnswer { thread, turn, offset } => ClientRequest::ReadText {
                     thread,
                     turn,
@@ -525,6 +527,16 @@ pub(super) fn start_with_stream_clone(
                 }
             };
             if !matches!(write_outcome, Some(Ok(()))) {
+                if let ClientRequest::ReadChanges { thread, turn, file } = request {
+                    let _ = events_for_cmds.send(AgentEvent::Changes {
+                        thread,
+                        turn,
+                        file,
+                        files: None,
+                        diff: None,
+                    });
+                    continue;
+                }
                 let request_id = match request {
                     ClientRequest::AnswerShare { request, .. } => Some(request),
                     ClientRequest::ResolveDraft { key } => Some(key),

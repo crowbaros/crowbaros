@@ -57,6 +57,33 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn read_changes(
+        &self,
+        thread: &str,
+        turn: u64,
+        file: Option<u32>,
+    ) -> Result<Option<crate::store::ChangeData>, ProjectError> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.read_changes(thread, turn, file)
+    }
+
+    pub(super) fn registered_identities(&self) -> Result<Option<Vec<String>>, ProjectError> {
+        self.store.registered_identities()
+    }
+
+    pub(super) fn change_target(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Option<crate::store::ChangeTarget>, ProjectError> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.change_target(thread, turn)
+    }
+
     pub(super) fn starting_project(
         &self,
         requested: Option<&str>,
@@ -827,6 +854,27 @@ impl<'a> Recorder<'a> {
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);
+    }
+
+    pub(super) fn begin_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
+        self.store.begin_changes(target)
+    }
+
+    pub(super) fn confirm_change_project(
+        &self,
+        thread: &str,
+        project: &str,
+        ancestors: &[Folder],
+    ) -> Result<bool, ProjectError> {
+        self.store.confirm_change_project(thread, project, ancestors)
+    }
+
+    pub(super) fn save_changes(
+        &self,
+        target: &crate::store::ChangeTarget,
+        result: &crate::project::history::Comparison,
+    ) -> Result<crowbar_protocol::lever::ChangeSummary, ProjectError> {
+        self.store.save_changes(target, result)
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {

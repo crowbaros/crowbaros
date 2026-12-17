@@ -40,6 +40,7 @@ fn start_neon(
     );
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(log);
+    let idle = svc.wait_poll_fds().len();
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: thread.into(),
         session_id: session.into(),
@@ -48,6 +49,7 @@ fn start_neon(
         current_model: Some("org/neon-8".into()),
     });
     svc.on_harness_readable(log);
+    finish_checks(svc, log, idle);
 }
 
 fn check_offers(svc: &mut Service, log: &mut Log, dir: &TempDir, model: &str, name: &str, effort: &str) {
@@ -400,6 +402,7 @@ fn idle_session_choices(kind: HarnessKind) {
     std::fs::rename(dir.0.join("Original"), &chapter.0).unwrap();
     let send = json!({"op":"send","thread":caller.thread,"text":"continue"});
     assert_eq!(send_reply(&mut svc, &mut log, &send)["turn"], 2);
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &caller.thread, 2);
     assert_continued(&handle);
 }
 
@@ -413,7 +416,9 @@ fn a_live_session_cannot_move_its_offers_into_a_replaced_working_folder() {
     register(&mut svc, &mut log, &book);
     let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
     offer_neon(&mut svc, &handle, &mut log, &caller);
+    let idle = svc.wait_poll_fds().len();
     finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    finish_checks(&mut svc, &mut log, idle);
     replace_project(&dir, &chapter);
     read_catalog(&mut svc, &handle, &mut log, chapter.0.to_str().unwrap(), "fresh", "low");
     handle.take_calls();

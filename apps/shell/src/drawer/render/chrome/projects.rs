@@ -332,7 +332,9 @@ impl AgentSurface {
                     .on_click(cx.listener(move |this, _, w, cx| this.return_to_source(&address, w, cx))),
             );
         }
-        bar.child(div().flex_1()).child(
+        let changes = self.change_view_button(controller, p, cx);
+        let compact = changes.is_some() && column < 420.;
+        bar.child(div().flex_1()).children(changes).child(
             self.button("add-project", "", ThreadAction::AddProject, enabled, p, cx)
                 .flex_none()
                 .gap(px(6.))
@@ -341,7 +343,7 @@ impl AgentSurface {
                 .aria_keyshortcuts("Control+P")
                 .aria_expanded(matches!(proj.panel, ProjectPanel::Add))
                 .child(icon("folder-plus", p.muted, 15.))
-                .child("Add project")
+                .when(!compact, |b| b.child("Add project"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Add project (Ctrl+P)", p)).into()),
         )
     }

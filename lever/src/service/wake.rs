@@ -58,6 +58,7 @@ impl Service {
             fds.extend(self.catalog_search_fds());
             fds.extend(self.catalog_key_fds());
         }
+        fds.extend(self.change_fds());
         fds
     }
 
@@ -86,6 +87,7 @@ impl Service {
             self.next_project_check(),
             self.next_copy_deadline(),
             self.next_catalog_search(),
+            self.next_change_wait(),
             self.next_compaction_wait(),
         ]
         .into_iter()
@@ -137,6 +139,7 @@ impl Service {
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
         effects.replies.extend(self.advance_copies(log));
+        effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
@@ -293,6 +296,7 @@ impl Service {
         self.stop_harness_slots("on Lever stop", log);
         self.finish_departures(log);
         self.stop_title_runs();
+        self.close_changes(log);
         self.close_record(log)
     }
 }
