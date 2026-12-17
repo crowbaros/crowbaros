@@ -716,11 +716,13 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "update-project",
                 "make-project",
                 "models",
+                "move-to-project",
                 "promote",
                 "project-copies",
                 "read-changes",
                 "read-text",
                 "read-turns",
+                "recover-project-folder",
                 "research",
                 "resolve-draft",
                 "resume",
@@ -1147,6 +1149,40 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     for frame in watch_without_reading(&lever.surface, &mut peer, &thread_id, "Write a lot") {
         record(frame, &mut seen_replies, &mut seen_events);
+    }
+
+    let edition = TempDir::new();
+    let mut person = handshake(&lever.person);
+    let project = ask_lever(&mut person, json!({"op":"open-project","path":edition.0}))["project"].clone();
+    let folders = ask_lever(&mut person, json!({"op":"projects"}));
+    let identity = &folders["projects"][0]["folder_identities"][edition.0.to_str().unwrap()];
+    let threads = ask_lever(&mut person, json!({"op":"list"}));
+    let source = threads["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["thread"] == thread_id)
+        .unwrap();
+    let mut movement = blocks.iter().find(|b| b["op"] == "move-to-project").unwrap().clone();
+    movement["thread"] = json!(thread_id);
+    movement["turns"] = source["turns"].clone();
+    movement["from"]["cwd"] = source["cwd"].clone();
+    movement["to"]["cwd"] = json!(edition.0);
+    movement["to"]["project"] = project.clone();
+    movement["to"]["folder_identity"] = identity.clone();
+    let mut recovery = blocks
+        .iter()
+        .find(|b| b["op"] == "recover-project-folder")
+        .unwrap()
+        .clone();
+    recovery["project"] = project.clone();
+    recovery["path"] = json!(edition.0);
+    recovery["identity"] = identity.clone();
+    for request in [movement, recovery] {
+        let saved = ask_lever(&mut person, request);
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        assert_eq!(saved["project"], project);
+        record(saved, &mut seen_replies, &mut seen_events);
     }
 
     write_frame(&mut peer, &json!({"op":"list","watch":true})).unwrap();

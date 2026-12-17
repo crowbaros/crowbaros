@@ -123,7 +123,36 @@ fn moving_holds_persistent_waits_and_revokes_only_the_moving_threads_allowances(
         json!({"op":"send","thread":thread,"text":"Continue"}),
     );
     assert_eq!(sent["turn"], 2, "{sent}");
-    assert!(surface(&mut svc, &mut log, waits)["waits"][0]["held"].is_null());
+    assert!(surface(&mut svc, &mut log, waits.clone())["waits"][0]["held"].is_null());
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "continued", "full-access");
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    svc.on_wake(&mut log);
+    let idle = svc.wait_poll_fds().len();
+    handle.take_calls();
+    fs::write(old.join("result"), "original").unwrap();
+    svc.frames_on_wait_fds_ready();
+    svc.on_wake(&mut log);
+    assert_eq!(svc.wait_poll_fds().len(), idle);
+    assert_eq!(surface(&mut svc, &mut log, waits.clone())["waits"][0]["turns"], 0);
+    fs::write(new.join("result"), "destination").unwrap();
+    svc.frames_on_wait_fds_ready();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        svc.on_wake(&mut log);
+        if handle.calls().iter().any(|call| {
+            matches!(call,
+                RecordedCall::SendPrompt { turn: 3, text, .. } if text.contains("result")
+            )
+        }) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the new folder did not wake the thread"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(surface(&mut svc, &mut log, waits)["waits"][0]["turns"], 1);
     svc.shutdown(&mut log).unwrap();
 }
 

@@ -3324,6 +3324,10 @@ allowances end. Active waits are held as `moved` until the person’s next
 message. The next turn checks the new working folder and starts a fresh
 harness session with a bounded handoff. An old link confers no access.
 
+```json
+{"reply":"project-saved","project":"p-book"}
+```
+
 For immediate Undo, exchange `from` and `to`, keeping the reviewed turn
 count and the original subfolder. This cannot undo information already
 read or restore access grants. If the connection breaks, read `list`
