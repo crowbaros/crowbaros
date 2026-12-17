@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 
+mod base16;
 mod omarchy;
 
 use super::{Draft, PICTURE_LIMIT, Picture, storage};
 use crate::ActionError;
-use crowbar_theme::{Appearance, ThemeColors, images, validate_filename, validation::public_label_issue};
+use crowbar_theme::{
+    Appearance, ThemeColors, contrast_ratio, images, parse_hex, relative_luminance, validate_filename,
+    validation::public_label_issue,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     fs::{self, File},
@@ -24,6 +28,7 @@ const MAX_DETAIL: usize = MAX_FIELDS * (MAX_KEY + 2) + 256;
 #[serde(rename_all = "lowercase")]
 pub enum ImportFormat {
     Omarchy,
+    Base16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -99,6 +104,7 @@ struct Palette {
 pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
     let palette = match source.format {
         ImportFormat::Omarchy => omarchy::read(&source.path)?,
+        ImportFormat::Base16 => base16::read(&source.path)?,
     };
     let report = ImportReport {
         source: palette.source,
@@ -125,6 +131,40 @@ pub fn import_palette(source: &ImportSource) -> Result<Draft, ActionError> {
     draft.import = Some(Box::new(report));
     draft.pictures = palette.pictures;
     Ok(draft)
+}
+
+fn label(text: &str) -> Result<String, ActionError> {
+    if public_label_issue(text).is_some() {
+        return Err(ActionError::invalid_input(
+            "Use palette names and credits without paths, addresses or control characters.",
+        ));
+    }
+    Ok(text.trim().to_owned())
+}
+
+fn rgb(key: &str, text: &str) -> Result<u32, ActionError> {
+    let invalid = || ActionError::invalid_input(format!("Use a six-digit hex color for {key}."));
+    if public_label_issue(text).is_some() {
+        return Err(invalid());
+    }
+    parse_hex(text).map_err(|_| invalid())
+}
+
+fn on_accent(accent: u32) -> u32 {
+    if contrast_ratio(accent, 0) > contrast_ratio(accent, 0xffffff) {
+        0
+    } else {
+        0xffffff
+    }
+}
+
+fn tone(canvas: u32, text: u32, inferred: &mut Vec<String>) -> Appearance {
+    inferred.push("Tone".into());
+    if relative_luminance(canvas) < relative_luminance(text) {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    }
 }
 
 fn invalid() -> ActionError {
