@@ -210,3 +210,86 @@ fn a_v39_store_with_a_project_icon_gains_forks_and_keeps_its_sides_moves_and_cop
     assert_eq!(saved.turns[0].answer, "Monday");
     assert_eq!(icons(&store)[1].1, ProjectIcon::Terminal);
 }
+
+fn owners_after_earlier_fork_upgrade(name: &str, hold: &str) -> (Option<String>, Option<String>) {
+    let store = store_in_temp(name);
+    project(&store);
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .conn
+        .execute("UPDATE turns SET answer='Monday' WHERE thread_id='parent'", [])
+        .unwrap();
+    save_copy_and_actions(&store);
+    let (first, _) = store.fork_thread(&request('a'), 13).unwrap();
+    let (second, _) = store.fork_thread(&request('t'), 13).unwrap();
+    let (first, second) = (first.clone().min(second.clone()), first.max(second));
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
+             VALUES ('copy-2','p-notes','second','{}','folder','draft',
+                 '{\"source\":{\"path\":\"/work/Notes\"},\"working\":{\"path\":\"/work/Notes-draft\",\"identity\":\"draft-folder\"}}');
+             ALTER TABLE thread_forks DROP COLUMN folder_identity;
+             ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
+             ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
+             UPDATE thread_forks SET copy_id='copy-2';
+             UPDATE threads SET project_id='p-notes',cwd='/work/Notes-draft'
+                 WHERE id IN (SELECT thread_id FROM thread_forks);
+             UPDATE meta SET value='39' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.conn.execute_batch(&hold.replace("{first}", &first)).unwrap();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let store = Store::open(&path, 14).unwrap();
+    let owned = |thread: &str| store.get_thread(thread).unwrap().unwrap().copy.map(|c| c.copy_id);
+    (owned(&first), owned(&second))
+}
+
+#[test]
+fn the_earlier_fork_upgrade_leaves_a_reserved_or_unfinished_copy_unowned() {
+    let copy = Some("copy-2".to_owned());
+    assert_eq!(
+        owners_after_earlier_fork_upgrade("fork-owner-free", ""),
+        (copy.clone(), None)
+    );
+    for (name, hold) in [
+        (
+            "fork-owner-reserved",
+            "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy)
+             VALUES ('caller','launch',x'00','copy-2');",
+        ),
+        (
+            "fork-owner-review",
+            "UPDATE project_copies SET setup='{\"review\":\"setup\"}' WHERE id='copy-2';",
+        ),
+        (
+            "fork-owner-attempt",
+            "UPDATE project_copies SET setup='{\"attempt\":{\"thread\":\"parent\",\"run\":\"run\",\"action\":\"setup\",\"result\":null}}'
+             WHERE id='copy-2';",
+        ),
+    ] {
+        assert_eq!(owners_after_earlier_fork_upgrade(name, hold), (None, None), "{name}");
+    }
+}
+
+#[test]
+fn the_earlier_fork_upgrade_gives_a_copy_to_the_first_fork_whose_project_is_chosen() {
+    let copy = Some("copy-2".to_owned());
+    for (name, hold) in [
+        (
+            "fork-owner-pending",
+            "UPDATE threads SET project_state='pending' WHERE id='{first}';",
+        ),
+        (
+            "fork-owner-choices",
+            "UPDATE threads SET project_choices='[]' WHERE id='{first}';",
+        ),
+    ] {
+        assert_eq!(
+            owners_after_earlier_fork_upgrade(name, hold),
+            (None, copy.clone()),
+            "{name}"
+        );
+    }
+}
