@@ -51,6 +51,26 @@ fn ordered(ctrl: &AgentController) -> Vec<&str> {
 }
 
 #[test]
+fn leaving_manual_order_restores_the_order_of_unvisited_projects_before_the_next_watch_update() {
+    let mut ctrl = restored();
+    act(
+        &mut ctrl,
+        ThreadAction::MoveProject {
+            project: "one".into(),
+            up: false,
+        },
+    );
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+    act(&mut ctrl, ThreadAction::RecentProjects);
+    assert_eq!(ordered(&ctrl), ["one", "two"]);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
+        None,
+    ));
+    assert_eq!(ordered(&ctrl), ["one", "two"]);
+}
+
+#[test]
 fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_each_project() {
     use crate::agent::controller::ListPlace;
     let projects = || {

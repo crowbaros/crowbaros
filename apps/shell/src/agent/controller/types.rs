@@ -771,6 +771,7 @@ pub(crate) struct PendingAskSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
     Surface,
+    List,
     Composer,
     ProjectName,
     ProjectRemote,

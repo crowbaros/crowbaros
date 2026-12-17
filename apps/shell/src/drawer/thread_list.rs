@@ -1083,16 +1083,17 @@ impl AgentSurface {
             .flex_col()
             .gap(px(4.));
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
+        let restoring = self.navigation().restore_focus.as_deref().and_then(|key| {
+            ["thread:", "thread-details:", "stop-thread:"]
+                .iter()
+                .find_map(|prefix| key.strip_prefix(prefix))
+        });
         for mut group in groups {
             let mut section = self.project_heading(&group, controller, &mut controls, in_thread_area, p, cx);
             if self.navigation().expanded(group.key()) {
                 let pages = self.navigation().pages.get(group.key()).copied().unwrap_or(0);
                 let targets = targets.get(group.key()).map_or(&[][..], Vec::as_slice);
-                let more = if query.is_empty() {
-                    group.page(pages, targets)
-                } else {
-                    None
-                };
+                let more = group.page(query.is_empty().then_some(pages), targets, restoring);
                 for draft in &group.drafts {
                     let model_name = draft
                         .model
@@ -1156,7 +1157,7 @@ impl AgentSurface {
         list.into_any_element()
     }
 
-    pub(in crate::drawer) fn track_list_target(&mut self, revision: u64, window: &mut Window) {
+    pub(in crate::drawer) fn track_list_target(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
         let scroll = self.list_scroll().clone();
         let pointer = window.mouse_position();
         let nav = self.navigation_mut();
@@ -1195,7 +1196,7 @@ impl AgentSurface {
         let (id, top) = (id.clone(), bounds.top());
         let offset = scroll.offset();
         let next = self.frame.clone();
-        window.on_next_frame(move |window, _| {
+        window.defer(cx, move |window, _| {
             if scroll.offset() == offset
                 && let Some((_, bounds, _)) = next.borrow().controls.iter().find(|(key, _, _)| *key == id)
                 && bounds.top() != top

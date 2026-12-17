@@ -89,9 +89,14 @@ impl<'a> Group<'a> {
         self.id.unwrap_or_default()
     }
 
-    pub(crate) fn page(&mut self, pages: usize, targets: &[(usize, String)]) -> Option<&'a str> {
+    pub(crate) fn page(
+        &mut self,
+        pages: Option<usize>,
+        targets: &[(usize, String)],
+        restoring: Option<&str>,
+    ) -> Option<&'a str> {
         let mut hidden = None;
-        let mut extra = pages.saturating_mul(PAGE_SIZE);
+        let mut extra = pages.map_or(usize::MAX, |count| count.saturating_mul(PAGE_SIZE));
         let mut recent = 0;
         self.threads.retain(|thread| {
             recent += 1;
@@ -101,7 +106,7 @@ impl<'a> Group<'a> {
             } else if extra > 0 {
                 extra -= 1;
                 true
-            } else if targets.iter().any(|(_, key)| key == id) {
+            } else if restoring == Some(id) || targets.iter().any(|(_, key)| key == id) {
                 true
             } else {
                 hidden.get_or_insert(id);

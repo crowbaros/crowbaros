@@ -133,7 +133,7 @@ impl Render for AgentSurface {
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         self.settle_quote_tray(&controller.staged_quotes, cx);
         let state = &controller.state;
-        self.track_list_target(state.list_revision(), window);
+        self.track_list_target(state.list_revision(), window, cx);
         *self.frame.borrow_mut() = ControlFrame::default();
         self.reachable = state.configured() && state.connected();
         self.home.clone_from(&controller.project.browse_home);

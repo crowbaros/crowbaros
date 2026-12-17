@@ -711,6 +711,16 @@ impl AgentController {
         effects
     }
 
+    fn drawer_focus(&self) -> FocusTarget {
+        if self.state.list_view() && self.in_hand.history.list.focus.is_some() {
+            FocusTarget::List
+        } else if self.state.list_view() || self.state.needs_first_run_card() {
+            FocusTarget::Surface
+        } else {
+            self.in_hand.focus(&self.state)
+        }
+    }
+
     fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         if !matches!(
             intent,
@@ -767,12 +777,7 @@ impl AgentController {
                 if !self.state.turns().is_empty() {
                     effects.push(AgentEffect::ScrollToBottom);
                 }
-                let target = if self.state.list_view() || self.state.needs_first_run_card() {
-                    FocusTarget::Surface
-                } else {
-                    self.in_hand.focus(&self.state)
-                };
-                effects.push(AgentEffect::Focus(target));
+                effects.push(AgentEffect::Focus(self.drawer_focus()));
                 if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
                 }
@@ -796,12 +801,7 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
             }
             AgentIntent::TakeKeyboard => {
-                let target = if self.state.list_view() || self.state.needs_first_run_card() {
-                    FocusTarget::Surface
-                } else {
-                    self.in_hand.focus(&self.state)
-                };
-                effects.push(AgentEffect::Focus(target));
+                effects.push(AgentEffect::Focus(self.drawer_focus()));
                 if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
                 }

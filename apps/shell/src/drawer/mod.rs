@@ -880,6 +880,12 @@ impl AgentSurface {
                                 && (self.navigation().focused(window).is_some()
                                     || self.filter_input.focus_handle(cx).is_focused(window)) => {}
                         FocusTarget::Surface => window.focus(&self.focus, cx),
+                        FocusTarget::List => {
+                            window.focus(&self.focus, cx);
+                            let place = self.model.read(cx).agent.list_place();
+                            self.navigation_mut().restore_position(place);
+                            cx.notify();
+                        }
                         FocusTarget::Composer => self.focus_composer(window, cx),
                         FocusTarget::ProjectRemote => {
                             window.focus(&self.project_folder_input.remote.focus_handle(cx), cx);

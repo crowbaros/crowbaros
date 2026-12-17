@@ -124,6 +124,159 @@ fn an_incremental_update_keeps_the_pointer_and_keyboard_on_their_rows(cx: &mut T
 }
 
 #[gpui::test]
+fn a_wait_on_an_older_page_keeps_the_next_project_under_the_pointer(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, threads());
+    win.simulate_keystrokes("ctrl-l right end");
+    let target = control_bounds(&view, win, "new-thread-in:two").unwrap();
+    view.read_with(win, |v, _| {
+        assert!(v.list_scroll().bounds().contains(&target.center()));
+        assert!(v.list_scroll().offset().y < px(0.));
+    });
+    win.simulate_mouse_move(target.center(), None, Default::default());
+    deliver(
+        &view,
+        win,
+        json!({"event":"thread-changes","removed":[],"threads":[
+            {"thread":"t-17","project":"one","title":"Chapter 17","working":true,"waiting":true,"updated":1,
+             "pending":[{"link":{"thread":"t-17","turn":1,"request":"again"},"title":"Read on?"}]}
+        ]}),
+    );
+    assert!(has(win, Role::Status, "5 waiting"));
+    assert!(control_bounds(&view, win, "thread:t-17").is_some());
+    assert_eq!(
+        control_bounds(&view, win, "new-thread-in:two").unwrap().top(),
+        target.top()
+    );
+    win.simulate_click(target.center(), Default::default());
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.state().cwd().map(str::to_owned)),
+        Some("/other/Books".into())
+    );
+}
+
+#[gpui::test]
+fn restored_keyboard_focus_reaches_a_different_row_from_the_selection_even_after_newer_activity(
+    cx: &mut TestAppContext,
+) {
+    use crate::agent::{
+        AgentController,
+        controller::{DraftArchive, Selection},
+    };
+    bind(cx);
+    let model = drawer_test_model(cx);
+    let mut saved = DraftArchive {
+        listed: true,
+        ..Default::default()
+    };
+    saved.history.focused = Some("one".into());
+    saved.history.selected = Some(Selection::Thread("t-13".into()));
+    saved.history.list.expanded.insert("one".into());
+    saved.history.list.pages.insert("one".into(), 1);
+    saved.history.list.focus = Some("thread:t-17".into());
+    model.update(cx, |m, _| {
+        m.agent = AgentController::restore(saved, 18);
+        m.agent.handle_event(connected_before_first_model());
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, threads());
+    assert_eq!(
+        model
+            .read_with(win, |m, _| m.agent.render_snapshot().selected_thread)
+            .as_deref(),
+        Some("t-13")
+    );
+    assert!(control_bounds(&view, win, "thread:t-13").is_some());
+    assert!(control_bounds(&view, win, "thread:t-17").is_some());
+    assert!(control_bounds(&view, win, "project-heading:two").is_none());
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        model
+            .read_with(win, |m, _| m.agent.state().thread().map(str::to_owned))
+            .as_deref(),
+        Some("t-17")
+    );
+}
+
+#[gpui::test]
+fn a_focused_project_reopens_at_the_keyboard_row_after_the_inventory_was_loaded(cx: &mut TestAppContext) {
+    use crate::agent::{
+        AgentController,
+        controller::{DraftArchive, Selection},
+    };
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let rows = json!({"event":"threads","threads":(0..10).map(|id| json!({
+        "thread":format!("t-{id}"),"title":format!("Chapter {id}"),"project":"one","cwd":"/work/Books","updated":100-id,
+    })).collect::<Vec<_>>()});
+    deliver(&view, win, projects());
+    deliver(&view, win, rows.clone());
+    win.simulate_keystrokes("ctrl-l shift-f10 enter");
+    click_drawer_control(&view, win, "filter");
+    win.simulate_input("Chapter 9");
+    assert_eq!(listed(&view, win), ["t-9"]);
+    win.simulate_keystrokes("ctrl-a backspace");
+    click_drawer_control(&view, win, "show-more:one");
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        model
+            .read_with(win, |m, _| m.agent.state().thread().map(str::to_owned))
+            .as_deref(),
+        Some("t-5")
+    );
+    deliver(&view, win, json!({"reply":"resumed","thread":"t-5","turns":[]}));
+    win.simulate_keystrokes("ctrl-l end up");
+    let mut saved = DraftArchive {
+        listed: true,
+        ..Default::default()
+    };
+    saved.history.focused = model.read_with(win, |m, _| m.agent.focused_project().map(str::to_owned));
+    saved.history.selected = model.read_with(win, |m, _| {
+        m.agent.render_snapshot().selected_thread.map(Selection::Thread)
+    });
+    saved.history.list = model.read_with(win, |m, _| m.agent.list_place().clone());
+    assert_eq!(saved.history.list.focus.as_deref(), Some("thread:t-9"));
+    assert_eq!(saved.history.selected, Some(Selection::Thread("t-5".into())));
+    let restored = drawer_test_model(cx);
+    restored.update(cx, |m, _| {
+        m.agent = AgentController::restore(saved, 18);
+        m.agent.handle_event(connected_before_first_model());
+        m.agent.handle_event(parse_agent_event(&projects()).unwrap());
+        m.agent.handle_event(parse_agent_event(&rows).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(restored.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| view.update(cx, |v, cx| v.dispatch_intent(AgentIntent::DrawerOpened, w, cx)));
+    win.run_until_parked();
+    assert_eq!(listed(&view, win).len(), 10);
+    assert!(control_bounds(&view, win, "project-heading:two").is_none());
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        restored
+            .read_with(win, |m, _| m.agent.state().thread().map(str::to_owned))
+            .as_deref(),
+        Some("t-9")
+    );
+}
+
+#[gpui::test]
 fn a_project_name_stays_editable_across_a_window_switch(cx: &mut TestAppContext) {
     bind(cx);
     let other = cx.add_window(|_, _| gpui::EmptyView);

@@ -61,6 +61,15 @@ impl DrawerHistory {
             return;
         };
         if projects.get(other).is_some_and(|p| p.pinned == projects[index].pinned) {
+            if self.manual.is_none() {
+                let visited: HashSet<_> = self.recent.iter().collect();
+                let unvisited: Vec<_> = projects
+                    .iter()
+                    .filter(|p| !visited.contains(&p.id))
+                    .map(|p| p.id.clone())
+                    .collect();
+                self.recent.extend(unvisited);
+            }
             Arc::make_mut(projects).swap(index, other);
             self.manual = Some(projects.iter().map(|p| p.id.clone()).collect());
         }
