@@ -161,6 +161,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  ended_at INTEGER,\n\
                  UNIQUE(thread_id, turn_number)\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS working_turns ON turns(thread_id, turn_number) WHERE state = 'working';\n\
              CREATE TABLE IF NOT EXISTS acts (\n\
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
@@ -215,6 +216,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  seq INTEGER NOT NULL,\n\
                  UNIQUE(thread_id, harness_session_id)\n\
              );\n\
+             CREATE INDEX IF NOT EXISTS subagents_by_turn ON subagents(thread_id, turn_number);\n\
+             CREATE INDEX IF NOT EXISTS working_subagents ON subagents(thread_id, turn_number) WHERE state = 'working';\n\
              CREATE TABLE IF NOT EXISTS subagent_messages (\n\
                  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
                  subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,\n\
@@ -248,6 +251,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  created_at INTEGER NOT NULL\n\
              );\n\
              CREATE INDEX IF NOT EXISTS queued_by_turn ON queued(thread_id, turn_number);\n\
+             CREATE INDEX IF NOT EXISTS waiting_messages ON queued(thread_id, turn_number) WHERE state = 'queued';\n\
              CREATE TABLE IF NOT EXISTS root_asks (\n\
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\

@@ -733,15 +733,25 @@ impl Store {
     /// Waiting messages in send order. The thread record also includes dropped
     /// messages and those with uncertain delivery.
     pub fn queued_of(&self, thread_id: &str, include_history: bool) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.queued_in(thread_id, include_history, 0, i64::MAX)
+    }
+
+    pub(super) fn queued_in(
+        &self,
+        thread_id: &str,
+        include_history: bool,
+        first: i64,
+        last: i64,
+    ) -> Result<Vec<(u64, QueuedRecord)>, String> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person FROM queued \
-                 WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state IN ('dropped','uncertain'))) ORDER BY seq ASC",
+                 WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id, include_history], |r| {
+            .query_map(params![thread_id, include_history, first, last], |r| {
                 let raw_context: Option<String> = r.get(3)?;
                 let raw_images: Option<String> = r.get(7)?;
                 let raw_documents: Option<String> = r.get(8)?;
@@ -1010,15 +1020,25 @@ impl Store {
     /// A thread's requests, oldest first, each with its turn: all of them, or
     /// the one with `request_id`.
     pub fn requests_of(&self, thread_id: &str, request_id: Option<&str>) -> Result<Vec<(u64, RequestRecord)>, String> {
+        self.requests_in(thread_id, request_id, 0, i64::MAX)
+    }
+
+    pub(super) fn requests_in(
+        &self,
+        thread_id: &str,
+        request_id: Option<&str>,
+        first: i64,
+        last: i64,
+    ) -> Result<Vec<(u64, RequestRecord)>, String> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT turn_number, id, act_id, subagent_id, kind, title, detail, path, answers, questions, state, answer \
-                 FROM requests WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY seq ASC",
+                 FROM requests WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (?2 IS NULL OR id = ?2) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare requests query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id, request_id], |r| {
+            .query_map(params![thread_id, request_id, first, last], |r| {
                 let answers: String = r.get(8)?;
                 let questions: Option<String> = r.get(9)?;
                 Ok((
