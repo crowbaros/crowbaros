@@ -314,7 +314,9 @@ class FocusedDrawer(unittest.TestCase):
                                                       call(root + '/Missing'), call(target), call(repo)])
         for captured in capture.call_args_list:
             if captured.args[1] in ('01d-folders', '01g-restored'):
-                self.assertLess(captured.kwargs.get('min_canvas', 0.50), 0.42)
+                self.assertTrue(0.20 <= captured.kwargs.get('min_canvas', 0.50) < 0.30, captured)
+            if captured.args[1] == '01f5-cloned':
+                self.assertTrue(0.20 <= captured.kwargs.get('min_canvas', 0.50) < 0.50, captured)
         return [c.args[1] for c in capture.call_args_list]
 
     def test_the_two_folder_panel_needs_the_additional_terminal_action(self):

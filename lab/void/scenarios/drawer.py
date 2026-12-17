@@ -304,7 +304,7 @@ def exercise_projects(stub, first):
                   clone_files(stub, target) == 'cloned')
     session.check('cloning preserves the source and all existing files, including the occupied folder',
                   project_files(stub, root) == before)
-    opened = frame(session, '01f5-cloned', previous=preview)
+    opened = frame(session, '01f5-cloned', previous=preview, min_canvas=0.32)
     click('project-close')
     wait_control('add-project')
     session.check('Lever has started no harness for the project list or folder changes',
