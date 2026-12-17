@@ -89,7 +89,7 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
         win,
         json!({"reply":"changes","thread":"parent","turn":1,"files":[
             {"path":path,"kind":"modified","detail":"text"},
-            {"path":"cover.png","kind":"added","detail":"binary"},
+        {"path":"illustrations/cover.png","kind":"added","detail":"binary"},
             {"path":"notes.txt","kind":"deleted","detail":"unavailable"}
         ]}),
     );
@@ -194,7 +194,7 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
     let files = (0..24)
         .map(|index| {
             json!({
-                "path":format!("pages/{index:02}.txt"),"kind":"added","detail":"text"
+                "path":format!("pages/edition-{index:02}-draft.txt"),"kind":"added","detail":"text"
             })
         })
         .collect::<Vec<_>>();
@@ -224,7 +224,7 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
         "{last:?}"
     );
     click_drawer_control(&view, win, "change-file:1:23");
-    check_button(win, "Added pages/23.txt", true);
+    check_button(win, "Added pages/edition-23-draft.txt", true);
     receive(
         &view,
         win,

@@ -374,23 +374,16 @@ impl AgentSurface {
                 ChangeKind::Added => ("Added", p.success()),
                 ChangeKind::Deleted => ("Deleted", p.danger()),
             };
-            let (folder, name) = file
-                .path
-                .rsplit_once('/')
-                .map_or((None, file.path.as_str()), |(path, name)| (Some(path), name));
             let extra = match file.detail {
-                ChangeDetail::Binary => Some("Binary file"),
+                ChangeDetail::Binary => Some("Binary file · no preview"),
                 ChangeDetail::Unavailable => Some("Diff unavailable"),
                 ChangeDetail::Text => None,
             };
-            let inline = file.path.chars().count() <= 24;
-            let name = if inline {
-                let prefix = file.path.len() - name.len();
-                StyledText::new(file.path.clone())
-                    .with_highlights((prefix > 0).then(|| (0..prefix, HighlightStyle::color(rgb(p.muted).into()))))
-            } else {
-                StyledText::new(name.to_owned())
-            };
+            let folder = file
+                .path
+                .rfind('/')
+                .map(|end| (0..end + 1, HighlightStyle::color(rgb(p.muted).into())));
+            let name = StyledText::new(file.path.clone()).with_highlights(folder);
             let path = div()
                 .flex_1()
                 .min_w_0()
@@ -403,9 +396,6 @@ impl AgentSurface {
                         .font_weight(FontWeight::MEDIUM)
                         .child(name),
                 )
-                .when_some(folder.filter(|_| !inline), |d, path| {
-                    d.child(div().text_color(rgb(p.muted)).child(format!("{path}/")))
-                })
                 .when_some(extra, |d, description| {
                     d.child(div().text_color(rgb(p.muted)).child(description))
                 });
@@ -449,7 +439,7 @@ impl AgentSurface {
                                     .flex_none()
                                     .w(px(16.))
                                     .pt(px(2.))
-                                    .child(icon("file", p.muted, 14.)),
+                                    .child(icon("file", p.muted, 14.).opacity(0.75)),
                             )
                             .child(path)
                             .child(status),
