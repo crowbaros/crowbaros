@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{PROMOTION_EXPLANATION, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{
+    PROMOTION_EXPLANATION, SideContext, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary,
+};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,7 +304,9 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
             )
             .when_some(
-                if state.in_side() {
+                if state.side_draft().is_some() || state.side().is_some_and(|s| s.context == SideContext::Checking) {
+                    Some("Read-only required".into())
+                } else if state.side().is_some() {
                     Some("Read-only".into())
                 } else {
                     state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))

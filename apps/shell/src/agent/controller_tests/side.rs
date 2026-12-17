@@ -239,6 +239,48 @@ fn slash_commands_only_stage_the_question_and_empty_side_leaves_no_draft() {
 }
 
 #[test]
+fn reconnect_never_retargets_an_open_side_to_the_resumed_parent() {
+    for quoted in [false, true] {
+        let mut ctrl = with_parent(None);
+        ctrl.handle_intent(AgentIntent::DraftChanged("Parent notes".into()));
+        start(&mut ctrl, quoted.then(quote));
+        let id = ctrl.render_snapshot().active_unsent.unwrap();
+        ctrl.handle_event(AgentEvent::Disconnected);
+        let mut frame = parent();
+        frame["reply"] = json!("resumed");
+        let Some(AgentEvent::Resumed(record)) = parse_agent_event(&frame) else {
+            unreachable!()
+        };
+        let connected = ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: Some(Box::new(record)),
+            preserved_thread: None,
+            resume_error: None,
+        });
+        no_turn(&connected);
+        assert!(has_command(&connected, |cmd| matches!(
+            cmd, AgentCommand::SideParent { thread } if thread == "source"
+        )));
+        assert_eq!(ctrl.render_snapshot().active_unsent.as_deref(), Some(id.as_str()));
+        assert_eq!(ctrl.render_snapshot().staged_quotes.len(), usize::from(quoted));
+        assert_eq!(ctrl.state().thread(), None);
+        assert!(!ctrl.state().can_share());
+        assert_eq!(ctrl.draft_for("source"), Some("Parent notes"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("What time?".into()));
+        let archive = saved(&ctrl.handle_intent(AgentIntent::Enter));
+        let sent = ctrl.handle_event(AgentEvent::DraftStorage {
+            key: archive.key().map(str::to_owned),
+            saved: true,
+        });
+        assert!(has_command(&sent, |cmd| matches!(
+            cmd, AgentCommand::AskSide(ask) if ask.source.thread == "source" && ask.text.contains("What time?")
+                && ask.text.contains("**Monday**") == quoted && !ask.text.contains("Parent notes")
+        )));
+        assert!(!has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
+}
+
+#[test]
 fn side_drafts_and_quotes_survive_restart_without_sending_or_retargeting() {
     let mut ctrl = with_parent(Some("book"));
     ctrl.handle_intent(AgentIntent::DraftChanged("Keep me".into()));

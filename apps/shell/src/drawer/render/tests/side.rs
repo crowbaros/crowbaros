@@ -104,8 +104,23 @@ fn live_side_has_back_parent_and_list_at_the_drawers_existing_breakpoints(cx: &m
         assert!(!visible(&view, win, "thread:two"));
         model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my Side draft"));
     }
+    let identity = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(identity.nodes.iter().any(|(_, n)| n.label() == Some("Read-only")));
+    assert!(
+        identity
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Switch Side (1)") && n.is_expanded() == Some(false) })
+    );
     click_drawer_control(&view, win, "side-threads:0");
     assert!(visible(&view, win, "side-open:two"));
+    let switcher = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        switcher
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Hide Side threads") && n.is_expanded() == Some(true) })
+    );
     click_drawer_control(&view, win, "side-back");
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.state().thread(), Some("parent"));
@@ -124,6 +139,9 @@ fn pressing_side_and_back_without_typing_discards_the_empty_draft(cx: &mut TestA
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     click_drawer_control(&view, win, "side");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().side_parent(), Some("parent")));
+    let draft = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(draft.nodes.iter().any(|(_, n)| n.label() == Some("Read-only required")));
+    assert!(!draft.nodes.iter().any(|(_, n)| n.label() == Some("Read-only")));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     click_drawer_control(&view, win, "side-back");
     model.read_with(win, |m, _| {

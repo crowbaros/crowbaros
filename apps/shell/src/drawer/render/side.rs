@@ -176,6 +176,7 @@ impl AgentSurface {
         };
         actions = actions.child(
             self.evidence_action(ThreadAction::SideChoices((!open).then_some(0)), label, enabled, p, cx)
+                .aria_expanded(open)
                 .child(disclosure_icon(open, p.muted)),
         );
         if let Some(first) = controller.side_choices {
