@@ -858,6 +858,10 @@ impl AgentSurface {
                     match target {
                         FocusTarget::Surface | FocusTarget::Composer
                             if self.navigation_mut().restore_project_row(window, cx) => {}
+                        FocusTarget::Surface
+                            if self.model.read(cx).agent.state().list_view()
+                                && (self.navigation().focused(window).is_some()
+                                    || self.filter_input.focus_handle(cx).is_focused(window)) => {}
                         FocusTarget::Surface => window.focus(&self.focus, cx),
                         FocusTarget::Composer => self.focus_composer(window, cx),
                         FocusTarget::ProjectRemote => {

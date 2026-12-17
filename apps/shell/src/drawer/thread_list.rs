@@ -99,7 +99,7 @@ impl Navigation {
         true
     }
 
-    fn focused(&self, window: &Window) -> Option<usize> {
+    pub(super) fn focused(&self, window: &Window) -> Option<usize> {
         self.rows.iter().position(|row| row.focus.is_focused(window))
     }
 }

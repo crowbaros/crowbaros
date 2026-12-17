@@ -1487,6 +1487,35 @@ fn withdrawing_the_only_request_keeps_the_keyboard_on_its_folded_project(cx: &mu
 }
 
 #[gpui::test]
+fn opening_settings_can_put_the_drawer_away_without_losing_the_chosen_project(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l down down shift-f10 enter");
+    assert!(!has(win, Role::Menu, "Project"));
+    win.update(|w, cx| view.update(cx, |v, cx| v.put_away(w, cx)));
+    let mut updated = projects();
+    updated["projects"][1]["start"] = json!({"instance":"opencode","model":"acme/big","effort":"high"});
+    model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&updated).unwrap()));
+    let (returned, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| returned.update(cx, |v, cx| v.dispatch_intent(AgentIntent::DrawerOpened, w, cx)));
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.simulate_keystrokes("ctrl-shift-n");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.state().cwd().map(str::to_owned)),
+        Some("/other/Books".into())
+    );
+}
+
+#[gpui::test]
 fn project_settings_return_to_the_same_heading_or_menu_button(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
