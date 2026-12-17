@@ -241,6 +241,28 @@ impl Store {
         }
     }
 
+    pub(crate) fn confirm_change_project(
+        &self,
+        thread: &str,
+        project: &str,
+        ancestors: &[Folder],
+    ) -> Result<bool, ProjectError> {
+        let current = Membership::read(&self.conn, thread)?;
+        if current.owner.as_deref() != Some(project) || current.choices.is_some() {
+            return Ok(false);
+        }
+        if current.state != "pending" {
+            return Ok(matches!(current.state.as_str(), "matched" | "chosen"));
+        }
+        if candidates(&self.conn, ancestors)? != [project] {
+            return Ok(false);
+        }
+        Ok(self.conn.execute(
+            "UPDATE threads SET project_state='matched' WHERE id=?1 AND project_state='pending' AND project_id=?2",
+            params![thread, project],
+        )? == 1)
+    }
+
     pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         let mut query = self
             .conn

@@ -1937,8 +1937,22 @@ impl Service {
         if current.project != target.project || current.id != target.id {
             return None;
         }
+        let result = result.filter(|_| current == target);
+        let ancestors = result
+            .as_ref()
+            .map_or(&[][..], |comparison| comparison.ancestors.as_slice());
+        if !self
+            .record()
+            .confirm_change_project(&thread, &target.project, ancestors)
+            .unwrap_or_else(|error| {
+                store_failed(log, error.message());
+                false
+            })
+        {
+            return None;
+        }
         let summary = result
-            .filter(|r| current == target && (!r.incomplete || !r.files.is_empty()))
+            .filter(|r| !r.incomplete || !r.files.is_empty())
             .and_then(|comparison| {
                 self.record()
                     .save_changes(&target, &comparison)

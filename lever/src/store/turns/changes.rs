@@ -27,7 +27,7 @@ impl Store {
             .query_row(
                 "SELECT t.id, h.project_id, h.cwd FROM turns t JOIN threads h ON h.id=t.thread_id
              WHERE t.thread_id=?1 AND t.turn_number=?2 AND h.archived=0 AND h.project_id IS NOT NULL
-             AND h.project_state IN ('chosen','matched') AND h.project_choices IS NULL",
+             AND h.project_state IN ('chosen','matched','pending') AND h.project_choices IS NULL",
                 params![thread, turn as i64],
                 |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
             )

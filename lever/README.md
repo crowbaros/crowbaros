@@ -3520,9 +3520,14 @@ the archive. Deleting the turn removes its comparison.
 
 At both ends of the turn Lever resolves the working folder, including
 any alias, and checks the registered project folder's path and identity.
-Lever skips links, Git metadata, sensitive and generated files. It
-recognizes its own state folder and other nested projects by both path
-and directory identity, so renaming one keeps it out of the comparison.
+If a project registration triggers a fresh check of an automatic match,
+Lever confirms the same project still owns the thread before saving the
+comparison. A match that needs a choice leaves the result unavailable.
+
+Lever skips links, Git metadata, generated files and sensitive names
+such as `.env` and `*.key`. It recognizes its own state folder and other
+nested projects by both path and directory identity, so renaming one
+keeps it out of the comparison.
 The comparison allows up to 32 project folders and 256 excluded folders,
 including Lever's state. To recognize another project's folder moved
 into the project, Lever checks the identities of up to 4,096 registered

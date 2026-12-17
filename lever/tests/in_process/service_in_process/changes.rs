@@ -28,6 +28,10 @@ impl ProjectTurn {
     }
 
     fn start_in(state: TempDir, cwd: std::path::PathBuf, root: TempDir) -> Self {
+        Self::send_in(state, cwd, root, true)
+    }
+
+    fn send_in(state: TempDir, cwd: std::path::PathBuf, root: TempDir, choose: bool) -> Self {
         fs::write(root.0.join("chapter"), "first draft\n").unwrap();
         let mut caps = full_capabilities();
         caps.supports_steering = false;
@@ -41,7 +45,11 @@ impl ProjectTurn {
             root,
         };
         let opened = h.person(json!({"op":"open-project","path":h.root.0}));
-        let sent = h.person(json!({"op":"send","project":opened["project"],"cwd":cwd,"text":"Revise"}));
+        let mut request = json!({"op":"send","cwd":cwd,"text":"Revise"});
+        if choose {
+            request["project"] = opened["project"].clone();
+        }
+        let sent = h.person(request);
         assert_eq!(sent["reply"], "sent", "{sent}");
         h.thread = sent["thread"].as_str().unwrap().into();
         drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &h.thread, "book", "ask-first");
@@ -492,6 +500,77 @@ fn a_new_nested_project_invalidates_a_capture_and_stays_out_of_the_next_turn() {
     fs::write(renamed.join("notes"), "changed again").unwrap();
     assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":0,"incomplete":false}));
     h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_automatically_matched_project_keeps_its_diff_while_an_unrelated_folder_is_registered() {
+    let book = TempDir::new();
+    let mut h = ProjectTurn::send_in(TempDir::new(), book.0.clone(), book, false);
+    h.wait_for_prompt(1);
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    let membership = || {
+        db.query_row("SELECT project_state FROM threads", [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    assert_eq!(membership(), "matched");
+    fs::write(h.root.0.join("chapter"), "second draft\n").unwrap();
+    let other = TempDir::new();
+    let saved = h.person(json!({"op":"open-project","path":other.0}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    assert_eq!(membership(), "pending");
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert_eq!(membership(), "matched");
+    drop(db);
+    let expected = "@@ -1 +1 @@\n-first draft\n+second draft\n";
+    assert_eq!(h.patch(1, 0)["diff"], expected);
+    let mut h = h.restart();
+    assert_eq!(h.patch(1, 0)["diff"], expected);
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn shutdown_while_rematching_saves_a_comparison_only_for_the_same_unambiguous_project() {
+    for enclosing in [false, true] {
+        let outer = TempDir::new();
+        let other = TempDir::new();
+        let book = TempDir(outer.0.join("Book"));
+        fs::create_dir(&book.0).unwrap();
+        let mut h = ProjectTurn::send_in(TempDir::new(), book.0.clone(), book, false);
+        h.wait_for_prompt(1);
+        fs::write(h.root.0.join("chapter"), "second draft\n").unwrap();
+        let path = if enclosing { &outer.0 } else { &other.0 };
+        assert_eq!(
+            h.person(json!({"op":"open-project","path":path}))["reply"],
+            "project-saved"
+        );
+        h.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: h.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        let effects = h.svc.on_harness_readable(&mut h.log);
+        assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+        assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "turn-changes"));
+        let mut h = h.restart();
+        let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+        let saved: (bool, i64) = db
+            .query_row(
+                "SELECT files IS NOT NULL, (SELECT COUNT(*) FROM turn_diffs) FROM turn_changes",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if enclosing {
+            assert_eq!(saved, (false, 0));
+            assert!(h.patch(1, 0).get("diff").is_none());
+        } else {
+            assert_eq!(saved, (true, 1));
+            assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+second draft\n");
+        }
+        assert_eq!(h.handle.spawns(), 0);
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
 }
 
 #[test]

@@ -43,6 +43,7 @@ pub(crate) struct Scope {
 }
 
 pub(crate) struct Comparison {
+    pub(crate) ancestors: Vec<Folder>,
     pub(crate) incomplete: bool,
     pub(crate) files: Vec<(ChangedFile, Option<String>)>,
 }
@@ -79,6 +80,7 @@ impl Contents {
 
 #[derive(Default)]
 pub(crate) struct Snapshot {
+    ancestors: Vec<Folder>,
     files: BTreeMap<PathBuf, Contents>,
     skipped: BTreeSet<PathBuf>,
     incomplete: bool,
@@ -101,9 +103,9 @@ struct Scan<'a> {
 }
 
 impl Scope {
-    fn contains(&self, path: &str, registered: &[String]) -> bool {
+    fn contains(&self, ancestors: &[Folder], registered: &[String]) -> bool {
         let mut inside = false;
-        for folder in Folder::ancestors(path).iter().rev() {
+        for folder in ancestors.iter().rev() {
             if self.excluded.contains(Path::new(&folder.path)) || self.excluded_identities.contains(&folder.identity) {
                 return false;
             }
@@ -116,9 +118,9 @@ impl Scope {
         inside
     }
 
-    fn verified_base(&self, registered: &[String]) -> Option<&Path> {
+    fn verified_base(&self, ancestors: &[Folder], registered: &[String]) -> Option<&Path> {
         let first = self.folders.first()?;
-        if !self.contains(&self.cwd, registered) {
+        if !self.contains(ancestors, registered) {
             return None;
         }
         Path::new(&first.path)
@@ -130,7 +132,10 @@ impl Scope {
 
 pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
     let deadline = Instant::now() + CAPTURE_TIME;
-    let Some(base) = scope.verified_base(registered) else {
+    let ancestors = std::env::home_dir()
+        .and_then(|home| Folder::for_match(&scope.cwd, &home))
+        .unwrap_or_default();
+    let Some(base) = scope.verified_base(&ancestors, registered) else {
         return Snapshot {
             incomplete: true,
             stopped: true,
@@ -141,7 +146,10 @@ pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
         scope,
         registered,
         base,
-        snapshot: Snapshot::default(),
+        snapshot: Snapshot {
+            ancestors,
+            ..Snapshot::default()
+        },
         ignores: Ignores::default(),
         entries: 0,
         paths: 0,
@@ -190,7 +198,7 @@ impl Scan<'_> {
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
         if root.parent().is_none()
             || std::env::home_dir().as_deref() == Some(root)
-            || !self.scope.contains(&folder.path, self.registered)
+            || !self.scope.contains(&Folder::ancestors(&folder.path), self.registered)
             || root.ancestors().any(|p| {
                 matches!(
                     excluded_name(p),
@@ -377,6 +385,7 @@ impl Scan<'_> {
 pub(crate) fn compare(before: Snapshot, after: Snapshot) -> Comparison {
     let deadline = Instant::now() + COMPARE_TIME;
     let mut result = Comparison {
+        ancestors: after.ancestors,
         incomplete: before.incomplete || after.incomplete || before.stopped || after.stopped,
         files: Vec::new(),
     };

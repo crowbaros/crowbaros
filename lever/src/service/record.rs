@@ -860,6 +860,15 @@ impl<'a> Recorder<'a> {
         self.store.begin_changes(target)
     }
 
+    pub(super) fn confirm_change_project(
+        &self,
+        thread: &str,
+        project: &str,
+        ancestors: &[Folder],
+    ) -> Result<bool, ProjectError> {
+        self.store.confirm_change_project(thread, project, ancestors)
+    }
+
     pub(super) fn save_changes(
         &self,
         target: &crate::store::ChangeTarget,
