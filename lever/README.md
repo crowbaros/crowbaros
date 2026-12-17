@@ -3963,8 +3963,10 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning
-  other subagents' messages. Lever builds any missing indexes when it
-  opens the database.
+  other subagents' messages. Indexes by thread and turn let Lever read
+  requests, notes, steers and queued messages without scanning other
+  threads' records. Lever builds any missing indexes when it opens the
+  database.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread
