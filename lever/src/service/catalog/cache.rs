@@ -380,16 +380,19 @@ impl Service {
     }
 
     pub(in super::super) fn cancel_saved_starts(&mut self) {
-        let stopped = self
-            .catalog
-            .checking
-            .extract_if(.., |(_, request)| matches!(request, ClientRequest::Send { .. }))
-            .map(|(client, _)| super::PeerReply {
+        let mut stopped = Vec::new();
+        self.catalog.checking.retain_mut(|(client, request)| {
+            let ClientRequest::Send { draft_key, .. } = request else {
+                return true;
+            };
+            let refusal = super::error_reply(ErrorCode::Refused, "The new thread was stopped before it began.");
+            stopped.push(super::PeerReply {
                 peer_id: client.peer_id,
-                message: super::error_reply(super::ErrorCode::Refused, "The new thread was stopped before it began."),
+                message: refusal.for_draft(draft_key.take()),
                 subscribe: None,
-            })
-            .collect::<Vec<_>>();
+            });
+            false
+        });
         self.reply_later_all(stopped);
     }
 

@@ -512,7 +512,8 @@ fn stopping_or_disconnecting_during_saved_catalog_verification_withdraws_only_th
     let project = saved_project(&dir, book.to_str().unwrap());
     for stop in [false, true] {
         let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
-        let send = json!({"op":"send","project":project,"cwd":book,"text":"write"});
+        let key = "0123456789abcdef0123456789abcdef";
+        let send = json!({"op":"send","project":project,"cwd":book,"text":"write","draft_key":key});
         let models = json!({"op":"models","cwd":book});
         assert!(svc.handle_request(1, false, false, &send, &mut log).reply.is_none());
         assert!(svc.handle_request(2, true, false, &models, &mut log).reply.is_none());
@@ -523,7 +524,13 @@ fn stopping_or_disconnecting_during_saved_catalog_verification_withdraws_only_th
             assert_eq!(replies.len(), 1);
             assert_eq!(replies[0].peer_id, 1);
             assert_eq!(replies[0].message["code"], "refused");
+            assert_eq!(replies[0].message["request"], key);
             assert!(replies[0].message["message"].as_str().unwrap().contains("stopped"));
+            let resolve = json!({"op":"resolve-draft", "key":key});
+            let receipt = svc.handle_request(1, false, false, &resolve, &mut log).reply.unwrap();
+            assert_eq!(receipt["reply"], "draft-resolved");
+            assert_eq!(receipt["key"], key);
+            assert!(receipt["thread"].is_null());
         } else {
             svc.on_peer_gone(1);
         }
