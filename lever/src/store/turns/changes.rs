@@ -39,8 +39,10 @@ impl Store {
             excluded.push(state.to_owned());
         }
         let mut nested = self.conn.prepare_cached(
-            "SELECT DISTINCT path FROM project_folders
-             WHERE path>=?1||'/' AND path<?1||'0' AND project<>?2 ORDER BY path LIMIT ?3",
+            "SELECT DISTINCT f.path FROM project_folders f
+             WHERE f.path>=?1||'/' AND f.path<?1||'0' AND f.project<>?2
+             AND NOT EXISTS (SELECT 1 FROM project_folders own WHERE own.project=?2 AND own.path=f.path)
+             ORDER BY f.path LIMIT ?3",
         )?;
         let mut scope = Scope { cwd, folders, excluded };
         if scope.folders.len() > MAX_FOLDERS {
@@ -51,10 +53,7 @@ impl Store {
                 row.get::<_, String>(0)
             })?;
             for path in paths {
-                let path = path?;
-                if !scope.folders.iter().any(|f| f.path == path) {
-                    scope.excluded.push(PathBuf::from(path));
-                }
+                scope.excluded.push(PathBuf::from(path?));
             }
             if scope.excluded.len() > MAX_EXCLUDED {
                 scope.folders.clear();

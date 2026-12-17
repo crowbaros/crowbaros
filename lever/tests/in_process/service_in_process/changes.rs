@@ -444,6 +444,64 @@ fn a_new_nested_project_invalidates_a_capture_and_stays_out_of_the_next_turn() {
 }
 
 #[test]
+fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
+    use crowbar_protocol::lever::DirectoryIdentity;
+    use rusqlite::params;
+
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    h.finish(1, TurnOutcome::Done);
+    let mut db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO projects VALUES ('p-other','Other')", [])
+        .unwrap();
+    for n in 0..258 {
+        let folder = h.root.0.join(format!("folder-{n:03}"));
+        fs::create_dir(&folder).unwrap();
+        let identity = DirectoryIdentity::from(&folder.metadata().unwrap());
+        let path = folder.to_str().unwrap();
+        tx.execute(
+            "INSERT INTO project_folders VALUES ('p-other',?1,?2,?3)",
+            params![path, identity.0, n == 0],
+        )
+        .unwrap();
+        if n < 2 {
+            tx.execute(
+                "INSERT INTO project_folders SELECT project_id,?1,?2,0 FROM threads WHERE id=?3",
+                params![path, identity.0, h.thread],
+            )
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    fs::write(h.root.0.join("folder-257/notes"), "other project").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(2).get("files").is_none());
+    assert!(h.patch(2, 0).get("diff").is_none());
+    db.execute(
+        "DELETE FROM project_folders WHERE project='p-other' AND path=?1",
+        [h.root.0.join("folder-002").to_str().unwrap()],
+    )
+    .unwrap();
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the shared folders"}));
+    assert_eq!(sent["turn"], 3);
+    h.wait_for_prompt(3);
+    fs::write(h.root.0.join("folder-257/notes"), "still separate").unwrap();
+    fs::write(h.root.0.join("folder-001/page"), "shared").unwrap();
+    assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert!(
+        h.files(3)["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/folder-001/page")
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn stop_while_the_first_snapshot_waits_never_releases_the_prompt() {
     let mut h = ProjectTurn::start();
     let stopped = h.person(json!({"op":"stop","thread":h.thread,"turn":1}));
