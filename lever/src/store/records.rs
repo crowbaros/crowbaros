@@ -13,6 +13,13 @@ pub(crate) struct Research {
     pub reuse_child: Option<String>,
 }
 
+pub(crate) struct RecoveredThread {
+    pub id: String,
+    pub cwd: String,
+    pub turn: Option<u64>,
+    pub session: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReviewFolder {
     pub cwd: String,

@@ -1,6 +1,9 @@
 use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
-use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, MoveToProject, ProjectCopy, ProjectCopyStatus};
+use crowbar_protocol::lever::{
+    DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy, ProjectCopyStatus,
+    RecoverProjectFolder,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -167,6 +170,29 @@ impl Folder {
         })
     }
 
+    fn recover(request: &RecoverProjectFolder, home: &Path, mut reserved: Vec<Folder>) -> Result<Self, ProjectError> {
+        let (path, identity) = match &request.action {
+            FolderRecovery::TryAgain => (&request.path, &request.identity),
+            FolderRecovery::Locate { path } => (path, &request.identity),
+            FolderRecovery::Change { path, identity } => (path, identity),
+        };
+        reserved.retain(|saved| saved.path != request.path || saved.identity != request.identity.0);
+        let folder = Self::open(path, home, &reserved)?;
+        if folder.path != *path || folder.identity != identity.0 {
+            let message = match request.action {
+                FolderRecovery::TryAgain => {
+                    "The saved folder was replaced or redirected. Locate the original or choose Change folder."
+                }
+                FolderRecovery::Locate { .. } => {
+                    "This is a different folder. Locate the original or choose Change folder."
+                }
+                FolderRecovery::Change { .. } => "This folder changed after you chose it. Check its location again.",
+            };
+            return Err(ProjectError::Filesystem(message.into()));
+        }
+        Ok(folder)
+    }
+
     fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
         check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
@@ -280,6 +306,11 @@ fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, Pr
         })
     });
     Ok(DirListing {
+        identity: listing
+            .path
+            .metadata()
+            .ok()
+            .map(|metadata| DirectoryIdentity::from(&metadata)),
         path: checked_text(&listing.path)?.to_owned(),
         home: checked_text(home)?.to_owned(),
         parent: listing
@@ -412,6 +443,7 @@ impl MatchBatch {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    Recover(Box<RecoverProjectFolder>, Vec<Folder>),
     Move(Box<MoveToProject>, Vec<Folder>),
     InspectCopies(CopyPage),
     ReopenCopy(Box<ProjectCopy>),
@@ -439,6 +471,7 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Recovered(Box<RecoverProjectFolder>, Folder),
     Move(Box<MoveToProject>, Vec<Folder>),
     Copies {
         copies: Vec<ProjectCopyStatus>,
@@ -459,6 +492,10 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
+            Self::Recover(request, reserved) => {
+                let folder = Folder::recover(&request, home, reserved)?;
+                CheckedFolders::Recovered(request, folder)
+            }
             Self::Move(request, reserved) => {
                 let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;
                 if folders.is_empty() && Path::new(&request.to.cwd) != home {

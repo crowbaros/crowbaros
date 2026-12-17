@@ -62,6 +62,7 @@ impl Service {
         &self,
         thread: &str,
         caller: Option<&ProjectCaller>,
+        include_archived: bool,
         log: &mut Log,
     ) -> Result<ThreadMeta, (ErrorCode, String)> {
         let record = self.recorded();
@@ -78,7 +79,9 @@ impl Service {
                 (ErrorCode::StorageError, err)
             })?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread}.")))?;
-        if record.being_deleted(thread) || record.archived(thread).map_err(|err| (ErrorCode::StorageError, err))? {
+        if record.being_deleted(thread)
+            || (!include_archived && record.archived(thread).map_err(|err| (ErrorCode::StorageError, err))?)
+        {
             return Err((ErrorCode::Refused, "Choose a current thread to change projects.".into()));
         }
         if meta.needs_history {
@@ -117,7 +120,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let bridge = caller.is_some();
-        let expected = match self.project_thread(&thread, caller.as_ref(), log) {
+        let expected = match self.project_thread(&thread, caller.as_ref(), false, log) {
             Ok(meta) => meta,
             Err((code, message)) => return refused(bridge, code, &message),
         };
@@ -171,7 +174,7 @@ impl Service {
                 refused(bridge, code, message)
             }
         };
-        let meta = match self.project_thread(thread, pending.caller.as_ref(), log) {
+        let meta = match self.project_thread(thread, pending.caller.as_ref(), false, log) {
             Ok(meta) => meta,
             Err((code, message)) => return unchanged(code, &message),
         };

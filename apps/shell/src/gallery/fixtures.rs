@@ -968,6 +968,7 @@ pub(super) fn threads_with_site(front: &str) -> AgentEvent {
 /// on each connection.
 pub(super) fn home() -> AgentEvent {
     AgentEvent::Dirs(DirListing {
+        identity: None,
         repository: None,
         path: HOME.into(),
         home: HOME.into(),
@@ -982,6 +983,7 @@ pub(super) fn dirs() -> AgentEvent {
         path: format!("{HOME}/Projects/{name}"),
     };
     AgentEvent::Dirs(DirListing {
+        identity: None,
         repository: None,
         path: format!("{HOME}/Projects"),
         home: HOME.into(),

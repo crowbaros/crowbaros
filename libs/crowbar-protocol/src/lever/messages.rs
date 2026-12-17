@@ -136,6 +136,25 @@ pub struct MoveToProject {
     pub to: ThreadLocation,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverProjectFolder {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<String>,
+    pub path: String,
+    pub identity: DirectoryIdentity,
+    pub action: FolderRecovery,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum FolderRecovery {
+    TryAgain,
+    Locate { path: String },
+    Change { path: String, identity: DirectoryIdentity },
+}
+
 /// Every client-to-Lever request frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -310,6 +329,7 @@ pub enum ClientRequest {
         thread: String,
         project: Option<String>,
     },
+    RecoverProjectFolder(Box<RecoverProjectFolder>),
     MoveToProject(Box<MoveToProject>),
     MakeProject {
         thread: String,

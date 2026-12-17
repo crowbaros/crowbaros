@@ -261,6 +261,14 @@ impl<'a> Recorded<'a> {
         self.store.catalog_folder_matches(thread, folders)
     }
 
+    pub(super) fn recovery_threads(
+        &self,
+        request: &crowbar_protocol::lever::RecoverProjectFolder,
+        folder: &Folder,
+    ) -> Result<Vec<crate::store::RecoveredThread>, ProjectError> {
+        self.store.recovery_threads(request, folder)
+    }
+
     pub(super) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         self.store.reserved_project_folders()
     }
@@ -994,6 +1002,15 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         self.store.open_project(folder, project)
+    }
+
+    pub(super) fn recover_project_folder(
+        &self,
+        request: &crowbar_protocol::lever::RecoverProjectFolder,
+        folder: &Folder,
+        threads: &[crate::store::RecoveredThread],
+    ) -> Result<Vec<WaitRecord>, ProjectError> {
+        self.store.recover_project_folder(request, folder, threads, unix_now())
     }
 
     pub(super) fn move_to_project(

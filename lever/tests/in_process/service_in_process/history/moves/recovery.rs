@@ -1,0 +1,193 @@
+use super::*;
+
+impl History {
+    fn repair(&mut self, project: &Value, name: &str) -> Value {
+        let projects = self.person(json!({"op":"projects"}));
+        let saved = projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == *project)
+            .unwrap();
+        let path = self.dir.0.join(name);
+        json!({"op":"recover-project-folder","project":project,"path":path,
+            "identity":saved["folder_identities"][path.to_str().unwrap()],
+            "action":{"kind":"try-again"}})
+    }
+
+    fn change_to(&mut self, name: &str) -> Value {
+        let path = self.dir.0.join(name);
+        let listing = self.person(json!({"op":"list-dirs","path":path,"exact":true}));
+        assert!(listing["identity"].is_string());
+        json!({"kind":"change","path":path,"identity":listing["identity"]})
+    }
+}
+
+#[test]
+fn retry_checks_the_original_and_locate_follows_a_rename_without_losing_the_subfolder() {
+    let mut h = History::with_caller_in("Book");
+    let request = h.move_request();
+    h.settle();
+    let project = &request["from"]["project"];
+    let mut repair = h.repair(project, "Manual");
+    let original = h.dir.0.join("Manual");
+    let renamed = h.dir.0.join("Renamed");
+    fs::rename(&original, &renamed).unwrap();
+    for person in [false, true] {
+        let outcome = h.svc.handle_thread_request(2, person, &h.caller, &repair, &mut h.log);
+        assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
+    }
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    assert!(!original.exists());
+    h.assert_at(&request["from"]);
+    let history = h.person(json!({"op":"resume","thread":h.target}));
+    assert!(history.to_string().contains("Private draft"), "{history}");
+    fs::rename(&renamed, &original).unwrap();
+    assert_eq!(&h.project(repair.clone()), project);
+    assert!(
+        !h.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::DetachSession { .. }))
+    );
+    fs::rename(&original, &renamed).unwrap();
+    fs::create_dir(&original).unwrap();
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    repair["action"] = json!({"kind":"locate","path":original});
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    repair["action"] = json!({"kind":"locate","path":renamed});
+    assert_eq!(&h.project(repair.clone()), project);
+    assert_eq!(h.person(repair)["code"], "project-error");
+    let restored = h.place(project, "Renamed/Pictures");
+    h.assert_at(&restored);
+    h.check_hidden();
+    let sent = h.person(json!({"op":"send","thread":h.target,"text":"Continue here"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert!(h.handle.take_calls().iter().any(|call| matches!(call,
+        RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if cwd == &restored["cwd"]
+    )));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn changing_a_replacement_rechecks_the_reviewed_identity_and_every_affected_thread() {
+    let mut h = History::in_folders("Manual", "Manual/Pictures");
+    let request = h.move_request();
+    h.settle();
+    let project = &request["from"]["project"];
+    let mut repair = h.repair(project, "Manual");
+    let original = h.dir.0.join("Manual");
+    fs::rename(&original, h.dir.0.join("Unplugged")).unwrap();
+    fs::create_dir_all(original.join("Pictures")).unwrap();
+    repair["action"] = h.change_to("Manual");
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    h.assert_at(&request["from"]);
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    fs::rename(&original, h.dir.0.join("Replaced")).unwrap();
+    fs::create_dir_all(original.join("Pictures")).unwrap();
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    let send = json!({"op":"send","thread":h.target,"text":"Next"});
+    assert_eq!(h.person(send.clone())["code"], "project-error");
+    repair["action"] = h.change_to("Manual");
+    assert_eq!(&h.project(repair.clone()), project);
+    assert_eq!(h.person(repair)["code"], "project-error");
+    let count: i64 =
+        h.db.query_row(
+            "SELECT count(*) FROM threads WHERE needs_handoff AND harness_session_id IS NULL AND project_id=?1",
+            [project.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2);
+    h.assert_at(&request["from"]);
+    let sent = h.person(send);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert!(h.handle.take_calls().iter().any(|call| matches!(call,
+        RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if cwd == &request["from"]["cwd"]
+    )));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_shared_rename_requires_every_owner_and_preserves_their_distinct_histories() {
+    let mut h = History::in_folders("Manual", "Manual/Pictures");
+    let request = h.move_request();
+    let first = &request["from"]["project"];
+    let second = &request["to"]["project"];
+    let old = h.dir.0.join("Manual");
+    assert_eq!(
+        &h.project(json!({"op":"add-project-folder","project":second,"path":old})),
+        second
+    );
+    h.matched("project_choices IS NOT NULL");
+    h.project(json!({"op":"choose-project","thread":h.caller,"project":second}));
+    h.project(json!({"op":"choose-project","thread":h.target,"project":first}));
+    h.check_hidden();
+    h.settle();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    let mut repair = h.repair(first, "Manual");
+    let new = h.dir.0.join("Renamed");
+    fs::rename(&old, &new).unwrap();
+    repair["action"] = json!({"kind":"locate","path":new});
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    repair["shared"] = json!([second]);
+    h.db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF cwd ON threads
+         BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+    )
+    .unwrap();
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    h.db.execute_batch("DROP TRIGGER interrupt;").unwrap();
+    assert_eq!(h.repair(first, "Manual")["identity"], repair["identity"]);
+    assert_eq!(h.repair(second, "Manual")["identity"], repair["identity"]);
+    assert_eq!(&h.project(repair), first);
+    let list = h.person(json!({"op":"list"}));
+    for (thread, project, cwd) in [
+        (&h.caller, second, new.clone()),
+        (&h.target, first, new.join("Pictures")),
+    ] {
+        let row = list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["thread"] == *thread)
+            .unwrap();
+        assert_eq!(&row["project"], project);
+        assert_eq!(row["cwd"], json!(cwd));
+        assert!(row["project_choices"].is_null());
+    }
+    assert_eq!(
+        h.repair(first, "Renamed")["identity"],
+        h.repair(second, "Renamed")["identity"]
+    );
+    assert_eq!(h.place(second, "Book"), request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_change_keeps_a_separately_registered_subfolder_and_refuses_a_replaced_enclosing_folder() {
+    let mut h = History::in_folders("Manual", "Manual/Pictures");
+    let request = h.move_request();
+    let first = &request["from"]["project"];
+    let old = h.dir.0.join("Manual");
+    h.project(json!({"op":"add-project-folder","project":first,"path":old.join("Pictures")}));
+    h.matched("project_id IS NOT NULL");
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    let mut repair = h.repair(first, "Manual");
+    let parent = h.dir.0.join("Book");
+    fs::rename(&parent, h.dir.0.join("Original")).unwrap();
+    fs::create_dir_all(parent.join("inside")).unwrap();
+    repair["action"] = h.change_to("Book/inside");
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    fs::create_dir(h.dir.0.join("Elsewhere")).unwrap();
+    repair["action"] = h.change_to("Elsewhere");
+    assert_eq!(&h.project(repair), first);
+    h.assert_at(&request["from"]);
+    let session: Option<String> =
+        h.db.query_row("SELECT harness_session_id FROM threads WHERE id=?1", [&h.target], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(session.is_some());
+    h.svc.shutdown(&mut h.log).unwrap();
+}

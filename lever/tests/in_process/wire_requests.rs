@@ -69,6 +69,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
         | ClientRequest::ChooseProject { .. }
+        | ClientRequest::RecoverProjectFolder(_)
         | ClientRequest::MoveToProject(_)
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
@@ -293,6 +294,13 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             project: None,
         },
+        ClientRequest::RecoverProjectFolder(Box::new(crowbar_protocol::lever::RecoverProjectFolder {
+            project: "p-book".into(),
+            shared: Vec::new(),
+            path: "/work/book".into(),
+            identity: crowbar_protocol::lever::DirectoryIdentity("1:2".into()),
+            action: crowbar_protocol::lever::FolderRecovery::TryAgain,
+        })),
         ClientRequest::MoveToProject(Box::new(crowbar_protocol::lever::MoveToProject {
             thread: thread(),
             turns: 2,

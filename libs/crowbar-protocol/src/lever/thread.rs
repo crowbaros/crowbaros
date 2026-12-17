@@ -762,6 +762,8 @@ pub struct DirEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirListing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<DirectoryIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub path: String,
     pub home: String,

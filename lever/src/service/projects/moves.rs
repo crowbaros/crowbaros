@@ -3,7 +3,7 @@ use super::{Service, answer};
 use crate::log::Log;
 use crate::project::{Folder, FolderJob, ProjectError};
 use crate::store::ThreadMeta;
-use crowbar_protocol::lever::{ErrorCode, MoveToProject, Reply};
+use crowbar_protocol::lever::{ErrorCode, MoveToProject, RecoverProjectFolder, Reply};
 use std::path::Path;
 
 impl Service {
@@ -15,9 +15,9 @@ impl Service {
         })
     }
 
-    fn idle_for_move(&self, thread: &str, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
+    fn idle_for_move(&self, thread: &str, include_archived: bool, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
         let meta = self
-            .project_thread(thread, None, log)
+            .project_thread(thread, None, include_archived, log)
             .map_err(|(_, text)| ProjectError::Invalid(text))?;
         if self.has_work_to_stop(thread)
             || self.waiting_on_person(thread)
@@ -42,6 +42,41 @@ impl Service {
         Ok(meta)
     }
 
+    pub(in super::super) fn handle_recover_project_folder(
+        &mut self,
+        peer: u64,
+        request: Box<RecoverProjectFolder>,
+    ) -> RequestOutcome {
+        self.record().save_endings();
+        match self.recorded().reserved_project_folders() {
+            Ok(roots) => self.check_folders(peer, FolderJob::Recover(request, roots)),
+            Err(error) => error_outcome(ErrorCode::ProjectError, error.message()),
+        }
+    }
+
+    pub(super) fn apply_project_recovery(
+        &mut self,
+        request: RecoverProjectFolder,
+        folder: &Folder,
+        log: &mut Log,
+    ) -> Result<RequestOutcome, ProjectError> {
+        let mut threads = self.recorded().recovery_threads(&request, folder)?;
+        for thread in &mut threads {
+            let meta = self.idle_for_move(&thread.id, true, log)?;
+            thread.session = self.project_session(&thread.id, &meta);
+            thread.turn = meta.latest_turn;
+        }
+        let held = self.record().recover_project_folder(&request, folder, &threads)?;
+        let mut broadcasts = self.moved_waits(&held);
+        for thread in threads {
+            broadcasts.extend(self.moved_thread(&thread.id, thread.turn, thread.cwd));
+        }
+        self.schedule_project_matches();
+        let mut result = self.project_saved(Some(request.project))?;
+        result.broadcasts.extend(broadcasts);
+        Ok(result)
+    }
+
     pub(in super::super) fn handle_move_to_project(
         &mut self,
         peer: u64,
@@ -60,7 +95,7 @@ impl Service {
             );
         }
         self.record().save_endings();
-        if let Err(error) = self.idle_for_move(&request.thread, log) {
+        if let Err(error) = self.idle_for_move(&request.thread, false, log) {
             return error_outcome(ErrorCode::ProjectError, error.message());
         }
         match self.recorded().reserved_project_folders() {
@@ -75,7 +110,7 @@ impl Service {
         folders: &[Folder],
         log: &mut Log,
     ) -> Result<RequestOutcome, ProjectError> {
-        let meta = self.idle_for_move(&request.thread, log)?;
+        let meta = self.idle_for_move(&request.thread, false, log)?;
         let session = self.project_session(&request.thread, &meta);
         let held = self.record().move_to_project(&request, folders, session.as_deref())?;
         let mut broadcasts = self.moved_waits(&held);
