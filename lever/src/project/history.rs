@@ -86,6 +86,7 @@ pub(crate) struct Snapshot {
 
 struct Scan<'a> {
     scope: &'a Scope,
+    registered: &'a [String],
     base: &'a Path,
     snapshot: Snapshot,
     ignores: Ignores,
@@ -99,14 +100,24 @@ struct Scan<'a> {
 }
 
 impl Scope {
-    fn verified_base(&self) -> Option<&Path> {
+    fn contains(&self, path: &str, registered: &[String]) -> bool {
+        let mut inside = false;
+        for folder in Folder::ancestors(path).iter().rev() {
+            if self.excluded.contains(Path::new(&folder.path)) || self.excluded_identities.contains(&folder.identity) {
+                return false;
+            }
+            if self.folders.contains(folder) {
+                inside = true;
+            } else if inside && registered.binary_search(&folder.identity).is_ok() {
+                return false;
+            }
+        }
+        inside
+    }
+
+    fn verified_base(&self, registered: &[String]) -> Option<&Path> {
         let first = self.folders.first()?;
-        let ancestors = Folder::ancestors(&self.cwd);
-        if !ancestors.iter().any(|folder| self.folders.contains(folder))
-            || ancestors.iter().any(|folder| {
-                self.excluded.contains(Path::new(&folder.path)) || self.excluded_identities.contains(&folder.identity)
-            })
-        {
+        if !self.contains(&self.cwd, registered) {
             return None;
         }
         Path::new(&first.path)
@@ -116,9 +127,9 @@ impl Scope {
     }
 }
 
-pub(crate) fn capture(scope: &Scope) -> Snapshot {
+pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
     let deadline = Instant::now() + CAPTURE_TIME;
-    let Some(base) = scope.verified_base() else {
+    let Some(base) = scope.verified_base(registered) else {
         return Snapshot {
             incomplete: true,
             stopped: true,
@@ -127,6 +138,7 @@ pub(crate) fn capture(scope: &Scope) -> Snapshot {
     };
     let mut scan = Scan {
         scope,
+        registered,
         base,
         snapshot: Snapshot::default(),
         ignores: Ignores::default(),
@@ -177,8 +189,7 @@ impl Scan<'_> {
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
         if root.parent().is_none()
             || std::env::home_dir().as_deref() == Some(root)
-            || self.scope.excluded_identities.contains(&folder.identity)
-            || self.scope.excluded.iter().any(|path| root.starts_with(path))
+            || !self.scope.contains(&folder.path, self.registered)
             || root.ancestors().any(|p| {
                 matches!(
                     excluded_name(p),
@@ -267,10 +278,9 @@ impl Scan<'_> {
                     return Err(unavailable());
                 }
                 let (child, meta) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
-                if self
-                    .scope
-                    .excluded_identities
-                    .contains(&DirectoryIdentity::from(&meta).0)
+                let identity = DirectoryIdentity::from(&meta);
+                if self.scope.excluded_identities.contains(&identity.0)
+                    || self.registered.binary_search(&identity.0).is_ok()
                     || git_metadata(&child)?
                     || match statat(&child, ".git", AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(_) => true,

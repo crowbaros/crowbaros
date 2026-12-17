@@ -98,34 +98,51 @@ impl History {
         self.active.get(thread).is_some_and(|entry| entry.turn == turn)
     }
 
-    pub(super) fn start(&mut self, thread: &str, turn: u64, target: ChangeTarget) -> bool {
+    pub(super) fn start(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        target: ChangeTarget,
+        identities: Option<Vec<String>>,
+    ) -> bool {
         let slots = self
             .active
             .values()
             .filter(|c| !matches!(c.phase, Phase::Unavailable))
             .count();
-        let phase = if target.scope.folders.is_empty() || slots >= MAX_CAPTURES {
-            Phase::Unavailable
-        } else {
+        let phase = if let Some(identities) = identities
+            && !target.scope.folders.is_empty()
+            && slots < MAX_CAPTURES
+        {
             let scope = target.scope.clone();
-            Worker::start(&self.workers, move || history::capture(&scope)).map_or(Phase::Unavailable, Phase::Starting)
+            Worker::start(&self.workers, move || history::capture(&scope, &identities))
+                .map_or(Phase::Unavailable, Phase::Starting)
+        } else {
+            Phase::Unavailable
         };
         let pending = phase.wait().is_some();
         self.active.insert(thread.into(), Capture { turn, target, phase });
         pending
     }
 
-    pub(super) fn finish(&mut self, thread: &str, turn: u64, current: Option<&ChangeTarget>) -> Option<Finished> {
+    pub(super) fn finish(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        current: Option<&ChangeTarget>,
+        identities: Option<Vec<String>>,
+    ) -> Option<Finished> {
         if !self.has_turn(thread, turn) {
             return None;
         }
         let capture = self.active.remove(thread)?;
         if current == Some(&capture.target)
+            && let Some(identities) = identities
             && let Phase::Watching(before) = capture.phase
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let mut comparison = history::compare(before, history::capture(&scope));
+                let mut comparison = history::compare(before, history::capture(&scope, &identities));
                 for (_, patch) in &mut comparison.files {
                     if let Some(text) = patch
                         && let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(text)

@@ -69,6 +69,10 @@ impl<'a> Recorded<'a> {
         self.store.read_changes(thread, turn, file)
     }
 
+    pub(super) fn registered_identities(&self) -> Result<Option<Vec<String>>, ProjectError> {
+        self.store.registered_identities()
+    }
+
     pub(super) fn change_target(
         &self,
         thread: &str,

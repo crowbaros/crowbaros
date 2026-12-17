@@ -45,7 +45,7 @@ impl Project {
     }
 
     fn capture(&self) -> Snapshot {
-        capture(&self.scope)
+        capture(&self.scope, &[])
     }
 }
 
@@ -141,10 +141,10 @@ fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched()
         excluded: BTreeSet::new(),
         excluded_identities: BTreeSet::new(),
     };
-    let before = capture(&scope);
+    let before = capture(&scope, &[]);
     fs::write(linked.join("chapter"), "linked change").unwrap();
     fs::write(linked.join("local"), "ignored").unwrap();
-    let result = compare(before, capture(&scope));
+    let result = compare(before, capture(&scope, &[]));
     assert!(!result.incomplete);
     assert_eq!(result.files.len(), 1);
     assert_eq!(result.files[0].0.path, "chapter");
@@ -227,6 +227,27 @@ fn a_replaced_folder_and_unreadable_rules_never_turn_missing_data_into_a_deletio
     p.write("other", "new");
     let replaced = compare(before, p.capture());
     assert!(replaced.incomplete && replaced.files.is_empty());
+}
+
+#[test]
+fn a_nested_project_can_read_its_own_files_without_reading_another_project_inside_it() {
+    let mut p = Project::new();
+    p.write("chapter", "working copy");
+    p.write("moved/notes", "separate");
+    let moved = p.root.join("moved");
+    let mut identities = [
+        folder(&p.outer).identity,
+        folder(&p.root).identity,
+        folder(&moved).identity,
+    ];
+    identities.sort();
+    let snapshot = capture(&p.scope, &identities);
+    assert!(!snapshot.incomplete);
+    assert_eq!(snapshot.files.len(), 1);
+    assert_eq!(snapshot.files[Path::new("chapter")].text(), Some("working copy"));
+    p.scope.cwd = moved.to_str().unwrap().into();
+    let snapshot = capture(&p.scope, &identities);
+    assert!(snapshot.stopped && snapshot.files.is_empty());
 }
 
 #[test]

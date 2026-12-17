@@ -495,6 +495,57 @@ fn a_new_nested_project_invalidates_a_capture_and_stays_out_of_the_next_turn() {
 }
 
 #[test]
+fn bringing_a_separate_project_into_the_book_keeps_its_files_out_of_the_comparison() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let other = TempDir::new();
+    let saved = h.person(json!({"op":"open-project","path":other.0}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    fs::write(other.0.join("notes"), "separate project").unwrap();
+    fs::write(h.root.0.join("chapter"), "second draft").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Continue the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    let moved = h.root.0.join("Other");
+    fs::rename(&other.0, &moved).unwrap();
+    fs::write(moved.join("notes"), "still separate").unwrap();
+    fs::write(h.root.0.join("chapter"), "third draft").unwrap();
+    let summary = h.finish(2, TurnOutcome::Done);
+    assert_eq!(
+        h.files(2)["files"],
+        json!([{"path":"chapter","kind":"modified","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert!(h.patch(2, 1).get("diff").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_incomplete_folder_catalog_never_allows_a_partial_list_of_project_boundaries() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects VALUES ('p-other','Other');
+        WITH RECURSIVE folders(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM folders WHERE n<4095)
+        INSERT INTO project_folders SELECT 'p-other','/other/'||n,'folder-'||n,n=1 FROM folders;",
+    )
+    .unwrap();
+    fs::write(h.root.0.join("chapter"), "revision").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    db.execute("INSERT INTO project_folders VALUES ('p-other','/last','last',0)", [])
+        .unwrap();
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    fs::write(h.root.0.join("chapter"), "further revision").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(2).get("files").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
     use crowbar_protocol::lever::DirectoryIdentity;
     use rusqlite::params;

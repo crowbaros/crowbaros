@@ -1888,6 +1888,13 @@ impl Service {
         })
     }
 
+    fn registered_identities(&self, log: &mut Log) -> Option<Vec<String>> {
+        self.recorded().registered_identities().unwrap_or_else(|error| {
+            store_failed(log, error.message());
+            None
+        })
+    }
+
     fn wait_for_changes(&mut self, thread: &str, turn: u64, log: &mut Log) -> bool {
         if self.turns.capturing_changes(thread) {
             return true;
@@ -1902,7 +1909,8 @@ impl Service {
             store_failed(log, error.message());
             return false;
         }
-        self.turns.changes.start(thread, turn, target)
+        let identities = self.registered_identities(log);
+        self.turns.changes.start(thread, turn, target, identities)
     }
 
     pub(super) fn change_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
@@ -2221,7 +2229,8 @@ impl Service {
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         if self.turns.changes.has_turn(thread_id, turn) {
             let target = self.change_target(thread_id, turn, log);
-            if let Some(finished) = self.turns.changes.finish(thread_id, turn, target.as_ref()) {
+            let identities = self.registered_identities(log);
+            if let Some(finished) = self.turns.changes.finish(thread_id, turn, target.as_ref(), identities) {
                 broadcasts.extend(self.record_changes(finished, log));
             }
         }

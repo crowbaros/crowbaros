@@ -8,8 +8,19 @@ use std::path::PathBuf;
 
 const MAX_FOLDERS: usize = 32;
 const MAX_EXCLUDED: usize = 256;
+const MAX_REGISTERED: usize = 4096;
 
 impl Store {
+    pub(crate) fn registered_identities(&self) -> Result<Option<Vec<String>>, ProjectError> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT DISTINCT identity FROM project_folders ORDER BY identity LIMIT ?1")?;
+        let identities = query
+            .query_map([(MAX_REGISTERED + 1) as i64], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((identities.len() <= MAX_REGISTERED).then_some(identities))
+    }
+
     pub(crate) fn change_target(&self, thread: &str, turn: u64) -> Result<Option<ChangeTarget>, ProjectError> {
         let target = self
             .conn
