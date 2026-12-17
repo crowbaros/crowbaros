@@ -459,6 +459,26 @@ fn undo_into_no_project_refuses_a_link_to_another_folder() {
     });
 }
 
+#[test]
+fn undo_into_no_project_returns_to_a_folder_that_was_missing_at_the_move() {
+    let mut h = History::start();
+    h.settle();
+    let book = h.dir.0.join("Book");
+    let dest = h.project(json!({"op":"open-project","path":book,"create":true}));
+    h.matched("project_id IS NULL");
+    let original = h.dir.0.join("Manual/Pictures");
+    let unplugged = h.dir.0.join("Unplugged");
+    fs::rename(&original, &unplugged).unwrap();
+    let from = json!({"project":null,"cwd":original});
+    let request = json!({"op":"move-to-project","thread":h.target,"turns":1,"from":from,"to":h.place(&dest, "Book")});
+    h.project(request.clone());
+    h.assert_at(&request["to"]);
+    fs::rename(&unplugged, &original).unwrap();
+    assert!(h.project(reversed(&request)).is_null());
+    h.assert_at(&request["from"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
 fn undo_into_no_project_after(replace: impl Fn(&std::path::Path)) {
     let mut h = History::start();
     h.settle();

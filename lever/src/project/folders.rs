@@ -570,9 +570,13 @@ impl FolderJob {
                 if let Some(target) = &returning {
                     target.verify(&folders, home, reserved.as_slice())?;
                 }
-                let origin = request.from.project.is_none().then(|| {
-                    FolderFingerprint::checked(&Folder::for_start(&request.from.cwd, home, &[]).unwrap_or_default())
-                });
+                let origin = request
+                    .from
+                    .project
+                    .is_none()
+                    .then(|| Folder::for_start(&request.from.cwd, home, &[]).ok())
+                    .flatten()
+                    .map(|folders| FolderFingerprint::checked(&folders));
                 CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
             Self::InspectCopies(page) => CheckedFolders::Copies {
