@@ -3174,7 +3174,8 @@ first message, `turn`. A working receipt records acceptance. Lever
 checks the actual session before delivering the first message, even
 for a thread created idle. Replacing the working folder or one of its
 ancestors blocks delivery and retries, including after a restart.
-An Agent's first message has `"origin":"launch"`. History, Shares and
+An Agent's first message has `"origin":"launch"`. Copied transcripts,
+titles and handoffs label it **Agent launch**. History, Shares and
 allowances stay behind.
 
 Use the same `request_id` and fields to retry after a disconnect or
