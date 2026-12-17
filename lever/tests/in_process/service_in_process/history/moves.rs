@@ -494,6 +494,13 @@ fn undo_into_no_project_after(replace: impl Fn(&std::path::Path)) {
     replace(&original);
     let refused = h.person(reversed(&request));
     assert_eq!(refused["code"], "project-error", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("Restore the original folder, or move the thread to another folder or project first."),
+        "{refused}"
+    );
     h.assert_at(&request["to"]);
     match fs::symlink_metadata(&original) {
         Ok(found) if found.is_symlink() => fs::remove_file(&original).unwrap(),
