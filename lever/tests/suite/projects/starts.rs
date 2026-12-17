@@ -284,6 +284,40 @@ fn stale_unsupported_or_broader_choices_cannot_start_a_turn_or_grant_access() {
 }
 
 #[test]
+fn a_project_uses_the_visible_folder_default_when_the_global_model_is_hidden() {
+    let dir = TempDir::new();
+    let book = dir.0.join("lever-home/Book");
+    fs::create_dir_all(&book).unwrap();
+    let script = script(&dir.0);
+    let path = dir.0.join("settings.json");
+    let settings = json!({"version":1,"instances":[{"id":"work","kind":"opencode","name":"Work","program":stub_bin(),
+        "args":["--script",script],"models":{"hidden":["writer"]}}],
+        "new_thread":{"instance":"work","model":"writer"}});
+    fs::write(&path, settings.to_string()).unwrap();
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), path.display().to_string()],
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let offer = ask_lever(&mut peer, json!({"op":"models","cwd":book}));
+    assert_eq!(offer["default"], "reader", "{offer}");
+    assert_eq!(offer["models"].as_array().unwrap().len(), 1);
+    assert_eq!(offer["models"][0]["id"], "reader");
+    let request = json!({"op":"send","project":project,"cwd":book,"expected_start":{},"text":"first"});
+    send(&mut peer, request, "reader default");
+    let launch = ask_lever(&mut peer, json!({"op":"launch-thread","project":project}));
+    assert_eq!(launch["model"], "reader", "{launch}");
+    assert!(launch.get("effort").is_none());
+    let explicit =
+        json!({"op":"send","project":project,"cwd":book,"expected_start":{},"model":"writer","text":"second"});
+    send(&mut peer, explicit, "writer default");
+}
+
+#[test]
 fn intersecting_delegation_limits_survive_a_project_harness_choice_and_disablement() {
     let dir = TempDir::new();
     let outer = dir.0.join("lever-home/Books");

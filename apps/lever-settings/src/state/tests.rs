@@ -2822,6 +2822,37 @@ fn a_project_link_never_falls_through_to_a_namesake_or_a_late_folder_reply() {
 }
 
 #[test]
+fn a_hidden_global_model_gives_way_to_the_folder_default_but_a_saved_project_model_does_not() {
+    use crowbar_protocol::lever::StartSource;
+    use projects::{Field, Projects, resolved};
+    let backend = FakeBackend::with_defaults();
+    let hidden = "anthropic/claude-sonnet";
+    {
+        let mut inner = backend.inner.lock().unwrap();
+        inner.snapshot.instances[0].config.models.hidden.push(hidden.into());
+        inner.snapshot.new_thread.model = Some(hidden.into());
+    }
+    let snapshot = backend.instances().unwrap();
+    for explicit in [false, true] {
+        let mut page = Projects::default();
+        let mut row = book("draft");
+        row.start.model = explicit.then(|| hidden.to_owned());
+        page.replace(Ok(vec![row]));
+        let query = page.inspect(&snapshot, false).unwrap();
+        let result = query.run(&backend);
+        page.inspected(query, result);
+        let choice = resolved(Field::Model, page.current().unwrap(), &snapshot, page.choices.as_ref());
+        if explicit {
+            assert_eq!(choice, Some((hidden, StartSource::Project)));
+            assert!(page.problem(&snapshot).is_none());
+        } else {
+            assert_eq!(choice, Some(("openai/gpt-5", StartSource::Harness)));
+            assert_eq!(page.choices.as_ref().unwrap().efforts.as_ref().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
 fn a_project_reset_affects_one_choice_and_restores_its_source_only_after_confirmation() {
     use crowbar_protocol::lever::StartSource;
     use projects::{Field, Projects, resolved};

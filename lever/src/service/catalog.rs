@@ -1261,12 +1261,15 @@ impl Service {
     /// read for `cwd` do not offer it, the default there.
     pub(super) fn inherited_model(&self, instance_id: &str, cwd: &str, model: Option<String>) -> Option<String> {
         let model = model?;
-        let Some(catalog) = self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd))) else {
+        let catalog = self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd)));
+        let choices = self.instance_config(instance_id).map(|instance| &instance.models);
+        if choices.is_some_and(|settings| settings.hidden.contains(&model)) {
+            return catalog.and_then(|c| c.default_model.clone());
+        }
+        let Some(catalog) = catalog else {
             return Some(model);
         };
-        let added = self
-            .instance_config(instance_id)
-            .is_some_and(|inst| inst.models.added.iter().any(|m| m.id == model));
+        let added = choices.is_some_and(|settings| settings.added.iter().any(|m| m.id == model));
         if !catalog.supported || catalog.models.is_empty() || added || catalog.models.iter().any(|m| m.id == model) {
             return Some(model);
         }

@@ -306,7 +306,7 @@ impl Projects {
 impl Query {
     pub(crate) fn run(&self, backend: &dyn LeverBackend) -> Result<Choices, BackendError> {
         let folder = Some(self.project.primary.as_str());
-        let offer = backend.models_in(folder, &self.instance, self.refresh, true)?;
+        let offer = backend.models_in(folder, &self.instance, self.refresh, self.project.start.model.is_some())?;
         let start = StartDefaults {
             project: &self.project.start,
             settings: &self.settings,
