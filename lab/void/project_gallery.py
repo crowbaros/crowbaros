@@ -142,7 +142,8 @@ def exercise(binary, theme, place, width, text, env, log, directory, start):
         capture(7, 'focused')
         run('wtype', '-s', '200', '-k', 'End', '-s', '120', '-k', 'Return')
         capture(8, 'older')
-        run('wtype', '-s', '200', '-k', 'Home', '-s', '120', '-k', 'F2', '-s', '150', 'Second edition')
+        run('wtype', '-s', '200', '-k', 'Home', '-s', '120', '-k', 'F2', '-s', '150',
+            '-d', '45', 'Second edition', '-s', '300')
         capture(9, 'rename', channels=3500)
 
 
