@@ -100,12 +100,12 @@ fn prepare_changes(store: &Store, project: &str, version: u32) {
 }
 
 #[test]
-fn upgrading_version_34_does_not_offer_setup_again_on_a_copy_already_assigned_to_a_thread() {
+fn upgrading_version_35_does_not_offer_setup_again_on_a_copy_already_assigned_to_a_thread() {
     check_setup_upgrade(false);
 }
 
 #[test]
-fn upgrading_version_34_preserves_a_used_copy_after_its_thread_was_deleted() {
+fn upgrading_version_35_preserves_a_used_copy_after_its_thread_was_deleted() {
     check_setup_upgrade(true);
 }
 
@@ -125,7 +125,7 @@ fn check_setup_upgrade(delete: bool) {
         .execute_batch(
             "UPDATE threads SET copy_id='copy-1' WHERE id='t-sent';
          ALTER TABLE project_copies DROP COLUMN setup;
-         UPDATE meta SET value='34' WHERE key='schema_version';",
+         UPDATE meta SET value='35' WHERE key='schema_version';",
         )
         .unwrap();
     if delete {
@@ -575,7 +575,7 @@ fn upgrade_launch_schema(version: u32) {
             .unwrap();
         let version = version.parse::<u32>().unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
-        assert!(version >= 35);
+        assert!(version >= 36);
         assert!(store.draft_settled("closed").unwrap());
         assert_eq!(store.resolve_draft("closed").unwrap(), None);
         assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
