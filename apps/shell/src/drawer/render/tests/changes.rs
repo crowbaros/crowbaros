@@ -76,10 +76,10 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
     });
     win.run_until_parked();
     assert!(shown(win));
-    let place = view.read_with(win, |v, _| v.scroll.active.handle.offset());
-    assert_eq!(place.y, px(-120.));
+    assert_eq!(view.read_with(win, |v, _| v.scroll.active.handle.offset()).y, px(-120.));
     tab_to(win, "shift-tab", title);
     assert!(shown(win));
+    let place = view.read_with(win, |v, _| v.scroll.active.handle.offset());
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     check_button(win, "Back to thread", true);

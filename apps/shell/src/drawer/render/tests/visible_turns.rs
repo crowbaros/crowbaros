@@ -279,6 +279,19 @@ fn keyboard_navigation_can_reach_an_earlier_link_in_a_long_thread(cx: &mut TestA
     for _ in 0..3 {
         next_frame(win);
     }
+    let on_link = |win: &mut gpui::VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.role() == gpui::Role::Link)
+    };
+    for _ in 0..90 {
+        if on_link(win) {
+            break;
+        }
+        win.simulate_keystrokes("shift-tab");
+        next_frame(win);
+    }
     view.read_with(win, |v, _| {
         assert!(
             crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
