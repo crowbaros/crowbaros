@@ -1498,12 +1498,12 @@ mod tests {
                 from: crowbar_protocol::lever::ThreadLocation {
                     project: None,
                     cwd: "/home/person".into(),
-                    primary_identity: None,
+                    folder_identity: None,
                 },
                 to: crowbar_protocol::lever::ThreadLocation {
                     project: Some("p-book".into()),
                     cwd: "/work/book".into(),
-                    primary_identity: Some(crowbar_protocol::lever::DirectoryIdentity("1:2".into())),
+                    folder_identity: Some(crowbar_protocol::lever::DirectoryIdentity("1:2".into())),
                 },
             })),
             ClientRequest::MakeProject {

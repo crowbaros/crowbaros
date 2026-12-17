@@ -260,6 +260,8 @@ impl AgentController {
         {
             self.unfolded.changes = None;
         }
+        self.shares
+            .check_destinations(&self.state, &self.project.saved, &event, &mut effects);
         match event {
             AgentEvent::Changes {
                 thread,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::types::ErrorCode;
+use crate::agent::types::{AgentEvent, ErrorCode};
+use crowbar_protocol::lever::ProjectSummary;
 
 impl Shares {
     pub(in crate::agent::controller) fn disconnected(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
@@ -58,6 +59,54 @@ impl Shares {
             }
         } else {
             self.revoke_unsent_shares(state, effects);
+        }
+    }
+
+    pub(in crate::agent::controller) fn check_destinations(
+        &mut self,
+        state: &AgentState,
+        saved: &[ProjectSummary],
+        event: &AgentEvent,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if !matches!(event, AgentEvent::Threads { .. } | AgentEvent::Projects(..)) {
+            return;
+        }
+        let staged: HashSet<String> = self
+            .pending_once_clipboard
+            .iter()
+            .chain(self.pending_once_visual.keys())
+            .chain(self.pending_once_use.keys())
+            .chain(&self.clipboard_attach_on_next_send)
+            .chain(self.visual_attach_on_next_send.keys())
+            .chain(self.use_attach_on_next_send.keys())
+            .cloned()
+            .collect();
+        for thread in staged {
+            let Some(row) = state.threads().iter().find(|t| t.thread == thread) else {
+                continue;
+            };
+            let moved = match event {
+                AgentEvent::Threads { threads, .. } => threads
+                    .iter()
+                    .find(|t| t.thread == thread)
+                    .is_some_and(|updated| updated.cwd != row.cwd || updated.project != row.project),
+                AgentEvent::Projects(projects, _) => row.project.as_ref().is_some_and(|id| {
+                    let previous = saved
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .and_then(|p| p.folder_identity(&row.cwd));
+                    let current = projects
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .and_then(|p| p.folder_identity(&row.cwd));
+                    previous.is_some() && previous != current
+                }),
+                _ => false,
+            };
+            if moved {
+                self.forget_ended_thread(&thread, effects);
+            }
         }
     }
 

@@ -1,18 +1,17 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
 use crate::store::{RecoveredThread, WaitRecord};
-use crowbar_protocol::lever::{MoveToProject, RecoverProjectFolder, ThreadLocation};
-use rusqlite::{Connection, params};
+use crowbar_protocol::lever::{MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
+use rusqlite::params;
 use std::path::Path;
 
-fn current(conn: &Connection, location: &ThreadLocation) -> Result<bool, ProjectError> {
-    match (&location.project, &location.primary_identity) {
-        (None, None) => Ok(true),
-        (Some(project), Some(identity)) => Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_folders WHERE project=?1 AND main AND identity=?2)",
-            params![project, identity.0],
-            |row| row.get(0),
-        )?),
-        _ => Ok(false),
+fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
+    match (&location.project, &location.folder_identity) {
+        (None, None) => true,
+        (Some(project), Some(identity)) => projects
+            .iter()
+            .find(|p| p.id == *project)
+            .is_some_and(|p| p.folder_identity(&location.cwd) == Some(identity)),
+        _ => false,
     }
 }
 
@@ -57,13 +56,14 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let thread = &request.thread;
         let previous = Membership::read(&tx, thread)?;
+        let projects = super::projects(&tx)?;
         let turns: i64 = tx.query_row("SELECT COUNT(*) FROM turns WHERE thread_id=?1", [thread], |r| r.get(0))?;
         if previous.cwd != request.from.cwd
             || previous.owner != request.from.project
             || previous.choices.is_some()
             || u64::try_from(turns) != Ok(request.turns)
-            || !current(&tx, &request.from)?
-            || !current(&tx, &request.to)?
+            || !current(&projects, &request.from)
+            || !current(&projects, &request.to)
         {
             return Err(ProjectError::Invalid(
                 "The thread or project changed. Review the destination again.".into(),

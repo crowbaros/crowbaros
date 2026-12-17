@@ -6,17 +6,20 @@ use crowbar_protocol::lever::{FolderRecovery, ThreadLocation};
 
 impl ProjectFormState {
     fn location(&self, project: Option<&str>, cwd: Option<&str>) -> Option<ThreadLocation> {
-        let (primary, primary_identity) = match project {
+        let (primary, folder_identity) = match project {
             Some(id) => {
                 let p = self.get(id)?;
-                (p.primary.as_str(), Some(p.folder_identities.get(&p.primary)?.clone()))
+                (
+                    p.primary.as_str(),
+                    Some(p.folder_identity(cwd.unwrap_or(&p.primary))?.clone()),
+                )
             }
             None => (self.browse_home.as_deref()?, None),
         };
         Some(ThreadLocation {
             project: project.map(str::to_owned),
             cwd: cwd.unwrap_or(primary).to_owned(),
-            primary_identity,
+            folder_identity,
         })
     }
 

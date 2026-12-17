@@ -170,6 +170,15 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
+impl ProjectSummary {
+    pub fn folder_identity(&self, cwd: &str) -> Option<&DirectoryIdentity> {
+        std::path::Path::new(cwd)
+            .ancestors()
+            .find_map(|path| self.folder_identities.get(path.to_str()?))
+            .or_else(|| self.folder_identities.get(&self.primary))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RequestLink {
     pub thread: String,

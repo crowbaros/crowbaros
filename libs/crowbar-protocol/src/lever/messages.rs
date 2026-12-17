@@ -124,7 +124,7 @@ pub struct ThreadLocation {
     pub project: Option<String>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary_identity: Option<DirectoryIdentity>,
+    pub folder_identity: Option<DirectoryIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

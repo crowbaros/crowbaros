@@ -260,6 +260,42 @@ fn relocation_at_the_same_path_invalidates_the_old_offer_and_one_time_clipboard_
 }
 
 #[test]
+fn a_background_move_or_replacement_clears_unsent_shares_when_only_the_lists_arrive() {
+    use crate::agent::controller::ClipboardShareMode;
+    for replacement in [false, true] {
+        let mut ctrl = conversation();
+        let mut projects = destinations();
+        let path = "/home/person/Code/site";
+        projects[0].folders.push(path.into());
+        projects[0]
+            .folder_identities
+            .insert(path.into(), DirectoryIdentity("1:5".into()));
+        ctrl.handle_event(AgentEvent::Projects(projects.clone(), None));
+        act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+        assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
+        ctrl.handle_event(AgentEvent::Projects(projects.clone(), None));
+        assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
+        let event = if replacement {
+            projects[0]
+                .folder_identities
+                .insert(path.into(), DirectoryIdentity("1:6".into()));
+            AgentEvent::Projects(projects, None)
+        } else {
+            let mut thread = ctrl.state().threads()[0].clone();
+            thread.project = Some("two".into());
+            thread.cwd = "/other/Books".into();
+            AgentEvent::Threads {
+                threads: vec![thread],
+                finished: false,
+            }
+        };
+        ctrl.handle_event(event);
+        assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+        assert_eq!(ctrl.current_draft(), "Keep this private");
+    }
+}
+
+#[test]
 fn a_working_thread_stays_put_and_stop_remains_available_during_review() {
     let mut ctrl = conversation();
     compare(&mut ctrl, Some("two"), Some("Chosen"));

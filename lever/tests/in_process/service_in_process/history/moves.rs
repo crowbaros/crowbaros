@@ -12,8 +12,12 @@ impl History {
             .iter()
             .find(|p| p["id"] == *project)
             .unwrap();
-        json!({"project":project, "cwd":self.dir.0.join(cwd),
-            "primary_identity":owner["folder_identities"][owner["primary"].as_str().unwrap()]})
+        let path = self.dir.0.join(cwd);
+        let identity = path
+            .ancestors()
+            .find_map(|folder| owner["folder_identities"].get(folder.to_str().unwrap()))
+            .unwrap();
+        json!({"project":project, "cwd":path, "folder_identity":identity})
     }
 }
 
@@ -100,7 +104,7 @@ fn moving_holds_persistent_waits_and_revokes_only_the_moving_threads_allowances(
     let identity = crowbar_protocol::lever::DirectoryIdentity::from(&fs::metadata(&new).unwrap());
     let request = json!({"op":"move-to-project","thread":thread,"turns":1,
         "from":{"project":null,"cwd":old},
-        "to":{"project":saved["project"],"cwd":new,"primary_identity":identity}});
+        "to":{"project":saved["project"],"cwd":new,"folder_identity":identity}});
     let answer = surface(&mut svc, &mut log, request);
     assert_eq!(answer["reply"], "project-saved", "{answer}");
     assert_eq!(fulcrum.revoked_threads(), std::slice::from_ref(&thread));
@@ -206,7 +210,7 @@ fn a_move_requires_the_person_an_idle_thread_and_the_reviewed_destination() {
         assert_eq!(h.person(invalid)["code"], "project-error");
     }
     for (key, bad) in [
-        ("primary_identity", json!("stale")),
+        ("folder_identity", json!("stale")),
         ("cwd", request["from"]["cwd"].clone()),
     ] {
         let mut invalid = request.clone();

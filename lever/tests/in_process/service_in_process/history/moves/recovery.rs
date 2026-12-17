@@ -109,6 +109,28 @@ fn changing_a_replacement_rechecks_the_reviewed_identity_and_every_affected_thre
 }
 
 #[test]
+fn undo_cannot_return_to_a_replacement_in_an_additional_folder() {
+    let mut h = History::with_caller_in("Book");
+    let mut request = h.move_request();
+    h.settle();
+    let project = request["from"]["project"].clone();
+    let original = h.dir.0.join("Manual/Pictures");
+    h.project(json!({"op":"add-project-folder","project":project,"path":original}));
+    h.matched("project_id IS NOT NULL");
+    request["from"] = h.place(&project, "Manual/Pictures");
+    h.project(request.clone());
+    let mut repair = h.repair(&project, "Manual/Pictures");
+    fs::rename(&original, h.dir.0.join("Original pictures")).unwrap();
+    fs::create_dir(&original).unwrap();
+    repair["action"] = h.change_to("Manual/Pictures");
+    h.project(repair);
+    let refused = h.person(reversed(&request));
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    h.assert_at(&request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_shared_rename_requires_every_owner_and_preserves_their_distinct_histories() {
     let mut h = History::in_folders("Manual", "Manual/Pictures");
     let request = h.move_request();
