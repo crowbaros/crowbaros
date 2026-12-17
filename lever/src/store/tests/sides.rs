@@ -34,7 +34,7 @@ fn project(store: &Store) {
     store
         .conn
         .execute_batch(
-            "INSERT INTO projects VALUES ('p-book','Book');
+            "INSERT INTO projects(id,name) VALUES ('p-book','Book');
          UPDATE threads SET project_id='p-book',project_state='chosen',harness_session_id='session',
              session_instance=harness_instance,session_continuation_key='store',model='example',effort='high'
              WHERE id='parent';",
@@ -44,16 +44,81 @@ fn project(store: &Store) {
 
 #[test]
 fn a_v30_project_gains_side_without_exposing_it_to_automatic_discovery() {
-    let store = store_in_temp("side-migration");
+    check_side_upgrade(30);
+}
+
+#[test]
+fn a_v36_project_with_a_copy_and_actions_gains_side() {
+    check_side_upgrade(36);
+}
+
+const SCRIPTS: &str = r#"[{"name":"Build","command":"make"}]"#;
+const GRANTS: &str = r#"[{"command":"make setup"}]"#;
+
+fn save_copy_and_actions(store: &Store) {
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
+             VALUES ('copy-1','p-book','first','{}','folder','chapter','{\"source\":{\"path\":\"/work/Book\"}}');
+             UPDATE threads SET copy_id='copy-1' WHERE id='parent';",
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE projects SET scripts=?1,trusted_setup=?2 WHERE id='p-book'",
+            [SCRIPTS, GRANTS],
+        )
+        .unwrap();
+}
+
+fn check_copy_and_actions(store: &Store) {
+    let copy = store.get_thread("parent").unwrap().unwrap().copy.unwrap();
+    assert_eq!(copy.copy_id, "copy-1");
+    assert_eq!(copy.copy_source, "/work/Book");
+    assert_eq!(copy.copy_branch.as_deref(), Some("chapter"));
+    let (setup, scripts, grants): (Option<String>, String, String) = store
+        .conn
+        .query_row(
+            "SELECT c.setup,p.scripts,p.trusted_setup FROM project_copies c JOIN projects p ON p.id=c.project
+             WHERE c.id='copy-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(setup, None);
+    assert_eq!(scripts, SCRIPTS);
+    assert_eq!(grants, GRANTS);
+}
+
+fn check_side_upgrade(version: u32) {
+    let store = store_in_temp(&format!("side-migration-{version}"));
     project(&store);
     let path = store.path().to_owned();
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    if version >= 36 {
+        save_copy_and_actions(&store);
+    }
+    store.conn.execute_batch("DROP TABLE thread_sides;").unwrap();
     store
         .conn
-        .execute_batch("DROP TABLE thread_sides; UPDATE meta SET value='30' WHERE key='schema_version';")
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [version.to_string()],
+        )
         .unwrap();
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
+    let upgraded: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(upgraded, schema::SCHEMA_VERSION.to_string());
+    assert!(schema::SCHEMA_VERSION > version);
+    if version >= 36 {
+        check_copy_and_actions(&store);
+    }
     assert!(store.get_thread("parent").unwrap().unwrap().side.is_none());
     open_side(&store, 1);
     assert_eq!(store.attached_children("parent", None).unwrap(), ["aside"]);
@@ -81,6 +146,9 @@ fn a_v30_project_gains_side_without_exposing_it_to_automatic_discovery() {
     let origin = store.get_thread("aside").unwrap().unwrap().side.unwrap();
     assert!(origin.independent);
     assert_eq!(origin.thread, "parent");
+    if version >= 36 {
+        check_copy_and_actions(&store);
+    }
     store.delete_thread("parent", 21).unwrap();
     assert!(store.side_origin("aside").unwrap().is_some());
     store.delete_thread("aside", 22).unwrap();
