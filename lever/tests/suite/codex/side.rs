@@ -336,3 +336,33 @@ fn stopping_an_idle_parent_during_access_checks_never_delivers_the_pending_side_
     assert_eq!(resume(&mut person, &child)["side"]["context"], "checking");
     assert!(!dir.0.join("reviews").exists());
 }
+
+#[test]
+fn a_side_from_a_selection_is_titled_by_its_question_or_the_quoted_words() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    let cases = [
+        (
+            "> [the dates](crowbar-thread://t-1#turn-1)\n\nWhich year?",
+            "Which year?",
+        ),
+        (
+            "> See [the dates](crowbar-thread://t-1#turn-1) here",
+            "See the dates here",
+        ),
+        ("```rust\nfn main() {}\n```", "fn main() {}"),
+        ("Plain question", "Plain question"),
+    ];
+    for (key, (text, title)) in cases.into_iter().enumerate() {
+        let child = ask(&mut drawer, &parent, key + 1, text);
+        turn_events(&mut drawer, &child, 1);
+        let listed = call(&mut drawer, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["thread"] == child)
+            .unwrap()["title"]
+            .clone();
+        assert_eq!(listed, title, "{text}");
+    }
+}

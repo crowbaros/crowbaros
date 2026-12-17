@@ -705,6 +705,65 @@ pub(super) fn initial_title(text: &str) -> String {
     title
 }
 
+pub(super) fn side_title(text: &str) -> String {
+    let mut fence: Option<(char, usize)> = None;
+    let mut quoted = false;
+    let mut first_quoted = None;
+    let mut typed = None;
+    for line in text.lines().map(str::trim) {
+        if let Some((mark, len)) = fence {
+            if line.chars().take_while(|&c| c == mark).count() >= len && line.trim_start_matches(mark).is_empty() {
+                fence = None;
+            } else if first_quoted.is_none() && !line.is_empty() {
+                first_quoted = Some(line);
+            }
+            continue;
+        }
+        if let Some(mark) = ['`', '~'].into_iter().find(|&m| line.starts_with([m; 3])) {
+            fence = Some((mark, line.chars().take_while(|&c| c == mark).count()));
+            quoted = true;
+            continue;
+        }
+        if line.starts_with('>') {
+            quoted = true;
+            let words = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+            if first_quoted.is_none() && !words.is_empty() {
+                first_quoted = Some(words);
+            }
+            continue;
+        }
+        if quoted && !line.is_empty() {
+            typed = Some(line);
+            break;
+        }
+    }
+    if !quoted {
+        return initial_title(text);
+    }
+    typed
+        .or(first_quoted)
+        .map(link_labels)
+        .filter(|plain| !plain.trim().is_empty())
+        .map_or_else(|| "Side".to_owned(), |plain| initial_title(&plain))
+}
+
+fn link_labels(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let label_end = rest[open..].find("](").map(|i| open + i);
+        let link_end = label_end.and_then(|end| rest[end..].find(')').map(|i| end + i));
+        let (Some(label_end), Some(link_end)) = (label_end, link_end) else {
+            break;
+        };
+        out.push_str(rest[..open].strip_suffix('!').unwrap_or(&rest[..open]));
+        out.push_str(&rest[open + 1..label_end]);
+        rest = &rest[link_end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(super) fn default_cwd() -> String {
     std::env::var("HOME")
         .ok()

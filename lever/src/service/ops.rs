@@ -16,7 +16,7 @@ use super::turns::{LaunchStart, PendingMoveCommit, TaskContext, ThreadDelivery, 
 use super::wire::{
     ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
     RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title,
-    queued_event, resumed_thread, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
+    queued_event, resumed_thread, side_title, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
@@ -3424,7 +3424,7 @@ impl Service {
             request,
             child: &child,
             parent_turn,
-            title: &initial_title(&request.text),
+            title: &side_title(&request.text),
             folder,
         };
         let turn = match self.record().begin_side(&start, now) {
