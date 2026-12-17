@@ -259,8 +259,8 @@ pub(super) fn read(path: &Path, requested: Option<System>) -> Result<super::Draf
         System::Base16 => None,
         System::Base24 => Some(colors(&mut fields, title, 16)?),
     };
-    if fields.keys().any(|key| color_key(key)) {
-        return Err(malformed());
+    if let Some(key) = fields.keys().find(|key| color_key(key)) {
+        return Err(ActionError::invalid_input(format!("{title} has no color named {key}.")));
     }
     let mut inferred = Vec::new();
     let tone = match fields.remove("variant").as_deref() {

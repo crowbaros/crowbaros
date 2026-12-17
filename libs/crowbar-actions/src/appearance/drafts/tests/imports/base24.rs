@@ -164,8 +164,15 @@ fn the_picker_only_recognizes_base24_slots_from_base10_through_base17() {
         let error = import_palette(&file, None).unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidInput);
         let extended = matches!(key, "base10" | "base14" | "base17");
-        assert_eq!(error.message.contains("Base24 scheme needs"), extended, "{key}");
+        if extended {
+            assert!(error.message.contains("Base24 scheme needs"), "{key}");
+        } else {
+            assert_eq!(error.message, format!("Base16 has no color named {key}."));
+        }
     }
+    fs::write(&file, format!("{SALT}\nbase18: unused\n")).unwrap();
+    let error = import_palette(&file, None).unwrap_err();
+    assert_eq!(error.message, "Base24 has no color named base18.");
 }
 
 #[test]
