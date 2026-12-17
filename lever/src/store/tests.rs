@@ -3438,7 +3438,7 @@ fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
         .conn
         .execute_batch(
             "ALTER TABLE queued DROP COLUMN requires_caller;
-         UPDATE meta SET value='32' WHERE key='schema_version';
+         UPDATE meta SET value='33' WHERE key='schema_version';
          INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
          VALUES ('person','book',1,'Earlier','queued',10,1), ('ordinary','book',1,'Ordinary','steering',11,0);",
         )
