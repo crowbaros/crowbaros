@@ -46,9 +46,11 @@ The original scheme and desktop stay as they are.
 
 ![Night Ferry in Theme Studio with its dark preview, credits, inferred roles and sharing limits.](docs/assets/base16-preview.webp)
 
-1. Type a new name while **Draft name** is selected, or keep the scheme
-   name. A [renamed draft](docs/assets/base16-light.webp) keeps the
-   original name and author in its credit.
+1. Keep the suggested **Draft name** or type a new one. Studio suggests
+   **Imported colors** if it can’t use the scheme name, for example when
+   the name is too long. [Renaming the draft](docs/assets/base16-light.webp)
+   keeps the original name in **Source** and **Credits**. Any author
+   credit stays with the draft.
 2. Check the preview and the [import details](docs/assets/base16-credits.webp).
    Use Shift+Page Down and Shift+Page Up to read the report. If the name
    scrolls out of view, return to **Draft name** before typing.

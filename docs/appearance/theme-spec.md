@@ -304,9 +304,14 @@ chooses Dark if Text has higher relative luminance than Canvas and
 Light otherwise.
 
 Use all sixteen keys from `base00` through `base0F` once each. The hex
-letters in the keys can be lowercase. Write six RGB hex digits per
-color. Quote a leading `#`, as in `base0D: "#88baf3"`. An unquoted
-`#` after a space starts a comment.
+letters in the keys can be lowercase. Keys starting with `base` followed
+by exactly two characters are reserved for colors. Extra slots such as
+`base16` stop the import so an extended palette cannot lose colors.
+
+Write six RGB hex digits per color. The reader treats unquoted digits
+as text, so `base00: 001122` keeps both leading zeros. Quote a leading
+`#`, as in `base0D: "#88baf3"`. An unquoted `#` after a space starts a
+comment.
 
 | Base16 | Draft roles |
 | --- | --- |
@@ -317,7 +322,9 @@ color. Quote a leading `#`, as in `base0D: "#88baf3"`. An unquoted
 | `0C`, `0D`, `0E`, `0F` | Focus, Accent, Keyword, Punctuation |
 
 ANSI 0 through 7 use `00 08 0B 0A 0D 0E 0C 06`. Slots 8 through 15
-use `03 08 0B 0A 0D 0E 0C 07`. The six chromatic slots repeat because
+use `03 08 0B 0A 0D 0E 0C 07`. Slot 7 uses `base06` so the scheme
+keeps separate colors for Text (`base05`), terminal white (`base06`)
+and bright white (`base07`). The six chromatic slots repeat because
 Base16 supplies one set of hues. For On accent, use whichever of black
 and white gives better contrast. Hover and Pressed follow the
 [linked fills](#optional-color-details).
