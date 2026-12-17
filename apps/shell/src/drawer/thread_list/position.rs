@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use std::{cell::RefCell, rc::Rc};
 
 impl Navigation {
     pub(in crate::drawer) fn from_place(place: agent::controller::ListPlace) -> Self {
@@ -82,24 +83,34 @@ impl Navigation {
 
     pub(super) fn focus_row(
         &self,
-        frame: &crate::drawer::ControlFrame,
+        frame: &Rc<RefCell<crate::drawer::ControlFrame>>,
         row: &ListControl,
         w: &mut Window,
         cx: &mut App,
     ) {
-        let scroll = &self.sidebar;
-        let area = scroll.bounds();
-        if let Some((_, bounds, _)) = frame.controls.iter().find(|(key, _, _)| *key == row.id) {
+        let scroll = self.sidebar.clone();
+        let frame = frame.clone();
+        let id = row.id.clone();
+        let focus = row.focus.clone();
+        w.focus(&focus, cx);
+        w.defer(cx, move |window, _| {
+            let frame = frame.borrow();
+            let Some((_, bounds, _)) = frame.controls.iter().find(|(key, _, _)| *key == id) else {
+                return;
+            };
+            let area = scroll.bounds();
             let delta = if bounds.top() < area.top() {
                 area.top() - bounds.top()
             } else {
                 (area.bottom() - bounds.bottom()).min(px(0.))
             };
-            let mut offset = scroll.offset();
-            offset.y += delta;
-            scroll.set_offset(offset);
-        }
-        w.focus(&row.focus, cx);
+            if delta != px(0.) && focus.is_focused(window) {
+                let mut offset = scroll.offset();
+                offset.y += delta;
+                scroll.set_offset(offset);
+                window.refresh();
+            }
+        });
     }
 
     pub(super) fn targets(&self, window: &Window) -> HashMap<String, Vec<(usize, String)>> {

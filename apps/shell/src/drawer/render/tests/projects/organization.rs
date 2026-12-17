@@ -188,7 +188,7 @@ fn restored_keyboard_focus_reaches_a_different_row_from_the_selection_even_after
     });
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-    win.simulate_resize(size(px(360.), px(760.)));
+    win.simulate_resize(size(px(360.), px(460.)));
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
     deliver(&view, win, projects());
     deliver(&view, win, threads());
@@ -199,7 +199,11 @@ fn restored_keyboard_focus_reaches_a_different_row_from_the_selection_even_after
         Some("t-13")
     );
     assert!(control_bounds(&view, win, "thread:t-13").is_some());
-    assert!(control_bounds(&view, win, "thread:t-17").is_some());
+    let focused = control_bounds(&view, win, "thread:t-17").unwrap();
+    view.read_with(win, |v, _| {
+        let visible = v.list_scroll().bounds();
+        assert!(focused.top() >= visible.top() && focused.bottom() <= visible.bottom());
+    });
     assert!(control_bounds(&view, win, "project-heading:two").is_none());
     win.simulate_keystrokes("enter");
     assert_eq!(

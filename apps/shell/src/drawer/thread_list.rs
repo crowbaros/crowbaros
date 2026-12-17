@@ -661,7 +661,7 @@ impl AgentSurface {
             if id == "filter" {
                 window.focus(&self.filter_input.focus_handle(cx), cx);
             } else if let Some(item) = self.navigation().rows.iter().find(|r| r.id == id) {
-                window.focus(&item.focus, cx);
+                self.navigation().focus_row(&self.frame, item, window, cx);
             }
         }
         let focus = self
@@ -759,14 +759,14 @@ impl AgentSurface {
                     _ => rows[index + 1..].iter().find(vertical),
                 };
                 if let Some(next) = next {
-                    self.navigation().focus_row(&self.frame.borrow(), next, w, cx);
+                    self.navigation().focus_row(&self.frame, next, w, cx);
                 }
                 self.navigation_mut().settings_return = None;
             }
             "left" | "right" if row.heading => {
                 let id = row.project.clone();
                 if let Some(first) = self.navigation().rows.iter().find(|r| r.heading && r.project == id) {
-                    self.navigation().focus_row(&self.frame.borrow(), first, w, cx);
+                    self.navigation().focus_row(&self.frame, first, w, cx);
                 }
                 self.expand_project(id.as_deref().unwrap_or_default(), key == "right", cx);
             }

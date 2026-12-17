@@ -237,7 +237,7 @@ impl AgentSurface {
 
     fn restore_row(&self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.navigation().rows.iter().find(|row| row.id == source) {
-            self.navigation().focus_row(&self.frame.borrow(), row, window, cx);
+            self.navigation().focus_row(&self.frame, row, window, cx);
         } else {
             window.focus(&self.focus, cx);
         }
