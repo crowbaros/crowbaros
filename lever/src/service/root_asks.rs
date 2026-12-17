@@ -656,7 +656,7 @@ impl Service {
         };
         let catalog_folder = self
             .resolve_thread_instance(&meta)
-            .filter(|instance| self.models_dir(instance, Some(&meta.cwd)) != default_cwd())
+            .filter(|_| meta.cwd != default_cwd())
             .and_then(|_| match self.session_catalog_folder(thread_id) {
                 Some(folder) => Some(QueuedFolder::Checked(folder)),
                 None if self.thread_harness(thread_id).is_some()

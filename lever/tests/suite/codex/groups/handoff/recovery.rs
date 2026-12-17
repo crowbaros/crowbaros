@@ -57,15 +57,26 @@ fn register_book(dir: &Path, book: &Path) {
 
 #[test]
 fn a_retry_on_a_home_catalog_can_deliver_a_message_in_its_checked_folder() {
-    retry_on_home_catalog(true);
+    retry_on_home_catalog(Registration::BeforeQueue);
 }
 
 #[test]
 fn a_retry_on_a_home_catalog_cannot_deliver_an_unchecked_message_to_a_new_project() {
-    retry_on_home_catalog(false);
+    retry_on_home_catalog(Registration::BeforeRetry);
 }
 
-fn retry_on_home_catalog(checked: bool) {
+#[test]
+fn a_retry_queued_on_a_home_catalog_stays_put_if_the_project_is_registered_between_turns() {
+    retry_on_home_catalog(Registration::DuringDelivery);
+}
+
+enum Registration {
+    BeforeQueue,
+    BeforeRetry,
+    DuringDelivery,
+}
+
+fn retry_on_home_catalog(registration: Registration) {
     use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
 
     let dir = TempDir::new();
@@ -73,17 +84,27 @@ fn retry_on_home_catalog(checked: bool) {
     let book = TempDir::new();
     let chapter = book.0.join("Chapter");
     std::fs::create_dir(&chapter).unwrap();
-    if checked {
+    if matches!(registration, Registration::BeforeQueue) {
         register_book(&dir.0, &book.0);
     }
     let (mut lever, _, parent, db) = failed_move_in(&dir.0, &other.0, &chapter);
     lever.kill_and_wait();
-    if !checked {
+    if matches!(registration, Registration::BeforeRetry) {
         register_book(&dir.0, &book.0);
     }
     let cfg = dir.0.join("target");
     write_stub_account(&cfg, "person@example.org");
-    let script = crate::common::write_script(&dir.0, &json!({"rules":[]}));
+    let rules = if matches!(registration, Registration::DuringDelivery) {
+        json!([{"contains":"First queued message","steps":[{
+            "step":"ask_user_question","id":"chapter","questions":[{
+                "header":"Chapter","question":"Which chapter?","multiSelect":false,
+                "options":[{"label":"One","description":"First"},{"label":"Two","description":"Second"}]
+            }]
+        }]}])
+    } else {
+        json!([])
+    };
+    let script = crate::common::write_script(&dir.0, &json!({"rules":rules}));
     let destination = claude_instance_json("target", "Target", &script, None, Some(&cfg));
     let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0), destination]);
     let mut peer = handshake(&lever.person);
@@ -95,7 +116,29 @@ fn retry_on_home_catalog(checked: bool) {
     assert_eq!(mode["reply"], "mode-set", "{mode}");
     let retry = call(&mut peer, json!({"op":"send","thread":parent,"text":"Retry this move"}));
     assert_eq!(retry["reply"], "queued", "{retry}");
-    if checked {
+    if matches!(registration, Registration::DuringDelivery) {
+        let question = read_until(&mut peer, |event| {
+            event["event"] == "request" && event["state"] == "waiting"
+        });
+        assert_eq!(question["thread"], parent);
+        assert_eq!(claims(&db), 1);
+        let mut drawer = handshake(&lever.surface);
+        let opened = call(&mut drawer, json!({"op":"open-project","path":book.0}));
+        assert_eq!(opened["reply"], "project-saved", "{opened}");
+        let answer = call(
+            &mut peer,
+            json!({"op":"answer","thread":parent,"request":question["request"],"answer":"option-1"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let events = turn_events(&mut peer, &parent, 3);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        let record = resume(&mut peer, &parent);
+        assert_eq!(claims(&db), 1);
+        assert_eq!(record["turns"].as_array().unwrap().len(), 3);
+        let waiting = &record["turns"][1]["queued"][0];
+        assert_eq!(waiting["queued"], retry["queued"], "{waiting}");
+        assert_eq!(waiting["state"], "queued");
+    } else if matches!(registration, Registration::BeforeQueue) {
         assert!(claims(&db) > 0, "The original folder should allow the retry");
         for turn in 3..=4 {
             let events = turn_events(&mut peer, &parent, turn);

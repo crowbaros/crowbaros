@@ -210,9 +210,6 @@ impl Service {
         folder: FolderFingerprint,
         log: &mut Log,
     ) -> Result<(), (ErrorCode, String)> {
-        if self.models_dir(instance, Some(dir)) == default_cwd() {
-            return Ok(());
-        }
         if self.reuses_session(thread, instance) {
             match self.session_catalog_folder(thread) {
                 Some(saved) if saved != folder => {
@@ -235,7 +232,9 @@ impl Service {
                 Some(_) => {}
             }
         }
-        self.select_catalog_folder(instance, dir, folder);
+        if self.models_dir(instance, Some(dir)) != default_cwd() {
+            self.select_catalog_folder(instance, dir, folder);
+        }
         Ok(())
     }
 
@@ -247,13 +246,15 @@ impl Service {
         let instance = instance
             .map(str::to_owned)
             .or_else(|| self.resolve_thread_instance(&meta))?;
+        if self.reuses_session(thread, &instance) {
+            return Some(meta.cwd);
+        }
         let dir = self.models_dir(&instance, Some(&meta.cwd));
-        (self.reuses_session(thread, &instance)
-            || self
-                .catalog
-                .instance(&instance)
-                .is_some_and(|slot| slot.offers.contains_key(&dir)))
-        .then_some(dir)
+        self.catalog
+            .instance(&instance)?
+            .offers
+            .contains_key(&dir)
+            .then_some(dir)
     }
 
     pub(super) fn catalog_source<'a>(

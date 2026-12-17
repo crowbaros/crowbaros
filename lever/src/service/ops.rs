@@ -539,7 +539,7 @@ impl Service {
             return StartFolder::Retry;
         };
         let expected = expected.flatten();
-        if expected.is_none() && self.models_dir(&instance, Some(&meta.cwd)) == default_cwd() {
+        if expected.is_none() && meta.cwd == default_cwd() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
@@ -980,12 +980,6 @@ impl Service {
                 .meta(thread)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
                 .ok_or_else(|| error_outcome(ErrorCode::NoThread, "The thread is no longer available."))?;
-            let instance = request.instance.clone().or_else(|| self.resolve_thread_instance(&meta));
-            if request.retry_folders.is_none()
-                && instance.is_some_and(|instance| self.models_dir(&instance, Some(&meta.cwd)) == default_cwd())
-            {
-                return Ok(false);
-            }
             meta.cwd
         } else {
             request.cwd.clone().unwrap_or_else(default_cwd)
@@ -1083,7 +1077,7 @@ impl Service {
         }
     }
 
-    fn history_catalog_dir(&self, thread: &str) -> Option<String> {
+    fn history_working_dir(&self, thread: &str) -> Option<String> {
         let meta = self.recorded().meta(thread).ok()??;
         if !meta.needs_history || meta.harness_session_id.as_deref().is_none_or(str::is_empty) {
             return None;
@@ -1091,7 +1085,7 @@ impl Service {
         let instance = self.history_instance(&meta)?;
         self.resolve_runnable_instance(&instance, true, meta.harness_name.as_deref())
             .ok()?;
-        Some(self.models_dir(&instance, Some(&meta.cwd)))
+        Some(meta.cwd)
     }
 
     pub(super) fn route_in_directory(
@@ -1112,13 +1106,13 @@ impl Service {
             match self.selection_dir(thread, instance) {
                 Some(dir) if dir != default_cwd() => Some(dir),
                 _ if matches!(request, ClientRequest::SetModel { .. }) && !self.thread_busy(thread) => {
-                    self.history_catalog_dir(thread)
+                    self.history_working_dir(thread)
                 }
                 _ => None,
             }
         } else {
             match &request {
-                ClientRequest::Resume { thread } => self.history_catalog_dir(thread),
+                ClientRequest::Resume { thread } => self.history_working_dir(thread),
                 ClientRequest::Send { thread: None, cwd, .. }
                 | ClientRequest::Models { cwd, .. }
                 | ClientRequest::Efforts { cwd, .. } => cwd.clone(),
@@ -1929,16 +1923,14 @@ impl Service {
         } else {
             None
         };
-        let per_folder = self.models_dir(&instance_id, Some(&meta.cwd)) != default_cwd();
+        let outside_home = meta.cwd != default_cwd();
         if let Some(folder) = request.catalog_folder {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
             && (!busy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
-            && (per_folder
-                || first_queued.is_some()
-                || meta.needs_history && self.history_catalog_dir(tid).is_some_and(|dir| dir != default_cwd()))
+            && (outside_home || first_queued.is_some())
         {
             let reserved = self
                 .recorded()
@@ -2039,7 +2031,7 @@ impl Service {
             return Err(RequestOutcome::default());
         }
 
-        let catalog_folder = (per_folder || request.retry_folders.is_some()).then(|| {
+        let catalog_folder = outside_home.then(|| {
             request
                 .catalog_folder
                 .or_else(|| self.session_catalog_folder(tid))

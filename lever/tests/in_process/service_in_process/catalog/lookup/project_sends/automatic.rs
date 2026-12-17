@@ -278,6 +278,54 @@ fn new_offers_for_a_replaced_subfolder_cannot_redirect_a_saved_message() {
 }
 
 #[test]
+fn a_home_catalog_keeps_a_queue_out_of_a_new_or_replaced_project_folder() {
+    for registered in [false, true] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let chapter = TempDir(book.0.join("Chapter"));
+        std::fs::create_dir(&chapter.0).unwrap();
+        let target = HarnessInstanceConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..instance()
+        };
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![target.clone()]);
+        settle_instances(&mut svc, &mut log);
+        if registered {
+            register(&mut svc, &mut log, &book);
+        }
+        let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
+        handle.set_decline_steer(true);
+        let message = json!({"op":"send","thread":caller.thread,"text":"continue"});
+        let queued = send_reply(&mut svc, &mut log, &message);
+        assert_eq!(queued["reply"], "queued", "{queued}");
+        let idle = svc.wait_poll_fds().len();
+        if registered {
+            replace_project(&dir, &chapter);
+        } else {
+            register(&mut svc, &mut log, &book);
+            finish_checks(&mut svc, &mut log, idle);
+        }
+        handle.take_calls();
+        finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+        finish_checks(&mut svc, &mut log, idle);
+        assert!(handle.take_calls().is_empty());
+        drop(svc);
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![target]);
+        settle_instances(&mut svc, &mut log);
+        let idle = svc.wait_poll_fds().len();
+        svc.on_wake(&mut log);
+        finish_checks(&mut svc, &mut log, idle);
+        assert_eq!(handle.spawns(), 0);
+        let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":caller.thread}));
+        assert_eq!(record["turns"][0]["queued"][0]["queued"], queued["queued"], "{record}");
+        let take = json!({"op":"unqueue","thread":caller.thread,"queued":queued["queued"]});
+        assert_eq!(send_reply(&mut svc, &mut log, &take)["reply"], "ok");
+        assert_eq!(send_reply(&mut svc, &mut log, &message)["turn"], 2);
+        resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+    }
+}
+
+#[test]
 fn a_home_catalog_does_not_redirect_a_checked_queue_when_the_harness_changes() {
     let dir = TempDir::new();
     let book = TempDir::new();
@@ -375,6 +423,43 @@ fn save_wait(dir: &TempDir, thread: &str) {
             created_at: unix_now(),
         })
         .unwrap();
+}
+
+#[test]
+fn a_home_catalog_wait_can_deliver_a_follow_up_in_the_same_project() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let target = HarnessInstanceConfig {
+        kind: HarnessKind::ClaudeCode,
+        ..instance()
+    };
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![target.clone()]);
+    settle_instances(&mut svc, &mut log);
+    register(&mut svc, &mut log, &book);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &book);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    drop(svc);
+    save_wait(&dir, &caller.thread);
+
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![target]);
+    settle_instances(&mut svc, &mut log);
+    svc.on_wake(&mut log);
+    start_neon(&mut svc, &handle, &mut log, &caller.thread, "main", "plan", "low");
+    handle.set_decline_steer(true);
+    let message = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    let queued = send_reply(&mut svc, &mut log, &message);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let idle = svc.wait_poll_fds().len();
+    handle.take_calls();
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 2);
+    finish_checks(&mut svc, &mut log, idle);
+    let calls = handle.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 3, text, .. } if text == "continue")),
+        "{calls:?}"
+    );
 }
 
 #[test]

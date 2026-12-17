@@ -2521,10 +2521,11 @@ reopens the session by its saved ID in the checked folder. If a helper
 still needs the session, Lever asks you to try again when it finishes.
 A move that detached the session starts a new one there.
 
-Before a queued message, a wait or a task result starts a turn with
-per-folder Models, Lever checks the working folder again. While the
-check runs, the message stays in the queue, the wait keeps its event
-and the result stays with the task. Stop still applies.
+Lever checks the working folder of a project thread even when its
+harness reads Models at home. This applies when resuming a session
+and before a queued message, a wait or a task result starts a turn.
+While the check runs, the message stays in the queue, the wait keeps
+its event and the result stays with the task. Stop still applies.
 
 For a visual Share on a project send, Lever checks the folder again
 when the capture finishes. The image stays in memory and the same
@@ -3270,9 +3271,11 @@ folder takes its place, the message stays queued. This check still
 applies after a Models refresh or a switch to a harness that reads
 Models at home. When the person retries a move, Lever checks the
 first queued message against the same folder. Opening an unrelated
-project leaves the queue alone. A message queued before Lever could
-check the folder stays queued if the folder becomes part of a project.
-Take it back with `unqueue`, check the destination and send it again.
+project leaves the queue alone. Each message keeps its own folder
+check, including a retry queued behind another message. A message
+queued before Lever could check the folder stays queued if the folder
+becomes part of a project. Take it back with `unqueue`, check the destination
+and send it again.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one

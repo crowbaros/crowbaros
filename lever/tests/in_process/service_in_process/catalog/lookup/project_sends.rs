@@ -368,11 +368,18 @@ fn a_detached_session_cannot_start_in_a_replaced_project_after_a_move() {
 
 #[test]
 fn an_idle_session_without_offers_rechecks_the_working_folder_before_changing_choices() {
+    for kind in [HarnessKind::Acp, HarnessKind::ClaudeCode] {
+        idle_session_choices(kind);
+    }
+}
+
+fn idle_session_choices(kind: HarnessKind) {
     let dir = TempDir::new();
     let book = TempDir::new();
     let chapter = TempDir(book.0.join("Chapter"));
     std::fs::create_dir(&chapter.0).unwrap();
-    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let config = HarnessConfig { kind, ..fake_config() };
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config);
     register(&mut svc, &mut log, &book);
     let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
     finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
@@ -445,7 +452,7 @@ fn stopping_an_existing_send_during_the_folder_check_leaves_the_thread_idle() {
 }
 
 #[test]
-fn continuing_with_the_home_catalog_needs_no_project_check() {
+fn continuing_in_the_home_directory_needs_no_project_check() {
     for kind in [HarnessKind::Acp, HarnessKind::ClaudeCode] {
         let dir = TempDir::new();
         let book = TempDir::new();
@@ -453,10 +460,7 @@ fn continuing_with_the_home_catalog_needs_no_project_check() {
         let thread = {
             let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config.clone());
             register(&mut svc, &mut log, &book);
-            let mut start = json!({"op":"send","text":"begin","mode":"plan"});
-            if kind == HarnessKind::ClaudeCode {
-                start["cwd"] = json!(book.0);
-            }
+            let start = json!({"op":"send","text":"begin","mode":"plan"});
             let sent = send_reply(&mut svc, &mut log, &start);
             assert_eq!(sent["reply"], "sent", "{sent}");
             let thread = sent["thread"].as_str().unwrap();
@@ -468,6 +472,42 @@ fn continuing_with_the_home_catalog_needs_no_project_check() {
         let request = json!({"op":"send","thread":thread,"text":"continue"});
         let sent = svc.handle_request(4, true, false, &request, &mut log).reply.unwrap();
         assert_eq!(sent["turn"], 2, "{kind:?} gave {sent}");
+    }
+}
+
+#[test]
+fn continuing_with_a_home_catalog_checks_the_project_without_probing_for_models() {
+    for replaced in [false, true] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let config = HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        };
+        let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config.clone());
+        register(&mut svc, &mut log, &book);
+        let caller = Caller::start(&mut svc, &handle, &mut log, &book);
+        finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+        drop(svc);
+        if replaced {
+            replace_project(&dir, &book);
+        }
+        let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config);
+        let request = json!({"op":"send","thread":caller.thread,"text":"continue"});
+        assert!(svc.handle_request(4, true, false, &request, &mut log).reply.is_none());
+        assert_eq!(handle.spawns(), 0);
+        let reply = project_reply(&mut svc, &mut log, 4);
+        if replaced {
+            assert_eq!(reply["code"], "project-error", "{reply}");
+            assert_eq!(handle.spawns(), 0);
+        } else {
+            assert_eq!(reply["turn"], 2, "{reply}");
+            resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+            assert!(!handle.calls().iter().any(|call| matches!(
+                call,
+                RecordedCall::ProbeModels { .. } | RecordedCall::ProbeEfforts { .. }
+            )));
+        }
     }
 }
 
