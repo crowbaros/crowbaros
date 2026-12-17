@@ -839,7 +839,8 @@ impl AgentSurface {
             }));
         let mut line = div().w_full().flex().items_center().gap(px(2.)).child(title);
         let id = format!("project-waiting:{}", group.id.unwrap_or("none"));
-        if !group.activity.links.is_empty() || controls.focused.as_ref() == Some(&id) {
+        let show_requests = !group.activity.links.is_empty() || controls.focused.as_ref() == Some(&id);
+        if show_requests {
             let focus = controls.push(&id, group.id, true, cx);
             let label = format!("{} waiting", group.activity.waiting);
             line = line.child(
@@ -847,15 +848,24 @@ impl AgentSurface {
                     .track_focus(&focus)
                     .child(tracked(&self.frame, id, in_thread_area)),
             );
-        } else if let Some((stand, label)) = group.activity.urgent() {
+        }
+        if group.activity.links.is_empty()
+            && let Some((stand, label)) = group.activity.urgent()
+        {
             line = line.child(
                 div()
+                    .id(SharedString::from(format!(
+                        "project-activity:{}",
+                        group.id.unwrap_or("none")
+                    )))
+                    .role(Role::Status)
+                    .aria_label(label.clone())
                     .flex_none()
                     .text_size(px(style::META))
                     .text_color(rgb(stand_color(&stand, p)))
                     .child(label),
             );
-        } else if !expanded && !group.threads.is_empty() {
+        } else if !show_requests && !expanded && !group.threads.is_empty() {
             line = line.child(
                 div()
                     .flex_none()

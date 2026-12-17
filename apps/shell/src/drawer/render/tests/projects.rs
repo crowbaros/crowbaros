@@ -932,17 +932,26 @@ fn identical_requests_from_same_named_threads_show_each_owner_in_the_chooser(cx:
     win.simulate_resize(size(px(360.), px(760.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     deliver(&view, win, projects());
-    let threads = ["t-first", "t-second"].map(|id| {
-        json!({"thread":id,"title":"Read chapter","project":"one","waiting":true,"working":true,
+    let threads = [("t-first", "Shared"), ("t-second", "Shared"), ("t-third", "Notes")].map(|(id, name)| {
+        json!({"thread":id,"title":"Read chapter","project":"one","harness_name":name,"waiting":true,"working":true,
             "pending":[{"link":{"thread":id,"turn":1,"request":"same"},"title":"Continue?"}]})
     });
     deliver(&view, win, json!({"event":"threads","threads":threads}));
     win.simulate_keystrokes("ctrl-shift-l");
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label| {
+        label.contains("Continue?")
+            && label.contains("Read chapter")
+            && label.contains("Notes")
+            && !label.contains("t-third")
+    })));
     for id in ["t-first", "t-second"] {
         assert!(
             tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label| {
-                label.contains("Continue?") && label.contains("Read chapter") && label.contains(id)
+                label.contains("Continue?")
+                    && label.contains("Read chapter")
+                    && label.contains("Shared")
+                    && label.contains(id)
             })),
             "{id}"
         );
@@ -1446,9 +1455,13 @@ fn withdrawing_the_only_request_keeps_the_keyboard_on_its_folded_project(cx: &mu
     win.simulate_keystrokes("ctrl-l down enter");
     assert!(!has(win, Role::Dialog, "Waiting for you"));
     let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
-    deliver(&view, win, waiting_threads(false, false));
+    let change = json!({"event":"thread-changes","removed":["child"],"threads":[
+        {"thread":"parent","project":"one","title":"Parent of review","cwd":"/work/Books","working":true}
+    ]});
+    deliver(&view, win, change);
     deliver(&view, win, request_source("child"));
     assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
+    assert!(has(win, Role::Status, "1 working"));
     assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
     win.simulate_keystrokes("down enter");
     win.run_until_parked();

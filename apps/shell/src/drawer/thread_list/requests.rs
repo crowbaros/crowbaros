@@ -14,6 +14,19 @@ struct Choice {
     source: String,
 }
 
+fn shared_sources(choices: &[Choice]) -> HashSet<String> {
+    let mut owners = HashMap::new();
+    let mut shared_names = HashSet::new();
+    for choice in choices {
+        if let Some(owner) = owners.insert(&choice.source, &choice.link.thread)
+            && owner != &choice.link.thread
+        {
+            shared_names.insert(choice.source.clone());
+        }
+    }
+    shared_names
+}
+
 pub(super) struct Chooser {
     choices: Vec<Choice>,
     index: usize,
@@ -122,18 +135,21 @@ impl AgentSurface {
         if choices.is_empty() {
             return;
         }
-        let mut owners = HashMap::new();
-        let mut shared_names = HashSet::new();
-        for choice in &choices {
-            if let Some(owner) = owners.insert(&choice.source, &choice.link.thread)
-                && owner != &choice.link.thread
-            {
-                shared_names.insert(choice.source.clone());
+        let shared = shared_sources(&choices);
+        if !shared.is_empty() {
+            for choice in &mut choices {
+                if shared.contains(&choice.source)
+                    && let Some(name) = threads[choice.link.thread.as_str()].harness_name.as_deref()
+                    && !name.is_empty()
+                {
+                    choice.source = format!("{} · {name}", choice.source);
+                }
             }
-        }
-        for choice in &mut choices {
-            if shared_names.contains(&choice.source) {
-                choice.source = format!("{} · {}", choice.source, choice.link.thread);
+            let same_harness = shared_sources(&choices);
+            for choice in &mut choices {
+                if same_harness.contains(&choice.source) {
+                    choice.source = format!("{} · {}", choice.source, choice.link.thread);
+                }
             }
         }
         if !state.list_view() {
