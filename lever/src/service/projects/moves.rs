@@ -2,7 +2,7 @@ use super::super::HarnessKey;
 use super::super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, thread_updated};
 use super::{Service, answer};
 use crate::log::Log;
-use crate::project::{Folder, FolderJob, ProjectError, RecoveredFolder};
+use crate::project::{CheckedMove, FolderJob, ProjectError, RecoveredFolder};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{ErrorCode, MoveToProject, RecoverProjectFolder, Reply};
 use std::path::Path;
@@ -127,7 +127,7 @@ impl Service {
     pub(super) fn apply_project_move(
         &mut self,
         request: MoveToProject,
-        folders: &[Folder],
+        checked: &CheckedMove,
         returning: Option<&crate::project::CopyReturn>,
         log: &mut Log,
     ) -> Result<RequestOutcome, ProjectError> {
@@ -135,7 +135,7 @@ impl Service {
         let session = self.project_session(&request.thread, &meta);
         let held = self
             .record()
-            .move_to_project(&request, folders, returning, session.as_deref())?;
+            .move_to_project(&request, checked, returning, session.as_deref())?;
         let mut broadcasts = self.moved_waits(&held);
         broadcasts.extend(self.moved_thread(&request.thread, meta.latest_turn, request.to.cwd, log));
         Ok(RequestOutcome {

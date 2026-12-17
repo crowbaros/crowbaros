@@ -451,6 +451,11 @@ impl MatchBatch {
     }
 }
 
+pub(crate) struct CheckedMove {
+    pub(crate) folders: Vec<Folder>,
+    pub(crate) origin: Option<FolderFingerprint>,
+}
+
 #[derive(Clone)]
 pub(crate) struct CopyReturn {
     pub(crate) copy: Box<ProjectCopy>,
@@ -508,7 +513,7 @@ pub(crate) enum FolderJob {
 
 pub(crate) enum CheckedFolders {
     Recovered(Box<RecoverProjectFolder>, RecoveredFolder),
-    Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
+    Move(Box<MoveToProject>, CheckedMove, Option<Box<CopyReturn>>),
     Copies {
         copies: Vec<ProjectCopyStatus>,
         before: Option<String>,
@@ -565,7 +570,10 @@ impl FolderJob {
                 if let Some(target) = &returning {
                     target.verify(&folders, home, reserved.as_slice())?;
                 }
-                CheckedFolders::Move(request, folders, returning)
+                let origin = request.from.project.is_none().then(|| {
+                    FolderFingerprint::checked(&Folder::for_start(&request.from.cwd, home, &[]).unwrap_or_default())
+                });
+                CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
             Self::InspectCopies(page) => CheckedFolders::Copies {
                 copies: page.copies.into_iter().map(copies::inspect).collect(),

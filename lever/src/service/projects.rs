@@ -196,8 +196,8 @@ impl Service {
             CheckedFolders::Recovered(request, recovered) => {
                 return self.apply_project_recovery(*request, &recovered, log);
             }
-            CheckedFolders::Move(request, folders, returning) => {
-                return self.apply_project_move(*request, &folders, returning.as_deref(), log);
+            CheckedFolders::Move(request, checked, returning) => {
+                return self.apply_project_move(*request, &checked, returning.as_deref(), log);
             }
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
             CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),

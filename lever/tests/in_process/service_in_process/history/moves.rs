@@ -384,7 +384,10 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     .unwrap();
     let refused = h.person(request.clone());
     assert_eq!(refused["code"], "project-error", "{refused}");
-    assert!(refused["message"].as_str().unwrap().contains("child thread"), "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("child thread"),
+        "{refused}"
+    );
     h.assert_at(&request["from"]);
     h.db.execute(
         "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
@@ -392,9 +395,13 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
         [cwd, &h.target, &h.caller],
     )
     .unwrap();
-    h.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups;").unwrap();
+    h.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups;")
+        .unwrap();
     let refused = h.person(request.clone());
-    assert!(refused["message"].as_str().unwrap().contains("child thread"), "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("child thread"),
+        "{refused}"
+    );
     h.assert_at(&request["from"]);
     h.db.execute_batch("DELETE FROM promotions;").unwrap();
     h.project(request.clone());
@@ -435,5 +442,45 @@ fn a_running_or_unconfirmed_project_action_blocks_a_move() {
     fs::write(&events, "populated 0\n").unwrap();
     h.project(request.clone());
     h.assert_at(&request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn undo_into_no_project_refuses_a_replaced_folder() {
+    undo_into_no_project_after(|original| fs::create_dir(original).unwrap());
+}
+
+#[test]
+fn undo_into_no_project_refuses_a_link_to_another_folder() {
+    undo_into_no_project_after(|original| {
+        let elsewhere = original.with_file_name("Elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(elsewhere, original).unwrap();
+    });
+}
+
+fn undo_into_no_project_after(replace: impl Fn(&std::path::Path)) {
+    let mut h = History::start();
+    h.settle();
+    let book = h.dir.0.join("Book");
+    let dest = h.project(json!({"op":"open-project","path":book,"create":true}));
+    h.matched("project_id IS NULL");
+    let original = h.dir.0.join("Manual/Pictures");
+    let from = json!({"project":null,"cwd":original});
+    let request = json!({"op":"move-to-project","thread":h.target,"turns":1,"from":from,"to":h.place(&dest, "Book")});
+    h.project(request.clone());
+    let kept = h.dir.0.join("Manual/Kept");
+    fs::rename(&original, &kept).unwrap();
+    replace(&original);
+    let refused = h.person(reversed(&request));
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    h.assert_at(&request["to"]);
+    match fs::symlink_metadata(&original) {
+        Ok(found) if found.is_symlink() => fs::remove_file(&original).unwrap(),
+        _ => fs::remove_dir(&original).unwrap(),
+    }
+    fs::rename(&kept, &original).unwrap();
+    assert!(h.project(reversed(&request)).is_null());
+    h.assert_at(&request["from"]);
     h.svc.shutdown(&mut h.log).unwrap();
 }

@@ -1,5 +1,5 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
-use crate::project::{CopyReturn, FolderFingerprint, RecoveredFolder};
+use crate::project::{CheckedMove, CopyReturn, FolderFingerprint, RecoveredFolder};
 use crate::store::{RecoveredThread, WaitRecord};
 use crowbar_protocol::lever::{FolderRecovery, MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
 use rusqlite::{OptionalExtension, params};
@@ -69,6 +69,18 @@ impl Store {
         })))
     }
 
+    fn returns_to_origin(&self, thread: &str, cwd: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        let origin = self.conn.query_row(
+            "SELECT moved_from_folder FROM threads WHERE id=?1 AND moved_from_cwd=?2",
+            params![thread, cwd],
+            |row| row.get::<_, Option<[u8; 32]>>(0),
+        );
+        Ok(match origin.optional()?.flatten() {
+            Some(saved) => FolderFingerprint::from_bytes(saved) == FolderFingerprint::checked(folders),
+            None => true,
+        })
+    }
+
     fn reset_project_session(
         &self,
         thread: &str,
@@ -102,11 +114,12 @@ impl Store {
     pub(crate) fn move_to_project(
         &self,
         request: &MoveToProject,
-        folders: &[Folder],
+        checked: &CheckedMove,
         returning: Option<&CopyReturn>,
         old_session: Option<&str>,
         now: i64,
     ) -> Result<Vec<WaitRecord>, ProjectError> {
+        let folders = checked.folders.as_slice();
         let tx = self.conn.unchecked_transaction()?;
         let thread = &request.thread;
         let previous = Membership::read(&tx, thread)?;
@@ -124,6 +137,11 @@ impl Store {
             ));
         }
         self.check_direct_folder(folders)?;
+        if request.to.project.is_none() && !self.returns_to_origin(thread, &request.to.cwd, folders)? {
+            return Err(ProjectError::Filesystem(
+                "The previous folder changed or was replaced. Choose a destination again.".into(),
+            ));
+        }
         let copy_id = if let Some(checked) = returning {
             let current = self.copy_for_move(request)?;
             if current.is_none_or(|current| {
@@ -148,8 +166,15 @@ impl Store {
         };
         let held = self.reset_project_session(thread, &request.to.cwd, turns != 0, old_session, now)?;
         tx.execute(
-            "UPDATE threads SET project_id=?2,project_state='chosen',project_choices=NULL,copy_id=?3 WHERE id=?1",
-            params![thread, request.to.project, copy_id],
+            "UPDATE threads SET project_id=?2,project_state='chosen',project_choices=NULL,copy_id=?3,
+             moved_from_cwd=?4,moved_from_folder=?5 WHERE id=?1",
+            params![
+                thread,
+                request.to.project,
+                copy_id,
+                checked.origin.map(|_| &request.from.cwd),
+                checked.origin.map(FolderFingerprint::bytes)
+            ],
         )?;
         tx.execute(
             "DELETE FROM thread_launches WHERE thread=?1 AND json_extract(receipt,'$.copy_id') IS NULL",

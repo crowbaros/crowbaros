@@ -3333,7 +3333,9 @@ fresh session with a bounded handoff. An old link confers no access.
 ```
 
 For immediate Undo, exchange `from` and `to`, keeping the reviewed turn
-count and the original subfolder. Moving out of a managed copy releases
+count and the original subfolder. Lever records the folder a thread
+leaves in **No project**. Undo returns there only while the same folder,
+reached through the same path, is still in place. Moving out of a managed copy releases
 it without changing its files. Undo can reclaim the original copy only
 if it still matches and no other thread has claimed it. A thread opened
 directly in a copy can return as an ordinary thread while the copy

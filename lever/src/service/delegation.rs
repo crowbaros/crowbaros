@@ -141,8 +141,14 @@ pub(super) fn check_review_change(
     Ok(())
 }
 
-pub(super) fn check_recovery_change(record: super::record::Recorded<'_>, thread: &str) -> Result<(), (ErrorCode, String)> {
-    if record.tasks_running(thread).map_err(|err| (ErrorCode::StorageError, err))? {
+pub(super) fn check_recovery_change(
+    record: super::record::Recorded<'_>,
+    thread: &str,
+) -> Result<(), (ErrorCode, String)> {
+    if record
+        .tasks_running(thread)
+        .map_err(|err| (ErrorCode::StorageError, err))?
+    {
         return Err((
             ErrorCode::Refused,
             "Wait for the tasks to finish before changing this thread’s folder.".into(),

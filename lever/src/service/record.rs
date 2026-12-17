@@ -1039,12 +1039,12 @@ impl<'a> Recorder<'a> {
     pub(super) fn move_to_project(
         &self,
         request: &crowbar_protocol::lever::MoveToProject,
-        folders: &[Folder],
+        checked: &crate::project::CheckedMove,
         returning: Option<&crate::project::CopyReturn>,
         old_session: Option<&str>,
     ) -> Result<Vec<WaitRecord>, ProjectError> {
         self.store
-            .move_to_project(request, folders, returning, old_session, unix_now())
+            .move_to_project(request, checked, returning, old_session, unix_now())
     }
 
     pub(super) fn match_projects(
