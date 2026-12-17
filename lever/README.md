@@ -3389,8 +3389,9 @@ outside projects and a project’s primary path for a move into it.
 
 Lever verifies the destination and checks that the reviewed thread,
 turn count and registered folders still match. Finish outstanding work,
-project actions, requests and queued messages first. A delegated or
-promoted child thread keeps the folder it was given. A successful move replies with
+project actions, requests and queued messages first. A delegated,
+promoted or Side thread keeps the folder it was given. Archive an attached
+Side or make it independent before moving its parent. A successful move replies with
 `project-saved` and the destination `project` or `null`. The thread keeps
 its ID, messages and attachments. Files stay in place. Shares and root
 allowances end. Active waits are held as `moved` until the person’s next
@@ -3439,7 +3440,8 @@ the other project IDs in `shared` when changing the registration.
   occupies the old path.
 
 A changed path or identity requires the affected threads to be idle.
-Child threads keep their own saved paths and are not updated.
+Child and Side threads keep their own saved paths and are not updated.
+An attached Side doesn’t block recovery of its parent.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
 It applies the same wait, grant and handoff rules as a move. Tasks

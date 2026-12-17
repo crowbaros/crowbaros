@@ -22,6 +22,16 @@ impl Service {
                 "A child thread stays in the folder it was given. Start a fresh thread to work elsewhere.".into(),
             ));
         }
+        if !recovering_folder
+            && self
+                .recorded()
+                .has_attached_side(thread)
+                .map_err(ProjectError::Storage)?
+        {
+            return Err(ProjectError::Invalid(
+                "Archive its Side or make it independent before moving this conversation.".into(),
+            ));
+        }
         let meta = self
             .project_thread(thread, None, recovering_folder, log)
             .map_err(|(_, text)| ProjectError::Invalid(text))?;

@@ -142,6 +142,10 @@ impl<'a> Recorded<'a> {
         self.store.child_thread(thread)
     }
 
+    pub(super) fn has_attached_side(&self, parent: &str) -> Result<bool, String> {
+        self.store.has_attached_side(parent)
+    }
+
     pub(super) fn copy_for_move(
         &self,
         request: &crowbar_protocol::lever::MoveToProject,

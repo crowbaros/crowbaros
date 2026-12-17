@@ -47,6 +47,17 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn has_attached_side(&self, parent: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_sides s JOIN threads c ON c.id=s.child
+                 WHERE s.parent=?1 AND NOT s.independent AND c.archived=0)",
+                [parent],
+                |r| r.get(0),
+            )
+            .map_err(failed)
+    }
+
     pub(crate) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
         let copies = self.copies_directory().map_err(|e| e.message().to_owned())?;
         let (owner, recorded) = self

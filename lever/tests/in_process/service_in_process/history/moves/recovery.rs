@@ -109,6 +109,27 @@ fn changing_a_replacement_rechecks_the_reviewed_identity_and_every_affected_thre
 }
 
 #[test]
+fn recovery_moves_a_parent_and_leaves_its_attached_side_in_the_folder_it_was_given() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    let (side, parent) = (h.caller.clone(), h.target.clone());
+    h.attach_side(&side, &parent);
+    let given = h.cwd_of(&side);
+    let project = request["from"]["project"].clone();
+    let mut repair = h.repair(&project, "Manual");
+    let renamed = h.dir.0.join("Renamed");
+    fs::rename(h.dir.0.join("Manual"), &renamed).unwrap();
+    repair["action"] = json!({"kind":"locate","path":renamed});
+    assert_eq!(h.project(repair), project);
+    let restored = h.place(&project, "Renamed/Pictures");
+    h.assert_at(&restored);
+    assert_eq!(h.cwd_of(&side), given);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn undo_cannot_return_to_a_replacement_in_an_additional_folder() {
     undo_after_replacement("Manual/Pictures");
 }

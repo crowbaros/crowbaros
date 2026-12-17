@@ -21,7 +21,8 @@ impl Store {
     pub(crate) fn child_thread(&self, thread: &str) -> Result<bool, ProjectError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1)
-             OR EXISTS(SELECT 1 FROM promotions WHERE child_thread=?1)",
+             OR EXISTS(SELECT 1 FROM promotions WHERE child_thread=?1)
+             OR EXISTS(SELECT 1 FROM thread_sides WHERE child=?1)",
             [thread],
             |row| row.get(0),
         )?)
@@ -189,7 +190,8 @@ const RECOVERY_THREADS: &str = "SELECT id,cwd,project_id FROM threads WHERE proj
     (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)
     AND copy_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=threads.id)
-    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=threads.id)";
+    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=threads.id)
+    AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=threads.id)";
 
 impl Store {
     pub(crate) fn recovery_paths(&self, request: &RecoverProjectFolder) -> Result<BTreeSet<String>, ProjectError> {
