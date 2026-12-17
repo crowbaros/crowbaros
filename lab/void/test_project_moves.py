@@ -23,6 +23,19 @@ class ProjectMoves(unittest.TestCase):
         body['messages'].insert(0, {'role': 'system', 'content': 'Folder guidance'})
         self.assertEqual(stub_model.decide_response(script, body)['text'], 'Matched')
 
+    def test_opening_the_saved_thread_unfolds_its_current_project_first(self):
+        for project in ('p-1', 'p-2'):
+            with self.subTest(project=project):
+                stub = Mock()
+                driver = moves.DrawerMoves(stub, 'source', 'dest', {'source': 'p-1', 'dest': 'p-2'})
+                stub.session.agent_view.return_value = {'state': {'list_view': True}}
+                stub.lever_surface.return_value = {'threads': [{'thread': moves.BOOK, 'project': project}]}
+                actions = []
+                stub.click_control.side_effect = lambda name, click: actions.append(name)
+                with patch.object(moves.drawer, 'expand_project', side_effect=lambda _, p: actions.append(p)):
+                    driver.open_book()
+                self.assertEqual(actions, [project, 'thread:' + moves.BOOK])
+
     def test_the_short_route_runs_only_the_scripted_drawer_check(self):
         with patch.object(desktop_check, 'run_drawer') as drawer:
             desktop_check.ONLY['project-moves']('guest', 'built')

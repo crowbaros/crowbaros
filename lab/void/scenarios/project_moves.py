@@ -124,6 +124,7 @@ class DrawerMoves:
     def open_book(self):
         if not self.session.agent_view()['state']['list_view']:
             self.session.key('ctrl', 'l')
+        drawer.expand_project(self.stub, self.row(BOOK)['project'])
         self.click('thread:' + BOOK)
         self.session.wait('the manuscript is readable', lambda: (v := self.session.agent_view())
                           and not v['state']['list_view'] and v['state']['thread'] == BOOK and v['state']['turns']
