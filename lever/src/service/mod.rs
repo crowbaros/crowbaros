@@ -53,7 +53,7 @@ pub use captures::sweep_stale_captures_dir;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
-pub use wire::{THREAD_LIST_SUBSCRIPTION, names_a_thread, unix_now};
+pub use wire::{DRAWER_LIST_SUBSCRIPTION, THREAD_LIST_SUBSCRIPTION, names_a_thread, unix_now};
 
 use action_worker::{ActionInvocationRequest, PendingActions, refresh_actions_catalog};
 use captures::CaptureCoordinator;

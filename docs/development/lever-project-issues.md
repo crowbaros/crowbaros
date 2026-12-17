@@ -42,7 +42,7 @@ matter when splitting the proposal into issues.
 | [#1319](https://github.com/crowbaros/crowbaros/issues/1319) **1a. Open a folder and return to its project** | Existing thread records and folder picker | Create a folder or open an existing one. Add a second root. Reopen through an alias without duplicates. Preserve two projects with identical names. Restart with an empty project and one with only archived history. Associate known subfolders, suggest repository roots and offer a choice for ambiguous terminal work. Repeat the migration without changes to files or thread IDs. [Walkthrough and timings](lever-projects-2026-12-16.md) · [Folder recovery and contrast](lever-project-recovery-2026-12-16.md). |
 | [#1320](https://github.com/crowbaros/crowbaros/issues/1320) **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. [Walkthrough and timing](lever-project-starts-2026-12-16.md). |
 | [#1321](https://github.com/crowbaros/crowbaros/issues/1321) **1c. Keep several drafts through a restart** | 1b | Type in two drafts in the same project and one outside it. Include a quote, attachment and distinct choices. Restart the shell and Lever. Restore each draft exactly once. Disconnect just before and just after send acknowledgement. Reconcile the first turn without duplicating work or reviving a share. [Draft recovery walkthrough](lever-project-drafts-2026-12-16.md). |
-| [#1322](https://github.com/crowbaros/crowbaros/issues/1322) **1d. Reach a request in folded work** | 1b | Group threads by project with compact rows, keyboard navigation and a global waiting count. Open the right request even when two threads use the same request ID. Withdraw it during navigation. Preserve the previous draft, reading position and focus. Share request identity and navigation with [L23](lever-issues.md#l23-go-from-the-agents-mark-to-a-waiting-child). |
+| [#1322](https://github.com/crowbaros/crowbaros/issues/1322) **1d. Reach a request in folded work** | 1b | Group threads by project with compact rows, keyboard navigation and a global waiting count. Open the right request even when two threads use the same request ID. Withdraw it during navigation. Preserve the previous draft, reading position and focus. Share request identity and navigation with [L23](lever-issues.md#l23-go-from-the-agents-mark-to-a-waiting-child). [Walkthrough and timings](lever-project-requests-2026-12-17.md). |
 | [#1323](https://github.com/crowbaros/crowbaros/issues/1323) **1e. Enforce project history boundaries** | 1a | Exercise the person's list and the Agent's list and direct reads with two projects, overlapping folders and two unrelated threads without projects. Prevent disclosure through a guessed ID or stale link. Verify deliberate cross-project references and existing authorized task returns. Include these checks when enabling membership for Agent reads. [History walkthrough](lever-project-history-2026-12-16.md) and [folder and tool checks](lever-project-history-recheck-2026-12-16.md). |
 
 ### First milestone walkthrough
@@ -52,7 +52,9 @@ folder and a repository with recognizable, different files. Give the
 harnesses different choices by directory. Record what each actually
 received, including whether a first message arrived at all.
 The [drawer check](../../lab/void/README.md#review-a-drawer-change)
-exercises the folder and first-turn paths with a local scripted Model.
+exercises the folder, first-turn and request paths with a local scripted
+Model. Use the [project gallery](../../lab/void/README.md#review-the-project-list-in-both-themes)
+to inspect the same list controls with long and duplicate names.
 Run the [draft recovery check](../../lab/void/README.md#review-draft-recovery)
 separately for the restarts and interrupted sends in steps 5–7.
 
@@ -80,7 +82,8 @@ separately for the restarts and interrupted sends in steps 5–7.
    Models and efforts. Add a quote and a document to one. Type a third
    at home before the home Models arrive. Switch to **Manuscript**, an
    ordinary folder. Ask a question there and return to CrowbarOS. Check
-   both projects' selection and history and three distinct **Draft** rows.
+   both projects' selection and history. Unfold CrowbarOS and check for
+   two distinct **Draft** rows there and a third under **No project**.
    Reuse an empty draft without changing any started one.
    Run the [history check](../../lab/void/README.md#review-project-history)
    with two unrelated questions at home. Compare the person's rows with
@@ -105,8 +108,18 @@ separately for the restarts and interrupted sends in steps 5–7.
    acknowledgement. Check one saved turn and one prompt per delivered
    message, both untouched project drafts and no restored share or root
    allowance. The home thread must use a compatible Model.
-8. Fold CrowbarOS. Have a thread ask a question. Find it from the
-   summary, answer it and return. Only that request receives the answer.
+8. Fold CrowbarOS and Manuscript. While the drawer is hidden, have a
+   thread in each ask for a decision using the same harness request ID.
+   Check that the terminal keeps focus. Open the drawer, leave a draft
+   and press Ctrl+L. Check both counts even with a project offscreen
+   or filtered out. Press **2 waiting**, choose Manuscript and answer.
+   Verify only its thread received the answer. Press **Back** and keep
+   typing. Ctrl+Shift+L should open the remaining request directly.
+   Use Alt+Left to return. Repeat from partway up a long conversation
+   and check the passage and keyboard focus. With two requests again,
+   withdraw the highlighted one in the chooser. Enter must leave focus
+   there. Escape returns to the draft. Unfold CrowbarOS, check the
+   compact row and its details, then use Stop without opening the thread.
 9. Restart Lever and the desktop. Recover the same projects, threads,
    drafts and reading positions. Inspect interrupted work without replay.
 10. Repeat the essential paths using only the keyboard. Check accessible

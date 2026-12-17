@@ -2748,6 +2748,13 @@ Reply:
 - `working`: `true` while a turn or subagent on this thread is running.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
   waits for the person.
+- `pending` on the surface socket lists the requests waiting for a person,
+  including Share cards. Each entry has a short `title` and a `link` for
+  [`open-request`](#open-request). The title is the first line, up to 80
+  characters. The list omits answers, details and captured content. An
+  empty list is omitted.
+- `queued` is true while a sent message waits behind a turn. Omitted when
+  false. A draft still in the drawer has no effect on this field.
 - `subagents`: how many subagents this thread has.
 - `mode`: the thread's mode.
 - `model`: optional Model ID last applied to this thread, omitted when unset.
@@ -2782,8 +2789,9 @@ reconnecting to receive a fresh list.
 ```
 
 In both events `finished` says a turn or subagent ended. Lever sends updates
-on lifecycle, title, harness name and project membership changes. It
-does not send one for each piece of text. Watching never starts a harness
+on lifecycle, title, harness name, project membership, queue and request
+changes. Only the surface receives pending request links in either event.
+Lever does not send an update for each piece of text. Watching never starts a harness
 or subscribes to thread contents. Use `resume` for one thread's record.
 
 #### `archive` and `delete`
@@ -3365,6 +3373,23 @@ Reply:
 A `queued` event with `"state":"removed"` follows. Errors: `no-thread`,
 `no-queued` (no such message, or it no longer waits), `invalid-request`,
 `storage-error`.
+
+#### `open-request`
+
+On the surface socket, send the whole link the person chose in a list,
+as in `{"op":"open-request","link":{"thread":"t-01a2b3c4d5e6","turn":3,"request":"r-01a2b3c4d5e6"}}`.
+A Share card also has `"share":true` in the link.
+
+Lever checks the owning thread, turn, request ID and kind together. The
+`request-source` reply echoes the link. While that request still waits,
+`source` holds the same record as [`resume`](#resume) and the connection
+subscribes to the thread. Checking a link starts no harness. A link that
+no longer matches has no `source` and adds no subscription. For example,
+`{"reply":"request-source","link":{"thread":"t-01a2b3c4d5e6","turn":3,"request":"r-01a2b3c4d5e6"}}`.
+
+Keep the current selection until the reply arrives. Open the source
+only if the person still wants that link and it still waits in both
+the watched list and the record.
 
 #### `resume`
 

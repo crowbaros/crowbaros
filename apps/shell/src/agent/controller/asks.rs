@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::RequestLink;
 use std::collections::HashMap;
 
 use super::types::{AgentEffect, PendingAskKind, PendingAskSnapshot, PendingQuestionDraft, PendingQuestionSnapshot};
@@ -12,6 +13,7 @@ const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add a message, or send what you quote
 #[derive(Debug)]
 pub(super) struct Asks {
     pub(super) pending_question: Option<PendingQuestionState>,
+    pub(super) chosen: Option<RequestLink>,
     saved_question_progress: HashMap<(String, String), SavedQuestionProgress>,
     collapsed_ask_id: Option<String>,
     last_composer_placeholder: String,
@@ -21,6 +23,7 @@ impl Asks {
     pub(super) fn new() -> Self {
         Self {
             pending_question: None,
+            chosen: None,
             saved_question_progress: HashMap::new(),
             collapsed_ask_id: None,
             last_composer_placeholder: DEFAULT_COMPOSER_PLACEHOLDER.to_string(),
@@ -32,7 +35,7 @@ impl Asks {
         state: &AgentState,
         pq: Option<&PendingQuestionSnapshot>,
     ) -> Option<PendingAskSnapshot> {
-        let queue = active_ask_queue(state);
+        let queue = self.queue(state);
         let pending_count = queue.len();
         let head = queue.into_iter().next()?;
         match head {
@@ -100,7 +103,7 @@ impl Asks {
 
     pub(super) fn pending_question_snapshot(&self, state: &AgentState) -> Option<PendingQuestionSnapshot> {
         let pq = self.pending_question.as_ref()?;
-        let (req, sending) = active_structured_question(state)?;
+        let (req, sending) = self.structured_question(state)?;
         if req.id != pq.request_id || state.thread() != Some(pq.thread.as_str()) {
             return None;
         }
@@ -223,7 +226,7 @@ impl Asks {
             pq.collapsed = !pq.collapsed;
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
-        } else if let Some(head_id) = active_ask_queue(state).into_iter().next().map(|a| a.id().to_string()) {
+        } else if let Some(head_id) = self.queue(state).into_iter().next().map(|a| a.id().to_string()) {
             if self.collapsed_ask_id.as_deref() == Some(head_id.as_str()) {
                 self.collapsed_ask_id = None;
             } else {
@@ -241,6 +244,7 @@ impl Asks {
     }
 
     pub(super) fn put_away(&mut self, drafts: &mut HashMap<String, String>) {
+        self.chosen = None;
         self.take_pending_question(drafts, true);
         self.collapsed_ask_id = None;
     }
@@ -266,7 +270,8 @@ impl Asks {
                 })
         });
 
-        let head_matches_collapsed = active_ask_queue(state)
+        let head_matches_collapsed = self
+            .queue(state)
             .into_iter()
             .next()
             .is_some_and(|head| self.collapsed_ask_id.as_deref() == Some(head.id()));
@@ -279,51 +284,84 @@ impl Asks {
         self.saved_question_progress
             .remove(&(thread.to_owned(), req_id.to_owned()))
     }
+
+    pub(super) fn queue<'a>(&self, state: &'a AgentState) -> Vec<QueuedAsk<'a>> {
+        if state.list_view() {
+            return Vec::new();
+        }
+        let mut queue = Vec::new();
+        let mut chosen = None;
+        let matches = |turn, request: &str, share| {
+            self.chosen.as_ref().is_some_and(|key| {
+                state.thread() == Some(&key.thread) && key.turn == turn && key.request == request && key.share == share
+            })
+        };
+        for turn in state.turns() {
+            for req in &turn.requests {
+                let sending = match request_view(&turn.state, req) {
+                    RequestView::Waiting => None,
+                    RequestView::Sending(name) => Some(name),
+                    _ => continue,
+                };
+                let subagent_title = req
+                    .subagent
+                    .as_deref()
+                    .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
+                if matches(turn.turn, &req.id, false) {
+                    chosen = Some(queue.len());
+                }
+                queue.push(QueuedAsk::Request {
+                    request: req,
+                    subagent_title,
+                    sending,
+                });
+            }
+        }
+        for turn in state.turns() {
+            for req in &turn.share_requests {
+                let sending = match share_request_view(&turn.state, req) {
+                    RequestView::Waiting => None,
+                    RequestView::Sending(name) => Some(name),
+                    _ => continue,
+                };
+                if matches(turn.turn, &req.id, true) {
+                    chosen = Some(queue.len());
+                }
+                queue.push(QueuedAsk::Share { request: req, sending });
+            }
+        }
+        if let Some(index) = chosen {
+            queue[..=index].rotate_right(1);
+        }
+        queue
+    }
+
+    pub(super) fn structured_question<'a>(&self, state: &'a AgentState) -> Option<(&'a Request, bool)> {
+        match self.queue(state).into_iter().next()? {
+            QueuedAsk::Request { request, sending, .. }
+                if request.kind == "question" && !request.questions.is_empty() =>
+            {
+                Some((request, sending.is_some()))
+            }
+            _ => None,
+        }
+    }
 }
 
-pub(super) fn active_ask_queue(state: &AgentState) -> Vec<QueuedAsk<'_>> {
-    if state.list_view() {
-        return Vec::new();
-    }
-    let mut queue = Vec::new();
-    for turn in state.turns() {
-        for req in &turn.requests {
-            let sending = match request_view(&turn.state, req) {
-                RequestView::Waiting => None,
-                RequestView::Sending(name) => Some(name),
-                _ => continue,
-            };
-            let subagent_title = req
-                .subagent
-                .as_deref()
-                .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
-            queue.push(QueuedAsk::Request {
-                request: req,
-                subagent_title,
-                sending,
-            });
-        }
-    }
-    for turn in state.turns() {
-        for req in &turn.share_requests {
-            let sending = match share_request_view(&turn.state, req) {
-                RequestView::Waiting => None,
-                RequestView::Sending(name) => Some(name),
-                _ => continue,
-            };
-            queue.push(QueuedAsk::Share { request: req, sending });
-        }
-    }
-    queue
-}
-
-pub(super) fn active_structured_question(state: &AgentState) -> Option<(&Request, bool)> {
-    match active_ask_queue(state).into_iter().next()? {
-        QueuedAsk::Request { request, sending, .. } if request.kind == "question" && !request.questions.is_empty() => {
-            Some((request, sending.is_some()))
-        }
-        _ => None,
-    }
+pub(super) fn waiting_in_record(link: &RequestLink, record: &crate::agent::types::ResumedThread) -> bool {
+    record.thread == link.thread
+        && record.turns.iter().any(|turn| {
+            turn.turn == link.turn
+                && if link.share {
+                    turn.share_requests.iter().any(|r| {
+                        r.id == link.request && matches!(share_request_view(&turn.state, r), RequestView::Waiting)
+                    })
+                } else {
+                    turn.requests
+                        .iter()
+                        .any(|r| r.id == link.request && matches!(request_view(&turn.state, r), RequestView::Waiting))
+                }
+        })
 }
 
 pub(super) enum QueuedAsk<'a> {

@@ -4,6 +4,9 @@
 //! The row's name in the tree is made here too, so the Agent and a screen
 //! reader are told what the row shows.
 
+mod groups;
+pub(crate) use groups::{Activity, Group, groups};
+
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ProjectSummary, ThreadState};
 
@@ -13,6 +16,7 @@ pub(crate) enum Stand {
     /// A request of the thread waits for the person.
     Waiting,
     Working,
+    Queued,
     /// The thread's newest turn failed.
     Failed,
     /// A turn ended that the person has not looked at.
@@ -24,11 +28,16 @@ pub(crate) enum Stand {
 }
 
 impl Stand {
+    pub(super) fn active(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Working | Self::Queued)
+    }
+
     /// What the row shows, and the tree says.
     pub(crate) fn label(&self) -> &str {
         match self {
             Stand::Waiting => "Waiting for you",
             Stand::Working => "Working",
+            Stand::Queued => "Queued",
             Stand::Failed => "Failed",
             Stand::Done => "Done",
             Stand::Draft => "Draft",
@@ -283,6 +292,8 @@ pub(crate) fn thread_row(
     let unread = thread.unread && !shown;
     let stand = if thread.waiting {
         Stand::Waiting
+    } else if thread.queued {
+        Stand::Queued
     } else if thread.working {
         Stand::Working
     } else if thread.state == ThreadState::Failed {
@@ -313,7 +324,8 @@ pub(crate) fn thread_row(
         .as_ref()
         .filter(|p| p.independent)
         .map(|_| "Independent".to_owned());
-    let notes: Vec<String> = [independent, subagents, waits].into_iter().flatten().collect();
+    let queued = (thread.queued && thread.waiting).then(|| "Queued".to_owned());
+    let notes: Vec<String> = [independent, subagents, waits, queued].into_iter().flatten().collect();
     ThreadRow {
         project,
         has_project,
@@ -417,11 +429,14 @@ pub(crate) fn review_activity<'a>(
 impl ThreadRow {
     pub(crate) fn with_reviews(mut self, activity: Option<&ReviewActivity>, updated: i64, now: i64) -> Self {
         let Some(a) = activity else { return self };
+        if self.stand == Stand::Queued && (a.waiting > 0 || a.working > 0) {
+            self.prepend_note("Queued");
+        }
         if a.waiting > 0 {
             self.stand = Stand::Waiting;
         } else if a.working > 0 && self.stand != Stand::Waiting {
             self.stand = Stand::Working;
-        } else if a.failed > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
+        } else if a.failed > 0 && !self.stand.active() {
             self.stand = Stand::Failed;
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Ago(super::style::ago(now, a.updated));
@@ -455,12 +470,16 @@ impl ThreadRow {
         if matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Draft;
         } else {
-            self.notes = Some(match self.notes.take() {
-                Some(existing) => format!("Draft  ·  {existing}"),
-                None => "Draft".to_string(),
-            });
+            self.prepend_note("Draft");
         }
         self
+    }
+
+    fn prepend_note(&mut self, note: &str) {
+        self.notes = Some(match self.notes.take() {
+            Some(existing) => format!("{note}  ·  {existing}"),
+            None => note.to_string(),
+        });
     }
 
     /// The row's name in the tree: everything the row shows, in words, with
@@ -630,6 +649,8 @@ mod tests {
             state: "done".into(),
             working: false,
             waiting: false,
+            pending: Vec::new(),
+            queued: false,
             subagents: 0,
             mode: Some("ask-first".into()),
             unread: false,
@@ -737,6 +758,20 @@ mod tests {
                 .stand,
             Stand::Failed
         );
+        parent.working = true;
+        parent.queued = true;
+        let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
+        assert_eq!(view.stand, Stand::Queued);
+        assert!(view.name().contains("1 review failed"));
+        for (children, stand) in [(&entries[..1], Stand::Working), (&entries[..2], Stand::Waiting)] {
+            let activity = review_activity(children, &drafts);
+            let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
+            assert_eq!(view.stand, stand);
+            assert!(view.notes.as_deref().unwrap().contains("Queued"), "{}", view.name());
+            assert!(view.name().contains("1 subagent"));
+        }
+        parent.working = false;
+        parent.queued = false;
         let mut mixed = entries;
         mixed[0].parent.as_mut().unwrap().kind = crowbar_protocol::lever::TaskKind::Research;
         let activity = review_activity(&mixed, &drafts);

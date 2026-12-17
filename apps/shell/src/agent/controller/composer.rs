@@ -92,14 +92,15 @@ impl Composer {
         }
     }
 
+    pub(super) fn thread_for_sent_draft(&self, id: &str) -> Option<&str> {
+        self.sent_unsent_threads.get(id).map(String::as_str)
+    }
+
     pub(super) fn matches_paste_target(&self, state: &AgentState, target_key: &str) -> bool {
         let active = self.active_key(state);
         active == target_key
             || (target_key.is_empty() && state.thread().is_none())
-            || self
-                .sent_unsent_threads
-                .get(target_key)
-                .is_some_and(|thread_id| active == *thread_id)
+            || self.thread_for_sent_draft(target_key) == Some(active.as_str())
     }
 
     pub(super) fn allocate_unsent(&mut self) -> String {
@@ -219,8 +220,8 @@ impl Composer {
                 key = active;
             }
         } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
-            if let Some(thread_id) = self.sent_unsent_threads.get(&key) {
-                key = thread_id.clone();
+            if let Some(thread_id) = self.thread_for_sent_draft(&key) {
+                key = thread_id.to_owned();
                 if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
                     return false;
                 }

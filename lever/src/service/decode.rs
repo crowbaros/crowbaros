@@ -169,6 +169,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::OpenRequest { .. }
         | ClientRequest::ReviewParent { .. }
         | ClientRequest::Promote { .. }
         | ClientRequest::ReviewEvidence { .. }
@@ -447,6 +448,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "open-request" => {
+            let Ok(ClientRequest::OpenRequest { link }) = serde_json::from_value(value.clone()) else {
+                return refused("Choose a waiting request.");
+            };
+            if link.thread.is_empty() || link.turn == 0 || link.request.is_empty() {
+                return refused("Choose a waiting request.");
+            }
+            ClientRequest::OpenRequest { link }
+        }
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
         "promote" => {
             let Some(task) =
@@ -1150,6 +1160,14 @@ mod tests {
                 archived: false,
             },
             ClientRequest::Resume { thread: thread() },
+            ClientRequest::OpenRequest {
+                link: crowbar_protocol::lever::RequestLink {
+                    thread: thread(),
+                    turn: 1,
+                    request: "r-1".into(),
+                    share: true,
+                },
+            },
             ClientRequest::ReviewParent { thread: thread() },
             ClientRequest::Promote {
                 thread: thread(),

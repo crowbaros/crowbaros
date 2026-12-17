@@ -6,19 +6,21 @@ input builds a fresh lab image and boots a disposable copy. Keep the same
 timing driver on both revisions. For a baseline that predates this driver,
 apply just the lab commit to a clean branch at that revision.
 
-Run twice on the baseline without durable projects. Repeat with `size=large`.
+Run twice on the baseline without durable projects. The two folded headings
+fit without scrolling, so use `--no-scroll` on all small runs. Repeat with
+`size=large` and omit `--no-scroll` on all three runs to measure scrolling.
 
 ```sh
 size=small
-lab/void/project_timing.py --baseline --size "$size" --output ".lab/$size-before.json"
-lab/void/project_timing.py --baseline --size "$size" --output ".lab/$size-repeat.json"
+lab/void/project_timing.py --baseline --size "$size" --no-scroll --output ".lab/$size-before.json"
+lab/void/project_timing.py --baseline --size "$size" --no-scroll --output ".lab/$size-repeat.json"
 ```
 
 On the candidate run both sizes again, comparing each with its own baseline.
 
 ```sh
 size=small
-lab/void/project_timing.py --size "$size" --output ".lab/$size-after.json"
+lab/void/project_timing.py --size "$size" --no-scroll --output ".lab/$size-after.json"
 lab/void/project_timing.py compare ".lab/$size-before.json" ".lab/$size-after.json" --repeat ".lab/$size-repeat.json"
 ```
 
@@ -27,9 +29,12 @@ The small fixture has 2 folders and 20 threads, the large one 30 folders and
 titles, timestamps and one completed turn per thread. The [scenario](scenarios/project_timing.py)
 stops Lever to fill the empty guest store, then restarts it. The candidate
 opens each folder through Lever and waits for it to recognize the saved
-threads. The check verifies every thread's folder and membership. Only the local scripted Model is configured. A catalog
-refresh can start OpenCode during setup. Navigation must cause no further
-harness start and the stub must receive no Model requests.
+threads. The check verifies every thread's folder and membership, then
+waits for the same projects in the drawer. It tracks folded headings
+on the candidate and thread rows on the baseline. Only the local
+scripted Model is configured. A catalog refresh can start OpenCode during
+setup. Navigation must cause no further harness start and the stub must
+receive no Model requests.
 
 One untimed pass establishes the expected pixels on the 1280 × 960 Dark
 desktop. Each of eight trials times QMP input to the first matching display

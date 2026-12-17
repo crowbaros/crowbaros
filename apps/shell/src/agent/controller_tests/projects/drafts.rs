@@ -704,6 +704,46 @@ fn a_late_receipt_neither_cancels_a_clone_nor_takes_the_keyboard_from_its_form()
 }
 
 #[test]
+fn back_from_a_request_follows_the_draft_when_its_first_send_was_saved() {
+    for receipt_in_list in [false, true] {
+        let mut ctrl = restored();
+        let drafts = start(&mut ctrl, false);
+        ctrl.handle_event(saved_event(&drafts, true));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        ctrl.handle_intent(AgentIntent::DraftChanged("Original\nKeep writing".into()));
+        ctrl.handle_event(connected(true));
+        let link = requests::link("second");
+        ctrl.handle_event(requests::threads(std::slice::from_ref(&link)));
+        act(&mut ctrl, ThreadAction::List);
+        let resolve = |ctrl: &mut AgentController| {
+            let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+                key: drafts.key().unwrap().into(),
+                thread: Some("t-1".into()),
+            });
+            no_replay(&settled);
+            assert!(!settled.iter().any(|e| matches!(e, AgentEffect::Focus(_))));
+            assert_eq!(archive(&settled).followups["t-1"], "Keep writing");
+        };
+        if receipt_in_list {
+            resolve(&mut ctrl);
+        }
+        act(&mut ctrl, ThreadAction::OpenRequest(link.clone()));
+        ctrl.handle_event(requests::source(&link));
+        assert_eq!(ctrl.pending_question().unwrap().thread, "second");
+        if !receipt_in_list {
+            resolve(&mut ctrl);
+        }
+        assert_eq!(ctrl.state().thread(), Some("second"));
+        let back = act(&mut ctrl, ThreadAction::BackFromRequest);
+        no_replay(&back);
+        assert_eq!(ctrl.state().thread(), Some("t-1"));
+        assert!(back.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+        assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+        assert_eq!(ctrl.current_draft(), "Keep writing");
+    }
+}
+
+#[test]
 fn a_lost_acknowledgement_reconciles_exactly_once_without_replaying_or_restoring_grants() {
     let mut ctrl = restored();
     let drafts = start(&mut ctrl, true);

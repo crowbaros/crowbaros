@@ -83,6 +83,13 @@ def selected_only(calls):
             and all(text not in json.dumps(calls) for text in PRIVATE))
 
 
+def person_sees(view, everyone):
+    state = view['state']
+    return (state['list_view'] and {t['thread'] for t in state['threads']} == everyone
+            and sorted(c['id'] for c in view['controls'] if c['id'].startswith('thread:'))
+            == sorted('thread:' + tid for tid in everyone))
+
+
 def run(session):
     with StubModelSession(session, seed_clipboard=False, rules=rules(), forbidden=PRIVATE) as stub:
         stub.write_opencode_cfg(include_spare=False)
@@ -142,10 +149,11 @@ def exercise(stub, repo, project, manuscript):
 
     if not session.agent_view()['state']['list_view']:
         session.key('ctrl', 'l')
+    drawer.expand_project(stub, project)
+    drawer.expand_project(stub, manuscript)
     everyone = {caller, home, BOOK, ROUTE, OTHER}
     view = session.wait('the person sees work from both projects and both questions at home',
-                        lambda: (v := session.agent_view()) and v['state']['list_view']
-                        and {t['thread'] for t in v['state']['threads']} == everyone and v)
+                        lambda: (v := session.agent_view()) and person_sees(v, everyone) and v)
     session.check('the person sees five threads, including all three saved titles',
                   len(view['state']['threads']) == 5 and all(t.get('title') == TITLES[t['thread']]
                                                            for t in view['state']['threads'] if t['thread'] in TITLES))

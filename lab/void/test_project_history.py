@@ -12,6 +12,17 @@ import stub_model
 
 
 class ProjectHistory(unittest.TestCase):
+    def test_the_person_must_be_able_to_open_each_thread_in_the_list(self):
+        everyone = {history.BOOK, history.ROUTE, history.OTHER, 'home', 'caller'}
+        state = dict(list_view=True, threads=[dict(thread=t) for t in everyone])
+        controls = [dict(id='thread:' + t) for t in everyone]
+        view = dict(state=state, controls=controls)
+        self.assertTrue(history.person_sees(view, everyone))
+        for hidden in [controls[1:], controls + controls[:1], [dict(id='project-heading:book')]]:
+            self.assertFalse(history.person_sees(dict(view, controls=hidden), everyone))
+        state['threads'].pop()
+        self.assertFalse(history.person_sees(view, everyone))
+
     def test_the_short_route_checks_the_build_and_runs_only_the_scripted_history_scenario(self):
         session = Mock()
         built = Mock()

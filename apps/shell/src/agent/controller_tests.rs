@@ -6,6 +6,7 @@
 
 mod changes;
 mod projects;
+mod requests;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{
@@ -546,6 +547,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 state: "done".into(),
                 working: false,
                 waiting: false,
+                pending: Vec::new(),
+                queued: false,
                 subagents: 0,
                 archived: false,
                 unread: false,
@@ -570,6 +573,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 state: "waiting".into(),
                 working: false,
                 waiting: true,
+                pending: Vec::new(),
+                queued: false,
                 subagents: 0,
                 archived: false,
                 unread: false,
@@ -5871,6 +5876,8 @@ fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
         state: "done".into(),
         working: false,
         waiting: false,
+        pending: Vec::new(),
+        queued: false,
         subagents: 0,
         archived: false,
         unread: false,

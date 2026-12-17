@@ -21,8 +21,10 @@ CI runs `cargo fmt --check` and
 
 To drive the Agent drawer on CrowbarOS, run
 `lab/void/desktop_check.py --only drawer` from the repository root.
-The [nine captures](../../lab/void/README.md#review-a-drawer-change)
-cover a draft, a scripted answer and reopening the thread.
+The [numbered captures](../../lab/void/README.md#review-a-drawer-change)
+cover ordinary and project drafts, first messages, waiting requests and
+the return to the draft. The [project gallery](../../lab/void/README.md#review-the-project-list-in-both-themes)
+shows the list at three widths in Dark and Light.
 
 The drawer gallery shows the Agent's surface in each of its states from fixed
 records, with no Lever and on any compositor that has layer shell, for design
@@ -33,7 +35,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -692,7 +694,7 @@ historical behavior evidence, not a current Fedora workflow.
   to OpenCode’s makers. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two
   of that kind, and a harness with no mark shows its letters on its accent.
-  The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
+  Each thread's details show the same icon. A pick in the picker sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. Tab moves through its
   harnesses, providers, Models, current settings, the free hosted
@@ -920,8 +922,12 @@ historical behavior evidence, not a current Fedora workflow.
   `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. A thread adds `root-allowance`. Model setup controls add
   `open-lever-settings`, `picker-settings` and, on OpenCode, `toggle-free-models`.
-  Thread navigation adds `new-thread`, `threads`,
-  `thread:<id>`, `cancel-delete`, and `confirm-delete`. A row's menu adds
+  Thread navigation adds `new-thread`, `threads`, `thread:<id>`,
+  `thread-details:<id>`, `attached:<id>`, `stop-thread:<id>`, `stop-all`,
+  `cancel-delete` and `confirm-delete`. The waiting counts use `waiting`
+  and `project-waiting:<id>`. The chooser has `close-waiting` and
+  `waiting:<thread>:<turn>:<kind>:<request>`, with `request` or `share`
+  as the kind. A visit adds `request-back`. A row's menu adds
   `thread-menu:rename`, `thread-menu:regenerate-title`,
   `thread-menu:mark-unread`, `thread-menu:copy`, `thread-menu:copy-path`,
   `thread-menu:copy-thread`, `thread-menu:copy-id`, `thread-menu:archive`,
@@ -947,26 +953,31 @@ historical behavior evidence, not a current Fedora workflow.
   is left out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
-- The drawer has a thread list and a thread view. **Threads**, `/threads`, or
-  `Ctrl+L` returns to the list. Saved project headings come first, then
-  drafts and threads in order of latest activity. Each thread row has
-  three lines. The first names the thread's project
-  or says **Choose project** or **No project**. Lever supplies membership
-  with the thread list. A thread can work outside home and still have no
-  project. At the right the row says how the thread stands: working, waiting for the
-  person, failed, done when a turn ended that the person has not looked at,
-  and otherwise how long ago it changed. The second is the title, cut where
-  the row ends, with the whole of it shown to a resting pointer. The third is
-  the thread's Model, then how many subagents and waits it has, and at its
-  right the icon of its harness: the letters Lever Settings shows for the
-  instance, on the instance's accent colour. The icon is dimmed for an
-  instance that is off or removed, and a resting pointer is told which. The
-  row's name in the tree says all of it in words, the harness by name. Once
-  the surface is 760 pixels wide the list stays beside the thread, with the
-  thread in front marked. An open review gives that space to its parent
-  until all three columns fit. A filter field over the list narrows it to the
-  threads whose title or folder has every word typed, and the list's title
-  says how many threads wait for the person.
+- **Threads**, `/threads` or `Ctrl+L` brings up the thread list. Each saved
+  project groups its drafts and threads under a folded heading. **No project**
+  starts open and includes work outside home that Lever has left unrelated
+  to a project. A folded heading shows urgent activity and identifies the
+  current thread. At 760 pixels the list stays beside the thread. An open
+  review gives that space to its parent until all three columns fit.
+  Filter by project, title or folder to see matches inside folded projects.
+  Clearing the filter restores the folds.
+- Each row shows the title and a state or age. **Draft** means unsent
+  work. **Queued** means a message has been sent and is waiting for a
+  turn. Press the chevron or use Right on a row for the full title,
+  harness, Model, effort, folder, waits and attached work. Left closes
+  the details. Press the square beside an active row to stop that work
+  without opening it. Up and Down reach both controls. Enter activates them.
+- The counts above the list include requests and work outside the filter,
+  below the visible rows and in attached threads. **Stop all** stops work
+  across threads. Press a project's waiting count to visit requests there,
+  or press the count above the list or `Ctrl+Shift+L` for all projects.
+  One request opens directly. For several, click a request or use Up,
+  Down and Enter. The chooser numbers requests from the same thread
+  so you can tell matching titles apart. A request withdrawn while
+  the chooser is open stays in its place as **No longer waiting**.
+  Escape closes the chooser. **Back** or `Alt+Left` returns
+  from a request to the draft or passage you left. If the drawer reopened
+  on the list after a restart, Back returns to your place in the list.
 - A right click on a row, or the Menu key or `Shift+F10` on a row that has
   the keyboard, brings up the row's menu. **Rename thread**, or `F2` on the
   row, turns the title into a field with all of it selected: Enter, or
@@ -1021,8 +1032,8 @@ historical behavior evidence, not a current Fedora workflow.
   coming too often, or that what it waited for passed while it was held, so
   it will not come. **End** ends it at once. Past three waits the rows
   scroll, and the heading says how many there are, so the message box stays
-  in reach in the smallest window. The thread list says, on each
-  thread's third line, how many waits it has and how many are held. The
+  in reach in the smallest window. Each thread's details in the list
+  show how many waits it has and how many are held. The
   shell asks Lever for every wait when it connects, and follows each change.
   A turn a wait started shows what came, with a clock, where the person's
   message would be, and offers no **Send again**.
@@ -1073,7 +1084,7 @@ historical behavior evidence, not a current Fedora workflow.
 - **New thread in** followed by the project name is the **+** beside
   that name. Press it even on a folded heading to type straight into a
   draft in the project's primary folder. Pressing the name folds or
-  unfolds the path. Open the path to inspect the project.
+  unfolds the path, drafts and threads. Open the path to inspect the project.
   `Ctrl+L` focuses the first row. Up and Down move between controls,
   Left and Right fold and unfold, and Enter activates the focused control.
   `Ctrl+Shift+N` starts in the project of the focused row or the thread

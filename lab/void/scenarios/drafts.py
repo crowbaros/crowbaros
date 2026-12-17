@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import time
 
-from desktop_session import drawer_reached_lever_idle, qmp_keys_for_text
+from desktop_session import drawer_reached_lever_idle
 from guest import void_base
 from scenarios import draft_relay, drawer, portal
 from scenarios.agent_threads import StubModelSession
@@ -71,10 +71,12 @@ def composer(session, text, folder=None):
                         and v['state'].get('cwd') == folder and v)
 
 
-def listing(stub, ids=()):
+def listing(stub, project, ids=()):
     session = stub.session
     if not session.agent_view()['state']['list_view']:
         session.key('ctrl', 'l')
+    if ids:
+        drawer.expand_project(stub, project)
     return session.wait('the thread list has each Draft row once',
                         lambda: (v := session.agent_view()) and v['state']['list_view']
                         and sorted(c['id'] for c in v['controls'] if c['id'].startswith('draft:')) == sorted(ids) and v)
@@ -85,17 +87,9 @@ def open_row(stub, draft, text, folder=None):
     return composer(stub.session, text, folder)
 
 
-def type_choice(session, text):
-    for keys in qmp_keys_for_text(text):
-        if len(keys) == 1:
-            session.tap(keys[0])
-        else:
-            session.key(*keys)
-
-
 def pick(stub, query, model, *, effort):
     session = stub.session
-    type_choice(session, '/model ' + query)
+    session.type('/model ' + query)
     session.wait('the requested Model is the only choice',
                  lambda: stub.listed(session.agent_view()).get('items') == ['choice:' + model], timeout=60)
     session.key('ret')
@@ -105,7 +99,7 @@ def pick(stub, query, model, *, effort):
     session.wait('the Model offers the chosen Effort',
                  lambda: (v := session.agent_view()) and v['draft'] == '/effort '
                  and ('choice:' + effort) in stub.listed(v).get('items', []))
-    type_choice(session, effort)
+    session.type(effort)
     session.wait('the Effort is singled out',
                  lambda: stub.listed(session.agent_view()).get('items') == ['choice:' + effort])
     session.key('ret')
@@ -200,7 +194,7 @@ Path({note!r}).write_text({SOURCE!r})
     projects = register_projects(stub.lever_surface, [folder, other])
     project = projects[folder]
     plus = 'new-thread-in:' + project
-    listing(stub)
+    listing(stub, project)
     stub.click_control(plus, click=session.click)
     composer(session, '', folder)
     pick(stub, 'spare', 'spare/spare-1', effort='high')
@@ -213,20 +207,20 @@ Path({note!r}).write_text({SOURCE!r})
     session.type(HOME)
     home = on_disk(session, HOME)['id']
     instances = harnesses(stub)
-    listing(stub, [home, first])
+    listing(stub, project, [home, first])
     stub.click_control(plus, click=session.click)
     composer(session, '', folder)
     pick(stub, 'work:stub', 'work:stub/stub-1', effort='low')
     session.type(SECOND)
     second = on_disk(session, SECOND)['id']
     ids = [first, second, home]
-    listing(stub, ids)
+    listing(stub, project, ids)
     session.check('each Draft has an independent destination, harness, Model and staged material',
                   intact(archive(session), *ids, project, folder, note))
     drawer.frame(session, 'drafts-02-list', min_canvas=0.30)
     stub.click_control('new-thread-in:' + projects[other], click=session.click)
     composer(session, '', other)
-    listing(stub, ids)
+    listing(stub, project, ids)
     open_row(stub, first, FIRST, folder)
     session.key('meta_l', 'spc')
     session.wait('the drawer is hidden', lambda: not session.agent_view()['drawer_up'])
@@ -256,11 +250,11 @@ Path({note!r}).write_text({SOURCE!r})
     session.check('the first keystroke, explicit Model and Effort survive both restarts',
                   view['state']['pending_model'] == 'spare/spare-1' and view['state']['pending_effort'] == 'high')
     drawer.frame(session, 'drafts-04-offline')
-    listing(stub, ids)
+    listing(stub, project, ids)
     open_row(stub, second, SECOND, folder)
     session.type('x')
     on_disk(session, SECOND + 'x')
-    listing(stub, ids)
+    listing(stub, project, ids)
     open_row(stub, home, HOME)
     session.type('z')
     on_disk(session, HOME + 'z')
@@ -269,7 +263,7 @@ Path({note!r}).write_text({SOURCE!r})
                   and not stub.stub_requests() and not stub.lever_surface({'op': 'list'})['threads'])
     configure(stub, 'update-instance', instances[0])
     session.wait('the first harness is back', lambda: not session.agent_view()['state']['no_harness'])
-    listing(stub, ids)
+    listing(stub, project, ids)
     open_row(stub, second, SECOND + 'x', folder)
     session.key('ret')
     session.type('y')
@@ -277,11 +271,11 @@ Path({note!r}).write_text({SOURCE!r})
     session.check('a disabled harness is never replaced on send', on_disk(session, SECOND + 'xy')['instance'] == 'work'
                   and not view['state']['sending'] and not stub.stub_requests() and not archive(session)['pending']
                   and not stub.lever_surface({'op': 'list'})['threads'])
-    listing(stub, ids)
+    listing(stub, project, ids)
     open_row(stub, home, HOME + 'z')
     on_disk(session, HOME + 'z')
     drawer.frame(session, 'drafts-05-home')
-    return ids
+    return project, ids
 
 
 @contextmanager
@@ -348,7 +342,7 @@ def cut(stub, when, text):
     return result
 
 
-def interruptions(stub, ids):
+def interruptions(stub, project, ids):
     session = stub.session
     first, second, _ = ids
     text = HOME + 'z'
@@ -382,7 +376,7 @@ def interruptions(stub, ids):
                       and {t['thread'] for t in threads} == {before['thread'], after['thread']}
                       and all(t['turns'] == 1 and t.get('cwd') == stub.home and not t.get('project') for t in threads)
                       and drawer.separate_starts(stub.stub_requests(), [text, last]))
-        listing(stub, [first, second])
+        listing(stub, project, [first, second])
         session.check('the two untouched project drafts still have their own work',
                       row(archive(session), FIRST + 'abcd')['id'] == first
                       and row(archive(session), SECOND + 'xy')['id'] == second)
@@ -393,5 +387,5 @@ def run(session):
     with StubModelSession(session, seed_clipboard=False) as stub:
         session.key('meta_l', 'spc')
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
-        ids = prepare(stub)
-        interruptions(stub, ids)
+        project, ids = prepare(stub)
+        interruptions(stub, project, ids)

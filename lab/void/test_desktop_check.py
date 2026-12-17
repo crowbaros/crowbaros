@@ -44,6 +44,13 @@ class FakeQmp:
         if down:
             self.pressed(qcode)
 
+    def command(self, name, *, events):
+        if name != 'input-send-event':
+            raise AssertionError(name)
+        for event in events:
+            data = event['data']
+            self.key(data['key']['data'], data['down'])
+
     def close(self):
         pass
 
@@ -1261,6 +1268,20 @@ class DrawerReachedLeverAndTyping(unittest.TestCase):
         )
         self.assertNotIn('HARNESS_NODE', sources)
         self.assertIn('/usr/local/lib/crowbar-lab/stub-model.py', sources)
+
+    @patch('desktop_session.time.sleep', return_value=None)
+    def test_a_project_search_releases_each_letter_in_the_same_command(self, _sleep):
+        session = Mock()
+        session.tap.side_effect = lambda key: desktop_session.DesktopSession.tap(session, key)
+        desktop_session.DesktopSession.type(session, 'other/Manuscript')
+        session.key.assert_called_once_with('shift', 'm')
+        keys = ['o', 't', 'h', 'e', 'r', 'slash', *'anuscript']
+        self.assertEqual(len(session.qmp.command.call_args_list), len(keys))
+        for call, key in zip(session.qmp.command.call_args_list, keys, strict=True):
+            self.assertEqual(call.args, ('input-send-event',))
+            self.assertEqual(call.kwargs['events'], [
+                {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': key}}}
+                for down in (True, False)])
 
     def test_qmp_types_calculator_operators(self):
         self.assertEqual(desktop_session.qmp_keys_for_text('(*)^%<>'),

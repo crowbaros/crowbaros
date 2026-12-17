@@ -348,11 +348,7 @@ impl AgentSurface {
     }
 
     fn list_scroll(&self) -> &ScrollHandle {
-        if self.scroll.list.in_thread_area {
-            &self.scroll.active.handle
-        } else {
-            &self.scroll.list.sidebar
-        }
+        &self.scroll.list.sidebar
     }
 
     pub(crate) fn new(
@@ -389,6 +385,7 @@ impl AgentSurface {
             field
         });
         let project_folder_input = project_folder::ProjectFolderInput::new(ui_palette, cx);
+        let list_place = model.read(cx).agent.list_place().clone();
         let filter_input = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Filter threads", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
@@ -398,6 +395,7 @@ impl AgentSurface {
                 .with_inner_padding(2.)
                 .with_submit_cancel_keys(false);
             field.set_palette(ui_palette);
+            field.set_text(list_place.filter.clone(), cx);
             field
         });
         let filter_sub = cx.observe(&filter_input, |_, _, cx| cx.notify());
@@ -480,6 +478,7 @@ impl AgentSurface {
         let release_sub = cx.on_release(|this, cx| {
             if this.model.read(cx).agent_window.is_some() {
                 this.remember_place(None, cx);
+                this.remember_list(None, cx);
             }
             if reconcile_drawer_window(&this.model, cx) {
                 cx.refresh_windows();
@@ -505,7 +504,10 @@ impl AgentSurface {
             input,
             project_name_input,
             project_folder_input,
-            scroll: reading::ScrollState::default(),
+            scroll: reading::ScrollState {
+                list: thread_list::Navigation::from_place(list_place),
+                ..Default::default()
+            },
             share_menu_scroll: ScrollHandle::new(),
             scroll_to_bottom: false,
             output,
@@ -565,6 +567,12 @@ impl AgentSurface {
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         self.project_search.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
+    }
+
+    fn answering_ask(&self, thread: &str, cx: &App) -> Option<agent::PendingAskSnapshot> {
+        self.answering_thread(thread, cx)
+            .then(|| self.model.read(cx).agent.pending_ask())
+            .flatten()
     }
 
     fn answering_thread(&self, thread: &str, cx: &App) -> bool {
@@ -687,6 +695,13 @@ impl AgentSurface {
         focus::reveal_on_focus(button, &[self.thread_scroll()], window, cx)
     }
 
+    fn remember_list(&self, window: Option<&Window>, cx: &mut App) {
+        let place = self.navigation().place(window, &self.filter_input, cx);
+        self.model.update(cx, |model, _| {
+            model.agent.handle_intent(AgentIntent::RememberList(place))
+        });
+    }
+
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {
         let composer = window.map_or(self.scroll.composer_focused, |w| {
             self.input.focus_handle(cx).is_focused(w)
@@ -704,6 +719,8 @@ impl AgentSurface {
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::OpenRequest(_)
+                | ThreadAction::BackFromRequest
                 | ThreadAction::OpenAssignment { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,
@@ -726,7 +743,9 @@ impl AgentSurface {
             _ => false,
         };
         if leaving {
-            self.remember_place(Some(window), cx);
+            if !self.model.read(cx).agent.state().list_view() && !self.navigation().choosing_request() {
+                self.remember_place(Some(window), cx);
+            }
             self.close_picker(false, window, cx);
         }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
@@ -888,6 +907,7 @@ impl AgentSurface {
                 }
             }
             ViewEffect::ResetScroll => {
+                self.navigation_mut().leave_requests();
                 self.scroll_to_bottom = false;
                 self.scroll.active = reading::Reading::default();
             }
@@ -911,7 +931,12 @@ impl AgentSurface {
             self.project_search.update(cx, |input, cx| input.set_text("", cx));
             window.focus(&self.project_search.focus_handle(cx), cx);
         }
+        let back = matches!(action, ThreadAction::BackFromRequest);
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        if back && self.model.read(cx).agent.state().list_view() {
+            let place = self.model.read(cx).agent.list_place();
+            self.navigation_mut().restore_position(place);
+        }
     }
 
     /// Sends a failed turn's message again, as the person would: the same
@@ -2254,6 +2279,7 @@ impl AgentSurface {
     /// it, if the surface holds it. A working turn keeps going behind it.
     pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_place(Some(window), cx);
+        self.remember_list(Some(window), cx);
         log::info!("SHELL agent-surface up=false");
         self.drop_lightbox_image(Some(window), cx);
         for (_, old) in self.quotes.thumb_cache.borrow_mut().drain() {

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+from desktop_session import canvas_fraction, frames_differ
+
+
+LAYOUTS = (('drawer', 360), ('drawer', 760), ('window', 1024))
+THEMES = ('dark', 'light')
+SWAY = """swaybg_command -
+xwayland disable
+output * mode 1280x960
+default_border none
+for_window [app_id="com.crowbaros.Agent"] floating enable, resize set width 1024 px height 760 px, move position center
+seat * hide_cursor 300
+"""
+
+
+def build():
+    command = ['cargo', 'build', '--locked', '-p', 'crowbaros-shell', '--features', 'gallery',
+               '--message-format=json-render-diagnostics']
+    result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+    for row in result.stdout.splitlines():
+        item = json.loads(row)
+        if item.get('executable') and item['target']['name'] == 'crowbaros-shell':
+            return item['executable']
+    raise RuntimeError('Cargo did not report the shell binary')
+
+
+@contextmanager
+def process(args, env, log):
+    with subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT) as child:
+        try:
+            yield child
+        finally:
+            child.terminate()
+            try:
+                child.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                child.kill()
+
+
+def wait_for(child, label, probe):
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        if child.poll() is not None:
+            raise RuntimeError(f'{child.args[0]} exited before {label}')
+        result = probe()
+        if result:
+            return result
+        time.sleep(0.1)
+    raise TimeoutError(label)
+
+
+@contextmanager
+def display(log):
+    with tempfile.TemporaryDirectory(prefix='drawer-') as tmp:
+        root = Path(tmp)
+        config = root / 'sway.conf'
+        config.write_text(SWAY)
+        env = dict(PATH=os.environ['PATH'], HOME=tmp, LC_ALL='C.UTF-8', XDG_RUNTIME_DIR=tmp,
+                   DBUS_SESSION_BUS_ADDRESS='unix:path=' + tmp + '/no-bus',
+                   WLR_RENDERER='pixman', WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1',
+                   WLR_LIBINPUT_NO_DEVICES='1', LIBGL_ALWAYS_SOFTWARE='1')
+        with process(['sway', '-c', str(config)], env, log) as sway:
+            def socket(pattern):
+                return wait_for(sway, pattern, lambda: next((f for f in root.glob(pattern) if f.is_socket()), None))
+
+            env['WAYLAND_DISPLAY'] = socket('wayland-*').name
+            env['SWAYSOCK'] = str(socket('sway-ipc*'))
+            yield env
+
+
+def changed_frame(ppm, width, height, theme, previous):
+    stride = width * 3
+    header = f'P6\n{width} {height}\n255\n'.encode()
+    if not ppm.startswith(header) or len(ppm) != len(header) + stride * height:
+        raise ValueError('Expected a complete RGB image from grim')
+    rows = [ppm[i:i + stride] for i in range(len(header), len(ppm), stride)]
+    if previous is None:
+        return rows if canvas_fraction(rows, theme) > 0.25 else None
+    return rows if frames_differ(previous, rows, channels=8000) else None
+
+
+def exercise(binary, theme, place, width, env, log, directory, start):
+    window = place == 'window'
+    left, top, height = (128, 100, 760) if window else (1280 - width, 0, 960)
+    area = f'{left},{top} {width}x{height}'
+    grab = ['grim', '-g', area]
+    command = [binary, '--drawer-gallery', 'project-list', '--theme', theme, '--width', str(width), '--place', place]
+
+    def run(*args):
+        return subprocess.run(args, env=env, check=True, stdout=subprocess.PIPE, stderr=log, timeout=8).stdout
+
+    with process(command, env, log) as gallery:
+        previous = None
+
+        def capture(number, name):
+            nonlocal previous
+            candidate = None
+
+            def settled():
+                nonlocal candidate
+                pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous)
+                ready = pixels is not None and candidate == pixels
+                candidate = pixels
+                return pixels if ready else None
+
+            previous = wait_for(gallery, f'{theme} {width} {name}', settled)
+            path = directory / f'{start + number:02}-{theme}-{place}-{width}-{name}.png'
+            run(*grab, str(path))
+            print(path.name, flush=True)
+
+        capture(0, 'folded')
+        run('swaymsg', 'seat', 'seat0', 'cursor', 'set', str(left + 62), str(top + 72))
+        run('swaymsg', 'seat', 'seat0', 'cursor', 'press', 'button1')
+        run('swaymsg', 'seat', 'seat0', 'cursor', 'release', 'button1')
+        run('wtype', '-s', '200', '-M', 'ctrl', '-s', '80', '-k', 'l', '-m', 'ctrl', '-s', '250', '-k', 'Right')
+        capture(1, 'expanded')
+        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 6), '-k', 'Right')
+        capture(2, 'details')
+        run('wtype', '-s', '200', '-M', 'ctrl', '-M', 'shift', '-s', '80', '-k', 'l', '-m', 'shift', '-m', 'ctrl')
+        capture(3, 'chooser')
+        run('wtype', '-s', '200', '-k', 'Escape', '-s', '200', '-M', 'ctrl', '-s', '80', '-k', 'l', '-m', 'ctrl',
+            '-s', '250', *(['-k', 'Down', '-s', '80'] * 4), '-k', 'Return', '-s', '200', '.')
+        capture(4, 'draft')
+
+
+def main():
+    for program in ('sway', 'swaymsg', 'wtype', 'grim'):
+        if not shutil.which(program):
+            raise SystemExit(f'The project gallery needs {program} on PATH')
+    binary = build()
+    directory = Path('.lab') / time.strftime('project-gallery-%Y%m%d-%H%M%S')
+    directory.mkdir(parents=True)
+    print(directory.resolve(), flush=True)
+    with (directory / 'gallery.log').open('w') as log, display(log) as env:
+        start = 1
+        for theme in THEMES:
+            for place, width in LAYOUTS:
+                exercise(binary, theme, place, width, env, log, directory, start)
+                start += 5
+
+
+if __name__ == '__main__':
+    main()

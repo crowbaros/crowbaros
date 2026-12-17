@@ -554,6 +554,8 @@ mod tests {
             effort: None,
             mode: None,
             waiting: false,
+            pending: Vec::new(),
+            queued: false,
             subagents: 0,
             started: 1,
             updated: 1,

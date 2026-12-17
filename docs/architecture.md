@@ -951,6 +951,14 @@ today from the deliveries that establish these guarantees.
   bounded result with the turn. Edits by other writers count too.
   The drawer asks for [the file list and individual diffs](../lever/README.md#read-changes)
   separately. Lever checks the thread's current project on every read.
+- **A request belongs to one turn.** The surface list carries a
+  `RequestLink` with the owning thread, turn, request ID and whether
+  this is a Share. Use the same link from any entry point, including
+  for attached work. Lever checks it against live requests before
+  [opening the record](../lever/README.md#open-request). The shell
+  checks that the person still wants that link and the record still
+  contains the waiting request before changing selection or focus.
+  A list update alone never summons the drawer.
 - **Check access before returning history.** Apply one visibility decision
   to lists, counts, snippets, direct reads, links, search and handoffs.
   A person's search can find their Side threads. General Agent discovery

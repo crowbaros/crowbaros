@@ -8,7 +8,7 @@ from scenarios.agent_threads import StubModelSession
 DRAFT = 'please\nshow-markdown'
 
 
-def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50):
+def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, chooser=False):
     name = 'drawer-' + stage
     candidate = None
 
@@ -21,7 +21,10 @@ def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50):
         right = [row[853 * 3:] for row in rows[24:]]
         canvas = canvas_fraction(right, 'dark')
         visible = min_canvas < canvas < 0.99 if terminal is None else canvas < 0.01
-        if not visible or (previous is not None and not frames_differ(previous, right, channels=1500)):
+        if chooser:
+            visible = StubModelSession.control(session.agent_view(), 'close-waiting') is not None
+        channels = 300 if chooser else 1500
+        if not visible or (previous is not None and not frames_differ(previous, right, channels=channels)):
             candidate = None
             return None
         settled = candidate is not None and not frames_differ(candidate, right)
@@ -136,6 +139,18 @@ else:
 
 def saved_projects(projects):
     return {p['primary']: (p['id'], p['name'], p.get('folders', [])) for p in projects}
+
+
+def expand_project(stub, project):
+    session = stub.session
+    heading = 'project-heading:' + project
+    details = 'project-details:' + project
+    view = session.wait('the list shows the saved project heading',
+                        lambda: (v := session.agent_view()) and v['state']['list_view']
+                        and stub.control(v, heading) and stub.control(v, 'new-thread-in:' + project) and v)
+    if not stub.control(view, details):
+        stub.click_control(heading, click=session.click)
+        session.wait('the project reveals its folder and rows', lambda: stub.control(session.agent_view(), details))
 
 
 def exercise_projects(stub, first):
@@ -363,6 +378,7 @@ def exercise(stub):
     session.check('reopening and closing the thread sends no further message',
                   sum(r['has_tools'] for r in stub.stub_requests()) == 1)
     exercise_project_starts(stub, terminal)
+    exercise_project_requests(stub, terminal)
 
 
 def send_and_reopen(stub, draft):
@@ -551,8 +567,23 @@ def exercise_project_starts(stub, terminal):
                           tid not in messages and any(t['thread'] == original and t.get('working')
                                                       for t in done['state']['threads']))
             messages[tid] = message
-        listing()
+        folded = listing()
+        session.check('the folded heading hides its threads without hiding Stop all',
+                      not stub.control(folded, 'thread:' + original) and stub.control(folded, 'stop-all'))
         frame(session, '15-concurrent', min_canvas=0.30)
+        click('project-heading:' + project)
+        expanded = session.wait('the heading reveals all four independent threads and the original Stop',
+                                lambda: (v := session.agent_view()) and stub.control(v, 'stop-thread:' + original)
+                                and all(stub.control(v, 'thread:' + tid) for tid in messages) and v)
+        row = stub.control(expanded, 'thread:' + original)
+        stop = stub.control(expanded, 'stop-thread:' + original)
+        details = stub.control(expanded, 'thread-details:' + original)
+        session.check('the compact row leaves room for Stop and details',
+                      row['h'] <= 32 and row['x'] + row['w'] <= stop['x']
+                      and details and stop['x'] + stop['w'] <= details['x'])
+        click('thread-details:' + original)
+        frame(session, '15a-expanded', min_canvas=0.24)
+        click('thread-details:' + original)
         click('thread:' + original)
         session.wait('the original turn is still active',
                      lambda: (v := session.agent_view()) and v['state']['thread'] == original and stub.control(v, 'stop'))
@@ -562,6 +593,10 @@ def exercise_project_starts(stub, terminal):
     session.check('all four starts reached the Model once each with separate messages',
                   separate_starts(stub.stub_requests(), messages.values()))
     frame(session, '16-complete')
+    session.key('ctrl', 'l')
+    session.wait('the project remains expanded on returning to the list',
+                 lambda: stub.control(session.agent_view(), 'project-details:' + project))
+    click('project-heading:' + project)
     listing()
     click('new-thread')
     draft(None, models=('stub/stub-1',))
@@ -581,3 +616,141 @@ def exercise_project_starts(stub, terminal):
                      lambda: any(t['thread'] not in before and t.get('cwd') == folder and t.get('project') == membership
                                  and not t.get('project_choices') for t in session.agent_view()['state']['threads']))
     frame(session, '18-closed', terminal=terminal)
+
+
+def waiting_links(view):
+    return [request['link'] for row in view['state']['threads'] if row.get('waiting') and not row.get('archived')
+            for request in row.get('pending', []) if request['link']['thread'] == row['thread']]
+
+
+def waiting_control(link):
+    kind = 'share' if link.get('share') else 'request'
+    return f"waiting:{link['thread']}:{link['turn']}:{kind}:{link['request']}"
+
+
+def exercise_project_requests(stub, terminal):
+    session = stub.session
+    root = stub.tmp + '/Folders'
+    repo = root + '/CrowbarOS'
+    book = root + '/Manuscript'
+    catalog = saved_projects(stub.lever_surface({'op': 'projects'})['projects'])
+
+    def click(control):
+        stub.click_control(control, click=session.click)
+
+    def send(folder, chapter):
+        message = 'project-request ' + chapter
+        project = catalog[folder][0]
+        sent = stub.lever_surface({'op': 'send', 'cwd': folder, 'project': project, 'text': message,
+                                   'model': 'stub/stub-1', 'mode': 'ask-first'})
+        session.check('Lever started a separate Ask first thread', sent.get('reply') == 'sent')
+        thread = sent['thread']
+
+        def waiting():
+            view = session.agent_view()
+            rows = [t for t in view['state']['threads'] if t['thread'] == thread and t.get('project') == project
+                    and t['cwd'] == folder and t.get('waiting')]
+            links = [link for link in waiting_links(view) if link['thread'] == thread]
+            return rows and len(links) == 1 and links[0]
+
+        return session.wait('the new thread asks for its chapter check', waiting, timeout=45)
+
+    def in_draft(text):
+        return session.wait('the original draft has the keyboard and keeps its text',
+                            lambda: (v := session.agent_view()) and v['drawer_up'] and stub.control(v, 'send')
+                            and not v['state'].get('thread') and not v['state']['list_view'] and v['draft'] == text and v)
+
+    def at_request(link):
+        return session.wait('only the selected owner opens at its own command',
+                            lambda: (v := session.agent_view()) and v['state'].get('thread') == link['thread']
+                            and not stub.control(v, 'close-waiting') and stub.control(v, 'request-back')
+                            and (request := stub.waiting_request(v)) and request['request'] == link['request']
+                            and request['detail'] == 'echo PROJECT_REQUEST_OK'
+                            and stub.control(v, 'answer:' + link['request'] + ':once') and v)
+
+    def choices(first, second):
+        return session.wait('both requests have separate controls in the chooser',
+                            lambda: (v := session.agent_view()) and stub.control(v, 'close-waiting')
+                            and all(stub.control(v, waiting_control(link)) for link in (first, second)) and v)
+
+    first = send(repo, 'first')
+    second = send(book, 'second')
+    hidden = session.agent_view()
+    session.check('two requests in folded work leave the drawer down and the terminal focused',
+                  first['thread'] != second['thread'] and len(waiting_links(hidden)) == 2
+                  and hidden['state']['mark'] == 'waiting' and not hidden['drawer_up']
+                  and session.snapshot()['active']['address'] == terminal)
+    frame(session, '19-waiting-away', terminal=terminal)
+    session.key('meta_l', 'spc')
+    session.wait('the drawer opens by request', lambda: session.agent_view()['drawer_up'])
+    session.key('ctrl', 'n')
+    in_draft('')
+    text = 'Keep these notes'
+    session.type(text)
+    in_draft(text)
+    session.key('ctrl', 'l')
+    listed = session.wait('the list offers both folded project counts, the global count and Stop all',
+                          lambda: (v := session.agent_view()) and v['state']['list_view']
+                          and stub.control(v, 'waiting') and stub.control(v, 'stop-all')
+                          and all(stub.control(v, 'project-waiting:' + catalog[path][0])
+                                  for path in (repo, book)) and v)
+    session.check('neither project had to unfold to reveal its waiting work',
+                  len(waiting_links(listed)) == 2 and not any(stub.control(listed, 'thread:' + link['thread'])
+                                                              for link in (first, second)))
+    folded = frame(session, '20-folded-requests', min_canvas=0.28)
+    click('waiting')
+    choices(first, second)
+    frame(session, '21-choose-request', previous=folded, chooser=True)
+    click(waiting_control(second))
+    at_request(second)
+    frame(session, '22-selected-request', min_canvas=0.24)
+    click('answer:' + second['request'] + ':once')
+    answered = session.wait('only the chosen chapter check finishes',
+                            lambda: (v := session.agent_view()) and v['state'].get('thread') == second['thread']
+                            and len(v['state']['turns']) == 1 and (turn := v['state']['turns'][0])
+                            and turn['state']['kind'] == 'done' and waiting_links(v) == [first] and turn, timeout=45)
+    session.check('the selected thread alone has the command result',
+                  answered['message'] == 'project-request second' and 'PROJECT_REQUEST_OK' in answered['answer']
+                  and sum('PROJECT_REQUEST_OK' in (entry.get('tool_output') or '')
+                          for entry in stub.stub_requests()) == 1)
+    click('request-back')
+    in_draft(text)
+    session.type(' here')
+    text += ' here'
+    in_draft(text)
+    session.key('ctrl', 'shift', 'l')
+    at_request(first)
+    frame(session, '23-one-request', min_canvas=0.24)
+    session.key('alt', 'left')
+    in_draft(text)
+    withdrawn = send(book, 'withdrawn')
+    session.key('ctrl', 'shift', 'l')
+    picker = choices(first, withdrawn)
+    target = stub.control(picker, waiting_control(withdrawn))
+    session.key('home' if target['y'] < stub.control(picker, waiting_control(first))['y'] else 'end')
+    selected = frame(session, '24-before-withdrawal', chooser=True)
+    stopped = stub.lever_surface({'op': 'stop', 'thread': withdrawn['thread'], 'turn': withdrawn['turn']})
+    session.check('Lever accepted Stop for the selected request', stopped.get('reply') == 'ok')
+    session.wait('withdrawal leaves the same chooser open and the other request waiting',
+                 lambda: (v := session.agent_view()) and waiting_links(v) == [first]
+                 and stub.control(v, waiting_control(withdrawn)) and stub.control(v, 'close-waiting'))
+    session.key('ret')
+    frame(session, '25-withdrawn', previous=selected, chooser=True)
+    choices(first, withdrawn)
+    session.key('esc')
+    in_draft(text)
+    session.type(' too')
+    in_draft(text + ' too')
+    frame(session, '26-returned')
+    session.key('ctrl', 'l')
+    click('project-heading:' + catalog[repo][0])
+    click('stop-thread:' + first['thread'])
+    session.wait('Stop in the list ends the remaining thread without opening it',
+                 lambda: (v := session.agent_view()) and v['state']['list_view'] and not waiting_links(v)
+                 and not stub.control(v, 'waiting') and not stub.control(v, 'stop-thread:' + first['thread'])
+                 and any(t['thread'] == first['thread'] and t['state'] == 'stopped' for t in v['state']['threads']))
+    frame(session, '27-stopped', min_canvas=0.28)
+    click('close')
+    session.wait('the terminal regains focus after the last request',
+                 lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
+    frame(session, '28-closed', terminal=terminal)

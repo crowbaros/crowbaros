@@ -423,7 +423,9 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => {
-                    self.share_cards().answer_fell_through(&ctx.request_id);
+                    effects
+                        .broadcasts
+                        .extend(self.share_cards().restore_answer(&ctx.request_id));
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_reply_for_request(
@@ -614,7 +616,9 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => {
-                    self.share_cards().answer_fell_through(&ctx.request_id);
+                    effects
+                        .broadcasts
+                        .extend(self.share_cards().restore_answer(&ctx.request_id));
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_reply_for_request(

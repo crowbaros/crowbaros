@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::CloneJob;
-use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
+use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary, RequestLink, TaskParent, TaskSummary, TurnOrigin};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -94,6 +94,10 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    RequestSource {
+        link: RequestLink,
+        source: Option<Box<ResumedThread>>,
+    },
     ReviewEvidence {
         thread: String,
         evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
@@ -379,6 +383,8 @@ pub(crate) enum AgentCommand {
         thread: String,
         before: u64,
     },
+    OpenRequest(RequestLink),
+    RememberThread(String),
     Select {
         thread: Option<String>,
     },

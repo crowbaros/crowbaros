@@ -5,6 +5,7 @@ use super::super::types::{
 };
 use super::AgentState;
 use crowbar_protocol::lever::{InstanceState, ThreadSummary, TurnOrigin};
+use std::sync::Arc;
 
 impl AgentState {
     pub(crate) fn sign_in_launched(&self) -> bool {
@@ -111,12 +112,12 @@ impl AgentState {
         }
         if let Some(removed) = removed {
             let removed: std::collections::HashSet<_> = removed.into_iter().collect();
-            self.threads
-                .retain(|t| !removed.contains(&t.thread) && !updated.contains_key(t.thread.as_str()));
-            self.threads.extend(threads);
-            self.threads.sort_by_key(|t| std::cmp::Reverse((t.updated, t.order)));
+            let list = Arc::make_mut(&mut self.threads);
+            list.retain(|t| !removed.contains(&t.thread) && !updated.contains_key(t.thread.as_str()));
+            list.extend(threads);
+            list.sort_by_key(|t| std::cmp::Reverse((t.updated, t.order)));
         } else {
-            self.threads = threads;
+            self.threads = Arc::new(threads);
         }
         self.list_received = true;
         if (finished || ended) && !drawer_up && !self.threads.iter().any(|t| t.working || t.waiting) {
@@ -135,7 +136,8 @@ impl AgentState {
             } => self.update_threads(threads, Some(removed), finished, drawer_up),
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
-            AgentEvent::Changes { .. }
+            AgentEvent::RequestSource { .. }
+            | AgentEvent::Changes { .. }
             | AgentEvent::ReviewEvidence { .. }
             | AgentEvent::DraftStorage { .. }
             | AgentEvent::DraftResolved { .. } => false,
@@ -162,8 +164,8 @@ impl AgentState {
                     self.error = warning;
                 }
                 if deleted {
-                    self.threads.retain(|t| t.thread != thread);
-                } else if let Some(t) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                    Arc::make_mut(&mut self.threads).retain(|t| t.thread != thread);
+                } else if let Some(t) = Arc::make_mut(&mut self.threads).iter_mut().find(|t| t.thread == thread) {
                     t.archived = true;
                 }
                 if self.thread.as_deref() == Some(&thread) {
@@ -705,7 +707,7 @@ impl AgentState {
                 pending_move,
             } => {
                 let mut changed = false;
-                if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                if let Some(summary) = Arc::make_mut(&mut self.threads).iter_mut().find(|t| t.thread == thread) {
                     if let Some(ref title_val) = title
                         && summary.title != *title_val
                     {
@@ -823,7 +825,7 @@ impl AgentState {
             AgentEvent::ProjectMade { thread, cwd, .. } => {
                 self.loading = false;
                 self.error = None;
-                if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                if let Some(summary) = Arc::make_mut(&mut self.threads).iter_mut().find(|t| t.thread == thread) {
                     summary.cwd.clone_from(&cwd);
                 }
                 if self.thread.as_deref() == Some(thread.as_str()) {
@@ -1035,7 +1037,7 @@ impl AgentState {
                 mode,
             } => {
                 let mut changed = false;
-                if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                if let Some(summary) = Arc::make_mut(&mut self.threads).iter_mut().find(|t| t.thread == thread) {
                     if summary.model.as_deref() != Some(model.as_str()) {
                         summary.model = Some(model.clone());
                         changed = true;
