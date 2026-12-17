@@ -164,6 +164,33 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
 }
 
 #[test]
+fn a_plain_launch_repeats_the_agents_acceptance_receipt_even_when_the_harness_cannot_start() {
+    let dir = TempDir::new();
+    let desk = dir.0.join("desk");
+    let program = dir.0.join("interpreter");
+    fs::create_dir(&desk).unwrap();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", &program).unwrap();
+    let mut instance = codex_instance("desk", "Desk", &desk);
+    instance["program"] = json!(program);
+    let (_lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
+    let check = call(&mut peer, request(json!({"plain_talk":true, "instance":"desk"})));
+    assert_eq!(check["reply"], "thread-launched", "{check}");
+    fs::remove_file(&program).unwrap();
+    let plain = launch(json!({"plain_talk":true, "instance":"desk", "message":"Read this", "request_id":"first"}));
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([plain, plain]));
+    let results = tool_results(&mut peer, &parent, turn);
+    let receipt = &results["replies"][0];
+    let id = receipt["thread_id"].as_str().expect("accepted launch");
+    let stored = resume(&mut peer, id);
+    assert_eq!(stored["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(stored["turns"][0]["state"], "failed", "{stored}");
+    assert_eq!(receipt, &results["replies"][1]);
+    assert_eq!(receipt["state"], "working");
+    assert_eq!(list(&mut peer).len(), 3);
+}
+
+#[test]
 fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_project() {
     let dir = TempDir::new();
     fs::create_dir(dir.0.join("lever-home")).unwrap();

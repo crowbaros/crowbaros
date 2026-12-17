@@ -9,6 +9,12 @@ fn digest(request: &LaunchThread) -> Result<[u8; 32], String> {
     Ok(Sha256::digest(bytes).into())
 }
 
+impl LaunchRecord<'_> {
+    pub(crate) fn reports_turn_state(source: Option<&str>, project: Option<&str>) -> bool {
+        source.is_none() || project.is_some()
+    }
+}
+
 impl Store {
     pub(crate) fn pending_launch_folder(
         &self,
@@ -113,7 +119,7 @@ impl Store {
         };
         if receipt.turn.is_some() {
             let state = state.ok_or_else(|| ProjectError::Storage("The first turn is missing.".into()))?;
-            if source.is_none() || project.is_some() {
+            if LaunchRecord::reports_turn_state(source, project) {
                 receipt.state = ThreadState::from(state);
             }
         }

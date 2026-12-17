@@ -134,7 +134,9 @@ impl Service {
                 },
             };
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
-            if let Ok(Some((1, state, _))) = self.recorded().latest_turn(thread) {
+            if LaunchRecord::reports_turn_state(record.source.map(|(id, _)| id), receipt.project_id.as_deref())
+                && let Ok(Some((1, state, _))) = self.recorded().latest_turn(thread)
+            {
                 receipt.state = (&state).into();
             }
         }
