@@ -273,6 +273,9 @@ for line in sys.stdin:
                 send(id=i, result={"data": [{"id": sid, "cwd": "/tmp", "source": "cli",
                                              "name": "In a terminal", "updatedAt": 200 if (home/"new-turn").exists() else 100}]})
             continue
+        if review and not forks and params["includedThreadIds"] != [sid]:
+            send(id=i, error={"code": -32601, "message": "No fork support"})
+            continue
         if forks and params["includedThreadIds"] != [sid]:
             assert params["currentAccountOnly"]
             [source] = params["includedThreadIds"]

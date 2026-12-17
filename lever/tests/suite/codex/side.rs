@@ -241,3 +241,98 @@ fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
     }
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Question\n");
 }
+
+#[test]
+fn a_project_side_stays_in_the_chosen_folder_and_has_no_task_return() {
+    let dir = TempDir::new();
+    let folder = dir.0.join("Book");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    std::fs::write(dir.0.join("workspace"), "example").unwrap();
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
+    let project = call(&mut drawer, json!({"op":"open-project","path":folder}))["project"].clone();
+    assert!(project.is_string());
+    let sent = call(
+        &mut person,
+        json!({"op":"send","instance":"fixture","text":"Opening","cwd":folder}),
+    );
+    let parent = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut person, parent, 1)), "answered");
+    let project_of = |peer: &mut UnixStream, thread: &str| {
+        call(peer, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["thread"] == thread)
+            .unwrap()["project"]
+            .clone()
+    };
+    crate::common::wait_until("the parent to join its project", || {
+        project_of(&mut drawer, parent) == project
+    });
+    call(&mut drawer, json!({"op":"instances"}));
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":folder}));
+    let mut ask = request(parent, 1, "Which edition?");
+    ask["source"]["cwd"] = json!(folder);
+    assert_eq!(call(&mut drawer, ask.clone())["code"], "refused");
+    assert!(!dir.0.join("review-opened").exists());
+    ask["source"]["project"] = project.clone();
+    let reply = call(&mut drawer, ask);
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let child = reply["thread"].as_str().unwrap();
+    let events = turn_events(&mut drawer, child, 1);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    let saved = resume(&mut drawer, child);
+    assert_eq!(project_of(&mut drawer, child), project);
+    assert_eq!(saved["cwd"], json!(folder));
+    assert_eq!(saved["side"]["context"], "handoff");
+    assert_eq!(saved["mode"], "read-only+never");
+    assert_eq!(resume(&mut person, parent)["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(&mut drawer, json!({"op":"tasks","thread":parent}))["tasks"],
+        json!([])
+    );
+}
+
+#[test]
+fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
+    let dir = TempDir::new();
+    let (lever, mut drawer, parent) = setup(&dir.0);
+    let mut person = handshake(&lever.person);
+    let (_, turn) = send(&mut person, Some(&parent), "tighten");
+    assert_eq!(text_of(&turn_events(&mut person, &parent, turn)), "after settings");
+    assert_eq!(resume(&mut drawer, &parent)["mode"], "read-only");
+    let refused = call(&mut drawer, request(&parent, 1, "Withheld question"));
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(refused["request"], format!("{:032x}", 1));
+    assert_eq!(
+        call(&mut drawer, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!dir.0.join("review-opened").exists());
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn stopping_an_idle_parent_during_access_checks_never_delivers_the_pending_side_prompt() {
+    let dir = TempDir::new();
+    let (lever, mut drawer, parent) = setup(&dir.0);
+    let mut person = handshake(&lever.person);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let child = ask(&mut drawer, &parent, 1, "Withheld question");
+    crate::common::wait_until("checking Side tools", || dir.0.join("checking-review").exists());
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    std::fs::remove_file(hold).unwrap();
+    crate::common::wait_until("the attached Side to stop", || {
+        resume(&mut person, &child)["turns"][0]["state"] == "stopped"
+    });
+    assert_eq!(resume(&mut person, &parent)["turns"][0]["state"], "done");
+    assert_eq!(resume(&mut person, &child)["side"]["context"], "checking");
+    assert!(!dir.0.join("reviews").exists());
+}
