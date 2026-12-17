@@ -397,15 +397,15 @@ impl Service {
         self.slot_is_stale(&HarnessKey::Thread(thread.into()))
     }
 
-    pub fn expire_steer(&mut self, steer: u64) {
-        let Some(mut pending) = self.turns.take_pending_steer(steer) else {
-            panic!("expected a pending steer");
-        };
-        let super::SendCaller::Action { deadline, .. } = &mut pending.caller else {
-            panic!("expected a thread action");
-        };
-        *deadline = std::time::Instant::now();
-        self.turns.push_pending_steer(pending);
+    pub fn answer_steer_after(
+        &mut self,
+        steer: u64,
+        taken: Result<(), String>,
+        elapsed: Duration,
+        log: &mut Log,
+    ) -> Effects {
+        self.steer_answered(steer, taken, std::time::Instant::now() + elapsed, log)
+            .into()
     }
 
     pub fn check_steers_after(&mut self, elapsed: Duration, log: &mut Log) -> Effects {

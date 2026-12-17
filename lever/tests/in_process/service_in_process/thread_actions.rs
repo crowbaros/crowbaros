@@ -419,9 +419,9 @@ fn an_answer_after_the_steering_deadline_is_uncertain_even_before_the_timeout_sw
             let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
                 unreachable!()
             };
-            pair.service.expire_steer(steer);
-            pair.harness.push_event(HarnessEvent::SteerAnswered { steer, taken });
-            let outcome = pair.service.on_harness_readable(&mut pair.log);
+            let outcome = pair
+                .service
+                .answer_steer_after(steer, taken, Duration::from_secs(180), &mut pair.log);
             assert_eq!(outcome.replies.len(), 1);
             let reply = &outcome.replies[0];
             assert_eq!(reply.peer_id, TOOL);

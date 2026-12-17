@@ -7,8 +7,8 @@ use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, PeerReply, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event,
-    thread_moved, unix_now,
+    Broadcast, PeerReply, act_event, queued_event, request_event, store_failed, subagent_act_event,
+    subagent_text_event, text_event, thread_moved, unix_now,
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
@@ -1180,6 +1180,36 @@ impl<'a> Recorder<'a> {
         self.store.insert_queued(message)
     }
 
+    fn drop_caller_queue(&mut self, caller: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        for (thread, ids) in self.turns.release_caller_queue(caller, turn) {
+            let waiting = match self.store.queued_of(&thread, false) {
+                Ok(waiting) => waiting,
+                Err(error) => {
+                    store_failed(log, &error);
+                    continue;
+                }
+            };
+            for (behind, mut queued) in waiting {
+                if !queued.requires_caller || !ids.contains(&queued.id) {
+                    continue;
+                }
+                match self.settle_steer(&thread, &queued, &QueuedState::Dropped) {
+                    Ok(true) => {
+                        queued.state = QueuedState::Dropped;
+                        events.push(Broadcast {
+                            thread_id: thread.clone(),
+                            message: queued_event(&thread, behind, &queued),
+                        });
+                    }
+                    Ok(false) => {}
+                    Err(error) => store_failed(log, &error),
+                }
+            }
+        }
+        events
+    }
+
     pub(super) fn settle_steer(
         &mut self,
         thread_id: &str,
@@ -1565,7 +1595,7 @@ impl<'a> Recorder<'a> {
         state: TurnState,
         error: Option<&str>,
         log: &mut Log,
-    ) {
+    ) -> Vec<Broadcast> {
         // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
         if matches!(state, TurnState::Done | TurnState::Failed)
             && self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
@@ -1584,6 +1614,7 @@ impl<'a> Recorder<'a> {
                 self.journal.keep_task_ending(thread_id.into(), turn, true);
             }
         }
+        self.drop_caller_queue(thread_id, turn, log)
     }
 
     /// Writes what is left of what a subagent said, but for `exclude_role`,

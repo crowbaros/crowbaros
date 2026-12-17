@@ -2400,8 +2400,7 @@ impl Service {
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
         self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
-        self.record().turn_ended(thread_id, turn, state, error, log);
-        broadcasts.extend(self.drop_caller_queue(thread_id, turn, log));
+        broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
         broadcasts
     }
 

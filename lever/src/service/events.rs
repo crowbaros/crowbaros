@@ -119,7 +119,9 @@ impl Service {
                 Effects::default()
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
-            HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
+            HarnessEvent::SteerAnswered { steer, taken } => {
+                self.steer_answered(steer, taken, std::time::Instant::now(), log)
+            }
             HarnessEvent::SteerUncertain { steer } => self.steer_uncertain(steer, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),

@@ -777,36 +777,6 @@ impl Service {
         }
     }
 
-    pub(super) fn drop_caller_queue(&mut self, caller: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        let mut events = Vec::new();
-        for (thread, ids) in self.turns.release_caller_queue(caller, turn) {
-            let waiting = match self.recorded().queued(&thread) {
-                Ok(waiting) => waiting,
-                Err(error) => {
-                    store_failed(log, &error);
-                    continue;
-                }
-            };
-            for (behind, mut queued) in waiting {
-                if !queued.requires_caller || !ids.contains(&queued.id) {
-                    continue;
-                }
-                match self.record().settle_steer(&thread, &queued, &QueuedState::Dropped) {
-                    Ok(true) => {
-                        queued.state = QueuedState::Dropped;
-                        events.push(Broadcast {
-                            thread_id: thread.clone(),
-                            message: queued_event(&thread, behind, &queued),
-                        });
-                    }
-                    Ok(false) => {}
-                    Err(error) => store_failed(log, &error),
-                }
-            }
-        }
-        events
-    }
-
     /// Drops what waits behind a thread's turn, or all it has waiting, and
     /// tells who watches the thread.
     pub(super) fn drop_queued(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
@@ -892,11 +862,17 @@ impl Service {
     /// The harness answered a message steered into a turn. One it took is
     /// kept with its turn, at the place in the answer it came to, and told
     /// to who watches the thread; one it did not take is queued behind it.
-    pub(super) fn steer_answered(&mut self, steer: u64, taken: Result<(), String>, log: &mut Log) -> Effects {
+    pub(super) fn steer_answered(
+        &mut self,
+        steer: u64,
+        taken: Result<(), String>,
+        now: Instant,
+        log: &mut Log,
+    ) -> Effects {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
             return Effects::default();
         };
-        if pending.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+        if pending.deadline().is_some_and(|deadline| deadline <= now) {
             return self.stop_action_steer(pending, log);
         }
         if taken.is_err() {
