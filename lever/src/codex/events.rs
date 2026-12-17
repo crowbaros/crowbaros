@@ -678,7 +678,7 @@ impl Codex {
                     });
                 }
             }
-            Some(Work::Open { .. } | Work::Send { .. } | Work::CheckTask(_)) => {
+            Some(Work::Open { .. } | Work::Send { .. } | Work::CheckPrompt(_)) => {
                 let selected = if p.review.is_some() {
                     access.for_review(&p.cwd)?
                 } else if self.unsaved {
@@ -686,12 +686,18 @@ impl Codex {
                 } else {
                     access.select(&p.requested, &p.cwd)?
                 };
-                if let Some(Work::CheckTask(turn)) = p.work {
+                if let Some(launch) = &p.launch
+                    && (launch.mode != selected.id()
+                        || launch.configured_access && launch.mode != selected.configured_id())
+                {
+                    return Err("Codex access changed before launch. Check the folder and choose access again.".into());
+                }
+                if let Some(Work::CheckPrompt(turn)) = p.work {
                     let session_id = p
                         .session
                         .clone()
                         .ok_or("The session ended before its access was checked.")?;
-                    if selected.id() != p.mode || !selected.covers_review() {
+                    if selected.id() != p.mode || p.launch.is_none() && !selected.covers_review() {
                         self.stop_for_access("The session's access changed before the task evidence could be sent.");
                         return Ok(());
                     }
@@ -701,21 +707,15 @@ impl Codex {
                         mode: selected.id(),
                         configured: selected.configured_id(),
                     });
-                    p.checked_task = Some((session_id.clone(), turn));
+                    p.checked_prompt = Some((session_id.clone(), turn));
                     p.access = Some(selected);
                     p.work = None;
-                    p.events.push(Event::TaskAccessReady {
+                    p.events.push(Event::PromptAccessReady {
                         thread_id: p.thread.clone(),
                         session_id,
                         turn,
                     });
                     return Ok(());
-                }
-                if let Some(launch) = &p.launch
-                    && (launch.mode != selected.id()
-                        || launch.configured_access && launch.mode != selected.configured_id())
-                {
-                    return Err("Codex access changed before launch. Check the folder and choose access again.".into());
                 }
                 p.mode = selected.id();
                 p.access = Some(selected);

@@ -104,7 +104,7 @@ impl Service {
                 }
                 effects
             }
-            HarnessEvent::TaskAccessReady {
+            HarnessEvent::PromptAccessReady {
                 thread_id,
                 session_id,
                 turn,
@@ -112,7 +112,7 @@ impl Service {
                 if key.thread_id() == Some(thread_id.as_str())
                     && let Some(active) = self.turns.working_turn_mut(&thread_id)
                     && active.turn == turn
-                    && matches!(&active.dispatch, TurnDispatch::WaitingForTaskAccess { session_id: expected } if expected == &session_id)
+                    && matches!(&active.dispatch, TurnDispatch::WaitingForPromptAccess { session_id: expected } if expected == &session_id)
                 {
                     active.dispatch = TurnDispatch::ReadyForFolderCheck;
                 }

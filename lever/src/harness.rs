@@ -428,7 +428,7 @@ pub enum HarnessEvent {
         mode: String,
         configured: String,
     },
-    TaskAccessReady {
+    PromptAccessReady {
         thread_id: String,
         session_id: String,
         turn: u64,
@@ -824,7 +824,7 @@ pub trait Harness {
 
     fn prepare_access(&mut self, _mode: &str, _launch: Option<LaunchSession>) {}
 
-    fn prepare_task_access(&mut self, _turn: u64) -> std::task::Poll<()> {
+    fn prepare_prompt_access(&mut self, _turn: u64) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
     }
 

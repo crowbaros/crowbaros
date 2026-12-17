@@ -762,37 +762,39 @@ fn a_list_watcher_sees_the_launch_and_stopping_the_source_leaves_it_running_unti
 
 #[test]
 fn a_folder_replaced_during_session_start_keeps_one_failed_receipt_and_sends_no_prompt() {
-    let dir = TempDir::new();
-    let book = dir.0.join("Book");
-    fs::create_dir(&book).unwrap();
-    fs::write(dir.0.join("record-parent"), "").unwrap();
-    fs::write(dir.0.join("hold-open"), "").unwrap();
-    let lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let project = open(&mut peer, &book);
-    let work = request(json!({"project":project,"instance":"fixture","message":"Do not send","request_id":"once"}));
-    let receipt = call(&mut peer, work.clone());
-    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
-    let id = receipt["thread_id"].as_str().unwrap();
-    wait_until("the destination session opening", || dir.0.join("opened").exists());
-    let old = dir.0.join("original");
-    fs::rename(&book, &old).unwrap();
-    fs::create_dir(&book).unwrap();
-    fs::remove_file(dir.0.join("hold-open")).unwrap();
-    wait_until("the withheld prompt", || {
-        resume(&mut peer, id)["turns"][0]["state"] != "working"
-    });
-    let record = resume(&mut peer, id);
-    assert_eq!(record["turns"][0]["state"], "failed", "{record}");
-    assert!(!dir.0.join("parent-prompts").exists());
-    assert_eq!(call(&mut peer, work.clone())["reply"], "error");
-    fs::remove_dir(&book).unwrap();
-    fs::rename(old, &book).unwrap();
-    let retry = call(&mut peer, work);
-    assert_eq!(retry["thread_id"], id, "{retry}");
-    assert_eq!(retry["state"], "failed");
-    assert_eq!(list(&mut peer).len(), 1);
-    assert!(!dir.0.join("parent-prompts").exists());
+    for (hold, marker) in [("hold-open", "opened"), ("hold-check", "checking-parent")] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        fs::write(dir.0.join(hold), "").unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let work = request(json!({"project":project,"instance":"fixture","message":"Do not send","request_id":"once"}));
+        let receipt = call(&mut peer, work.clone());
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        let id = receipt["thread_id"].as_str().unwrap();
+        wait_until(marker, || dir.0.join(marker).exists());
+        let old = dir.0.join("original");
+        fs::rename(&book, &old).unwrap();
+        fs::create_dir(&book).unwrap();
+        fs::remove_file(dir.0.join(hold)).unwrap();
+        wait_until("the withheld prompt", || {
+            resume(&mut peer, id)["turns"][0]["state"] != "working"
+        });
+        let record = resume(&mut peer, id);
+        assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+        assert!(!dir.0.join("parent-prompts").exists());
+        assert_eq!(call(&mut peer, work.clone())["reply"], "error");
+        fs::remove_dir(&book).unwrap();
+        fs::rename(old, &book).unwrap();
+        let retry = call(&mut peer, work);
+        assert_eq!(retry["thread_id"], id, "{retry}");
+        assert_eq!(retry["state"], "failed");
+        assert_eq!(list(&mut peer).len(), 1);
+        assert!(!dir.0.join("parent-prompts").exists());
+    }
 }
 
 #[test]

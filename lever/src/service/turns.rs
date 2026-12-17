@@ -41,7 +41,7 @@ pub(super) enum TaskContext {
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
-    WaitingForTaskAccess {
+    WaitingForPromptAccess {
         session_id: String,
     },
     ReadyForFolderCheck,
@@ -1513,7 +1513,7 @@ impl Service {
                 ended
             }
             TurnDispatch::WaitingForInit
-            | TurnDispatch::WaitingForTaskAccess { .. }
+            | TurnDispatch::WaitingForPromptAccess { .. }
             | TurnDispatch::ReadyForFolderCheck
             | TurnDispatch::CheckingFolder
             | TurnDispatch::WaitingForSession
@@ -1858,25 +1858,19 @@ impl Service {
         if self
             .turns
             .working_turn(thread_id)
-            .is_some_and(|a| a.task_context.is_some())
+            .is_some_and(|a| a.task_context.is_some() || a.launch.is_some())
         {
             let Some(harness) = self.thread_harness_mut(thread_id) else {
-                return self.fail_turn(thread_id, turn, "The parent session ended before the handoff.", log);
+                return self.fail_turn(thread_id, turn, "The session ended before sending the message.", log);
             };
-            let ready = harness.prepare_task_access(turn);
+            let ready = harness.prepare_prompt_access(turn);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = if ready.is_ready() {
                     TurnDispatch::ReadyForFolderCheck
                 } else {
-                    TurnDispatch::WaitingForTaskAccess { session_id }
+                    TurnDispatch::WaitingForPromptAccess { session_id }
                 };
             }
-            return Vec::new();
-        }
-        if let Some(active) = self.turns.working_turn_mut(thread_id)
-            && active.launch.is_some()
-        {
-            active.dispatch = TurnDispatch::ReadyForFolderCheck;
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)

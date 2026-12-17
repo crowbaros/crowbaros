@@ -101,7 +101,7 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
-    checked_task: Option<(String, u64)>,
+    checked_prompt: Option<(String, u64)>,
     launch: Option<LaunchSession>,
     initialized: bool,
     instance: String,
@@ -207,7 +207,7 @@ enum Work {
         servers: Vec<McpServerSpec>,
         recovered: bool,
     },
-    CheckTask(u64),
+    CheckPrompt(u64),
     Send {
         message: String,
         input: Value,
@@ -275,7 +275,7 @@ impl Protocol {
                 target,
                 result: Err(message),
             },
-            Some(Work::Open { turn, .. } | Work::CheckTask(turn)) => Event::SessionFailed {
+            Some(Work::Open { turn, .. } | Work::CheckPrompt(turn)) => Event::SessionFailed {
                 thread_id,
                 turn,
                 message,
@@ -455,9 +455,9 @@ impl Harness for Codex {
         };
         self.protocol.launch = launch;
     }
-    fn prepare_task_access(&mut self, turn: u64) -> std::task::Poll<()> {
-        self.protocol.checked_task = None;
-        self.protocol.work = Some(Work::CheckTask(turn));
+    fn prepare_prompt_access(&mut self, turn: u64) -> std::task::Poll<()> {
+        self.protocol.checked_prompt = None;
+        self.protocol.work = Some(Work::CheckPrompt(turn));
         self.config();
         std::task::Poll::Pending
     }
@@ -471,7 +471,7 @@ impl Harness for Codex {
         self.protocol.account.as_deref()
     }
     fn opening_session(&self) -> bool {
-        matches!(self.protocol.work, Some(Work::Open { .. } | Work::CheckTask(_)))
+        matches!(self.protocol.work, Some(Work::Open { .. } | Work::CheckPrompt(_)))
     }
     fn allows_fresh_fallback(&self) -> bool {
         false
@@ -525,7 +525,7 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
-        self.protocol.checked_task = None;
+        self.protocol.checked_prompt = None;
         self.protocol.loading = None;
         self.protocol.extras = Extras::default();
     }
@@ -573,16 +573,18 @@ impl Harness for Codex {
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();
-        let require_review_access = p
-            .checked_task
+        let checked = p
+            .checked_prompt
             .take()
             .is_some_and(|(sid, n)| sid == session && n == turn);
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
-            require_review_access,
+            require_review_access: checked && p.launch.is_none(),
         });
-        if p.review.is_some() || require_review_access {
+        if p.launch.is_some() && !checked {
+            p.fail("The launch session changed before sending.");
+        } else if p.review.is_some() || checked {
             if let Err(message) = self.submit() {
                 self.protocol.fail(&message);
             }
