@@ -568,17 +568,21 @@ impl Action {
 }
 
 impl Service {
-    pub(super) fn pending_thread_calls(&self) -> impl Iterator<Item = u64> + '_ {
-        self.mcp.actions.keys().copied().chain(
+    fn thread_action_slots(&self) -> impl Iterator<Item = Option<u64>> + '_ {
+        self.mcp.actions.keys().copied().map(Some).chain(
             self.turns
                 .pending_steers()
                 .filter(|pending| matches!(pending.caller, SendCaller::Action { .. }))
-                .filter_map(|pending| pending.peer_id),
+                .map(|pending| pending.peer_id),
         )
     }
 
+    pub(super) fn pending_thread_calls(&self) -> impl Iterator<Item = u64> + '_ {
+        self.thread_action_slots().flatten()
+    }
+
     pub(super) fn thread_action(&mut self, peer: u64, owner: &str, call: &McpCall<'_>) -> RequestOutcome {
-        if self.pending_thread_calls().count() >= 16
+        if self.thread_action_slots().count() >= 16
             || self.pending_thread_calls().any(|other| other == peer)
             || self.mcp.launches.contains_key(&peer)
             || self.mcp.confirmations.contains_key(&peer)

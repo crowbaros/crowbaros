@@ -513,6 +513,35 @@ fn waiting_for_the_harness_keeps_the_callers_slot_until_the_steer_is_settled() {
 }
 
 #[test]
+fn a_disconnected_steer_still_uses_a_slot_until_the_harness_answers() {
+    let mut pair = Pair::new("full-access");
+    assert!(pair.begin(&pair.send("steer")).is_none());
+    let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+        unreachable!()
+    };
+    pair.service.on_peer_gone(TOOL);
+    let stop = pair.stop();
+    for peer in TOOL + 1..TOOL + 16 {
+        assert!(
+            pair.service
+                .handle_request_from(peer, false, true, Some(pair.peer), &stop, &mut pair.log)
+                .reply
+                .is_none()
+        );
+    }
+    let extra = |pair: &mut Pair| {
+        pair.service
+            .handle_request_from(TOOL + 16, false, true, Some(pair.peer), &stop, &mut pair.log)
+            .reply
+    };
+    assert!(extra(&mut pair).is_some_and(|reply| reply["text"].as_str().unwrap().contains("busy")));
+    pair.harness
+        .push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    assert!(pair.service.on_harness_readable(&mut pair.log).replies.is_empty());
+    assert!(extra(&mut pair).is_none());
+}
+
+#[test]
 fn a_refused_steer_has_one_result_even_if_the_harness_also_reports_uncertainty() {
     for expired in [false, true] {
         let mut pair = Pair::new("full-access");
