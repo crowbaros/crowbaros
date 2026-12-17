@@ -1719,7 +1719,7 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let found_on_b = loop {
         let ev = read_frame(&mut watcher).unwrap();
-        if ev["event"] == "threads"
+        if ev["event"] == "thread-changes"
             && let Some(arr) = ev["threads"].as_array()
             && arr
                 .iter()
@@ -1855,7 +1855,7 @@ fn antigravity_discovers_a_terminal_session_in_its_own_folder_and_continues_it_a
         .unwrap(),
     );
     let update = read_until(&mut peer, |f| {
-        f["event"] == "threads" && f["threads"][0]["instance"] == "work"
+        f["event"] == "thread-changes" && f["threads"][0]["instance"] == "work"
     });
     assert_eq!(update["threads"].as_array().unwrap().len(), 1);
     let summary = &update["threads"][0];
@@ -2902,4 +2902,67 @@ fn antigravity_resumes_after_restart_only_in_the_original_folder() {
     assert!(!live_log_entries(&log).iter().any(|v| v["method"] == "session/load"));
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn renaming_a_harness_updates_the_watchers_of_its_threads() {
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("cfg/crowbaros/lever.json");
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "INSERT INTO threads (id,title,cwd,harness_instance,created_at,updated_at) VALUES
+        ('local','Local','/tmp','claude-code',1,2),
+        ('other','Other','/tmp','opencode',1,2),
+        ('older','Older','/tmp','claude-code',1,1);
+        INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+        SELECT id,1,'Question','Answer','done',1,2 FROM threads;",
+    )
+    .unwrap();
+    let mut watcher = handshake(&lever.surface);
+    let initial = ask_lever(&mut watcher, json!({"op":"list","watch":true}));
+    assert_eq!(initial["threads"].as_array().unwrap().len(), 3);
+    let mut person = handshake(&lever.person);
+    let snapshot = ask_lever(&mut person, json!({"op":"instances"}));
+    let mut instance = find_instance(&snapshot, "claude-code").clone();
+    instance["name"] = json!("Work");
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"mark-unread","thread":"other"}))["reply"],
+        "ok"
+    );
+    let change = read_frame(&mut watcher).unwrap();
+    assert_eq!(change["event"], "thread-changes");
+    let threads = change["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0]["thread"], "local");
+    assert_eq!(threads[1]["thread"], "older");
+    assert!(threads.iter().all(|t| t["harness_name"] == "Work"));
+    let unrelated = read_frame(&mut watcher).unwrap();
+    assert_eq!(unrelated["threads"][0]["thread"], "other");
+
+    db.execute_batch("ALTER TABLE threads RENAME COLUMN harness_instance TO missing_instance")
+        .unwrap();
+    instance["name"] = json!("Writing");
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    assert_eq!(ask_lever(&mut person, json!({"op":"status"}))["reply"], "status");
+    db.execute_batch("ALTER TABLE threads RENAME COLUMN missing_instance TO harness_instance")
+        .unwrap();
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"seen","thread":"other"}))["reply"],
+        "ok"
+    );
+    let recovered = read_frame(&mut watcher).unwrap();
+    assert_eq!(recovered["event"], "threads", "{recovered}");
+    let rows = recovered["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.iter().filter(|t| t["harness_name"] == "Writing").count(), 2);
+    lever.kill_and_wait();
 }

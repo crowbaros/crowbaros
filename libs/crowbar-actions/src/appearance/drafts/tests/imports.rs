@@ -2,6 +2,7 @@
 
 mod base16;
 mod base24;
+mod ghostty;
 
 use super::*;
 use crate::appearance::{

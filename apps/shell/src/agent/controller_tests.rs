@@ -528,6 +528,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Threads {
         threads: vec![
             ThreadSummary {
+                order: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,
@@ -551,6 +552,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 titling: false,
             },
             ThreadSummary {
+                order: None,
                 project: None,
                 project_choices: Vec::new(),
                 parent: None,
@@ -5851,6 +5853,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
 
 fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
+        order: None,
         project: None,
         project_choices: Vec::new(),
         parent: None,

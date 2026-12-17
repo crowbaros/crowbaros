@@ -161,8 +161,8 @@ impl Studio {
             cx,
         )
         .aria_keyshortcuts("Control+P")
-        .aria_description("Preview a new draft from Omarchy colors.toml, Base16 or Base24 YAML.")
-        .tooltip(|w, cx| Tooltip::new("Omarchy colors.toml, Base16 or Base24 YAML · Ctrl+P").build(w, cx))
+        .aria_description("Preview a draft from a Ghostty theme, Omarchy colors.toml, Base16 or Base24 YAML.")
+        .tooltip(|w, cx| Tooltip::new("Ghostty, Omarchy colors.toml, Base16 or Base24 YAML · Ctrl+P").build(w, cx))
     }
 
     fn check_artwork(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -250,12 +250,9 @@ impl Studio {
                     .child(self.check_artwork(w, cx)),
             )
             .when(!short && !suggestions, |d| {
-                d.child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .text_size(p.interface.px(12.))
-                        .child("PNG, JPEG, WebP, GIF, BMP, TIFF · Omarchy colors.toml · Base16 or Base24 YAML"),
-                )
+                d.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(12.)).child(
+                    "PNG, JPEG, WebP, GIF, BMP, TIFF\nGhostty themes · Omarchy colors.toml · Base16 or Base24 YAML",
+                ))
             })
     }
 

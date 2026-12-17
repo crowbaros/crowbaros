@@ -1233,7 +1233,7 @@ fn a_request_after_its_turn_keeps_the_harness_until_stop_withdraws_it() {
     );
 
     let snapshot = read_until(&mut watcher, |f| {
-        f["event"] == "threads" && f["threads"][0]["waiting"] == true
+        f["event"] == "thread-changes" && f["threads"][0]["waiting"] == true
     });
     assert_eq!(snapshot["threads"][0]["working"], false);
     assert_eq!(snapshot["threads"][0]["archived"], false);
@@ -1905,7 +1905,7 @@ fn list_watch_tracks_terminal_work_and_archive_preserves_history_without_a_harne
     write_frame(&mut terminal, &json!({"op":"send","text":"slow","cwd":"/tmp"})).unwrap();
     let sent = read_until(&mut terminal, |v| v["reply"] == "sent");
     let tid = &sent["thread"];
-    let list = read_until(&mut watcher, |v| v["event"] == "threads");
+    let list = read_until(&mut watcher, |v| v["event"] == "thread-changes");
     assert_eq!(list["threads"][0]["thread"], *tid);
     assert_eq!(list["threads"][0]["cwd"], "/tmp");
     assert_eq!(list["threads"][0]["state"], "working");
@@ -1915,7 +1915,7 @@ fn list_watch_tracks_terminal_work_and_archive_preserves_history_without_a_harne
     write_frame(&mut admin, &json!({"op":"archive","thread":tid})).unwrap();
     assert_eq!(read_frame(&mut admin).unwrap()["reply"], "archived");
     let hidden = read_until(&mut watcher, |v| {
-        v["event"] == "threads"
+        v["event"] == "thread-changes"
             && v["threads"]
                 .as_array()
                 .and_then(|arr| arr.first())

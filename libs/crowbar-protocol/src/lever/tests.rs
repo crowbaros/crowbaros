@@ -444,6 +444,33 @@ fn resumed_tolerates_malformed_sibling_records_and_null_lists() {
 }
 
 #[test]
+fn thread_changes_keep_readable_summaries_and_their_order() {
+    let raw = json!({"event":"thread-changes","threads":[null,{"thread":"a","order":12},{"thread":"b"}]});
+    let ServerMessage::Event(Event::ThreadChanges {
+        threads,
+        removed,
+        finished,
+    }) = ServerMessage::try_from_value(&raw).unwrap()
+    else {
+        panic!("expected thread changes");
+    };
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0].order, Some(12));
+    assert_eq!(threads[1].order, None);
+    assert!(removed.is_empty());
+    assert!(!finished);
+    let raw = json!({"event":"thread-changes","removed":["a"]});
+    assert_eq!(
+        ServerMessage::try_from_value(&raw).unwrap(),
+        ServerMessage::Event(Event::ThreadChanges {
+            threads: vec![],
+            removed: vec!["a".into()],
+            finished: false
+        })
+    );
+}
+
+#[test]
 fn unknown_event_and_reply_decode_as_unknown_variants() {
     let ev: ServerMessage = serde_json::from_str(r#"{"event":"future-event","thread":"t-1","extra":42}"#).unwrap();
     assert_eq!(ev, ServerMessage::Event(Event::Unknown));

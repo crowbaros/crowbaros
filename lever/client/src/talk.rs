@@ -334,6 +334,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         Event::Wait { wait, .. } => Some(wait.thread.as_str()),
         Event::Activity { .. }
         | Event::Projects { .. }
+        | Event::ThreadChanges { .. }
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }
