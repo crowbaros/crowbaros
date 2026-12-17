@@ -294,8 +294,9 @@ impl AgentState {
                     return true;
                 }
             }
+        } else {
+            self.sending = false;
         }
-        self.sending = false;
         self.error = Some(message);
         true
     }

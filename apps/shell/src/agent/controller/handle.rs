@@ -868,13 +868,17 @@ impl AgentController {
                     target.as_deref(),
                     &mut effects,
                 );
-                if self.composer.pending_key().is_some() && !pending_grant_failed {
+                if pending_grant_failed {
+                    self.state.share_grant_failed(None, message);
+                    self.request_receipt(&mut effects);
+                } else if let Some(thread) = thread.as_deref().filter(|id| Some(*id) != self.state.thread()) {
+                    let title = self.thread_title(thread);
+                    let origin = if title.is_empty() { "another thread" } else { &title };
+                    self.state.show_error(format!("Share failed in {origin}. {message}"));
+                } else if request.is_none() && self.composer.pending_key().is_some() {
                     self.state.show_error(message);
                 } else {
                     self.state.share_grant_failed(request.as_deref(), message);
-                    if pending_grant_failed {
-                        self.request_receipt(&mut effects);
-                    }
                 }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);

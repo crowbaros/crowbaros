@@ -309,6 +309,10 @@ fn a_delayed_grant_failure_leaves_the_new_draft_and_its_pending_share_alone() {
     let pending = submitted_share(&mut ctrl, &drafts);
     for failure in [delayed_grant("earlier", None), delayed_grant("earlier", Some("ask"))] {
         let effects = ctrl.handle_intent(failure);
+        assert_eq!(
+            ctrl.state().error(),
+            Some("Share failed in another thread. Clipboard unavailable")
+        );
         assert!(!has_command(&effects, |cmd| matches!(
             cmd,
             AgentCommand::ResolveDraft { .. }
@@ -331,6 +335,50 @@ fn a_delayed_grant_failure_leaves_the_new_draft_and_its_pending_share_alone() {
         if from == &pending && thread == "later"))
     );
     assert!(archive(&effects).pending.is_none());
+}
+
+#[test]
+fn a_failed_share_card_answer_can_be_retried_while_a_different_draft_awaits_its_receipt() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let connected = ctrl.handle_event(connected(true));
+    assert!(has_command(&connected, |cmd| matches!(cmd,
+        AgentCommand::ResolveDraft { key } if Some(key.as_str()) == drafts.key())));
+    act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let record = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"Chapter","working":true,
+        "turns":[{"turn":1,"message":"Read the clipboard","state":"working","answer":"",
+            "share_requests":[{"request":"ask","kind":"clipboard","state":"waiting"}]}]
+    }))
+    .unwrap();
+    ctrl.handle_event(record);
+    let answer = || AgentIntent::AnswerShare {
+        request: "ask".into(),
+        answer: "once".into(),
+    };
+    ctrl.handle_intent(answer());
+    assert_eq!(
+        ctrl.state().turns()[0].share_requests[0].sending.as_deref(),
+        Some("once")
+    );
+    let failed = ctrl.handle_intent(delayed_grant("t-1", Some("ask")));
+    let card = &ctrl.state().turns()[0].share_requests[0];
+    assert!(card.sending.is_none());
+    assert_eq!(card.error.as_deref(), Some("Clipboard unavailable"));
+    assert!(!has_command(&failed, |cmd| matches!(
+        cmd,
+        AgentCommand::ResolveDraft { .. }
+    )));
+    assert!(ctrl.handle_intent(answer()).iter().any(|effect| matches!(effect,
+        AgentEffect::AnswerShareWithGrant { request, .. } if request == "ask")));
+    let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: None,
+    });
+    assert!(archive(&settled).pending.is_none());
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
 }
 
 #[test]
