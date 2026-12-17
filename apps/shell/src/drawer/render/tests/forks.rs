@@ -780,3 +780,92 @@ fn a_dimmed_fork_says_what_to_do_first(cx: &mut TestAppContext) {
     click_drawer_control(&view, win, "thread-more");
     check_action(win, "Fork · Choose project first", false);
 }
+
+fn right_click_drawer_control(view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str) {
+    let at = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == control)
+            .unwrap_or_else(|| panic!("Missing {control}"))
+            .1
+            .center()
+    });
+    win.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(at, MouseButton::Right, Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn a_row_or_message_menu_replaces_the_share_menu(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 1100., "source", Some(2));
+    click_drawer_control(&view, win, "project-heading:site");
+    type Open = fn(&Entity<AgentSurface>, &mut VisualTestContext);
+    let openers: [(&str, Open); 5] = [
+        ("thread right-click", |view, win| {
+            right_click_drawer_control(view, win, "thread:child");
+        }),
+        ("project button", |view, win| {
+            click_drawer_control(view, win, "project-options:site");
+        }),
+        ("project right-click", |view, win| {
+            right_click_drawer_control(view, win, "project-heading:site");
+        }),
+        ("project Shift+F10", |_, win| {
+            win.simulate_keystrokes("ctrl-l shift-f10");
+            win.run_until_parked();
+        }),
+        ("message menu", |view, win| {
+            click_drawer_control(view, win, "message-menu:1:reply");
+        }),
+    ];
+    for (name, open) in openers {
+        click_drawer_control(&view, win, "share-clipboard");
+        view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.share_menu_open(), "{name}"));
+        open(&view, win);
+        view.read_with(win, |v, cx| {
+            assert!(v.thread_menu.is_some(), "{name}");
+            assert!(!v.model.read(cx).agent.share_menu_open(), "{name}");
+        });
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_row_or_message_menu_replaces_the_header_menu(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    for message in [false, true] {
+        click_drawer_control(&view, win, "thread-more");
+        view.read_with(win, |v, cx| {
+            assert!(v.model.read(cx).agent.render_snapshot().header_menu);
+        });
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let at = gpui::point(px(40.), px(200.));
+                if message {
+                    let point = crowbar_protocol::lever::ForkPoint {
+                        turn: 1,
+                        message: crowbar_protocol::lever::ForkMessage::Reply,
+                    };
+                    v.open_message_menu("source".into(), point, at, w, cx);
+                } else {
+                    v.open_thread_menu("source".into(), at, w, cx);
+                }
+            });
+        });
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(v.thread_menu.is_some(), "{message}");
+            assert!(!v.model.read(cx).agent.render_snapshot().header_menu, "{message}");
+        });
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            !tree.nodes.iter().any(|(_, n)| n.label() == Some("Make a project")),
+            "{message}"
+        );
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+    }
+}

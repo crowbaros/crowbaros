@@ -888,8 +888,9 @@ pub(crate) enum AgentIntent {
     /// The picker of Model, effort, and mode came up from the message box:
     /// what it lists is asked of Lever.
     PickerOpened,
-    /// The command menu came up, in place of the header and Share menus.
-    CommandsOpened,
+    /// A menu of a row, a message or the commands came up, in place of the
+    /// header and Share menus.
+    MenuOpened,
     /// The picker of Model, effort, and mode was put away.
     PickerClosed,
     /// A pick made in that picker. What the message box holds stays.

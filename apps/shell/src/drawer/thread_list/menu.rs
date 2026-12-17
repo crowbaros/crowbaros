@@ -201,6 +201,7 @@ impl AgentSurface {
         if self.picker_open {
             self.close_picker(false, window, cx);
         }
+        self.dispatch_intent(AgentIntent::MenuOpened, window, cx);
         let within: f32 = window.viewport_size().width.into();
         let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
         let reply = (kind == RowKind::Thread)
@@ -269,7 +270,6 @@ impl AgentSurface {
         else {
             return;
         };
-        self.dispatch_intent(AgentIntent::CommandsOpened, window, cx);
         let size = window.viewport_size();
         let at = point((size.width - px(MENU_WIDTH)) / 2., (size.height * 0.16).min(px(120.)));
         self.open_thread_menu(thread, at, window, cx);

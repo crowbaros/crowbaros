@@ -1341,7 +1341,7 @@ impl AgentController {
                     &mut effects,
                 );
             }
-            AgentIntent::CommandsOpened => {
+            AgentIntent::MenuOpened => {
                 self.unfolded.header_menu = false;
                 self.shares.close_share_menu();
                 effects.push(AgentEffect::SyncAgentView);
