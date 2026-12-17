@@ -124,6 +124,7 @@ impl Decision {
 pub(super) enum Job {
     Refresh,
     Duplicate(String),
+    Import(PathBuf),
     Suggest(String),
     Dismiss(String),
     CheckArtwork,
@@ -254,6 +255,13 @@ impl Job {
                 Outcome::Applied(applied.appearance.theme_id, message)
             }
             Self::Duplicate(id) => Outcome::Opened(Artwork::prepare(Draft::duplicate(paths, &id)?)?),
+            Self::Import(path) => {
+                let source = drafts::ImportSource {
+                    format: drafts::ImportFormat::Omarchy,
+                    path,
+                };
+                Outcome::Opened(Artwork::prepare(drafts::import_palette(&source)?)?)
+            }
             Self::Open(id) => Outcome::Opened(Artwork::prepare(drafts::open_draft(paths, &id)?)?),
             Self::Picture(path, kind) => {
                 let mut draft = current.unwrap_or_else(Draft::blank);

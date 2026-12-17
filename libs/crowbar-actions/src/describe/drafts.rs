@@ -108,9 +108,10 @@ fn info() -> Value {
         "required":["id","name","revision","study","variant","accent","samples","pictures","selected"],
         "properties":{
             "id":draft_id(),"name":name(),"revision":revision(),"suggestion":request(),"artwork":{"const":true},"study":study(),"variant":variant(),"accent":accent(),
+            "import":{"type":"object","required":["source","credits","inferred","skipped","export"],"maxProperties":5,"properties":{"export":{"const":"private-pictures"}},"additionalProperties":{"type":"string"}},
             "samples":{"type":"array","minItems":1,"maxItems":8,"items":accent()},
             "pictures":{"type":"integer","minimum":0,"maximum":PICTURE_LIMIT},
-            "selected":{"type":["integer","null"],"minimum":0,"maximum":PICTURE_LIMIT-1,"description":"Index of the first wallpaper, counting from zero. Null for no pictures."}
+            "selected":{"type":["integer","null"],"minimum":0,"maximum":PICTURE_LIMIT-1,"description":"First wallpaper index, from zero. Null for no pictures."}
         }
     })
 }
@@ -138,7 +139,7 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "List private Theme Studio drafts.",
-        "Read saved choices and revisions. Artwork marked true awaits review. Use theme artwork to keep or discard it. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Neither report renders artwork.",
+        "Read saved choices and revisions. Artwork marked true awaits review. Use theme artwork to keep or discard it. Pass next_offset as offset to continue. For one draft ID, request colors for the current roles, links and a correction preview or wallpapers for recipes in picture order. An imported picture returns null. Both include import details when present. Neither renders artwork.",
         json!({"type":"object","additionalProperties":false,"properties":{"offset":{"type":"integer","minimum":0,"maximum":usize::MAX},"colors":draft_id(),"wallpapers":draft_id()}}),
         json!({"type":"object","additionalProperties":false,"required":["drafts","next_offset"],
             "properties":{"colors":color_report(),"wallpapers":wallpapers(),"drafts":{"type":"array","maxItems":THEME_PAGE_LIMIT,"items":info()},
@@ -205,9 +206,11 @@ pub(super) fn create(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Create an editable Theme Studio draft.",
-        "Start blank, duplicate one catalog variant with from, or sample one local image offline. Store the draft and copies of its pictures privately. The source, catalog and desktop stay unchanged.",
+        "Start blank or choose one source. Use from for a catalog variant, image for a picture or import for an Omarchy folder or colors.toml. Review inferred roles and skipped data. No scripts run. Pictures stay private. Check permission and keep credits when sharing colors. The source, catalog and desktop stay unchanged.",
         json!({"type":"object","additionalProperties":false,"required":["name"],
-            "properties":{"name":name(),"from":super::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent()}}),
+            "properties":{"name":name(),"from":super::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent(),
+                "import":{"type":"object","required":["format","path"],"additionalProperties":false,
+                    "properties":{"format":{"enum":["omarchy"]},"path":{"type":"string","pattern":"^/"}}}}}),
         info(),
     )
 }

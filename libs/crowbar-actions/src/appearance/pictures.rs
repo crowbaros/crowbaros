@@ -38,10 +38,14 @@ impl PictureFile {
         if recipe && meta.nlink() != 1 {
             return Err(crowbar_fs::ReadError::NotRegularFile);
         }
-        Ok(Self {
+        Ok(Self::new(file, limit))
+    }
+
+    pub(super) fn new(file: fs::File, limit: u64) -> Self {
+        Self {
             file: Arc::new(file),
             limit,
-        })
+        }
     }
 
     pub(super) fn read(&self) -> Result<Vec<u8>, crowbar_fs::ReadError> {

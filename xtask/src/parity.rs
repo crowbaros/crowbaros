@@ -727,6 +727,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "apps/theme-studio/src/ui/work.rs",
                 &[
                     "crowbar_actions::appearance::drafts::open_draft",
+                    "crowbar_actions::appearance::drafts::import_palette",
                     "crowbar_actions::appearance::drafts::suggest",
                     "crowbar_actions::appearance::drafts::cancel_suggestions",
                     "crowbar_actions::appearance::drafts::artwork_offer",

@@ -1,0 +1,5 @@
+background = "#111111"
+foreground = "#eeeeee"
+accent = "#cceeff"
+[install]
+command = "unused"

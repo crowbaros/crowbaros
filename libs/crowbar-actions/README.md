@@ -1336,7 +1336,8 @@ crowbar theme create "Sea Mist copy" --from sea-mist
 ```
 
 - `theme create NAME` starts blank, with `--from ID` to duplicate a
-  catalog design, or with `--image PATH` to study a picture. Use an
+  catalog design, with `--image PATH` to study a picture, or with
+  [`--import omarchy PATH`](#import-local-colors) for a palette. Use an
   unused name of up to 80 UTF-8 bytes including an ASCII letter or
   digit. No path separators, consecutive periods or control characters.
   A rename keeps the initial ID, so another draft cannot use that ID
@@ -1368,6 +1369,31 @@ and [`preview --draft`](#preview-a-saved-draft). A conflict leaves the
 newer version untouched. Check `theme drafts` before retrying. These
 numbers belong to each draft and are independent of `appearance get`.
 A draft recreated under the same ID can start over at revision 1.
+
+#### Import local colors
+
+```sh
+crowbar theme create "Estuary" --import omarchy ./estuary/colors.toml --json
+crowbar theme drafts --colors estuary --json
+crowbar theme drafts --wallpapers estuary --json
+```
+
+Choose a local folder or its `colors.toml`. In JSON, use
+`{"name":"Estuary","import":{"format":"omarchy","path":"/themes/estuary"}}`.
+Choose only one of `import`, `image` and `from`. No scripts run. See the
+[format limits and mappings](../../docs/appearance/theme-spec.md#omarchy-import).
+
+The action saves revision 1 with private copies of the pictures.
+An absent `backgrounds/` folder is fine. Check `import.source`,
+`credits`, `inferred`, `skipped` and `export` in the result. Edits and
+both detail queries keep that report. In a detail query look under
+`drafts[0].import`. Pages of draft summaries omit it. Picture names
+and paths stay private. Imported pictures have no recipe.
+
+Review the design in [Theme Studio](../../apps/theme-studio/README.md#import-an-omarchy-theme).
+Saving to the catalog and applying to the desktop are separate choices.
+The `private-pictures` export rule keeps the public credit and omits
+imported pictures. Check permission before sharing the palette.
 
 #### Agent artwork
 

@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ThemeStore, click, init, window};
+use crowbar_actions::appearance::{AppearancePaths, drafts};
+use crowbar_ui::assert_window_tree;
+use gpui::{Focusable, Role, TestAppContext, VisualTestContext};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn palette(dir: &tempfile::TempDir) -> PathBuf {
+    let root = dir.path().join("palette");
+    fs::create_dir_all(root.join("backgrounds")).unwrap();
+    let file = root.join("colors.toml");
+    fs::write(
+        &file,
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/omarchy/colors.toml"),
+    )
+    .unwrap();
+    for (name, color) in [("2.png", [45, 180, 201]), ("1.png", [55, 50, 123])] {
+        image::RgbImage::from_pixel(10, 6, image::Rgb(color))
+            .save(root.join("backgrounds").join(name))
+            .unwrap();
+    }
+    file
+}
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+#[track_caller]
+fn choose(cx: &mut VisualTestContext, selected: Option<&Path>) {
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.multiple && !options.directories);
+        selected.map(|path| vec![path.to_owned()])
+    });
+    cx.run_until_parked();
+}
+
+fn details(cx: &mut VisualTestContext) {
+    let tree = assert_window_tree(cx);
+    for (label, value) in [
+        ("Source", "Estuary"),
+        ("Credits", "Sunrise collective"),
+        ("Inferred", "Focus"),
+        ("Skipped", "splash_accent"),
+        ("Export", "private"),
+    ] {
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.starts_with(label) && c.name.contains(value)),
+            "missing {label}"
+        );
+    }
+}
+
+#[gpui::test]
+fn preview_an_omarchy_palette_then_edit_save_and_reopen_without_changing_the_desktop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = palette(&dir);
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    click(cx, "Import Omarchy…");
+    choose(cx, None);
+    cx.update(|_, cx| assert!(studio.read(cx).design.is_none()));
+    keys(cx, "ctrl-p");
+    choose(cx, Some(&file));
+    details(cx);
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty());
+        assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
+        assert_eq!(s.previews.len(), 2);
+        let draft = s.design.as_ref().unwrap();
+        assert_eq!(draft.name, "Estuary");
+        assert_eq!(draft.colors().accent, 0x8edced);
+        assert_eq!(draft.pictures()[0].name(), "1.png");
+        assert!(draft.id().is_none());
+    });
+    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+    keys(cx, "ctrl-a r e e f ctrl-2 ctrl-s");
+    let draft = drafts::open_draft(&paths, "reef").unwrap();
+    assert_eq!(draft.study, crowbar_theme::extract::Study::Muted);
+    assert!(draft.import_report().is_some());
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    keys(cx, "ctrl-n ctrl-b home enter");
+    details(cx);
+    keys(cx, "ctrl-shift-s enter");
+    let theme = store.get_theme("reef").unwrap();
+    assert_eq!(theme.colors, draft.colors());
+    assert!(theme.credits.unwrap().contains("Sunrise collective"));
+    assert_eq!(theme.backgrounds.len(), 2);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn cancelling_or_refusing_an_import_leaves_the_open_working_copy_intact(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = palette(&dir);
+    fs::write(&file, "not a palette").unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-n b a y ctrl-p");
+    assert!(!cx.did_prompt_for_paths());
+    assert!(assert_window_tree(cx).find(Role::Button, "Discard & import").is_some());
+    keys(cx, "enter");
+    assert!(!cx.did_prompt_for_paths());
+    for choice in [None, Some(file.as_path())] {
+        keys(cx, "ctrl-p tab enter");
+        choose(cx, choice);
+        cx.update(|_, cx| {
+            let s = studio.read(cx);
+            assert!(s.draft.is_dirty() && !s.busy);
+            assert_eq!(s.design.as_ref().unwrap().name, "bay");
+            assert_eq!(s.error, choice.is_some());
+            if choice.is_some() {
+                assert!(s.message.contains("colors.toml"));
+            }
+        });
+    }
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn compact_palette_import_is_keyboard_accessible_and_the_report_scrolls(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = palette(&dir);
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    keys(cx, "ctrl-p");
+    choose(cx, Some(&file));
+    details(cx);
+    let start = cx.update(|_, cx| studio.read(cx).editor_scroll.offset());
+    keys(cx, "shift-pagedown shift-pagedown");
+    cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < start.y));
+    keys(cx, "ctrl-s");
+    assert!(drafts::open_draft(&(&store).into(), "estuary").is_ok());
+    assert!(store.saved_appearance().unwrap().is_none());
+}

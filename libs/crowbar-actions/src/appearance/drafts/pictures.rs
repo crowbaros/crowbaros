@@ -196,7 +196,28 @@ impl Picture {
     }
 
     fn retained(path: PathBuf, name: String, file: PictureFile, generated_here: bool) -> Result<Self, ActionError> {
-        let (preview, recipe) = BackgroundPreview::background(&path, file.read().map_err(|_| changed())?)?;
+        let bytes = file.read().map_err(|_| changed())?;
+        Self::from_bytes(path, name, file, generated_here, bytes)
+    }
+
+    pub(super) fn imported(
+        path: PathBuf,
+        name: String,
+        handle: std::fs::File,
+        bytes: Vec<u8>,
+    ) -> Result<Self, ActionError> {
+        let file = PictureFile::new(handle, bytes.len() as u64);
+        Self::from_bytes(path, name, file, false, bytes)
+    }
+
+    fn from_bytes(
+        path: PathBuf,
+        name: String,
+        file: PictureFile,
+        generated_here: bool,
+        bytes: Vec<u8>,
+    ) -> Result<Self, ActionError> {
+        let (preview, recipe) = BackgroundPreview::background(&path, bytes)?;
         Ok(Self {
             source: Source::Stored { path, file, recipe },
             generated_here,

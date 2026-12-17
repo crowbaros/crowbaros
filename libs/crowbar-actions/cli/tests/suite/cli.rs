@@ -4,6 +4,7 @@
 mod artwork;
 mod git;
 mod history;
+mod imports;
 mod releases;
 mod spelling;
 mod suggestions;

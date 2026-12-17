@@ -22,6 +22,7 @@ use crate::windows::{
     WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
 };
 use serde_json::Value;
+use std::fmt::Write;
 
 fn draft(info: &DraftInfo) -> String {
     let mut text = format!(
@@ -40,6 +41,11 @@ fn draft(info: &DraftInfo) -> String {
     if let Some(request) = &info.suggestion {
         text.push_str(" · suggestion ");
         text.push_str(request);
+    }
+    if let Some(report) = &info.import {
+        for (title, detail) in report.rows() {
+            let _ = write!(text, "\n{title} · {detail}");
+        }
     }
     text
 }

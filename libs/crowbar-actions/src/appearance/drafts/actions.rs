@@ -32,6 +32,12 @@ pub struct ThemeDraftsArgs {
 pub struct ThemeCreateArgs {
     pub name: String,
     pub from: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "super::imports::source",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub import: Option<super::ImportSource>,
     pub image: Option<PathBuf>,
     pub variant: Option<Appearance>,
     pub study: Option<Study>,
@@ -149,7 +155,11 @@ pub struct SavedTheme {
 
 impl DraftSummary {
     pub(in crate::appearance) fn palette_credit(&self) -> Option<&str> {
-        self.original.as_ref().and_then(|origin| origin.credit.as_deref())
+        self.info
+            .import
+            .as_ref()
+            .map(|report| report.credits.as_str())
+            .or_else(|| self.original.as_ref().and_then(|origin| origin.credit.as_deref()))
     }
 
     pub(in crate::appearance) fn generated_here(&self, index: usize) -> bool {
@@ -197,7 +207,10 @@ pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage
         .into_iter()
         .skip(args.offset)
         .take(THEME_PAGE_LIMIT)
-        .map(|row| row.info)
+        .map(|row| DraftInfo {
+            import: None,
+            ..row.info
+        })
         .collect();
     Ok(DraftPage {
         drafts,
@@ -252,12 +265,13 @@ fn picture(draft: &mut Draft, path: &std::path::Path, usage: PictureUse) -> Resu
     draft.picture(path, usage)
 }
 
-/// Start a private draft from a blank canvas, a catalog variant or one picture.
+/// Start a private draft from a blank canvas, a catalog variant, a palette or one picture.
 pub fn create(paths: &AppearancePaths, args: &ThemeCreateArgs) -> Result<DraftInfo, ActionError> {
-    let mut draft = match (&args.from, &args.image) {
-        (Some(_), Some(_)) => return Err(ActionError::invalid_input("Choose a theme or a picture to start from.")),
-        (Some(id), None) => Draft::duplicate(paths, id)?,
-        (None, _) => Draft::blank(),
+    let mut draft = match (&args.from, &args.image, &args.import) {
+        (Some(id), None, None) => Draft::duplicate(paths, id)?,
+        (None, None, Some(source)) => super::import_palette(source)?,
+        (None, _, None) => Draft::blank(),
+        _ => return Err(ActionError::invalid_input("Choose just one theme, picture or palette.")),
     };
     if let Some(path) = &args.image {
         picture(&mut draft, path, PictureUse::Study)?;

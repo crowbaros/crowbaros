@@ -134,6 +134,7 @@ impl Studio {
             );
             let title = match self.pending {
                 Some(Start::Blank) => "Discard & start",
+                Some(Start::Import) => "Discard & import",
                 Some(Start::Open(_)) => "Discard & open",
                 Some(Start::Duplicate(_)) => "Discard & duplicate",
                 None => "Discard & close",
