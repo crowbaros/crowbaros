@@ -603,6 +603,40 @@ fn a_launch_checks_the_callers_session_folder_even_when_it_changed_before_the_ca
 }
 
 #[test]
+fn a_running_session_cannot_adopt_a_replaced_folder_when_the_first_project_is_registered() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+    let mut person = handshake(&lever.person);
+    let calls = json!([launch(
+        json!({"project":"Book","instance":"fixture","request_id":"first"})
+    )]);
+    let hold = dir.0.join("hold-check");
+    fs::write(&hold, "").unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls.clone());
+    wait_until("the caller's access check", || dir.0.join("checking-parent").exists());
+    fs::rename(&chapter, book.join("Original")).unwrap();
+    fs::create_dir(&chapter).unwrap();
+    let project = open(&mut person, &book);
+    wait_for_project(&mut person, &parent, &project);
+    fs::remove_file(hold).unwrap();
+    let refused = tool_results(&mut peer, &parent, turn);
+    assert!(
+        refused["replies"][0]["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("project folder")),
+        "{refused}"
+    );
+    assert_eq!(list(&mut person).len(), 1);
+    let turn = send_calls(&dir.0, &mut peer, &parent, calls);
+    let started = tool_results(&mut peer, &parent, turn);
+    assert_eq!(started["replies"][0]["project_id"], project, "{started}");
+    assert_eq!(list(&mut person).len(), 2);
+}
+
+#[test]
 fn a_pending_catalog_answer_cannot_launch_after_a_stop_or_a_change_to_the_callers_ancestors() {
     for stop in [false, true] {
         let dir = TempDir::new();

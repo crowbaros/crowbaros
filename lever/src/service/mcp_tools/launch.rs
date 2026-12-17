@@ -246,12 +246,19 @@ impl Service {
             return refused("Other launches are still being checked. Try again shortly.");
         }
         let folders = self.review_folders(launch.destination.cwd.clone());
-        let source = launch.source.as_ref().map(|s| {
+        let source = if let Some(source) = &launch.source {
             let process = self
-                .thread_harness(&s.thread)
+                .thread_harness(&source.thread)
                 .and_then(crate::harness::Harness::review_process_cwd);
-            (s.cwd.clone().into(), process)
-        });
+            if launch.destination.project.is_some() && source.identity.is_none() && process.is_none() {
+                return refused(
+                    "The calling session started before its project folder was checked. Try again in the next turn.",
+                );
+            }
+            Some((source.cwd.clone().into(), process))
+        } else {
+            None
+        };
         let result = self.check_project_folders(peer, ProjectCheck::Launch { source, folders });
         if result.reply.is_none() {
             self.mcp.launches.insert(peer, launch);
