@@ -35,6 +35,7 @@ const COMPARE_TIME: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
+    pub(crate) cwd: String,
     pub(crate) folders: Vec<Folder>,
     pub(crate) excluded: Vec<PathBuf>,
 }
@@ -96,24 +97,32 @@ struct Scan<'a> {
     deadline: Instant,
 }
 
+impl Scope {
+    fn verified_base(&self) -> Option<&Path> {
+        let first = self.folders.first()?;
+        let ancestors = Folder::ancestors(&self.cwd);
+        let current = Path::new(&ancestors.first()?.path);
+        if !ancestors.iter().any(|folder| self.folders.contains(folder))
+            || self.excluded.iter().any(|path| current.starts_with(path))
+        {
+            return None;
+        }
+        Path::new(&first.path)
+            .ancestors()
+            .skip(usize::from(self.folders.len() > 1))
+            .find(|p| self.folders.iter().all(|folder| Path::new(&folder.path).starts_with(p)))
+    }
+}
+
 pub(crate) fn capture(scope: &Scope) -> Snapshot {
-    let Some(first) = scope.folders.first() else {
+    let deadline = Instant::now() + CAPTURE_TIME;
+    let Some(base) = scope.verified_base() else {
         return Snapshot {
             incomplete: true,
             stopped: true,
             ..Snapshot::default()
         };
     };
-    let base = Path::new(&first.path)
-        .ancestors()
-        .skip(usize::from(scope.folders.len() > 1))
-        .find(|p| {
-            scope
-                .folders
-                .iter()
-                .all(|folder| Path::new(&folder.path).starts_with(p))
-        })
-        .unwrap_or(Path::new("/"));
     let mut scan = Scan {
         scope,
         base,
@@ -125,7 +134,7 @@ pub(crate) fn capture(scope: &Scope) -> Snapshot {
         hashed: 0,
         hash_time: Duration::ZERO,
         text: 0,
-        deadline: Instant::now() + CAPTURE_TIME,
+        deadline,
     };
     for folder in &scope.folders {
         let root = Path::new(&folder.path);

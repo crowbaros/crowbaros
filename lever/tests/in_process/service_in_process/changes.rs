@@ -15,8 +15,19 @@ struct ProjectTurn {
 
 impl ProjectTurn {
     fn start() -> Self {
+        let root = TempDir::new();
+        Self::start_in(TempDir::new(), root.0.clone(), root)
+    }
+
+    fn through_alias() -> Self {
         let state = TempDir::new();
         let root = TempDir::new();
+        let alias = state.0.join("Current");
+        std::os::unix::fs::symlink(&root.0, &alias).unwrap();
+        Self::start_in(state, alias, root)
+    }
+
+    fn start_in(state: TempDir, cwd: std::path::PathBuf, root: TempDir) -> Self {
         fs::write(root.0.join("chapter"), "first draft\n").unwrap();
         let mut caps = full_capabilities();
         caps.supports_steering = false;
@@ -30,7 +41,7 @@ impl ProjectTurn {
             root,
         };
         let opened = h.person(json!({"op":"open-project","path":h.root.0}));
-        let sent = h.person(json!({"op":"send","project":opened["project"],"cwd":h.root.0,"text":"Revise"}));
+        let sent = h.person(json!({"op":"send","project":opened["project"],"cwd":cwd,"text":"Revise"}));
         assert_eq!(sent["reply"], "sent", "{sent}");
         h.thread = sent["thread"].as_str().unwrap().into();
         drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &h.thread, "book", "ask-first");
@@ -91,6 +102,35 @@ impl ProjectTurn {
         (self.svc, self.handle, self.log, _) = build_service(&self.state, full_capabilities(), None);
         self
     }
+}
+
+#[test]
+fn a_project_opened_through_an_alias_keeps_its_comparison_after_restart() {
+    let mut h = ProjectTurn::through_alias();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "revised draft\n").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    fs::remove_file(h.state.0.join("Current")).unwrap();
+    let mut h = h.restart();
+    assert_eq!(h.files(1)["files"][0]["path"], "chapter");
+    assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+revised draft\n");
+    assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn an_alias_retargeted_outside_the_project_cannot_supply_a_comparison() {
+    let mut h = ProjectTurn::through_alias();
+    h.wait_for_prompt(1);
+    let other = TempDir::new();
+    let alias = h.state.0.join("Current");
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&other.0, &alias).unwrap();
+    fs::write(h.root.0.join("chapter"), "changed").unwrap();
+    fs::write(alias.join("other"), "outside").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(1).get("files").is_none());
+    h.svc.shutdown(&mut h.log).unwrap();
 }
 
 #[test]

@@ -3,7 +3,7 @@ use crate::project::history::{Comparison, Scope};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::ChangeSummary;
 use rusqlite::{OptionalExtension, params};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const MAX_FOLDERS: usize = 32;
 const MAX_EXCLUDED: usize = 256;
@@ -42,8 +42,8 @@ impl Store {
             "SELECT DISTINCT path FROM project_folders
              WHERE path>=?1||'/' AND path<?1||'0' AND project<>?2 ORDER BY path LIMIT ?3",
         )?;
-        let mut scope = Scope { folders, excluded };
-        if scope.folders.len() > MAX_FOLDERS || !scope.folders.iter().any(|f| Path::new(&cwd).starts_with(&f.path)) {
+        let mut scope = Scope { cwd, folders, excluded };
+        if scope.folders.len() > MAX_FOLDERS {
             scope.folders.clear();
         }
         for root in &scope.folders {

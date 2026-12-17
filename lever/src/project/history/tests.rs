@@ -29,6 +29,7 @@ impl Project {
         Self {
             outer,
             scope: Scope {
+                cwd: root.to_str().unwrap().to_owned(),
                 folders: vec![folder(&root)],
                 excluded: Vec::new(),
             },
@@ -134,6 +135,7 @@ fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched()
     let linked = p.outer.join("linked");
     repo.worktree("draft", &linked, None).unwrap();
     let scope = Scope {
+        cwd: linked.to_str().unwrap().to_owned(),
         folders: vec![folder(&linked)],
         excluded: Vec::new(),
     };

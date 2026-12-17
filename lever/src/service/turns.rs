@@ -1929,12 +1929,14 @@ impl Service {
         if current.project != target.project || current.id != target.id {
             return None;
         }
-        let summary = result.filter(|_| current == target).and_then(|comparison| {
-            self.record()
-                .save_changes(&target, &comparison)
-                .map_err(|err| store_failed(log, err.message()))
-                .ok()
-        });
+        let summary = result
+            .filter(|r| current == target && (!r.incomplete || !r.files.is_empty()))
+            .and_then(|comparison| {
+                self.record()
+                    .save_changes(&target, &comparison)
+                    .map_err(|err| store_failed(log, err.message()))
+                    .ok()
+            });
         Some(changes_event(&thread, turn, summary))
     }
 
