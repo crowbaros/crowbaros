@@ -399,3 +399,89 @@ fn changing_a_folder_keeps_a_pending_harness_choice_and_retires_the_old_session(
     h.assert_at(&json!({"project":project,"cwd":h.dir.0.join("Replacement/Pictures")}));
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+impl History {
+    fn locate_renamed_manual(&mut self) -> (Value, PathBuf) {
+        let request = self.move_request();
+        self.settle();
+        finish_turn(&mut self.svc, &self.handle, &mut self.log, &self.caller, 1);
+        let project = request["from"]["project"].clone();
+        let mut repair = self.repair(&project, "Manual");
+        let renamed = self.dir.0.join("Renamed");
+        fs::rename(self.dir.0.join("Manual"), &renamed).unwrap();
+        repair["action"] = json!({"kind":"locate","path":renamed});
+        (repair, renamed.join("Pictures"))
+    }
+
+    fn saved_cwd(&self, thread: &str) -> String {
+        self.db
+            .query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+#[test]
+fn recovery_keeps_a_pending_harness_change_on_an_archived_thread() {
+    let mut h = History::start();
+    let (repair, recovered) = h.locate_renamed_manual();
+    h.db.execute(
+        "UPDATE threads SET archived=1,harness_instance='other',harness_name='Other',
+         pre_move_harness_name='Fake',pre_move_mode='ask-first',pending_task_move=1 WHERE id=?1",
+        [&h.target],
+    )
+    .unwrap();
+    let saved = h.person(repair);
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    assert_eq!(h.saved_cwd(&h.target), recovered.to_str().unwrap());
+    let pending: bool =
+        h.db.query_row(
+            "SELECT archived AND pending_task_move AND harness_instance='other' AND session_instance='fake'
+             AND pre_move_harness_name='Fake' FROM threads WHERE id=?1",
+            [&h.target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pending);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn recovery_holds_finished_task_results_instead_of_returning_them_to_the_new_folder() {
+    let mut h = History::start();
+    let (repair, recovered) = h.locate_renamed_manual();
+    let original = h.saved_cwd(&h.target);
+    h.db.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+         VALUES ('finished',?1,1,'key','hash','collecting',10)",
+        [&h.target],
+    )
+    .unwrap();
+    h.db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+         VALUES ('answer','finished',0,'fake','m',?1,'read-only','done',10,11)",
+        [&original],
+    )
+    .unwrap();
+    let collecting = h.person(repair.clone());
+    assert_eq!(collecting["code"], "project-error", "{collecting}");
+    assert_eq!(h.saved_cwd(&h.target), original);
+    h.db.execute_batch("UPDATE task_groups SET delivery='ready' WHERE id='finished';")
+        .unwrap();
+    let saved = h.person(repair);
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    assert_eq!(h.saved_cwd(&h.target), recovered.to_str().unwrap());
+    for _ in 0..3 {
+        h.svc.on_wake(&mut h.log);
+    }
+    let kept: (String, String, Option<i64>) =
+        h.db.query_row(
+            "SELECT g.delivery,t.cwd,g.return_turn FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             WHERE g.id='finished'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, ("held".into(), original, None));
+    h.assert_at(&json!({"project":saved["project"],"cwd":recovered}));
+    h.svc.shutdown(&mut h.log).unwrap();
+}

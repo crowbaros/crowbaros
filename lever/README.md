@@ -3368,8 +3368,10 @@ the other project IDs in `shared` when changing the registration.
 A changed path or identity requires the affected threads to be idle.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
-It applies the same wait, grant and handoff rules as a move. A pending
-harness choice stays in place. For an unopened conversation discovered
+It applies the same wait, grant and handoff rules as a move. Tasks
+still running block the change. Finished results not yet returned are
+held, as after a move, and a pending harness choice stays in place,
+including on an archived thread. For an unopened conversation discovered
 from a harness, Lever keeps the old session ID only to import its history
 when opened. The next message starts a fresh session. An idle
 thread can take its first message in the newly confirmed folder. Its

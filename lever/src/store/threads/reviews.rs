@@ -161,6 +161,16 @@ impl Store {
             .map_err(|e| format!("could not check pending task handoff: {e}"))
     }
 
+    pub(crate) fn tasks_collecting(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND delivery='collecting')",
+                [thread],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check running tasks: {e}"))
+    }
+
     pub(crate) fn task_folder_matches(
         &self,
         thread: &str,

@@ -272,6 +272,10 @@ impl Store {
                 )?);
                 tx.execute("UPDATE threads SET project_state='chosen' WHERE id=?1", [&thread.id])?;
                 tx.execute(
+                    "UPDATE task_groups SET delivery='held' WHERE parent_thread=?1 AND delivery='ready'",
+                    [&thread.id],
+                )?;
+                tx.execute(
                     "DELETE FROM thread_launches WHERE thread=?1 AND folder_identity=?2",
                     params![thread.id, request.identity.0],
                 )?;

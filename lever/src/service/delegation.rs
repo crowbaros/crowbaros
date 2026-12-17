@@ -141,6 +141,16 @@ pub(super) fn check_review_change(
     Ok(())
 }
 
+pub(super) fn check_recovery_change(record: super::record::Recorded<'_>, thread: &str) -> Result<(), (ErrorCode, String)> {
+    if record.tasks_running(thread).map_err(|err| (ErrorCode::StorageError, err))? {
+        return Err((
+            ErrorCode::Refused,
+            "Wait for the tasks to finish before changing this thread’s folder.".into(),
+        ));
+    }
+    check_review_change(record, thread, None)
+}
+
 impl ReviewGroup {
     pub(super) fn accepted(&self, receipt: crowbar_protocol::lever::ReviewReceipt) -> Reply {
         if self.research.is_some() {

@@ -1,4 +1,4 @@
-use super::super::delegation::check_review_change;
+use super::super::delegation::{check_recovery_change, check_review_change};
 use super::super::instances::{ProjectCheck, ProjectMove};
 use super::super::wire::{ThreadChange, store_failed, thread_updated};
 use super::{
@@ -107,7 +107,11 @@ impl Service {
                 "Wait for the current turn, subagents, and requests to finish before changing projects.".into(),
             ));
         }
-        check_review_change(record, thread, Some(&meta))?;
+        if recovering_folder {
+            check_recovery_change(record, thread)?;
+        } else {
+            check_review_change(record, thread, Some(&meta))?;
+        }
         Ok(meta)
     }
 

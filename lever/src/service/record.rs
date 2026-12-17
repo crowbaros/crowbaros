@@ -338,6 +338,10 @@ impl<'a> Recorded<'a> {
         Ok(self.store.task_handoff_pending(thread)? || self.review_count(thread, None)? != 0)
     }
 
+    pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.store.tasks_collecting(thread)? || self.review_count(thread, None)? != 0)
+    }
+
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
         Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_task_handoff(thread)?)
     }
