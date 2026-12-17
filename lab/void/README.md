@@ -19,7 +19,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 31 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns and terminal starts |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
-| [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Six `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft and the same diff after restart |
+| [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Seven `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart and long lines |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -274,6 +274,7 @@ Open `drawer-changes-*.png` in order.
 | Click the previous turn and open the chapter | 04-diff | The departure changes from dawn to noon. Check the line markers, wrapping and keyboard focus. |
 | Press Esc | 05-returned | The same conversation and unsent draft return. |
 | Edit the chapter again outside the thread, restart Lever and reopen the diff | 06-restored | The same two lines remain. Check `results.json` for the saved comparison and that no harness started. |
+| Close Changes, send the draft, open Changes and select the first file | 07-layout | The long filename and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
 
 ### Review project history
 

@@ -45,6 +45,8 @@ class TurnChanges(unittest.TestCase):
         summary = view('change-view', 'acts:1')
         listing = view(chapter, 'change-binary:1:1', 'changes:2')
         opened = view('change-diff:1:0', x=1200 if outside else 925)
+        layout = view('change-diff:3:0', 'change-file:3:1')
+        layout['state']['turns'].append(dict(changes=dict(files=11, incomplete=False)))
         with tempfile.TemporaryDirectory() as tmp:
             stub.tmp = tmp
             book = Path(tmp) / 'Book'
@@ -54,12 +56,19 @@ class TurnChanges(unittest.TestCase):
             session.agent_view.side_effect = [
                 draft, draft, draft, view(draft=changes.QUESTION), summary, view('resize', x=902),
                 view('resize', x=921), summary, summary, listing, view('changes:1'), listing, opened,
-                summary, view(connected=False), summary, listing, opened,
+                summary, view(connected=False), summary, listing, opened, summary, layout, layout, layout, layout,
             ]
 
             def run_command(*args, **kwargs):
                 if args[2] == changes.QUESTION:
                     self.assertTrue(qmp_keys_for_text(changes.QUESTION))
+                    return
+                if args[2] == changes.DRAFT:
+                    self.assertEqual((book / changes.LAYOUT).read_text(), changes.PARAGRAPH + '\n')
+                    subprocess.run(['/bin/sh', '-c', changes.PAGES], check=True, cwd=book)
+                    self.assertEqual((book / changes.LAYOUT).read_text(), changes.REVISION + '\n')
+                    self.assertEqual(len(list((book / 'pages').iterdir())), 9)
+                    self.assertFalse((book / 'chapters/layout-draft.txt').exists())
                     return
                 self.assertTrue(qmp_keys_for_text(changes.PROMPT))
                 arguments = {'tools': ['shell'], 'messages': [dict(role='user', content=changes.PROMPT)]}
@@ -77,12 +86,12 @@ class TurnChanges(unittest.TestCase):
             self.assertEqual((book / changes.CHAPTER).read_text(), 'Later edit')
         self.assertEqual([c.args[1] for c in frame.call_args_list],
                          ['changes-01-thread', 'changes-02-files', 'changes-03-empty', 'changes-04-diff',
-                          'changes-05-returned', 'changes-06-restored'])
+                          'changes-05-returned', 'changes-06-restored', 'changes-07-layout'])
         self.assertIn(call('esc'), session.key.call_args_list)
         self.assertEqual(session.key.call_args_list.count(call('ctrl', 'alt', 'right')), 2)
         self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
                          ['new-thread-in:book', 'change-view', 'changes:2', 'changes:1', chapter,
-                          'change-view', chapter])
+                          'change-view', chapter, 'change-view', 'change-view', 'change-file:3:0'])
         self.assertEqual(session.run.call_args_list,
                          [call('sv stop /var/service/crowbar-lever'), call('sv start /var/service/crowbar-lever')])
 

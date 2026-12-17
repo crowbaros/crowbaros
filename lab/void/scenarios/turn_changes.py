@@ -14,10 +14,20 @@ COMMAND = (f"printf 'Early draft.\\n' > {CHAPTER} && printf '{AFTER}\\n' > {CHAP
 RULE = {'match': PROMPT, 'tool_call': {'name': 'shell', 'arguments': {
     'command': COMMAND, 'description': PROMPT}},
     'after_tool': 'The chapter and map are ready.'}
+LAYOUT = 'chapters/05-the-last-crossing-before-the-lighthouse-goes-dark.txt'
+PARAGRAPH = ('At the far end of the pier the passengers turn towards the lighthouse. '
+             'The map on the same page shows the last crossing before the light goes out.')
+REVISION = PARAGRAPH.replace('same page', 'next page')
+PAGES = (f"printf '{REVISION}\\n' > {LAYOUT} && mkdir pages && mv chapters/layout-draft.txt pages/00.txt && "
+         "for page in 01 02 03 04 05 06 07 08; do printf 'Page %s\\n' \"$page\" > \"pages/$page.txt\"; done")
+LAYOUT_RULE = {'match': DRAFT, 'tool_call': {'name': 'shell', 'arguments': {
+    'command': PAGES, 'description': 'Lay out the pages'}},
+    'after_tool': 'The map is on the following page.'}
 
 
 def run(session):
-    with StubModelSession(session, seed_clipboard=False, rules=[RULE, {'match': QUESTION, 'reply': AFTER}]) as stub:
+    rules = [RULE, {'match': QUESTION, 'reply': AFTER}, LAYOUT_RULE]
+    with StubModelSession(session, seed_clipboard=False, rules=rules) as stub:
         session.key('meta_l', 'spc')
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         stub.write_opencode_cfg(include_spare=False)
@@ -130,3 +140,21 @@ book = Path({book!r})
     session.check('opening the saved comparison starts no harness and sends no message',
                   not stub.lever_surface({'op': 'status'})['harness_started']
                   and sum(r['has_tools'] for r in stub.stub_requests()) == sends)
+    stub.click_control('change-view', click=session.click)
+    session.check('closing Changes returns to the saved draft', visible('acts:1')['draft'] == DRAFT)
+    session.python(f"""
+from pathlib import Path
+book = Path({book!r})
+(book / {LAYOUT!r}).write_text({PARAGRAPH!r} + '\\n')
+(book / 'chapters/layout-draft.txt').write_text('Opening page')
+""", stub.person)
+    session.key('ret')
+    session.wait('the saved draft starts a third turn', lambda: len(session.agent_view()['state']['turns']) == 3)
+    stub.finish_pwd_turn(thread, book, DRAFT, click=session.click)
+    session.wait('the layout has eleven changed files',
+                 lambda: session.agent_view()['state']['turns'][-1].get('changes') == dict(files=11, incomplete=False))
+    stub.click_control('change-view', click=session.click)
+    stub.click_control('change-file:3:0', click=session.click)
+    visible('change-diff:3:0')
+    visible('change-file:3:1')
+    frame(session, 'changes-07-layout', min_canvas=0.25)
