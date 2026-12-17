@@ -398,7 +398,9 @@ impl Service {
     }
 
     pub fn expire_steer(&mut self, steer: u64) {
-        let mut pending = self.turns.take_pending_steer(steer).unwrap();
+        let Some(mut pending) = self.turns.take_pending_steer(steer) else {
+            panic!("expected a pending steer");
+        };
         let super::SendCaller::Action { deadline, .. } = &mut pending.caller else {
             panic!("expected a thread action");
         };
