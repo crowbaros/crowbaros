@@ -11,7 +11,13 @@ impl Service {
         let mut effects = self.collect_instance_probes(log);
         if !self.checking_instances() {
             for (client, request) in self.take_saved_queries() {
-                effects.push_outcome(Some(client.peer_id), self.route_in_directory(client, request, log));
+                let key = match &request {
+                    crowbar_protocol::lever::ClientRequest::Send { draft_key, .. } => draft_key.clone(),
+                    _ => None,
+                };
+                let mut outcome = self.route_in_directory(client, request, log);
+                outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
+                effects.push_outcome(Some(client.peer_id), outcome);
             }
         }
         effects

@@ -506,6 +506,39 @@ fn saved_folder_choices_wait_for_the_project_harness_without_pinning_the_global_
 }
 
 #[test]
+fn a_first_message_refused_when_saved_catalog_verification_finishes_names_the_draft() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    std::fs::create_dir(&book).unwrap();
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        read_catalog(&mut svc, &handle, &mut log, book.to_str().unwrap(), "writer", "high");
+    }
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+    let key = "0123456789abcdef0123456789abcdef";
+    let send = json!({"op":"send","project":"p-gone","cwd":book,"text":"write","draft_key":key});
+    let start = svc.handle_request(1, false, false, &send, &mut log);
+    assert!(start.reply.is_none(), "{:?}", start.reply);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let refusal = loop {
+        if let Some(reply) = svc.on_probe_ready(&mut log).replies.pop() {
+            break reply;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    assert_eq!(refusal.peer_id, 1);
+    assert_eq!(refusal.message["code"], "project-error");
+    assert_eq!(refusal.message["request"], key);
+    let resolve = json!({"op":"resolve-draft","key":key});
+    let receipt = svc.handle_request(1, false, false, &resolve, &mut log).reply.unwrap();
+    assert_eq!(receipt["reply"], "draft-resolved");
+    assert_eq!(receipt["key"], key);
+    assert!(receipt["thread"].is_null());
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn stopping_or_disconnecting_during_saved_catalog_verification_withdraws_only_the_first_message() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
