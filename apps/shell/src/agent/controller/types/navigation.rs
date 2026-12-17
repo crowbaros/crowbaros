@@ -56,10 +56,12 @@ impl DrawerHistory {
             return false;
         }
         self.take_visits();
-        if self.manual.is_none() {
-            self.order(Arc::make_mut(projects));
+        if self.manual.is_some() {
+            return false;
         }
-        true
+        let before: Vec<_> = projects.iter().map(|p| p.id.clone()).collect();
+        self.order(Arc::make_mut(projects));
+        projects.iter().map(|p| &p.id).ne(before.iter())
     }
 
     pub(crate) fn by_recent_use(&mut self, projects: &mut Arc<[ProjectSummary]>) {
@@ -114,5 +116,36 @@ impl DrawerHistory {
             self.focused = None;
         }
         self.order(projects);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn projects(ids: &[&str]) -> Arc<[ProjectSummary]> {
+        ids.iter()
+            .map(|id| serde_json::from_value(serde_json::json!({"id": id, "name": id, "primary": id})).unwrap())
+            .collect()
+    }
+
+    fn ids(projects: &[ProjectSummary]) -> Vec<&str> {
+        projects.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn settling_reports_a_change_only_when_the_order_moves() {
+        let mut history = DrawerHistory::default();
+        let mut list = projects(&["one", "two"]);
+        history.visit("one");
+        assert!(!history.settle(&mut list));
+        history.visit("two");
+        assert!(history.settle(&mut list));
+        assert_eq!(ids(&list), ["two", "one"]);
+        history.move_project("one", true, &mut list);
+        assert_eq!(ids(&list), ["one", "two"]);
+        history.visit("two");
+        assert!(!history.settle(&mut list));
+        assert_eq!(ids(&list), ["one", "two"]);
     }
 }
