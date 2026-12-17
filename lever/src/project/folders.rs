@@ -450,8 +450,8 @@ impl FolderJob {
                 before: page.before,
             },
             Self::ReopenCopy(copy) => {
-                copies::verify(&copy.source)?;
-                copies::verify(&copy.working)?;
+                copies::recover(&copy)?;
+                copies::verify_launch(&copy)?;
                 CheckedFolders::ReopenedCopy(copy)
             }
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),

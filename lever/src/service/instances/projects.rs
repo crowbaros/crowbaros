@@ -828,7 +828,9 @@ impl Service {
                     .as_deref()
                     .filter(|_| observe)
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
-                let mut resolved = if evidence {
+                let unclaimed = other_working_folders.as_ref().and(copy.as_deref());
+                let mut resolved = if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c).is_err())
+                {
                     None
                 } else {
                     resolve(cwd, &folders, require_real, process_cwd)

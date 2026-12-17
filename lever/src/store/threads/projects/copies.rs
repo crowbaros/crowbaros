@@ -43,19 +43,19 @@ impl Store {
         let saved = self
             .conn
             .query_row(
-                "SELECT request,details FROM project_copies WHERE project=?1 AND request_key=?2",
+                "SELECT request,id FROM project_copies WHERE project=?1 AND request_key=?2",
                 params![request.project, request.key],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
-        if let Some((choices, details)) = saved {
-            let copy = read_copy(&details)?;
-            if choices != encode(request)? || copy.source != source {
+        if let Some((choices, id)) = saved {
+            let copy = self.managed_copy(&request.project, &id)?;
+            if choices != encode(request)? || copy.key != request.key || copy.source != source {
                 return Err(invalid(
                     "This key belongs to a different copy. Check the choices or use a new key.",
                 ));
             }
-            return Ok(CopyPlan::Existing(Box::new(copy)));
+            return Ok(CopyPlan::Existing(copy));
         }
         if let Some(branch) = &request.branch
             && self.conn.query_row(

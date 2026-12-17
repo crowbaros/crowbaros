@@ -121,6 +121,37 @@ fn ordinary_copy_is_private_and_retries_preserve_new_work_across_a_restart() {
 }
 
 #[test]
+fn retrying_a_recorded_copy_publishes_only_its_original_staging_folder() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("page"), "draft").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let request = json!({"op":"create-project-copy","project":project,"key":"draft"});
+    let copy = create(&mut peer, &request);
+    lever.kill_and_wait();
+    let path = working(&copy);
+    let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
+    fs::rename(path, &staged).unwrap();
+    fs::write(staged.join("unique"), "keep").unwrap();
+    fs::write(source.join("page"), "new").unwrap();
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&restarted.person);
+    let mut other = request.clone();
+    other["exclude"] = json!(["page"]);
+    assert_eq!(ask_lever(&mut peer, other)["code"], "invalid-request");
+    assert!(!path.exists());
+    assert_eq!(create(&mut peer, &request), copy);
+    assert!(!staged.exists());
+    assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
+    assert_eq!(fs::read(path.join("page")).unwrap(), b"draft");
+    assert_eq!(fs::read(source.join("page")).unwrap(), b"new");
+    assert_eq!(listed(&mut peer, &project).len(), 1);
+}
+
+#[test]
 fn current_git_work_preserves_the_index_edits_deletions_and_untracked_files() {
     let dir = TempDir::new();
     let source = dir.0.join("Book");

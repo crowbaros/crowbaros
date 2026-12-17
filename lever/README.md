@@ -3241,7 +3241,12 @@ An `ok` accepts cancellation and the original request gets `cancelled`.
 Disconnecting the creator also cancels preparation. Once Lever has
 recorded the copy for publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-Published copies are never replaced or automatically deleted.
+If Lever stopped after recording a copy but before publishing it, the
+list can show the working folder as unavailable. Repeat the request to
+finish publication. Lever checks the original staging folder, source
+and Git branch and keeps any edits. A replacement or an occupied
+destination blocks recovery. Lever never overwrites another folder or
+automatically deletes a published copy.
 
 Lever prepares at most two copies at a time and one per project.
 Another creation can return `working`. A retry of a completed request

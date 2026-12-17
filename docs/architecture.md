@@ -935,8 +935,11 @@ today from the deliveries that establish these guarantees.
   originating thread across turns or to the person across client sockets.
   For a new copy, reserve the request digest and copy ID together
   before publication. Matching retries share the worker. Release the
-  reservation if publication fails. Keep a published copy available
-  across interruption so a retry can resume in the same folder.
+  reservation if publication fails. If Lever stops between the commit
+  and the rename, a retry can publish the saved staging directory after
+  verifying its identity, the source and the Git branch. Use the same
+  no-replace rename. Leave an unverified directory untouched. Keep a
+  published copy available so a retry can resume in the same folder.
   Commit the launch origin, destination identity, receipt and retry
   key with the new thread and optional first turn. Keep the key
   reserved after deletion without retaining the deleted receipt. Check

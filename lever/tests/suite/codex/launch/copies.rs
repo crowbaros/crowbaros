@@ -599,6 +599,85 @@ fn sending_and_stopping_between_copies_require_the_original_folders_branch_and_a
 }
 
 #[test]
+fn a_saved_git_launch_finishes_publication_on_retry_without_rebuilding_the_copy() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let hold = dir.0.join("hold-launch-catalog");
+    fs::write(&hold, "copy").unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let work = request(json!({"project":project,"request_id":"chapter","message":"Read once",
+        "workspace":{"type":"copy","branch":"proof"}}));
+    write_frame(&mut peer, &work).unwrap();
+    wait_until("the recorded launch", || dir.0.join("checking-launch-catalog").exists());
+    let copy = copies(&mut handshake(&lever.surface), &project)[0]["copy"].clone();
+    let path = copy_path(&copy);
+    lever.kill_and_wait();
+    fs::remove_file(hold).unwrap();
+    let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
+    fs::rename(path, &staged).unwrap();
+    fs::write(staged.join("unique"), "keep").unwrap();
+    fs::write(root.join("text"), "later").unwrap();
+
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let saved = dir.0.join("saved");
+    let refused = |peer: &mut UnixStream| {
+        let result = call(peer, work.clone());
+        assert_eq!(result["reply"], "error", "{result}");
+        assert!(list(peer).is_empty());
+        assert!(!dir.0.join("opened").exists());
+        assert!(!dir.0.join("parent-prompts").exists());
+        assert_eq!(copies(peer, &project)[0]["copy"], copy);
+    };
+    fs::rename(&staged, &saved).unwrap();
+    fs::create_dir(&staged).unwrap();
+    fs::write(staged.join("other"), "replacement").unwrap();
+    refused(&mut peer);
+    assert_eq!(fs::read(staged.join("other")).unwrap(), b"replacement");
+    fs::remove_dir_all(&staged).unwrap();
+    symlink(&saved, &staged).unwrap();
+    refused(&mut peer);
+    fs::remove_file(&staged).unwrap();
+    fs::rename(&saved, &staged).unwrap();
+    fs::rename(&root, &saved).unwrap();
+    fs::create_dir(&root).unwrap();
+    refused(&mut peer);
+    fs::remove_dir(&root).unwrap();
+    fs::rename(&saved, &root).unwrap();
+    git(&staged, &["switch", "-c", "other"]);
+    refused(&mut peer);
+    git(&staged, &["switch", "proof"]);
+    fs::create_dir(path).unwrap();
+    fs::write(path.join("other"), "occupied").unwrap();
+    refused(&mut peer);
+    assert_eq!(fs::read(path.join("other")).unwrap(), b"occupied");
+    fs::remove_dir_all(path).unwrap();
+    assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
+
+    let receipt = call(&mut peer, work.clone());
+    assert_eq!(receipt["copy_id"], copy["id"], "{receipt}");
+    assert_eq!(receipt["copy_branch"], "proof");
+    let id = receipt["thread_id"].as_str().unwrap();
+    finished(&mut peer, id);
+    assert_eq!(call(&mut peer, work)["thread_id"], id);
+    assert_eq!(copies(&mut peer, &project).len(), 1);
+    assert_eq!(list(&mut peer).len(), 1);
+    assert!(!staged.exists());
+    assert_eq!(git(path, &["branch", "--show-current"]), "proof");
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+        "[\"Read once\"]\n"
+    );
+}
+
+#[test]
 fn a_published_copy_survives_a_stop_disconnect_or_restart_before_the_receipt() {
     for action in ["stop", "disconnect", "restart"] {
         let dir = TempDir::new();

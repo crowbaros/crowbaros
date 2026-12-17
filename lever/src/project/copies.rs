@@ -161,6 +161,19 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
+pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
+    let path = Path::new(&copy.working.path);
+    if path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && let Err(error) = stage::Stage::recover(copy)
+        && verify(&copy.working).is_err()
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_launch(copy: &ProjectCopy) -> Result<()> {
     verify(&copy.source)?;
     verify(&copy.working)?;
