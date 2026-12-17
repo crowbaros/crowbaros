@@ -89,8 +89,11 @@ class TurnChanges(unittest.TestCase):
         self.assertEqual([c.args[1] for c in frame.call_args_list],
                          ['changes-01-thread', 'changes-02-files', 'changes-03-empty', 'changes-04-diff',
                           'changes-05-returned', 'changes-06-restored', 'changes-07-layout', 'changes-08-last'])
-        self.assertIn(call('esc'), session.key.call_args_list)
-        self.assertIn(call('end'), session.key.call_args_list)
+        self.assertIn(call('esc'), session.tap.call_args_list)
+        self.assertIn(call('end'), session.tap.call_args_list)
+        for key in ('spc', 's'):
+            expected = (changes.PROMPT + changes.QUESTION + changes.DRAFT).count(' ' if key == 'spc' else key)
+            self.assertEqual(session.tap.call_args_list.count(call(key)), expected)
         self.assertEqual(session.key.call_args_list.count(call('ctrl', 'alt', 'right')), 2)
         self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
                          ['new-thread-in:book', 'change-view', 'changes:2', 'changes:1', chapter,

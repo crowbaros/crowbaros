@@ -1,4 +1,4 @@
-from desktop_session import drawer_reached_lever_idle
+from desktop_session import drawer_reached_lever_idle, qmp_keys_for_text
 from scenarios.agent_threads import StubModelSession
 from scenarios.drawer import frame
 
@@ -51,6 +51,15 @@ def saved_diff(stub, thread):
     return patch
 
 
+def type_draft(session, text):
+    for keys in qmp_keys_for_text(text):
+        if len(keys) == 1:
+            session.tap(keys[0])
+        else:
+            session.key(*keys)
+    session.wait(f'the composer holds “{text}”', lambda: session.agent_view()['draft'] == text)
+
+
 def exercise(stub):
     session = stub.session
     book = stub.tmp + '/Book'
@@ -66,14 +75,12 @@ book = Path({book!r})
     stub.click_control('new-thread-in:' + project, click=session.click)
     session.wait('the draft targets the book', lambda: (v := session.agent_view())
                  and v['state'].get('cwd') == book and stub.control(v, 'send'))
-    session.type(PROMPT)
-    session.wait('the chapter request is ready to send', lambda: session.agent_view()['draft'] == PROMPT)
-    session.key('ret')
+    type_draft(session, PROMPT)
+    session.tap('ret')
     thread = session.wait('Lever starts the project thread', lambda: session.agent_view()['state']['thread'])
     stub.finish_pwd_turn(thread, book, PROMPT, first=True, click=session.click)
-    session.type(QUESTION)
-    session.wait('the follow-up question is ready', lambda: session.agent_view()['draft'] == QUESTION)
-    session.key('ret')
+    type_draft(session, QUESTION)
+    session.tap('ret')
     stub.finish_pwd_turn(thread, book, QUESTION, click=session.click)
     session.wait('the second turn has a complete comparison with no changes',
                  lambda: session.agent_view()['state']['turns'][-1].get('changes') == dict(files=0, incomplete=False))
@@ -99,8 +106,7 @@ book = Path({book!r})
         stub.click_control('change-file:1:0', click=session.click)
         visible('change-diff:1:0')
 
-    session.type(DRAFT)
-    session.wait('the next message stays in the composer', lambda: session.agent_view()['draft'] == DRAFT)
+    type_draft(session, DRAFT)
     summary = visible('change-view')
     session.check('two saved changes add no details to the conversation',
                   summary['state']['turns'][0]['changes'] == dict(files=2, incomplete=False)
@@ -121,7 +127,7 @@ book = Path({book!r})
     patch = saved_diff(stub, thread)
     sends = sum(r['has_tools'] for r in stub.stub_requests())
 
-    session.key('esc')
+    session.tap('esc')
     returned = visible('acts:1')
     session.check('Escape returns to the thread with its draft intact',
                   returned['draft'] == DRAFT and not stub.control(returned, 'change-file:1:0'))
@@ -148,7 +154,7 @@ book = Path({book!r})
 (book / {LAYOUT!r}).write_text({PARAGRAPH!r} + '\\n')
 (book / 'chapters/layout-draft.txt').write_text('Opening page')
 """, stub.person)
-    session.key('ret')
+    session.tap('ret')
     session.wait('the saved draft starts a third turn', lambda: len(session.agent_view()['state']['turns']) == 3)
     stub.finish_pwd_turn(thread, book, DRAFT, click=session.click)
     session.wait('the layout has eleven changed files',
@@ -158,7 +164,7 @@ book = Path({book!r})
     visible('change-diff:3:0')
     visible('change-file:3:1')
     layout = frame(session, 'changes-07-layout', min_canvas=0.25)
-    session.key('end')
+    session.tap('end')
     visible('change-file:3:10')
     stub.click_control('change-file:3:10', click=session.click)
     last = visible('change-diff:3:10')
