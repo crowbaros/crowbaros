@@ -18,7 +18,12 @@ fn answer(reply: Reply) -> RequestOutcome {
 }
 
 impl Service {
-    pub(super) fn create_project_copy(&mut self, peer: u64, request: CreateProjectCopy) -> RequestOutcome {
+    pub(super) fn create_project_copy(
+        &mut self,
+        peer: u64,
+        request: CreateProjectCopy,
+        launch: Option<crate::store::CopyLaunch>,
+    ) -> RequestOutcome {
         if let Err(error) = copies::validate(&request) {
             return error_outcome(error.code(), error.message());
         }
@@ -29,7 +34,8 @@ impl Service {
         }
         match self.recorded().copy_plan(&request) {
             Ok(CopyPlan::New { .. }) if pending.is_some() => busy(),
-            Ok(CopyPlan::New { source, state }) => self.start_copy(peer, request, source, state),
+            Ok(CopyPlan::New { source, state }) => self.start_copy(peer, request, source, state, launch),
+            Ok(CopyPlan::Existing(_)) if launch.is_some() => busy(),
             Ok(CopyPlan::Existing(copy)) => self.check_folders(peer, FolderJob::ReopenCopy(copy)),
             Err(error) => error_outcome(error.code(), error.message()),
         }
@@ -108,7 +114,11 @@ impl Service {
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
         let job = if create {
-            FolderJob::Create { path, reserved }
+            let copies = match self.recorded().copies_directory() {
+                Ok(path) => path,
+                Err(error) => return error_outcome(error.code(), error.message()),
+            };
+            FolderJob::Create { path, reserved, copies }
         } else {
             FolderJob::Open {
                 path,

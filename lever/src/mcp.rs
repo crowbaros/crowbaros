@@ -12,7 +12,7 @@
 mod bridge;
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
-use crowbar_protocol::lever::McpImageBlock;
+use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, McpImageBlock};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -190,12 +190,27 @@ pub(crate) fn is_main_tool(tool: &str) -> bool {
 }
 
 pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
+pub(crate) const COPY_APPROVAL_TITLE: &str = "Prepare a separate project copy?";
+
+pub(crate) fn launch_fields_present(input: &Value) -> bool {
+    let present = |value: &Value| value.as_object().is_some_and(|obj| !obj.values().any(Value::is_null));
+    present(input) && input.get("workspace").is_none_or(present)
+}
 
 pub(crate) fn parse_launch(input: &Value) -> Option<crowbar_protocol::lever::LaunchThread> {
-    if input.as_object()?.values().any(Value::is_null) {
+    if !launch_fields_present(input) {
         return None;
     }
     serde_json::from_value(input.clone()).ok()
+}
+
+pub(crate) fn copy_start_label(start: &CopyStart) -> String {
+    match start {
+        CopyStart::Current => "Current work, including local edits".into(),
+        CopyStart::Revision(id) => format!("Clean revision {id}"),
+        CopyStart::Branch(name) => format!("Clean local branch {name}"),
+        CopyStart::RemoteDefault => "Last locally fetched origin default branch".into(),
+    }
 }
 
 pub(crate) fn unsafe_launch_character(ch: char) -> bool {
@@ -221,10 +236,40 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
         (None, None, true) => "No project    Home folder".into(),
         _ => return invalid.into(),
     };
-    if args.create_folder || args.workspace.as_ref().is_some_and(|w| w.kind != "root") {
+    if args.create_folder
+        || args.plain_talk
+            && matches!(
+                args.workspace,
+                Some(LaunchWorkspace::Copy(_) | LaunchWorkspace::ExistingCopy { .. })
+            )
+    {
         return invalid.into();
     }
     let mut lines = vec!["Request an independent thread".to_string(), destination];
+    match args.workspace {
+        Some(LaunchWorkspace::Copy(options)) => {
+            let Ok(start) = crate::project::copies::launch_start(&options) else {
+                return invalid.into();
+            };
+            lines.push("Workspace    New separate copy".into());
+            if let Some(path) = options.folder {
+                lines.push(format!("Source folder    {path}"));
+            }
+            lines.push(format!("Start    {}", copy_start_label(&start)));
+            if let Some(branch) = options.branch {
+                lines.push(format!("New branch    {branch}"));
+            }
+            for path in options.exclude {
+                lines.push(format!("Exclude    {path}"));
+            }
+        }
+        Some(LaunchWorkspace::ExistingCopy { id, path }) => match (id, path) {
+            (Some(value), None) | (None, Some(value)) => lines.push(format!("Existing copy    {value}")),
+            _ => return invalid.into(),
+        },
+        Some(LaunchWorkspace::Root {}) => lines.push("Workspace    Project folder".into()),
+        None => {}
+    }
     for (label, value) in [
         ("Harness", args.instance),
         ("Model", args.model),
@@ -258,6 +303,25 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
 
 pub(crate) fn launch_tool_definition() -> Value {
     let choice = json!({"type":"string","minLength":1});
+    let workspace = json!({
+        "type":"object","additionalProperties":false,"required":["type"],
+        "description":"Use root for the project folder. copy prepares current work, including edits. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
+        "properties":{
+            "type":{"type":"string","enum":["root","copy","existing_copy"]},
+            "folder":{"type":"string","description":"Registered source folder if project names a project with several folders."},
+            "start":{"anyOf":[
+                {"type":"string","enum":["current","remote-default"]},
+                {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
+                {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
+            ]},
+            "base_ref":choice,
+            "start_from_origin":{"type":"boolean"},
+            "branch":choice,
+            "exclude":{"type":"array","maxItems":32,"items":choice,"description":"Additional relative paths to omit."},
+            "id":choice,
+            "path":choice
+        }
+    });
     json!({
         "name": TOOL_LAUNCH_THREAD,
         "description": "Start an independent thread. Choose this project by ID or unique name, cwd for a registered folder, or plain_talk for No project at home. It starts fresh with destination preferences and Lever Settings. Give exact instance and Model IDs to carry a Model. Omit message to start idle. Reuse a request ID only for an identical retry. For No project, working confirms acceptance only. Give the person the link. No history, shares, allowances, assignment or automatic return.",
@@ -268,7 +332,7 @@ pub(crate) fn launch_tool_definition() -> Value {
                 "cwd":choice,
                 "plain_talk":{"type":"boolean"},
                 "create_folder":{"type":"boolean","const":false},
-                "workspace":{"type":"object","additionalProperties":false,"properties":{"type":{"type":"string","const":"root"}},"required":["type"]},
+                "workspace":workspace,
                 "title":{"type":"string","minLength":1,"maxLength":80},
                 "message":choice,
                 "instance":choice,
@@ -293,7 +357,10 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
 }
 
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
-    if matches!(title, LAUNCH_APPROVAL_TITLE | SEND_APPROVAL_TITLE | STOP_APPROVAL_TITLE) {
+    if matches!(
+        title,
+        LAUNCH_APPROVAL_TITLE | COPY_APPROVAL_TITLE | SEND_APPROVAL_TITLE | STOP_APPROVAL_TITLE
+    ) {
         return true;
     }
     let lower = title.trim().to_ascii_lowercase();
@@ -1522,11 +1589,36 @@ mod tests {
             json!({"plain_talk":true,"message":"Check\u{1b}[2J"}),
             json!({"plain_talk":true,"message":"Check\u{2066}"}),
             json!({"plain_talk":true,"mode":null}),
+            json!({"project":"Book","workspace":{"type":"copy","start":null}}),
+            json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),
+            json!({"project":"Book","workspace":{"type":"copy","folder":"/work/Book\nMode    Fake"}}),
+            json!({"project":"Book","workspace":{"type":"copy","branch":"draft\u{202e}"}}),
+            json!({"project":"Book","workspace":{"type":"copy","exclude":["draft\nMode    Fake"]}}),
+            json!({"project":"Book","workspace":{"type":"existing_copy","path":"/state/copies/c-proof\t"}}),
         ] {
             assert_eq!(launch_request_detail(&request), invalid);
         }
         let detail = launch_request_detail(&json!({"plain_talk":true,"message":"First line\nMode    Fake"}));
         assert!(detail.ends_with("    First line\n    Mode    Fake"));
+    }
+
+    #[test]
+    fn the_native_launch_card_names_the_selected_copy_and_files_without_the_retry_key() {
+        let detail = launch_request_detail(&json!({"project":"Book","request_id":"private",
+            "workspace":{"type":"copy","folder":"/work/Notes","base_ref":"refs/heads/main",
+                "branch":"proof","exclude":["draft"]}}));
+        for text in [
+            "Source folder    /work/Notes",
+            "Clean local branch main",
+            "New branch    proof",
+            "Exclude    draft",
+        ] {
+            assert!(detail.contains(text), "{detail}");
+        }
+        assert!(!detail.contains("private"));
+        let detail =
+            launch_request_detail(&json!({"project":"Book","workspace":{"type":"existing_copy","id":"c-proof"}}));
+        assert!(detail.contains("Existing copy    c-proof"), "{detail}");
     }
 
     #[test]

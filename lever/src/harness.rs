@@ -117,6 +117,12 @@ pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
     exclude_tmpdir: false,
 };
 
+#[derive(Clone, Copy)]
+pub struct PromptCheck {
+    pub turn: u64,
+    pub require_review_access: bool,
+}
+
 #[derive(Clone)]
 pub struct LaunchSession {
     pub mode: String,
@@ -824,7 +830,7 @@ pub trait Harness {
 
     fn prepare_access(&mut self, _mode: &str, _launch: Option<LaunchSession>) {}
 
-    fn prepare_prompt_access(&mut self, _turn: u64) -> std::task::Poll<()> {
+    fn prepare_prompt_access(&mut self, _check: PromptCheck) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
     }
 

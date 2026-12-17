@@ -692,13 +692,17 @@ impl Codex {
                 {
                     return Err("Codex access changed before launch. Check the folder and choose access again.".into());
                 }
-                if let Some(Work::CheckPrompt(turn)) = p.work {
+                if let Some(Work::CheckPrompt(check)) = p.work {
                     let session_id = p
                         .session
                         .clone()
                         .ok_or("The session ended before its access was checked.")?;
-                    if selected.id() != p.mode || p.launch.is_none() && !selected.covers_review() {
-                        self.stop_for_access("The session's access changed before the task evidence could be sent.");
+                    if selected.id() != p.mode || check.require_review_access && !selected.covers_review() {
+                        self.stop_for_access(if check.require_review_access {
+                            "The session's access changed before the task evidence could be sent."
+                        } else {
+                            "The session's access changed before the message could be sent."
+                        });
                         return Ok(());
                     }
                     p.events.push(Event::AccessChanged {
@@ -707,13 +711,13 @@ impl Codex {
                         mode: selected.id(),
                         configured: selected.configured_id(),
                     });
-                    p.checked_prompt = Some((session_id.clone(), turn));
+                    p.checked_prompt = Some((session_id.clone(), check));
                     p.access = Some(selected);
                     p.work = None;
                     p.events.push(Event::PromptAccessReady {
                         thread_id: p.thread.clone(),
                         session_id,
-                        turn,
+                        turn: check.turn,
                     });
                     return Ok(());
                 }

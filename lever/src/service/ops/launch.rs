@@ -7,17 +7,18 @@ use crate::project::FolderFingerprint;
 use crate::store::LaunchRecord;
 
 impl Service {
-    pub(super) fn first_launch_prompt(
+    pub(super) fn launch_prompt(
         &self,
         origin: SendOrigin<'_>,
         target: &SendTarget,
         chose_mode: bool,
         catalog_folder: Option<FolderFingerprint>,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
-        let (fingerprint, revision, configured_access, project_baseline) = match origin {
+        let (fingerprint, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
                 FolderFingerprint::checked(record.folders),
                 revision,
+                true,
                 record.configured_access,
                 record.project_baseline.map(str::to_owned),
             ),
@@ -33,6 +34,7 @@ impl Service {
                 (
                     folder.fingerprint,
                     self.review_folders(target.cwd.clone()).revision,
+                    folder.first,
                     folder.configured_access && !chose_mode,
                     folder.project_baseline.filter(|_| !chose_mode),
                 )
@@ -41,23 +43,28 @@ impl Service {
         if catalog_folder.is_some_and(|checked| checked != fingerprint) {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
-                "The launch folder changed. Restore the original folder before sending the first message.",
+                "The launch folder changed. Restore the original folder before sending the message.",
             ));
         }
-        let model = target
-            .desired_model
-            .clone()
-            .ok_or_else(|| error_outcome(ErrorCode::InvalidModel, "Choose a Model before starting this thread."))?;
-        Ok(Some(Box::new(LaunchStart {
-            project_baseline,
-            instance: target.instance_id.clone(),
-            cwd: target.cwd.clone(),
-            session: crate::harness::LaunchSession {
+        let session = if first {
+            let model = target
+                .desired_model
+                .clone()
+                .ok_or_else(|| error_outcome(ErrorCode::InvalidModel, "Choose a Model before starting this thread."))?;
+            Some(crate::harness::LaunchSession {
                 mode: target.mode.clone(),
                 model,
                 effort: target.desired_effort.clone(),
                 configured_access,
-            },
+            })
+        } else {
+            None
+        };
+        Ok(Some(Box::new(LaunchStart {
+            project_baseline,
+            instance: target.instance_id.clone(),
+            cwd: target.cwd.clone(),
+            session,
             fingerprint,
             revision,
         })))
@@ -114,6 +121,17 @@ impl Service {
                 "Could not save the new thread. No work started.",
             );
         }
+        self.start_recorded_launch(record, prepared, log)
+    }
+
+    fn start_recorded_launch(
+        &mut self,
+        record: LaunchRecord<'_>,
+        prepared: Option<super::PreparedTurn<'_>>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let receipt = record.receipt;
+        let thread = &receipt.thread_id;
         let mut broadcasts = vec![thread_updated(
             thread,
             ThreadChange {
@@ -172,11 +190,11 @@ impl Service {
         };
         let instance = &chosen.instance;
         let record = self.recorded();
-        let expected = &chosen.session;
+        let expected = chosen.session.as_ref();
         let correct_folder = chosen.revision == folders.revision
             && self.session_catalog_folder(thread) == Some(chosen.fingerprint)
             && record
-                .pending_launch_folder(thread, &chosen.cwd, instance, &expected.mode)
+                .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
                 .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
             && self.review_settings_current(chosen.revision)
             && folders.rules == self.project_delegation()
@@ -194,12 +212,15 @@ impl Service {
             return self.fail_turn(
                 thread,
                 turn,
-                "The folder or its settings changed before the first message. Check the destination.",
+                "The folder or its settings changed before sending. Check the destination.",
                 log,
             );
         }
+        if active.task_context.is_some() {
+            return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
+        }
         let current = !active.unsaved
-            && active.mode == expected.mode
+            && expected.is_none_or(|start| active.mode == start.mode)
             && active.cwd == chosen.cwd
             && !record.being_deleted(thread)
             && !record.stop_pending(Some(thread))
@@ -211,7 +232,7 @@ impl Service {
                     && meta.harness_instance.as_ref() == Some(instance)
                     && meta.session_instance.as_ref() == Some(instance)
                     && meta.harness_session_id.as_ref() == Some(&session)
-                    && meta.mode == expected.mode
+                    && meta.mode == active.mode
             })
             && self.review_parent_slot(thread) == Some(instance.as_str())
             && !self.session_disputed(instance, &session)
@@ -221,15 +242,22 @@ impl Service {
                 h.session_for_thread(thread) == Some(session.as_str())
                     && h.thread_for_session(&session) == Some(thread)
                     && !h.is_subagent_session(&session)
-                    && h.session_current_mode(&session) == Some(expected.mode.as_str())
-                    && h.session_current_model(&session) == Some(expected.model.as_str())
-                    && expected.effort.as_ref().is_none_or(|effort| {
-                        h.session_effort(&session)
-                            .is_some_and(|s| s.current == *effort && s.offers(effort))
+                    && expected.is_none_or(|start| {
+                        h.session_current_mode(&session) == Some(start.mode.as_str())
+                            && h.session_current_model(&session) == Some(start.model.as_str())
+                            && start.effort.as_ref().is_none_or(|effort| {
+                                h.session_effort(&session)
+                                    .is_some_and(|s| s.current == *effort && s.offers(effort))
+                            })
                     })
             });
         if !current {
-            return self.fail_turn(thread, turn, "The live session did not confirm the chosen harness, Model, effort and mode. The first message was withheld.", log);
+            let message = if expected.is_some() {
+                "The live session did not confirm the chosen harness, Model, effort and mode. The first message was withheld."
+            } else {
+                "The session no longer matches the thread in this copy. Check the destination."
+            };
+            return self.fail_turn(thread, turn, message, log);
         }
         self.dispatch_checked_prompt(thread, session, None, log)
     }

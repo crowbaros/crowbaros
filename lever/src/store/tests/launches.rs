@@ -3,6 +3,67 @@ use crate::project::Folder;
 use crowbar_protocol::lever::{LaunchThread, ThreadLaunch, ThreadState, thread_link};
 
 #[test]
+fn a_copy_prepared_after_its_caller_was_deleted_cannot_reserve_the_copy_or_request() {
+    use crate::project::{ProjectError, copies::CopyPlan};
+    use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopy};
+
+    let store = store_in_temp("late-launch");
+    let folder = Folder {
+        path: "/work/Book".into(),
+        identity: "1:2:3".into(),
+    };
+    let project = store.open_project(&folder, None).unwrap();
+    let turn = begin_thread(&store, "caller", "Prepare a copy");
+    let request = CreateProjectCopy {
+        project: project.clone(),
+        key: "chapter".into(),
+        folder: None,
+        start: Default::default(),
+        branch: None,
+        exclude: Vec::new(),
+    };
+    let CopyPlan::New { source, state } = store.copy_plan(&request).unwrap() else {
+        panic!("expected a new copy");
+    };
+    let launch = CopyLaunch {
+        caller: Some("caller".into()),
+        request: LaunchThread {
+            project: Some(project.clone()),
+            request_id: Some("first".into()),
+            ..Default::default()
+        },
+    };
+    store.finish_turn("caller", turn, &TurnState::Stopped, None, 2).unwrap();
+    store.archive_thread("caller", true).unwrap();
+    store.delete_thread("caller", 3).unwrap();
+    let copy = ProjectCopy {
+        id: "copy-1".into(),
+        key: request.key.clone(),
+        project,
+        source,
+        working: CopyFolder {
+            path: state.join("copies/copy-1").to_str().unwrap().into(),
+            identity: "1:2:4".into(),
+        },
+        git: None,
+        start: request.start.clone(),
+        created_at: 4,
+        files: 0,
+        bytes: 0,
+        requested_exclusions: Vec::new(),
+        exclusions: Vec::new(),
+    };
+    assert!(matches!(
+        store.save_launch_copy(&request, &copy, &launch),
+        Err(ProjectError::Cancelled)
+    ));
+    assert!(matches!(store.copy_plan(&request).unwrap(), CopyPlan::New { .. }));
+    assert_eq!(store.saved_workspace(Some("caller"), &launch.request).unwrap(), None);
+    store.close().unwrap();
+    std::fs::remove_dir_all(state).unwrap();
+}
+
+#[test]
 fn upgrading_version_29_preserves_projects_copies_and_catalogs_without_inventing_preferences() {
     check_launch_upgrade(29);
 }
@@ -98,6 +159,10 @@ fn check_launch_upgrade(version: u32) {
         .execute_batch(
             "DROP TABLE launch_requests;
          DROP TABLE thread_launches;
+         DROP INDEX copy_owner;
+         DROP INDEX thread_working_folder;
+         ALTER TABLE threads DROP COLUMN copy_id;
+         ALTER TABLE queued DROP COLUMN requires_caller;
          ALTER TABLE projects DROP COLUMN default_instance;
          ALTER TABLE projects DROP COLUMN default_model;
          ALTER TABLE projects DROP COLUMN default_effort;
@@ -195,6 +260,9 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
         ..Default::default()
     };
     let mut receipt = ThreadLaunch {
+        copy: None,
+        copy_start: None,
+        copy_exclusions: Default::default(),
         thread_id: "t-abc".into(),
         title: "Check the ending".into(),
         link: thread_link("t-abc", "Check the ending").unwrap(),
@@ -359,7 +427,13 @@ fn only_a_current_verified_root_confers_project_membership() {
 }
 
 #[test]
-fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_of_choices() {
+fn upgrading_versions_32_through_34_keeps_catalogs_root_receipts_and_project_choices() {
+    for version in 32..=34 {
+        upgrade_launch_schema(version);
+    }
+}
+
+fn upgrade_launch_schema(version: u32) {
     use crowbar_protocol::lever::{ProjectStart, SetProjectStart};
 
     let store = store_in_temp("project-start-upgrade");
@@ -381,6 +455,9 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
         ..Default::default()
     };
     let receipt = ThreadLaunch {
+        copy: None,
+        copy_start: None,
+        copy_exclusions: Default::default(),
         thread_id: "t-draft".into(),
         title: "Draft".into(),
         link: thread_link("t-draft", "Draft").unwrap(),
@@ -394,11 +471,12 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
         state: ThreadState::Idle,
         turn: None,
     };
+    let project_baseline = (version >= 33).then_some("workspace-write");
     store
         .begin_launch(
             LaunchRecord {
                 configured_access: true,
-                project_baseline: None,
+                project_baseline,
                 request: &request,
                 source: None,
                 folders: std::slice::from_ref(&folder),
@@ -407,14 +485,33 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             2,
         )
         .unwrap();
+    if version == 32 {
+        store
+            .conn
+            .execute_batch("ALTER TABLE thread_launches DROP COLUMN project_baseline;")
+            .unwrap();
+    }
+    if version < 34 {
+        store
+            .conn
+            .execute_batch("ALTER TABLE queued DROP COLUMN requires_caller;")
+            .unwrap();
+    }
     store
         .conn
         .execute_batch(
-            "ALTER TABLE thread_launches DROP COLUMN project_baseline;
-         UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
-            default_mode='workspace-write', default_workspace='copy';
-         UPDATE meta SET value='32' WHERE key='schema_version';",
+            "DROP INDEX copy_owner;
+             DROP INDEX copy_reservation;
+             DROP INDEX thread_working_folder;
+             ALTER TABLE threads DROP COLUMN copy_id;
+             ALTER TABLE launch_requests DROP COLUMN preparing_copy;
+             UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
+               default_mode='workspace-write', default_workspace='copy';",
         )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", [version])
         .unwrap();
     store.close().unwrap();
     let mut start = ProjectStart {
@@ -433,7 +530,7 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             .unwrap();
         let version = version.parse::<u32>().unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
-        assert!(version >= 33);
+        assert!(version >= 35);
         assert!(store.draft_settled("closed").unwrap());
         assert_eq!(store.resolve_draft("closed").unwrap(), None);
         assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
@@ -446,6 +543,10 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             )
             .unwrap();
         assert_eq!(copy, "chapter");
+        assert_eq!(
+            store.saved_workspace(None, &request).unwrap(),
+            Some(crowbar_protocol::lever::LaunchWorkspace::Root {})
+        );
         let mut catalogs = Vec::new();
         store
             .catalogs()
@@ -469,7 +570,7 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             .unwrap()
             .unwrap();
         assert!(launch.configured_access);
-        assert!(launch.project_baseline.is_none());
+        assert_eq!(launch.project_baseline.as_deref(), project_baseline);
         assert!(launch.fingerprint == crate::project::FolderFingerprint::checked(std::slice::from_ref(&folder)));
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(

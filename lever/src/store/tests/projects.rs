@@ -239,9 +239,38 @@ fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice(
 }
 
 #[test]
+fn project_creation_respects_a_managed_directory_below_a_state_alias() {
+    let store = store_in_temp("project-state-alias");
+    let home = store.path().parent().unwrap().to_owned();
+    let state = home.join("State");
+    let copies = state.join("copies");
+    fs::create_dir_all(&copies).unwrap();
+    let alias = home.join("Alias");
+    std::os::unix::fs::symlink(&state, &alias).unwrap();
+    let destination = copies.join("Draft");
+    let path = destination.to_str().unwrap().to_owned();
+    let copies = alias.join("copies");
+    let target = ProjectTarget::Exact(path.clone());
+    assert!(target.prepare(&home, &[], ProjectMaker::Person, &copies).is_err());
+    assert!(
+        FolderJob::Create {
+            path,
+            reserved: Vec::new(),
+            copies
+        }
+        .run(&home)
+        .is_err()
+    );
+    assert!(!destination.exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     let store = store_in_temp("project-parent-alias");
     let home = store.path().parent().unwrap().to_owned();
+    let copies = store.copies_directory().unwrap();
     let parent = home.join("Code");
     let alias = home.join("Link");
     let saved = parent.join("Book");
@@ -251,13 +280,16 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     std::os::unix::fs::symlink(&parent, &alias).unwrap();
     let target = ProjectTarget::Exact("~/Link/Book".into());
     let reserved = [folder(&saved)];
-    let original = target.clone().prepare(&home, &reserved, ProjectMaker::Person).unwrap();
+    let original = target
+        .clone()
+        .prepare(&home, &reserved, ProjectMaker::Person, &copies)
+        .unwrap();
     assert_eq!(original.folder, folder(&saved));
     fs::rename(&saved, home.join("Original")).unwrap();
     std::os::unix::fs::symlink(&other, &saved).unwrap();
-    assert!(target.prepare(&home, &reserved, ProjectMaker::Person).is_err());
+    assert!(target.prepare(&home, &reserved, ProjectMaker::Person, &copies).is_err());
     let nested = ProjectTarget::Exact("~/Link/Book/Notes".into());
-    assert!(nested.prepare(&home, &reserved, ProjectMaker::Person).is_err());
+    assert!(nested.prepare(&home, &reserved, ProjectMaker::Person, &copies).is_err());
     assert!(!other.join("Notes").exists());
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
@@ -269,6 +301,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
     for redirect in ["parent", "book", "replacement"] {
         let store = store_in_temp("project-hops");
         let home = store.path().parent().unwrap().to_owned();
+        let copies = store.copies_directory().unwrap();
         let parent = home.join("Code");
         let book = parent.join("Book");
         let other = home.join("Elsewhere");
@@ -293,7 +326,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                     name: "Book".into(),
                     place: Some("~/Again/Sub/..".into())
                 }
-                .prepare(&home, &reserved, ProjectMaker::Person)
+                .prepare(&home, &reserved, ProjectMaker::Person, &copies)
                 .is_err()
             );
         }
@@ -304,6 +337,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
             for job in [
                 FolderJob::Create {
                     path: path.into(),
+                    copies: copies.clone(),
                     reserved: reserved.clone(),
                 },
                 FolderJob::Open {
@@ -317,7 +351,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
             }
             assert!(
                 ProjectTarget::Exact(path.into())
-                    .prepare(&home, &reserved, ProjectMaker::Person)
+                    .prepare(&home, &reserved, ProjectMaker::Person, &copies)
                     .is_err(),
                 "{redirect} {path}"
             );
@@ -420,7 +454,7 @@ fn a_move_to_a_shared_root_leaves_the_choice_to_the_person() {
     let turn = begin_thread(&store, "work", "hello");
     store.finish_turn("work", turn, &TurnState::Done, None, 31).unwrap();
     let destination = ProjectTarget::Exact(book.to_str().unwrap().into())
-        .prepare(&home, &[], ProjectMaker::Person)
+        .prepare(&home, &[], ProjectMaker::Person, &store.copies_directory().unwrap())
         .unwrap();
     store
         .move_thread_to_project("work", &destination, true, None, 32)
@@ -447,7 +481,7 @@ fn a_failed_session_handoff_rolls_back_the_folder_and_the_thread() {
     let path = home.join("Book");
     fs::create_dir(&path).unwrap();
     let destination = ProjectTarget::Exact(path.to_str().unwrap().into())
-        .prepare(&home, &[], ProjectMaker::Person)
+        .prepare(&home, &[], ProjectMaker::Person, &store.copies_directory().unwrap())
         .unwrap();
     let turn = begin_thread(&store, "book", "keep this");
     store.finish_turn("book", turn, &TurnState::Done, None, 31).unwrap();
@@ -493,7 +527,7 @@ fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
     assert_eq!(summary_of(&store, "pages").project, Some(outer.clone()));
     for (id, path) in [("pages", &pages), ("chapter", &chapter)] {
         let destination = ProjectTarget::Exact(path.to_str().unwrap().into())
-            .prepare(&home, &[], ProjectMaker::Person)
+            .prepare(&home, &[], ProjectMaker::Person, &store.copies_directory().unwrap())
             .unwrap();
         store.move_thread_to_project(id, &destination, false, None, 3).unwrap();
         index(&store, &home);
@@ -528,6 +562,7 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
         assert!(job.run(&home).is_err());
     }
     let job = FolderJob::Create {
+        copies: store.copies_directory().unwrap(),
         path: format!("~/Projects/{}", "a".repeat(256)),
         reserved: vec![],
     };

@@ -2,7 +2,8 @@ use super::Service;
 use crate::log::Log;
 use crate::project::{ProjectError, copies};
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
-use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, ProjectCopy, Reply};
+use crate::store::CopyLaunch;
+use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -18,8 +19,14 @@ enum Step {
     Finished(Result<(), ProjectError>),
 }
 
+pub(in crate::service) enum CopyCompletion {
+    Project(PeerReply),
+    Launch(u64, Result<Box<ProjectCopy>, ProjectError>),
+}
+
 pub(in crate::service::instances) struct PendingCopy {
-    peer: Option<u64>,
+    peers: Vec<u64>,
+    launch: Option<CopyLaunch>,
     request: CreateProjectCopy,
     cancel: Arc<AtomicBool>,
     wake: UnixStream,
@@ -35,9 +42,24 @@ impl Drop for PendingCopy {
 }
 
 impl PendingCopy {
+    fn complete(&self, peer_id: u64, result: Result<Box<ProjectCopy>, ProjectError>) -> CopyCompletion {
+        if self.launch.is_some() {
+            return CopyCompletion::Launch(peer_id, result);
+        }
+        let message = match result {
+            Ok(copy) => Reply::ProjectCopy { copy }.into(),
+            Err(error) => error_reply(error.code(), error.message()),
+        };
+        CopyCompletion::Project(PeerReply {
+            peer_id,
+            message,
+            subscribe: None,
+        })
+    }
+
     pub(in crate::service::instances) fn forget(&mut self, peer: u64) {
-        if self.peer == Some(peer) {
-            self.peer = None;
+        self.peers.retain(|&id| id != peer);
+        if self.peers.is_empty() {
             self.cancel();
         }
     }
@@ -65,11 +87,60 @@ impl Service {
             .map(|job| job.request.key.as_str())
     }
 
+    pub(in crate::service) fn join_launch_copy(
+        &mut self,
+        peer: u64,
+        caller: Option<&str>,
+        args: &LaunchThread,
+        project: Option<&str>,
+        folder: &str,
+    ) -> Result<Option<Box<CreateProjectCopy>>, RequestOutcome> {
+        let Some(key) = args.request_id.as_deref() else {
+            return Ok(None);
+        };
+        for job in &mut self.instances.copies {
+            let Some(launch) = &job.launch else { continue };
+            if launch.caller.as_deref() != caller || launch.request.request_id.as_deref() != Some(key) {
+                continue;
+            }
+            if launch.request != *args
+                || Some(job.request.project.as_str()) != project
+                || job.request.folder.as_deref() != Some(folder)
+            {
+                return Err(error_outcome(
+                    ErrorCode::InvalidRequest,
+                    "This request ID already names a different launch. Use a new ID for new work.",
+                ));
+            }
+            if job.peers.is_empty() {
+                return Err(error_outcome(
+                    ErrorCode::Working,
+                    "The copy is still being saved or cancelled. Try again shortly.",
+                ));
+            }
+            job.peers.push(peer);
+            return Ok(Some(Box::new(job.request.clone())));
+        }
+        Ok(None)
+    }
+
     pub(in crate::service) fn cancel_copy(&self, project: &str, key: &str) -> bool {
-        self.instances
-            .copies
-            .iter()
-            .any(|job| job.request.project == project && job.request.key == key && job.cancel())
+        self.instances.copies.iter().any(|job| {
+            job.request.project == project
+                && (job.request.key == key
+                    || job.launch.as_ref().is_some_and(|launch| {
+                        launch.caller.is_none() && launch.request.request_id.as_deref() == Some(key)
+                    }))
+                && job.cancel()
+        })
+    }
+
+    pub(in crate::service) fn cancel_launch_copy(&mut self, peer: u64) {
+        for job in &mut self.instances.copies {
+            if job.launch.is_some() {
+                job.forget(peer);
+            }
+        }
     }
 
     pub(in crate::service) fn start_copy(
@@ -78,6 +149,7 @@ impl Service {
         request: CreateProjectCopy,
         source: CopyFolder,
         state: PathBuf,
+        launch: Option<CopyLaunch>,
     ) -> RequestOutcome {
         let pending = &mut self.instances.copies;
         if pending.len() >= MAX_WORKERS {
@@ -97,7 +169,8 @@ impl Service {
         let deadline = Instant::now() + copies::TIME_LIMIT;
         let cancel = Arc::new(AtomicBool::new(false));
         let job = PendingCopy {
-            peer: Some(peer),
+            peers: vec![peer],
+            launch,
             request: request.clone(),
             cancel: cancel.clone(),
             wake,
@@ -139,18 +212,16 @@ impl Service {
         self.instances
             .copies
             .iter()
-            .filter(|job| job.peer.is_some())
+            .filter(|job| !job.peers.is_empty())
             .map(|job| job.deadline.saturating_duration_since(Instant::now()))
             .min()
     }
 
-    pub(in crate::service) fn advance_copies(&mut self, log: &mut Log) -> Vec<PeerReply> {
+    pub(in crate::service) fn advance_copies(&mut self, log: &mut Log) -> Vec<CopyCompletion> {
         let mut replies = Vec::new();
         let mut pending = std::mem::take(&mut self.instances.copies);
         pending.retain_mut(|job| {
-            if job.deadline <= Instant::now()
-                && let Some(peer_id) = job.peer.take()
-            {
+            if job.deadline <= Instant::now() && !job.peers.is_empty() {
                 let error = if job.cancel.load(Ordering::Relaxed) {
                     ProjectError::Cancelled
                 } else if job.cancel() {
@@ -161,11 +232,9 @@ impl Service {
                             .into(),
                     )
                 };
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(error.code(), error.message()),
-                    subscribe: None,
-                });
+                for peer_id in std::mem::take(&mut job.peers) {
+                    replies.push(job.complete(peer_id, Err(error.clone())));
+                }
             }
             let result = match job.step() {
                 Err(mpsc::TryRecvError::Empty) => return true,
@@ -176,7 +245,7 @@ impl Service {
                     let decision = if job.cancel.load(Ordering::Relaxed) {
                         Err(ProjectError::Cancelled)
                     } else {
-                        self.record().save_copy(&job.request, &copy)
+                        self.record().save_copy(&job.request, &copy, job.launch.as_ref())
                     };
                     if decision.is_ok() {
                         job.saved = Some(copy);
@@ -194,22 +263,20 @@ impl Service {
                     result
                 }
             };
-            if let Some(peer_id) = job.peer {
+            if !job.peers.is_empty() {
                 let result = if job.cancel.load(Ordering::Relaxed) {
                     Err(ProjectError::Cancelled)
                 } else {
                     result
                 };
-                let message = match (result, job.saved.take()) {
-                    (Ok(()), Some(copy)) => Reply::ProjectCopy { copy }.into(),
-                    (Ok(()), None) => error_reply(ErrorCode::StorageError, "Could not find the saved copy."),
-                    (Err(error), _) => error_reply(error.code(), error.message()),
-                };
-                replies.push(PeerReply {
-                    peer_id,
-                    message,
-                    subscribe: None,
+                let finished = result.and_then(|()| {
+                    job.saved
+                        .take()
+                        .ok_or_else(|| ProjectError::Storage("Could not find the saved copy.".into()))
                 });
+                for peer_id in std::mem::take(&mut job.peers) {
+                    replies.push(job.complete(peer_id, finished.clone()));
+                }
             }
             false
         });

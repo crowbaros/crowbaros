@@ -110,6 +110,20 @@ pub(in crate::project) fn info_exclude(root: &Path) -> Result<Option<String>> {
     }
 }
 
+pub(in super::super) fn verify_branch(root: &Path, branch: &str) -> Result<()> {
+    let marker = root.join(".git");
+    open_folder(&marker)?;
+    if file_at(&marker.join("commondir"), 4096)?.is_some()
+        || file_at(&marker.join("objects/info/alternates"), 4096)?.is_some()
+        || line(&marker.join("HEAD"))? != format!("ref: refs/heads/{branch}")
+    {
+        return Err(failure(
+            "The copy's Git folder or branch changed. Check the copy before launching.",
+        ));
+    }
+    Ok(())
+}
+
 fn oid(value: &str) -> Result<Oid> {
     if value.len() != 40 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid("Choose HEAD or the full SHA-1 of a local commit."));

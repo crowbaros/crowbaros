@@ -8,8 +8,8 @@ use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
-    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, ProjectCopy,
-    ProjectCopyStatus,
+    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
+    ProjectCopy, ProjectCopyStatus,
 };
 pub(super) use git::info_exclude;
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +73,25 @@ pub(crate) fn valid_id(value: &str) -> bool {
     text(value, 128)
 }
 
+pub(crate) fn launch_start(options: &LaunchCopy) -> Result<CopyStart> {
+    match (&options.start, options.base_ref.as_deref(), options.start_from_origin) {
+        (start, None, false) => Ok(start.clone().unwrap_or_default()),
+        (None, None, true) => Ok(CopyStart::RemoteDefault),
+        (None, Some(reference), false) => {
+            if reference == "HEAD" || (reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit())) {
+                Ok(CopyStart::Revision(reference.into()))
+            } else {
+                Ok(CopyStart::Branch(
+                    reference.strip_prefix("refs/heads/").unwrap_or(reference).into(),
+                ))
+            }
+        }
+        _ => Err(invalid(
+            "Choose one starting point with start, base_ref or start_from_origin.",
+        )),
+    }
+}
+
 pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
     if !valid_id(&request.project)
         || !valid_id(&request.key)
@@ -132,6 +151,45 @@ pub(crate) fn inspect(copy: ProjectCopy) -> ProjectCopyStatus {
         working_available: verify(&copy.working).is_ok(),
         copy,
     }
+}
+
+pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -> bool {
+    paths.iter().any(|path| {
+        Path::new(path)
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with(&copy.working.path))
+    })
+}
+
+fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
+    let mut stage = stage::Stage::reopen(copy)?;
+    if let Some(git) = &copy.git {
+        git::verify_branch(&stage.staging_path(), &git.branch)?;
+    }
+    verify(&copy.source)?;
+    stage.publish()
+}
+
+pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
+    let path = Path::new(&copy.working.path);
+    if path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && let Err(error) = publish_recorded(copy)
+        && verify(&copy.working).is_err()
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_launch(copy: &ProjectCopy) -> Result<()> {
+    verify(&copy.source)?;
+    verify(&copy.working)?;
+    if let Some(git) = &copy.git {
+        git::verify_branch(Path::new(&copy.working.path), &git.branch)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn create(

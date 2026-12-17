@@ -1119,7 +1119,7 @@ impl Service {
                         Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
                         _ => None,
                     };
-                    match self.recorded().starting_project(chosen, &folders) {
+                    match self.recorded().project_for_new_thread(chosen, &folders) {
                         Ok(project) => {
                             request.project = Some(project);
                             None
@@ -1323,22 +1323,24 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
-        let (requested, destination) = match &request {
+        let membership = match &request {
             ClientRequest::Send {
                 thread: None, project, ..
-            } => (project.as_deref(), folders),
-            ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => (None, folders),
-            _ => (None, None),
-        };
-        let project = match destination {
-            Some(checked) => match self.recorded().starting_project(requested, checked) {
-                Ok(membership) => Some(membership),
-                Err(error) => return error_outcome(error.code(), error.message()),
+            } => match folders {
+                Some(checked) => Some(self.recorded().project_for_new_thread(project.as_deref(), checked)),
+                None if project.is_some() => {
+                    return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+                }
+                None => None,
             },
-            None if requested.is_some() => {
-                return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+            ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => {
+                folders.map(|checked| self.recorded().starting_project(None, checked))
             }
-            None => None,
+            _ => None,
+        };
+        let project = match membership.transpose() {
+            Ok(project) => project,
+            Err(error) => return error_outcome(error.code(), error.message()),
         };
         let project_start = if client.caller == SendCaller::Person {
             match self.project_preferences(project.as_ref()) {
@@ -2833,7 +2835,7 @@ impl Service {
             }
         }
         let chose_mode = parsed.requested_mode.is_some() && !matches!(origin, SendOrigin::Action { .. });
-        let launch = self.first_launch_prompt(origin, &target, chose_mode, request.catalog_folder)?;
+        let launch = self.launch_prompt(origin, &target, chose_mode, request.catalog_folder)?;
         let access = if self.configured_access(&target.instance_id) {
             let project_baseline = launch
                 .as_ref()
@@ -3019,7 +3021,8 @@ impl Service {
     ) -> Vec<Broadcast> {
         let mut events = self.send_ready_prompt(thread, session, tasks, log);
         if self.turns.working_turn(thread).is_some_and(|active| {
-            active.launch.is_some() && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
+            active.launch.as_ref().is_some_and(|launch| launch.session.is_some())
+                && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
         }) && matches!(self.recorded().title(thread), Ok(Some((_, None))))
         {
             events.extend(self.ask_for_first_title(thread, super::titles::FirstTitleAt::FirstMessage, log));
@@ -3053,7 +3056,7 @@ impl Service {
                     events.extend(self.fail_turn(
                         &child,
                         turn,
-                        "The launch session ended before the first message.",
+                        "The launch session ended before the message could be sent.",
                         log,
                     ));
                     continue;

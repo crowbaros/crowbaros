@@ -1,6 +1,8 @@
-use super::{LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin};
+use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin};
 use crate::project::{Folder, FolderFingerprint, ProjectError};
-use crowbar_protocol::lever::{LaunchThread, ThreadLaunch};
+use crowbar_protocol::lever::{
+    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch,
+};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +18,87 @@ impl LaunchRecord<'_> {
 }
 
 impl Store {
+    pub(crate) fn save_launch_copy(
+        &self,
+        request: &CreateProjectCopy,
+        copy: &ProjectCopy,
+        launch: &CopyLaunch,
+    ) -> Result<(), ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some(caller) = &launch.caller
+            && !tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)", [caller], |row| {
+                row.get::<_, bool>(0)
+            })?
+        {
+            return Err(ProjectError::Cancelled);
+        }
+        self.save_copy(request, copy)?;
+        if let Some(key) = &launch.request.request_id {
+            let saved = tx.execute(
+                "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(caller,request_id) DO NOTHING",
+                params![
+                    launch.caller.as_deref().unwrap_or_default(),
+                    key,
+                    digest(&launch.request).map_err(ProjectError::Storage)?,
+                    copy.id
+                ],
+            )?;
+            if saved != 1 {
+                return Err(ProjectError::Invalid(
+                    "This request ID is already in use. Retry the original launch.".into(),
+                ));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn saved_workspace(
+        &self,
+        caller: Option<&str>,
+        request: &LaunchThread,
+    ) -> Result<Option<LaunchWorkspace>, ProjectError> {
+        let Some(key) = request.request_id.as_deref() else {
+            return Ok(None);
+        };
+        let saved = self
+            .conn
+            .query_row(
+                "SELECT r.digest,t.id,COALESCE(r.preparing_copy,t.copy_id) FROM launch_requests r
+             LEFT JOIN threads t ON t.id=r.thread WHERE r.caller=?1 AND r.request_id=?2",
+                params![caller.unwrap_or_default(), key],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((expected, thread, copy)) = saved else {
+            return Ok(None);
+        };
+        if expected != digest(request).map_err(ProjectError::Storage)? {
+            return Err(ProjectError::Invalid(
+                "This request ID already names a different launch. Use a new ID for new work.".into(),
+            ));
+        }
+        if let Some(id) = copy {
+            Ok(Some(LaunchWorkspace::ExistingCopy {
+                id: Some(id),
+                path: None,
+            }))
+        } else if thread.is_some() {
+            Ok(Some(LaunchWorkspace::Root {}))
+        } else {
+            Err(ProjectError::Invalid(
+                "That launch is no longer available here. No new thread was started.".into(),
+            ))
+        }
+    }
+
     pub(crate) fn pending_launch_folder(
         &self,
         thread: &str,
@@ -27,11 +110,11 @@ impl Store {
             .conn
             .query_row(
                 "SELECT l.folder_fingerprint,l.receipt,t.project_id,l.configured_access,l.project_baseline,
-                    t.project_state='chosen' AND (t.project_id IS NULL OR EXISTS(
+                    t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
-                        AND f.path=t.cwd AND f.identity=l.folder_identity))
-             FROM thread_launches l JOIN threads t ON t.id=l.thread WHERE l.thread=?1
-             AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')",
+                        AND f.path=t.cwd AND f.identity=l.folder_identity)),
+                    t.copy_id, NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
+             FROM thread_launches l JOIN threads t ON t.id=l.thread WHERE l.thread=?1",
                 [thread],
                 |r| {
                     Ok((
@@ -41,24 +124,35 @@ impl Store {
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, bool>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, bool>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the launch folder: {e}"))?;
-        let Some((fingerprint, receipt, project, configured, baseline, current)) = row else {
+        let Some((fingerprint, receipt, project, configured, baseline, current, copy, first)) = row else {
             return Ok(None);
         };
-        let launch: ThreadLaunch =
-            serde_json::from_str(&receipt).map_err(|_| "Could not read the launch destination.")?;
-        if launch.cwd != cwd {
+        if !first && copy.is_none() {
             return Ok(None);
         }
-        if !current || launch.thread_id != thread || launch.project_id != project {
-            return Err("The project changed before the first message.".into());
+        let launch: ThreadLaunch =
+            serde_json::from_str(&receipt).map_err(|_| "Could not read the launch destination.")?;
+        if launch.cwd != cwd && copy.is_none() {
+            return Ok(None);
         }
-        let access_matches = launch.instance == instance && launch.mode == mode;
+        if !current
+            || launch.thread_id != thread
+            || launch.project_id != project
+            || launch.cwd != cwd
+            || launch.copy.as_ref().map(|c| &c.copy_id) != copy.as_ref()
+        {
+            return Err("The project no longer matches the launch folder.".into());
+        }
+        let access_matches = first && launch.instance == instance && launch.mode == mode;
         Ok(Some(crate::store::LaunchFolder {
+            first,
             fingerprint,
             access_matches,
             configured_access: configured && access_matches,
@@ -89,7 +183,7 @@ impl Store {
              LEFT JOIN threads t ON t.id=l.thread AND t.project_id IS ?4 AND t.cwd=?5
                 AND t.archived=0 AND t.project_state='chosen'
              LEFT JOIN turns first ON first.thread_id=t.id AND first.turn_number=1
-             WHERE r.caller=?1 AND r.request_id=?2",
+             WHERE r.caller=?1 AND r.request_id=?2 AND r.preparing_copy IS NULL",
                 params![source.unwrap_or_default(), key, fingerprint.bytes(), project, cwd],
                 |row| {
                     Ok((
@@ -142,11 +236,23 @@ impl Store {
             .ok_or("Check the launch folder.")?;
         let fingerprint = FolderFingerprint::checked(launch.folders);
         self.all_or_none("launch a thread", || {
-            let project = if let Some(id) = &receipt.project_id {
-                self.chosen_project(id, Some(folder), false)
-                    .map_err(|error| error.message().to_owned())?
+            let project = if let Some(bound) = &receipt.copy {
+                let id = receipt.project_id.as_deref().ok_or("A copy needs a project.")?;
+                let copy = self.managed_copy(id, &bound.copy_id).map_err(|error| error.message().to_owned())?;
+                self.check_copy_reservation(&copy.id, source).map_err(|error| error.message().to_owned())?;
+                if ThreadCopy::from(copy.as_ref()) != **bound || copy.working.path != receipt.cwd
+                    || copy.working.identity != folder.identity || receipt.copy_start.as_ref() != Some(&copy.start)
+                {
+                    return Err("The selected copy no longer matches the launch.".into());
+                }
+                ThreadProject::Chosen(id.to_owned())
             } else {
-                ThreadProject::NoProject
+                self.check_direct_folder(launch.folders).map_err(|error| error.message().to_owned())?;
+                match &receipt.project_id {
+                    Some(id) => self.chosen_project(id, Some(folder), false)
+                        .map_err(|error| error.message().to_owned())?,
+                    None => ThreadProject::NoProject,
+                }
             };
             self.create_thread(
                 thread,
@@ -167,8 +273,8 @@ impl Store {
                 .map(|_| if source.is_some() { "model" } else { "person" });
             self.conn
                 .execute(
-                    "UPDATE threads SET model=?1,effort=?2,title_by=?3 WHERE id=?4",
-                    params![receipt.model, receipt.effort, title_by, thread],
+                    "UPDATE threads SET model=?1,effort=?2,title_by=?3,copy_id=?5 WHERE id=?4",
+                    params![receipt.model, receipt.effort, title_by, thread, receipt.copy.as_ref().map(|c| &c.copy_id)],
                 )
                 .map_err(|e| format!("could not record the destination: {e}"))?;
             if let Some(message) = &launch.request.message {
@@ -192,12 +298,24 @@ impl Store {
                 )
                 .map_err(|e| format!("could not record the launch origin: {e}"))?;
             if let Some(key) = &launch.request.request_id {
-                self.conn
+                let recorded = self.conn
                     .execute(
-                        "INSERT INTO launch_requests (caller,request_id,digest,thread) VALUES (?1,?2,?3,?4)",
-                        params![source.unwrap_or_default(), key, digest(launch.request)?, thread],
+                        "INSERT INTO launch_requests (caller,request_id,digest,thread) VALUES (?1,?2,?3,?4)
+                         ON CONFLICT(caller,request_id) DO UPDATE SET thread=excluded.thread,preparing_copy=NULL
+                         WHERE launch_requests.thread IS NULL AND launch_requests.preparing_copy=?5
+                         AND launch_requests.digest=excluded.digest",
+                        params![source.unwrap_or_default(), key, digest(launch.request)?, thread, receipt.copy.as_ref().map(|c| &c.copy_id)],
                     )
                     .map_err(|e| format!("could not save the launch request: {e}"))?;
+                if recorded != 1 {
+                    return Err("That request ID is already in use.".into());
+                }
+            }
+            if let Some(copy) = &receipt.copy {
+                self.conn.execute(
+                    "UPDATE launch_requests SET preparing_copy=NULL WHERE preparing_copy=?1 AND caller=?2",
+                    params![copy.copy_id, source.unwrap_or_default()],
+                ).map_err(|e| format!("could not close the copy reservation: {e}"))?;
             }
             Ok(())
         })

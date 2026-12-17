@@ -1,12 +1,37 @@
+use super::copies::{CopyExclusion, CopyStart, ThreadCopy};
 use super::serde_helpers::is_false;
 use super::words::ThreadState;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LaunchWorkspace {
+    Root {},
+    Copy(Box<LaunchCopy>),
+    ExistingCopy {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LaunchWorkspace {
-    #[serde(rename = "type")]
-    pub kind: String,
+pub struct LaunchCopy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<CopyStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub start_from_origin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +71,12 @@ pub struct ThreadLaunch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub cwd: String,
+    #[serde(flatten)]
+    pub copy: Option<Box<ThreadCopy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_start: Option<CopyStart>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub copy_exclusions: BTreeMap<CopyExclusion, u64>,
     pub instance: String,
     pub harness_name: String,
     pub model: String,
@@ -78,9 +109,29 @@ mod tests {
         for args in [
             r#"{"plain_talk":true,"thread":"t-forged"}"#,
             r#"{"project":"p-example","workspace":{"type":"root","branch":"ignored"}}"#,
+            r#"{"project":"p-example","workspace":{"type":"copy","path":"/work"}}"#,
+            r#"{"project":"p-example","workspace":{"type":"existing_copy","id":"c-work","exclude":[]}}"#,
+            r#"{"project":"p-example","workspace":{"type":"copy","scripts":[]}}"#,
             r#"{"project":"p-example","shares":[]}"#,
         ] {
             assert!(serde_json::from_str::<LaunchThread>(args).is_err());
+        }
+    }
+
+    #[test]
+    fn a_launch_preserves_each_workspace_choice_and_the_original_root_request_digest_input() {
+        for workspace in [
+            r#"{"type":"root"}"#,
+            r#"{"type":"copy"}"#,
+            r#"{"type":"copy","folder":"/work","start":{"branch":"main"},"branch":"draft","exclude":["notes"]}"#,
+            r#"{"type":"copy","base_ref":"HEAD"}"#,
+            r#"{"type":"copy","start_from_origin":true}"#,
+            r#"{"type":"existing_copy","path":"/state/copies/c-work"}"#,
+            r#"{"type":"existing_copy","id":"c-work"}"#,
+        ] {
+            let json = format!(r#"{{"project":"p-example","workspace":{workspace}}}"#);
+            let args = serde_json::from_str::<LaunchThread>(&json).unwrap();
+            assert_eq!(serde_json::to_string(&args).unwrap(), json);
         }
     }
 }

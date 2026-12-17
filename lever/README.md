@@ -3155,8 +3155,9 @@ to the project and survives a restart independently of any thread.
 
 This copies the primary folder. To copy another registered folder, set
 `folder` to its absolute path from `projects`. Each request copies one
-root. Pick a key of up to 128 bytes. Repeat the same request after a
-lost reply to get the saved copy, including any work done there. Changing
+root. Give `key` a nonblank, single-line value of up to 128 UTF-8 bytes
+without control characters. Repeat the same request after a lost reply
+to get the saved copy, including any work done there. Changing
 the choices requires a new key. Lever refuses to substitute a different
 folder if the source or copy has moved or been replaced.
 
@@ -3231,17 +3232,34 @@ empty list.
 {"reply":"project-copies","copies":[]}
 ```
 
-Cancel preparation on another connection using the same key.
+To cancel preparation, send `cancel-project-copy` on another connection
+with the project ID and the exact `key` from `create-project-copy`.
 
 ```json
 {"op":"cancel-project-copy","project":"p-book","key":"ending-1"}
 ```
 
+For a person's [launch](#launch-thread), use its `request_id` verbatim
+as `key`, without a prefix. For example, to cancel the launch of
+**Proof** below, send
+
+```json
+{"op":"cancel-project-copy","project":"p-book","key":"proof-1"}
+```
+
+An Agent's request IDs belong to its calling thread. Use Stop on that
+thread to cancel its pending launch.
+
 An `ok` accepts cancellation and the original request gets `cancelled`.
 Disconnecting the creator also cancels preparation. Once Lever has
 recorded the copy for publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-Published copies are never replaced or automatically deleted.
+If Lever stopped after recording a copy but before publishing it, the
+list can show the working folder as unavailable. Repeat the request to
+finish publication. Lever checks the original staging folder, source
+and Git branch and keeps any edits. A replacement or an occupied
+destination blocks recovery. Lever never overwrites another folder or
+automatically deletes a published copy.
 
 Lever prepares at most two copies at a time and one per project.
 Another creation can return `working`. A retry of a completed request
@@ -3269,6 +3287,35 @@ Choose exactly one destination.
   from `~/`. Shared folders need an unambiguous project choice.
 - `"plain_talk":true` starts without a project in the person's home.
 
+Choose where the thread works with `workspace`. Omit it for the project's
+saved choice, initially the project folder. **No project** has no copies.
+
+| `workspace` | Working folder |
+| --- | --- |
+| `{"type":"root"}` | Work directly in the selected project folder. |
+| `{"type":"copy"}` | Prepare a separate copy of current work, including local edits. |
+| `{"type":"existing_copy","id":"c-ending"}` | Continue in an available managed copy of this project. Its exact absolute working `path` can replace `id`. |
+
+For a project with several roots, a new copy uses one registered folder.
+Choose it with `cwd`, or give `project` and `workspace.folder` together.
+Use the [copy options](#create-project-copy-project-copies-cancel-project-copy)
+`start`, `branch` and `exclude` inside `workspace`. For example,
+`{"type":"copy","folder":"/work/Notes","start":{"branch":"edition"},"branch":"proof"}`
+starts a clean copy of a local branch on a new branch named `proof`.
+
+For a clean Git start, `base_ref` also accepts `HEAD`, a full local SHA-1
+or a local branch name. `"start_from_origin":true` selects the last
+locally fetched default branch of `origin`. Choose only one of `start`,
+`base_ref` and `start_from_origin`. Lever never fetches or runs setup
+scripts. Only one thread can own a copy at a time. Before claiming an
+existing copy, Lever also checks for threads started directly in its
+folder or a subfolder, including through a symbolic link. While a copy
+is reserved or owned, a new `send`, a direct launch or `make-project`
+cannot use that folder or its subfolders, even through an alias.
+An archived thread keeps its copy. Moving or deleting the thread leaves
+the files, edits and commits intact. Use `project-copies` to find retained
+copies.
+
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
 path or thread link grants no access. Lever verifies the calling session
@@ -3281,6 +3328,13 @@ launch. Ask first, Accept edits, Auto and workspace access require the
 person to approve the destination, harness, Model, effort, mode and
 complete message. Full access can launch directly. A harness may also
 ask permission to call the tool.
+
+When approval is required, Lever asks before preparing a copy. Declining
+leaves the project untouched and creates no copy. The launch request
+then shows the source, actual working folder, Git branch when applicable,
+exclusion counts and resolved starting choices. Declining at this point
+keeps the copy for a retry by the caller. An existing copy needs only
+the launch request.
 
 Explicit `instance`, `model`, `effort` and `mode` choices take precedence
 over the same [project preferences](#set-project-start) used for a
@@ -3296,14 +3350,18 @@ message arrives, even after a restart. A cached offer cannot override
 tighter live access. Changing project preferences leaves the choices
 of an already launched thread intact.
 Project defaults without a harness apply to the default harness.
-Lever checks effort in the chosen folder, including additional project
-folders. It skips a saved Model or effort from Lever Settings or the last
-pick when the destination does not offer it. The harness default can
-supply a missing Model. An unavailable explicit or project choice,
-or a harness that cannot confirm access, stops the launch.
-The only supported workspace is `{"type":"root"}`. A copy preference needs an
-explicit choice of the project folder to proceed. Creating folders,
-running scripts and opening copies are separate operations.
+Lever checks the catalog in the actual working folder, including
+additional project folders and copies. It skips a saved Model or effort
+from Lever Settings or the last pick when the destination does not offer
+it. The harness default can supply a missing Model. An unavailable
+explicit or project choice, or a harness that cannot confirm access,
+stops the launch.
+
+The harness must be allowed by every limit covering the source or copy,
+including enclosing folders. Lever verifies both folders and the
+recorded Git branch before starting and again before sending. If either
+folder is missing or replaced, check the project and its copies. Lever
+never falls back to the original.
 
 `Reply::ThreadLaunched` uses `"reply":"thread-launched"`. The bridge
 returns the receipt directly. It includes `thread_id`, `title`, the
@@ -3317,6 +3375,31 @@ An Agent's first message has `"origin":"launch"`. The terminal,
 copied transcripts, titles and handoffs label it **Agent launch**.
 History, Shares and allowances stay behind.
 
+For a copy, `cwd` is the working path. The receipt, `list`, `resume`,
+`list_threads` and `read_thread` include `copy_id`, `copy_path`,
+`copy_source` and, for Git, `copy_branch`. The bridge includes
+`project_id` for a thread in a project. The receipt also gives
+`copy_start` and any `copy_exclusions` as counts by reason. The
+person can inspect example paths with `project-copies`.
+
+This request leaves the thread idle in a new copy, using the
+[project preferences](#set-project-start) above.
+
+```json
+{"op":"launch-thread","project":"p-book","workspace":{"type":"copy","exclude":["notes/private"]},"title":"Proof","request_id":"proof-1"}
+```
+
+```json
+{
+  "reply":"thread-launched","thread_id":"t-abc","title":"Proof",
+  "link":"[Proof](crowbar-thread://t-abc)","project_id":"p-book",
+  "cwd":"/state/copies/c-proof","copy_id":"c-proof","copy_path":"/state/copies/c-proof",
+  "copy_source":"/work/Book","copy_start":"current","copy_exclusions":{"requested":1},
+  "instance":"opencode","harness_name":"Stub","model":"stub/stub-1",
+  "effort":"high","mode":"ask-first","state":"idle"
+}
+```
+
 Use the same `request_id` and fields to retry after a disconnect or
 restart. Keys belong to the originating thread across turns. The person
 and surface share a separate key space. Drawer draft keys belong only
@@ -3329,6 +3412,22 @@ The person can see the outcome in the thread. The link grants no
 permission to list, read or wait for the other thread.
 A conflicting key, changed destination or unavailable thread cannot
 start another copy of the work. To start different work use a fresh key.
+
+Matching retries share one preparation. The person can
+[cancel preparation](#create-project-copy-project-copies-cancel-project-copy)
+until Lever records the copy. Stop all also stops pending launches.
+Stopping the caller leaves a thread that already started running
+independently.
+
+When a launch has a `request_id`, Lever reserves the recorded copy for
+that caller. The reservation survives a restart, a failed catalog check
+or a declined final approval. Repeat the launch to finish publication
+and reuse the same copy, including any edits. To change the choices,
+the same caller can select that `existing_copy` with a new request ID.
+Once that launch succeeds, the original request ID is retired.
+Deleting the calling thread also retires its pending launch keys and
+releases its reservations. A published copy keeps its branch and files
+and can be selected with a fresh request.
 
 #### `make-project`
 
@@ -3344,6 +3443,10 @@ choice, making its current folder a new project keeps its session.
 Changing owners retires the session even in the same folder. A project
 created through the Agent's tool during a turn also starts a fresh
 session on the next turn.
+
+`make-project` refuses a reserved or owned copy as a destination, even
+for the thread already working there. The thread keeps its copy and
+session.
 
 Lever prepares the folder in a worker. Before moving a thread it checks
 that the thread, session and turn still match. If another turn has
@@ -3716,7 +3819,8 @@ A `turn-changes` event carries `thread`, `turn` and a summary such as
 the turn in `resume` and `read-turns`. Zero files means no changes only
 when the comparison is complete. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
-without a comparison, including imported turns, omit the summary.
+without a comparison, including imported turns and turns in a managed
+copy, omit the summary.
 
 Ask for the saved list by thread and turn. Neither this request nor
 opening a diff reads the working files or starts a harness.
@@ -4312,7 +4416,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
   The `projects`, `project_folders` and `project_copies` tables in
-  `lever.sqlite` keep the IDs, choices and folder identities.
+  `lever.sqlite` keep the IDs, choices and folder identities. A thread's
+  `copy_id` links it to its working copy. A keyed `launch_requests` row
+  holds the copy ID during preparation and the thread ID after launch.
 - `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`

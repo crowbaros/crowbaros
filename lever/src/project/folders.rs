@@ -100,12 +100,22 @@ fn resolve_location(path: &Path, reserved: &[Folder]) -> Result<(PathBuf, bool),
     Err(changed())
 }
 
-fn check_creation(path: &Path, reserved: &[Folder], maker: &ProjectMaker) -> Result<Option<PathBuf>, ProjectError> {
+fn check_creation(
+    path: &Path,
+    reserved: &[Folder],
+    maker: &ProjectMaker,
+    copies: &Path,
+) -> Result<Option<PathBuf>, ProjectError> {
+    let (destination, overlaps) = resolve_location(path, reserved)?;
+    let (managed, _) = resolve_location(copies, &[])?;
+    if destination.starts_with(&managed) {
+        return Err(ProjectError::Filesystem(
+            "Choose a project folder outside the managed copy.".into(),
+        ));
+    }
     let ProjectMaker::Agent { working_folders } = maker else {
-        check_location(path, reserved)?;
         return Ok(None);
     };
-    let (destination, overlaps) = resolve_location(path, reserved)?;
     if overlaps {
         return Err(ProjectError::needs_choice());
     }
@@ -157,9 +167,9 @@ impl Folder {
         })
     }
 
-    fn create(raw: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
+    fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
-        check_location(&path, reserved)?;
+        check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
@@ -312,6 +322,7 @@ impl ProjectTarget {
         home: &Path,
         reserved: &[Folder],
         maker: ProjectMaker,
+        copies: &Path,
     ) -> Result<PreparedProject, ProjectError> {
         let (raw, name) = match &self {
             Self::Exact(path) => (Some(path.as_str()), None),
@@ -331,7 +342,7 @@ impl ProjectTarget {
         let text = checked_text(&path)?;
         let (created, expected) = match path.canonicalize() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let expected = check_creation(&path, reserved, &maker)?;
+                let expected = check_creation(&path, reserved, &maker, copies)?;
                 (super::ensure_project_dir(&path)?, expected)
             }
             _ => (false, None),
@@ -410,6 +421,7 @@ pub(crate) enum FolderJob {
     Create {
         path: String,
         reserved: Vec<Folder>,
+        copies: PathBuf,
     },
     Open {
         path: String,
@@ -450,12 +462,14 @@ impl FolderJob {
                 before: page.before,
             },
             Self::ReopenCopy(copy) => {
-                copies::verify(&copy.source)?;
-                copies::verify(&copy.working)?;
+                copies::recover(&copy)?;
+                copies::verify_launch(&copy)?;
                 CheckedFolders::ReopenedCopy(copy)
             }
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
-            Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
+            Self::Create { path, reserved, copies } => {
+                CheckedFolders::Opened(Folder::create(&path, home, &reserved, &copies)?, None)
+            }
             Self::Open {
                 path,
                 expected_identity,

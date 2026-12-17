@@ -15,13 +15,14 @@ use crate::log::{Event, Log};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, PreparedProject, ProjectError};
 use crate::store::{
-    ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
-    ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
-    ThreadSummary, TitleBy, WaitRecord,
+    ActPatch, CommitThreadMove, CopyLaunch, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate,
+    QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
+    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
+    SetProjectStart,
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink, RequestState,
@@ -98,8 +99,44 @@ impl<'a> Recorded<'a> {
         self.store.starting_project(requested, folders)
     }
 
+    pub(super) fn project_for_new_thread(
+        &self,
+        requested: Option<&str>,
+        folders: &[Folder],
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        self.store.project_for_new_thread(requested, folders)
+    }
+
     pub(super) fn copy_plan(&self, request: &CreateProjectCopy) -> Result<CopyPlan, ProjectError> {
         self.store.copy_plan(request)
+    }
+
+    pub(super) fn copies_directory(&self) -> Result<std::path::PathBuf, ProjectError> {
+        self.store.copies_directory()
+    }
+
+    pub(super) fn managed_copy(&self, project: &str, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
+        self.store.managed_copy(project, id)
+    }
+
+    pub(super) fn other_working_folders(
+        &self,
+        copy: &ProjectCopy,
+        caller: Option<&str>,
+    ) -> Result<Option<BTreeSet<String>>, ProjectError> {
+        self.store.other_working_folders(copy, caller)
+    }
+
+    pub(super) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
+        self.store.thread_copy(thread)
+    }
+
+    pub(super) fn saved_workspace(
+        &self,
+        source: Option<&str>,
+        request: &LaunchThread,
+    ) -> Result<Option<LaunchWorkspace>, ProjectError> {
+        self.store.saved_workspace(source, request)
     }
 
     pub(super) fn project_copies(
@@ -873,8 +910,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
-    pub(super) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
-        self.store.save_copy(request, copy)
+    pub(super) fn save_copy(
+        &self,
+        request: &CreateProjectCopy,
+        copy: &ProjectCopy,
+        launch: Option<&CopyLaunch>,
+    ) -> Result<(), ProjectError> {
+        match launch {
+            Some(launch) => self.store.save_launch_copy(request, copy, launch),
+            None => self.store.save_copy(request, copy),
+        }
     }
 
     pub(super) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {

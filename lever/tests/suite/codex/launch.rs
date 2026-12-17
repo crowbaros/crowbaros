@@ -1,3 +1,5 @@
+mod copies;
+
 use super::*;
 use crate::common::wait_until;
 use std::fs;
@@ -468,7 +470,14 @@ fn destinations_require_a_unique_current_registered_folder_and_explicit_supporte
         json!({"cwd":unregistered}),
         json!({"cwd":"Book"}),
         json!({"cwd":"~/absent","create_folder":true}),
-        json!({"project":id,"workspace":{"type":"copy"}}),
+        json!({"plain_talk":true,"workspace":{"type":"copy"}}),
+        json!({"project":id,"workspace":{"type":"copy","folder":null}}),
+        json!({"project":id,"workspace":{"type":"copy","start":"current","base_ref":"HEAD"}}),
+        json!({"project":id,"workspace":{"type":"copy","branch":"pretend"}}),
+        json!({"project":id,"workspace":{"type":"copy","folder":unregistered}}),
+        json!({"project":id,"workspace":{"type":"copy","exclude":["../other"]}}),
+        json!({"project":id,"workspace":{"type":"existing_copy"}}),
+        json!({"project":id,"workspace":{"type":"existing_copy","path":book}}),
         json!({"project":id,"workspace":{"type":"existing_copy","branch":"test"}}),
         json!({"project":id,"script":"build"}),
         json!({"project":id,"shares":[]}),
@@ -671,12 +680,21 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
         .unwrap();
-    assert_eq!(call(&mut peer, request(start.clone()))["reply"], "error");
+    let copy = call(&mut peer, request(start.clone()));
+    assert_eq!(copy["reply"], "thread-launched", "{copy}");
+    assert_eq!(copy["copy_source"], json!(book));
+    assert_eq!(copy["cwd"], copy["copy_path"]);
+    assert_ne!(copy["cwd"], json!(book));
+    for field in ["instance", "model", "effort", "mode"] {
+        assert_eq!(copy[field], choices[field], "{copy}");
+    }
     let root = call(
         &mut peer,
         request(json!({"project":project,"workspace":{"type":"root"}})),
     );
     assert_eq!(root["reply"], "thread-launched", "{root}");
+    assert_eq!(root["cwd"], json!(book));
+    assert!(root.get("copy_id").is_none());
     let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":prefs}));
     assert_eq!(saved["reply"], "new-thread", "{saved}");
     let refused = call(
@@ -1106,6 +1124,11 @@ fn the_first_send_to_an_idle_launch_rechecks_the_folder_after_restart() {
 
 #[test]
 fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_restart() {
+    recover_draft_and_launch(false);
+    recover_draft_and_launch(true);
+}
+
+fn recover_draft_and_launch(copy: bool) {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
@@ -1115,7 +1138,10 @@ fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_r
     let project = open(&mut drawer, &book);
     let key = "0123456789abcdef0123456789abcdef";
     let draft = json!({"op":"send","project":project,"cwd":book,"instance":"fixture","draft_key":key,"text":"Draft"});
-    let launch = request(json!({"project":project,"instance":"fixture","request_id":key,"message":"Independent"}));
+    let mut launch = request(json!({"project":project,"instance":"fixture","request_id":key,"message":"Independent"}));
+    if copy {
+        launch["workspace"] = json!({"type":"copy"});
+    }
     let sent = call(&mut drawer, draft.clone());
     assert_eq!(sent["reply"], "sent", "{sent}");
     let first = sent["thread"].as_str().unwrap();
@@ -1135,6 +1161,10 @@ fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_r
     let retry = call(&mut person, launch);
     assert_eq!(retry["thread_id"], second, "{retry}");
     assert_eq!(retry["state"], "done");
+    assert_eq!(retry["copy_id"].is_string(), copy, "{retry}");
+    assert_eq!(retry["copy_id"], launched["copy_id"]);
+    assert_eq!(retry["cwd"], launched["cwd"]);
+    assert_eq!(retry["cwd"] != json!(book), copy);
     assert_eq!(list(&mut person).len(), 2);
     for (thread, message) in [(first, "Draft"), (second, "Independent")] {
         let record = resume(&mut person, thread);
@@ -1149,6 +1179,11 @@ fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_r
 
 #[test]
 fn concurrent_retries_and_disconnect_do_not_repeat_the_first_turn_or_change_subscriptions() {
+    concurrent_launch("root");
+    concurrent_launch("copy");
+}
+
+fn concurrent_launch(workspace: &str) {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
@@ -1158,7 +1193,9 @@ fn concurrent_retries_and_disconnect_do_not_repeat_the_first_turn_or_change_subs
     let mut second = handshake(&lever.surface);
     let mut third = handshake(&lever.person);
     let project = open(&mut first, &book);
-    let work = request(json!({"project":project,"request_id":"concurrent","message":"Only once","instance":"fixture"}));
+    let work = request(
+        json!({"project":project,"workspace":{"type":workspace},"request_id":"concurrent","message":"Only once","instance":"fixture"}),
+    );
     for peer in [&mut first, &mut second, &mut third] {
         write_frame(peer, &work).unwrap();
     }
@@ -1390,6 +1427,11 @@ fn a_first_send_withholds_the_prompt_if_the_live_session_lacks_the_project_or_ex
 
 #[test]
 fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt() {
+    check_launch_session("root");
+    check_launch_session("copy");
+}
+
+fn check_launch_session(workspace: &str) {
     for reuse in [true, false] {
         let dir = TempDir::new();
         let book = dir.0.join("Book");
@@ -1409,7 +1451,7 @@ fn a_reused_session_or_missing_live_effort_cannot_receive_an_independent_prompt(
         let mut person = handshake(&restarted.person);
         let work = request(
             json!({"project":project,"instance":"fixture","model":"fixture","effort":"high",
-            "message":"Withhold this question","request_id":"one"}),
+            "message":"Withhold this question","request_id":"one","workspace":{"type":workspace}}),
         );
         let receipt = call(&mut person, work.clone());
         assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
@@ -1853,6 +1895,15 @@ fn repeating_the_launch_mode_in_a_send_cannot_override_tighter_folder_access() {
 
 #[test]
 fn tightening_an_idle_projects_mode_cannot_override_a_stricter_live_folder_after_reset() {
+    check_idle_project_mode(false);
+}
+
+#[test]
+fn an_idle_copy_keeps_the_project_choice_but_obeys_tighter_access_after_reset() {
+    check_idle_project_mode(true);
+}
+
+fn check_idle_project_mode(copy: bool) {
     let dir = TempDir::new();
     let fulcrum = manager_with_allowances(&dir.0);
     let book = dir.0.join("Book");
@@ -1875,7 +1926,13 @@ fn tightening_an_idle_projects_mode_cannot_override_a_stricter_live_folder_after
         json!({"op":"set-project-start","project":project,"expected":{},"start":choices}),
     );
     assert_eq!(saved["reply"], "project-saved", "{saved}");
-    let start = |key| launch(json!({"project":project,"request_id":key}));
+    let start = |key| {
+        let mut args = json!({"project":project,"request_id":key});
+        if copy {
+            args["workspace"] = json!({"type":"copy"});
+        }
+        launch(args)
+    };
     let n = send_calls(&dir.0, &mut peer, &parent, json!([start("write"), start("read")]));
     let receipts = tool_results(&mut peer, &parent, n);
     for receipt in receipts["replies"].as_array().unwrap() {

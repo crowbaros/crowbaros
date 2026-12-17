@@ -68,7 +68,11 @@ their choices.
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
 without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
 cover current work, clean local Git revisions, exclusions and failed
-preparations. Choosing a copy in the drawer, launching there and bringing
+preparations. An [independent launch](../../lever/README.md#launch-thread)
+from either socket or the Crowbar bridge can use the project folder,
+prepare a separate copy or continue in an available managed copy.
+Lever checks both the source and working folder, and keeps the copy
+when a thread is deleted. Choosing a copy in the drawer and bringing
 work back belong to [stage 5](lever-project-issues.md#5-concurrent-work).
 
 T3 Code's [thread guide](https://github.com/pingdotgg/t3code/blob/eadde95c0b5bbd1658f97f5a17e3c0ca8cabb394/docs/user/thread-sidebar.md)

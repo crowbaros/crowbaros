@@ -436,6 +436,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
     wire::ThreadSummary {
+        copy: t.copy.clone(),
         order: Some(t.order),
         project: t.project.clone(),
         project_choices: t.project_choices.clone(),
@@ -470,6 +471,7 @@ pub(super) fn resumed_thread(
     part: RecordPart,
 ) -> ResumedWire {
     ResumedWire {
+        copy: r.copy.clone(),
         suggestion: None,
         parent: r.parent.clone().map(Box::new),
         earlier_tasks: part.earlier_tasks,

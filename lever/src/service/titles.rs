@@ -1049,6 +1049,8 @@ mod tests {
 
     fn record(title: &str, turns: Vec<TurnRecord>) -> ThreadRecord {
         ThreadRecord {
+            copy: None,
+            project: None,
             parent: None,
             id: "t-1".into(),
             title: title.into(),

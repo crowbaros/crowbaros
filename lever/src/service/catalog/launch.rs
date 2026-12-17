@@ -41,6 +41,23 @@ impl LaunchSelection {
         self.folders == folders
     }
 
+    pub(in super::super) fn check_copy_source(
+        &self,
+        service: &Service,
+        args: &LaunchThread,
+        defaults: &ProjectStart,
+    ) -> Result<(), RequestOutcome> {
+        if let [instance] = self.candidates(service, args, defaults)?.as_slice() {
+            service.resolve_send_instance(instance, false, None).map_err(|_| {
+                error_outcome(
+                    ErrorCode::NoHarness,
+                    "The selected harness is unavailable. Check list_harnesses before preparing a copy.",
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     fn candidates(
         &self,
         service: &Service,

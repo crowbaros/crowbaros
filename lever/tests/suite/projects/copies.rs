@@ -53,7 +53,7 @@ fn git_output(root: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(crate) fn git(root: &Path, args: &[&str]) -> String {
     let out = git_output(root, args);
     assert!(
         out.status.success(),
@@ -63,7 +63,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
-fn repo(root: &Path) -> String {
+pub(crate) fn repo(root: &Path) -> String {
     fs::create_dir_all(root).unwrap();
     git(root, &["init", "-b", "main"]);
     fs::write(root.join("text"), "original").unwrap();
@@ -118,6 +118,37 @@ fn ordinary_copy_is_private_and_retries_preserve_new_work_across_a_restart() {
     );
     assert_eq!(fs::read(path.join("pages/text")).unwrap(), b"unique");
     assert_eq!(ask_lever(&mut drawer, json!({"op":"list"}))["threads"], json!([]));
+}
+
+#[test]
+fn retrying_a_recorded_copy_publishes_only_its_original_staging_folder() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("page"), "draft").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let request = json!({"op":"create-project-copy","project":project,"key":"draft"});
+    let copy = create(&mut peer, &request);
+    lever.kill_and_wait();
+    let path = working(&copy);
+    let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
+    fs::rename(path, &staged).unwrap();
+    fs::write(staged.join("unique"), "keep").unwrap();
+    fs::write(source.join("page"), "new").unwrap();
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&restarted.person);
+    let mut other = request.clone();
+    other["exclude"] = json!(["page"]);
+    assert_eq!(ask_lever(&mut peer, other)["code"], "invalid-request");
+    assert!(!path.exists());
+    assert_eq!(create(&mut peer, &request), copy);
+    assert!(!staged.exists());
+    assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
+    assert_eq!(fs::read(path.join("page")).unwrap(), b"draft");
+    assert_eq!(fs::read(source.join("page")).unwrap(), b"new");
+    assert_eq!(listed(&mut peer, &project).len(), 1);
 }
 
 #[test]
@@ -765,8 +796,15 @@ fn upgrading_a_project_record_keeps_its_identity_and_allows_the_first_copy() {
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE project_copies; UPDATE meta SET value = '27' WHERE key = 'schema_version';")
-        .unwrap();
+    db.execute_batch(
+        "DROP INDEX copy_owner;
+         DROP INDEX copy_reservation;
+         ALTER TABLE threads DROP COLUMN copy_id;
+         ALTER TABLE launch_requests DROP COLUMN preparing_copy;
+         DROP TABLE project_copies;
+         UPDATE meta SET value = '27' WHERE key = 'schema_version';",
+    )
+    .unwrap();
     drop(db);
     let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&restarted.person);

@@ -102,6 +102,9 @@ for line in sys.stdin:
     frame = json.loads(line)
     method = frame.get("method")
     params = frame.get("params", {})
+    if method in ("config/read", "thread/start", "thread/resume", "turn/start") and (home / "record-folders").exists():
+        with (home / "observed-folders").open("a") as output:
+            print(json.dumps([method, owner, params["cwd"]]), file=output)
     if method == "initialized":
         ready = True
         continue
@@ -178,7 +181,8 @@ for line in sys.stdin:
         if owner and (home / "tighten-at-open").exists():
             full = False
         hold = home / "hold-launch-catalog"
-        if not owner and hold.exists() and params["cwd"] == hold.read_text():
+        target = hold.read_text() if not owner and hold.exists() else None
+        if target == params["cwd"] or (target == "copy" and Path(params["cwd"]).parent.name == "copies"):
             (home / "checking-launch-catalog").touch()
             while hold.exists():
                 time.sleep(.01)

@@ -207,6 +207,7 @@ pub(crate) struct WaitedTurn {
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
+    pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub order: i64,
     pub queued: bool,
     pub project: Option<String>,
@@ -527,6 +528,8 @@ impl ThreadMeta {
 
 #[derive(Debug, Clone)]
 pub struct ThreadRecord {
+    pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
+    pub project: Option<String>,
     pub parent: Option<TaskParent>,
     pub id: String,
     pub title: String,
@@ -786,9 +789,15 @@ pub(crate) struct LaunchProject {
 
 pub(crate) struct LaunchFolder {
     pub(crate) fingerprint: crate::project::FolderFingerprint,
+    pub(crate) first: bool,
     pub(crate) project_baseline: Option<String>,
     pub(crate) access_matches: bool,
     pub(crate) configured_access: bool,
+}
+
+pub(crate) struct CopyLaunch {
+    pub(crate) caller: Option<String>,
+    pub(crate) request: crowbar_protocol::lever::LaunchThread,
 }
 
 #[derive(Clone, Copy)]

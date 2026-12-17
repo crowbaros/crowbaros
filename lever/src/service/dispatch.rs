@@ -374,7 +374,7 @@ impl Service {
                 path,
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::Projects { watch } => self.handle_projects(watch),
-            ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request),
+            ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
             ClientRequest::CancelProjectCopy(request) => self.cancel_project_copy(&request),
             ClientRequest::OpenProject {

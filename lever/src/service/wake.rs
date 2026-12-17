@@ -149,7 +149,16 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
-        effects.replies.extend(self.advance_copies(log));
+        for completion in self.advance_copies(log) {
+            use super::instances::CopyCompletion;
+            match completion {
+                CopyCompletion::Project(reply) => effects.replies.push(reply),
+                CopyCompletion::Launch(peer, result) => {
+                    let outcome = self.launch_copy_ready(peer, result);
+                    effects.push_outcome(Some(peer), outcome);
+                }
+            }
+        }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {

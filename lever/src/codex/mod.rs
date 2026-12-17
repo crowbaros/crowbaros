@@ -9,7 +9,7 @@ mod setup;
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
     HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, ModelCatalog, ModelOption,
-    PromptAttachments, SessionHistory, TurnOutcome,
+    PromptAttachments, PromptCheck, SessionHistory, TurnOutcome,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -101,7 +101,7 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
-    checked_prompt: Option<(String, u64)>,
+    checked_prompt: Option<(String, PromptCheck)>,
     launch: Option<LaunchSession>,
     initialized: bool,
     instance: String,
@@ -207,7 +207,7 @@ enum Work {
         servers: Vec<McpServerSpec>,
         recovered: bool,
     },
-    CheckPrompt(u64),
+    CheckPrompt(PromptCheck),
     Send {
         message: String,
         input: Value,
@@ -275,7 +275,7 @@ impl Protocol {
                 target,
                 result: Err(message),
             },
-            Some(Work::Open { turn, .. } | Work::CheckPrompt(turn)) => {
+            Some(Work::Open { turn, .. } | Work::CheckPrompt(PromptCheck { turn, .. })) => {
                 self.launch = None;
                 Event::SessionFailed {
                     thread_id,
@@ -459,9 +459,9 @@ impl Harness for Codex {
         };
         self.protocol.launch = launch;
     }
-    fn prepare_prompt_access(&mut self, turn: u64) -> std::task::Poll<()> {
+    fn prepare_prompt_access(&mut self, check: PromptCheck) -> std::task::Poll<()> {
         self.protocol.checked_prompt = None;
-        self.protocol.work = Some(Work::CheckPrompt(turn));
+        self.protocol.work = Some(Work::CheckPrompt(check));
         self.config();
         std::task::Poll::Pending
     }
@@ -578,18 +578,18 @@ impl Harness for Codex {
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();
-        let checked = p
-            .checked_prompt
-            .take()
-            .is_some_and(|(sid, n)| sid == session && n == turn);
+        let checked = p.checked_prompt.take();
+        let matches = checked
+            .as_ref()
+            .is_some_and(|(sid, check)| sid == session && check.turn == turn);
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
-            require_review_access: checked && p.launch.is_none(),
+            require_review_access: checked.as_ref().is_some_and(|(_, check)| check.require_review_access),
         });
-        if p.launch.is_some() && !checked {
-            p.fail("The launch session changed before sending.");
-        } else if p.review.is_some() || checked {
+        if (p.launch.is_some() || checked.is_some()) && !matches {
+            p.fail("The checked session changed before sending.");
+        } else if p.review.is_some() || matches {
             if let Err(message) = self.submit() {
                 self.protocol.fail(&message);
             }

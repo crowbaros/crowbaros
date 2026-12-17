@@ -708,6 +708,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "delete",
                 "commands",
                 "efforts",
+                "launch-thread",
                 "list",
                 "make-project",
                 "models",
@@ -770,6 +771,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "review-accepted",
                 "review-targets",
                 "tasks",
+                "thread-launched",
                 "sent",
                 "status",
                 "steered",
@@ -1216,6 +1218,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         "project-copies",
         "create-project-copy",
         "cancel-project-copy",
+        "launch-thread",
     ] {
         let mut request = blocks.iter().find(|block| block["op"] == op).unwrap().clone();
         request["project"] = opened["project"].clone();
@@ -1223,6 +1226,24 @@ fn lever_speaks_every_message_documented_in_readme() {
         match op {
             "set-project-start" => assert_eq!(reply["project"], opened["project"], "{reply}"),
             "project-copies" => assert_eq!(reply["copies"], json!([])),
+            "launch-thread" => {
+                let example = blocks.iter().find(|block| block["reply"] == "thread-launched").unwrap();
+                assert_eq!(reply["cwd"], reply["copy_path"], "{reply}");
+                assert_eq!(reply["copy_source"], json!(book.0), "{reply}");
+                let mut actual = reply.clone();
+                for field in [
+                    "thread_id",
+                    "project_id",
+                    "link",
+                    "cwd",
+                    "copy_id",
+                    "copy_path",
+                    "copy_source",
+                ] {
+                    actual[field] = example[field].clone();
+                }
+                assert_eq!(&actual, example);
+            }
             "create-project-copy" => {
                 let example = blocks.iter().find(|block| block["reply"] == "project-copy").unwrap();
                 let mut actual = reply["copy"].clone();

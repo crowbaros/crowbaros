@@ -880,6 +880,8 @@ mod tests {
 
     fn sample_record(turns: Vec<TurnRecord>) -> ThreadRecord {
         ThreadRecord {
+            copy: None,
+            project: None,
             parent: None,
             id: "t-test".to_string(),
             title: "Test".to_string(),

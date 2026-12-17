@@ -106,7 +106,7 @@ pub(super) struct LaunchStart {
     pub(super) project_baseline: Option<String>,
     pub(super) instance: String,
     pub(super) cwd: String,
-    pub(super) session: crate::harness::LaunchSession,
+    pub(super) session: Option<crate::harness::LaunchSession>,
     pub(super) fingerprint: crate::project::FolderFingerprint,
     pub(super) revision: u64,
 }
@@ -1789,7 +1789,7 @@ impl Service {
         if let Some((access, launch)) = self.turns.working_turn(thread_id).and_then(|active| {
             Some((
                 active.access.clone()?,
-                active.launch.as_ref().map(|launch| launch.session.clone()),
+                active.launch.as_ref().and_then(|launch| launch.session.clone()),
             ))
         }) && let Some(harness) = self.thread_harness_mut(thread_id)
         {
@@ -1966,15 +1966,17 @@ impl Service {
             return Vec::new();
         }
         self.catalog.forget_pending_effort(thread_id);
-        if self
-            .turns
-            .working_turn(thread_id)
-            .is_some_and(|a| a.task_context.is_some() || a.launch.is_some())
+        if let Some(active) = self.turns.working_turn(thread_id)
+            && (active.task_context.is_some() || active.launch.is_some())
         {
+            let check = crate::harness::PromptCheck {
+                turn,
+                require_review_access: active.task_context.is_some(),
+            };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return self.fail_turn(thread_id, turn, "The session ended before sending the message.", log);
             };
-            let ready = harness.prepare_prompt_access(turn);
+            let ready = harness.prepare_prompt_access(check);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = if ready.is_ready() {
                     TurnDispatch::ReadyForFolderCheck
