@@ -67,7 +67,7 @@ impl AgentSurface {
             return;
         }
         let threads: HashMap<_, _> = state.threads().iter().map(|row| (row.thread.as_str(), row)).collect();
-        let choices = links
+        let mut choices = links
             .iter()
             .filter_map(|link| {
                 let thread = threads
@@ -121,6 +121,20 @@ impl AgentSurface {
             .collect::<Vec<_>>();
         if choices.is_empty() {
             return;
+        }
+        let mut owners = HashMap::new();
+        let mut shared_names = HashSet::new();
+        for choice in &choices {
+            if let Some(owner) = owners.insert(&choice.source, &choice.link.thread)
+                && owner != &choice.link.thread
+            {
+                shared_names.insert(choice.source.clone());
+            }
+        }
+        for choice in &mut choices {
+            if shared_names.contains(&choice.source) {
+                choice.source = format!("{} · {}", choice.source, choice.link.thread);
+            }
         }
         if !state.list_view() {
             self.remember_place(Some(w), cx);

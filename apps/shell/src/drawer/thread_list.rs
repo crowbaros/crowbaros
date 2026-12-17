@@ -456,7 +456,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_S))
             .when(current || menu_open, |line| line.bg(rgb(fill)))
             .child(primary);
-        if !renaming && !draft && matches!(row.stand, Stand::Waiting | Stand::Working | Stand::Queued) {
+        if !renaming && !draft && row.stand.active() {
             let stop = format!("stop-thread:{id}");
             let tip = format!("Stop {}", row.title);
             let intent = AgentIntent::StopListed(id.to_owned());

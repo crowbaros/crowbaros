@@ -28,6 +28,10 @@ pub(crate) enum Stand {
 }
 
 impl Stand {
+    pub(super) fn active(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Working | Self::Queued)
+    }
+
     /// What the row shows, and the tree says.
     pub(crate) fn label(&self) -> &str {
         match self {
@@ -429,7 +433,7 @@ impl ThreadRow {
             self.stand = Stand::Waiting;
         } else if a.working > 0 && self.stand != Stand::Waiting {
             self.stand = Stand::Working;
-        } else if a.failed > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
+        } else if a.failed > 0 && !self.stand.active() {
             self.stand = Stand::Failed;
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Ago(super::style::ago(now, a.updated));
@@ -746,6 +750,13 @@ mod tests {
                 .stand,
             Stand::Failed
         );
+        parent.working = true;
+        parent.queued = true;
+        let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
+        assert_eq!(view.stand, Stand::Queued);
+        assert!(view.name().contains("1 review failed"));
+        parent.working = false;
+        parent.queued = false;
         let mut mixed = entries;
         mixed[0].parent.as_mut().unwrap().kind = crowbar_protocol::lever::TaskKind::Research;
         let activity = review_activity(&mixed, &drafts);

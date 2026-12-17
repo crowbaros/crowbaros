@@ -924,6 +924,38 @@ fn request_source(owner: &str) -> Value {
 }
 
 #[gpui::test]
+fn identical_requests_from_same_named_threads_show_each_owner_in_the_chooser(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    let threads = ["t-first", "t-second"].map(|id| {
+        json!({"thread":id,"title":"Read chapter","project":"one","waiting":true,"working":true,
+            "pending":[{"link":{"thread":id,"turn":1,"request":"same"},"title":"Continue?"}]})
+    });
+    deliver(&view, win, json!({"event":"threads","threads":threads}));
+    win.simulate_keystrokes("ctrl-shift-l");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for id in ["t-first", "t-second"] {
+        assert!(
+            tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label| {
+                label.contains("Continue?") && label.contains("Read chapter") && label.contains(id)
+            })),
+            "{id}"
+        );
+    }
+    win.simulate_keystrokes("down enter");
+    deliver(&view, win, request_source("t-second"));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+        "t-second"
+    );
+}
+
+#[gpui::test]
 fn a_request_withdrawn_as_the_count_is_pressed_leaves_the_other_choice_available(cx: &mut TestAppContext) {
     bind(cx);
     let mut archived = waiting_threads(true, true);
@@ -1226,6 +1258,8 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                 json!({"event":"threads","threads":[
                     {"thread":"notes","project":"one","title":title,"cwd":"/work/Notes","instance":"opencode","harness_name":"OpenCode",
                         "model":"books/writer","effort":"high","working":true,"queued":true},
+                    {"thread":"review","title":"Check footnotes","state":"failed","unread":true,
+                        "parent":{"thread":"notes","turn":1,"group":"check","task":"review"}},
                     {"thread":"home","title":"Unrelated","cwd":"/work/Books"}
                 ]}),
             );
