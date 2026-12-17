@@ -45,6 +45,61 @@ fn finished(peer: &mut UnixStream, thread: &str) -> Value {
 
 #[test]
 fn changing_a_replaced_folder_retires_the_idle_launch_without_replaying_its_first_send() {
+    replace_idle_destination(false);
+}
+
+#[test]
+fn a_thread_that_moves_back_to_a_replaced_folder_can_send_its_first_message() {
+    replace_idle_destination(true);
+}
+
+fn move_idle(person: &mut UnixStream, thread: &str, from: Value, to: Value) {
+    let moved = call(
+        person,
+        json!({"op":"move-to-project","thread":thread,"turns":0,"from":from,"to":to}),
+    );
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+}
+
+fn location(person: &mut UnixStream, project: &str, path: &Path) -> Value {
+    let inspected = call(person, json!({"op":"list-dirs","path":path,"exact":true}));
+    json!({"project":project,"cwd":path,"folder_identity":inspected["identity"]})
+}
+
+#[test]
+fn an_idle_launch_can_move_between_projects_that_share_its_folder() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let manual = dir.0.join("Manual");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&manual).unwrap();
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &book);
+    let other = open(&mut person, &manual);
+    let added = call(
+        &mut person,
+        json!({"op":"add-project-folder","project":other,"path":book}),
+    );
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    let args = request(json!({"project":project,"instance":"fixture","request_id":"shared"}));
+    let receipt = call(&mut person, args.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    let from = location(&mut person, &project, &book);
+    let to = location(&mut person, &other, &book);
+    move_idle(&mut person, id, from, to);
+    assert_eq!(call(&mut person, args)["reply"], "error");
+    let sent = call(&mut person, json!({"op":"send","thread":id,"text":"Read the book"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let record = finished(&mut person, id);
+    assert_eq!(record["cwd"], json!(book));
+    wait_for_project(&mut person, id, &other);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(list(&mut person).len(), 1);
+}
+
+fn replace_idle_destination(away: bool) {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
@@ -57,6 +112,15 @@ fn changing_a_replaced_folder_retires_the_idle_launch_without_replaying_its_firs
     let id = receipt["thread_id"].as_str().unwrap();
     let inspect = json!({"op":"list-dirs","path":book,"exact":true});
     let original = call(&mut person, inspect.clone());
+    let other = away.then(|| {
+        let path = dir.0.join("Elsewhere");
+        fs::create_dir(&path).unwrap();
+        let other = open(&mut person, &path);
+        let to = location(&mut person, &other, &path);
+        let from = location(&mut person, &project, &book);
+        move_idle(&mut person, id, from, to.clone());
+        to
+    });
     fs::rename(&book, dir.0.join("Previous")).unwrap();
     fs::create_dir(&book).unwrap();
     let replacement = call(&mut person, inspect);
@@ -69,6 +133,10 @@ fn changing_a_replaced_folder_retires_the_idle_launch_without_replaying_its_firs
         }),
     );
     assert_eq!(saved["reply"], "project-saved", "{saved}");
+    if let Some(from) = other {
+        let to = location(&mut person, &project, &book);
+        move_idle(&mut person, id, from, to);
+    }
     assert_eq!(call(&mut person, launch)["reply"], "error");
     assert!(resume(&mut person, id)["turns"].as_array().unwrap().is_empty());
     let sent = call(

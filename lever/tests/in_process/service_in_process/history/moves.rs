@@ -20,10 +20,8 @@ impl History {
             .find(|p| p["id"] == *project)
             .unwrap();
         let path = self.dir.0.join(cwd);
-        let identity = path
-            .ancestors()
-            .find_map(|folder| owner["folder_identities"].get(folder.to_str().unwrap()))
-            .unwrap_or(&owner["folder_identities"]);
+        let owner: crowbar_protocol::lever::ProjectSummary = serde_json::from_value(owner.clone()).unwrap();
+        let identity = owner.folder_identity(path.to_str().unwrap()).unwrap();
         json!({"project":project, "cwd":path, "folder_identity":identity})
     }
 }
@@ -285,7 +283,7 @@ fn the_next_review_honors_limits_on_the_destination_and_its_enclosing_folder() {
     let targets = json!({"op":"review-targets","thread":h.target,"instance":"fake"});
     let original = h.person(targets.clone())["targets"][0].clone();
     assert!(original["status"].is_string() && original["status"] != "project-restricted");
-    request["to"]["cwd"] = json!(nested);
+    request["to"] = h.place(&request["to"]["project"], "Book/Appendix");
     h.project(request.clone());
     let destination = h.person(targets.clone());
     assert_eq!(

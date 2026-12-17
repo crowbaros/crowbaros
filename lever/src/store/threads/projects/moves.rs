@@ -142,6 +142,10 @@ impl Store {
             "UPDATE threads SET project_id=?2,project_state='chosen',project_choices=NULL,copy_id=?3 WHERE id=?1",
             params![thread, request.to.project, copy_id],
         )?;
+        tx.execute(
+            "DELETE FROM thread_launches WHERE thread=?1 AND json_extract(receipt,'$.copy_id') IS NULL",
+            [thread],
+        )?;
         tx.commit()?;
         Ok(held)
     }

@@ -179,10 +179,7 @@ pub enum WorkingFolderIdentity {
 
 impl ProjectSummary {
     pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {
-        if let Some(identity) = std::path::Path::new(cwd)
-            .ancestors()
-            .find_map(|path| self.folder_identities.get(path.to_str()?))
-        {
+        if let Some(identity) = self.folder_identities.get(cwd) {
             return Some(WorkingFolderIdentity::Registered(identity.clone()));
         }
         self.folder_identities.get(&self.primary)?;

@@ -3305,10 +3305,10 @@ The person or drawer can move an idle thread. Review the old and new
 working directories, the destination’s instructions and limits and
 [who can read the history](#who-can-read-a-thread) before sending.
 Take `thread`, `turns`, the current `project` and `cwd` from `list`.
-Use the project’s `folder_identities` entry for the closest registered
-folder enclosing each path. For a path outside the registered folders,
-such as a symbolic link, send the complete `folder_identities` map as
-`folder_identity` so Undo can detect a change to any possible target.
+For an exact registered path, use its `folder_identities` entry. For
+any other path, including a subfolder that may contain a symbolic
+link, send the complete `folder_identities` map as `folder_identity`
+so Undo can detect a change to any possible target.
 Each location needs an explicit project ID or `null`. Omit
 `folder_identity` for **No project**. Use home for a new destination
 outside projects and a project’s primary path for a move into it.
@@ -3340,7 +3340,9 @@ remains available. Neither a move nor folder recovery can enter a
 reserved or owned copy through its path, an alias or a subfolder.
 Undo cannot take back information already read or restore access grants. If the
 connection breaks, read `list` before choosing another destination.
-A move never sends a message.
+A move never sends a message. It retires an ordinary launch’s folder
+check and keeps its request ID reserved so a retry cannot launch a
+second thread.
 **Start fresh there** stages only the person’s excerpt in a separate
 drawer draft. Its [first send](#send) creates a different thread.
 

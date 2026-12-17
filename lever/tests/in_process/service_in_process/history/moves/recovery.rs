@@ -118,6 +118,11 @@ fn undo_through_a_link_rechecks_the_additional_folder_before_returning() {
     undo_after_replacement("Current");
 }
 
+#[test]
+fn undo_through_a_link_inside_a_project_rechecks_the_resolved_registration() {
+    undo_after_replacement("Manual/Link");
+}
+
 fn undo_after_replacement(cwd: &str) {
     let mut h = History::in_folders("Book", cwd);
     let mut request = h.move_request();
