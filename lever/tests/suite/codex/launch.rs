@@ -1124,6 +1124,11 @@ fn the_first_send_to_an_idle_launch_rechecks_the_folder_after_restart() {
 
 #[test]
 fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_restart() {
+    recover_draft_and_launch(false);
+    recover_draft_and_launch(true);
+}
+
+fn recover_draft_and_launch(copy: bool) {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
@@ -1133,7 +1138,10 @@ fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_r
     let project = open(&mut drawer, &book);
     let key = "0123456789abcdef0123456789abcdef";
     let draft = json!({"op":"send","project":project,"cwd":book,"instance":"fixture","draft_key":key,"text":"Draft"});
-    let launch = request(json!({"project":project,"instance":"fixture","request_id":key,"message":"Independent"}));
+    let mut launch = request(json!({"project":project,"instance":"fixture","request_id":key,"message":"Independent"}));
+    if copy {
+        launch["workspace"] = json!({"type":"copy"});
+    }
     let sent = call(&mut drawer, draft.clone());
     assert_eq!(sent["reply"], "sent", "{sent}");
     let first = sent["thread"].as_str().unwrap();
@@ -1153,6 +1161,10 @@ fn a_drawer_draft_and_a_launch_with_the_same_key_recover_their_own_turns_after_r
     let retry = call(&mut person, launch);
     assert_eq!(retry["thread_id"], second, "{retry}");
     assert_eq!(retry["state"], "done");
+    assert_eq!(retry["copy_id"].is_string(), copy, "{retry}");
+    assert_eq!(retry["copy_id"], launched["copy_id"]);
+    assert_eq!(retry["cwd"], launched["cwd"]);
+    assert_eq!(retry["cwd"] != json!(book), copy);
     assert_eq!(list(&mut person).len(), 2);
     for (thread, message) in [(first, "Draft"), (second, "Independent")] {
         let record = resume(&mut person, thread);

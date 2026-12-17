@@ -792,6 +792,58 @@ fn replacing_the_copy_source_or_git_branch_at_session_open_withholds_the_prompt(
 }
 
 #[test]
+fn a_resumed_copy_rechecks_its_branch_before_delivering_a_follow_up() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    fs::write(dir.0.join("record-folders"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let work = request(json!({"project":project,"workspace":{"type":"copy","branch":"edition"},
+        "request_id":"chapter","message":"Read the chapter"}));
+    let receipt = call(&mut peer, work.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    let path = Path::new(receipt["copy_path"].as_str().unwrap());
+    finished(&mut peer, id);
+    lever.kill_and_wait();
+    fs::write(path.join("draft"), "keep").unwrap();
+    let opened = dir.0.join("opened");
+    let hold = dir.0.join("hold-open");
+    fs::remove_file(&opened).unwrap();
+    fs::write(&hold, "").unwrap();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let follow_up = json!({"op":"send","thread":id,"text":"Read the ending"});
+    let sent = call(&mut peer, follow_up.clone());
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_until("the saved session to reopen", || opened.exists());
+    assert!(observed(&dir.0).contains(&json!(["thread/resume", id, path])));
+    git(path, &["switch", "-c", "other"]);
+    fs::remove_file(hold).unwrap();
+    let events = turn_events(&mut peer, id, 2);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let prompts = dir.0.join("parent-prompts");
+    assert_eq!(fs::read_to_string(&prompts).unwrap(), "[\"Read the chapter\"]\n");
+    assert_eq!(call(&mut peer, work.clone())["reply"], "error");
+    git(path, &["switch", "edition"]);
+    assert_eq!(call(&mut peer, work)["thread_id"], id);
+    let sent = call(&mut peer, follow_up);
+    assert_eq!(sent["turn"], 3, "{sent}");
+    let events = turn_events(&mut peer, id, 3);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(
+        fs::read_to_string(prompts).unwrap(),
+        "[\"Read the chapter\"]\n[\"Read the ending\"]\n"
+    );
+    assert_eq!(fs::read(path.join("draft")).unwrap(), b"keep");
+    assert!(!root.join("draft").exists());
+    assert_eq!(copies(&mut peer, &project).len(), 1);
+}
+
+#[test]
 fn later_turns_keep_the_copy_across_a_harness_handoff_and_require_the_same_folder() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
@@ -832,12 +884,22 @@ fn later_turns_keep_the_copy_across_a_harness_handoff_and_require_the_same_folde
     let record = resume(&mut peer, id);
     assert_eq!(record["cwd"], json!(path));
     assert_eq!(record["copy_id"], receipt["copy_id"]);
-    fs::rename(path, dir.0.join("saved")).unwrap();
+    let saved = dir.0.join("saved");
+    fs::rename(path, &saved).unwrap();
     fs::create_dir(path).unwrap();
-    let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Do not send"}));
-    assert_eq!(sent["reply"], "sent", "{sent}");
+    let follow_up = json!({"op":"send","thread":id,"text":"Read the ending"});
+    let denied = call(&mut peer, follow_up.clone());
+    assert_eq!(denied["code"], "project-error", "{denied}");
+    let held = resume(&mut peer, id);
+    assert_eq!(held["copy_id"], receipt["copy_id"], "{held}");
+    assert_eq!(held["turns"], record["turns"]);
+    fs::remove_dir(path).unwrap();
+    fs::rename(saved, path).unwrap();
+    let sent = call(&mut peer, follow_up);
+    assert_eq!(sent["turn"], 3, "{sent}");
     let events = turn_events(&mut peer, id, 3);
-    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert!(text_of(&events).contains("Read the ending"), "{events:?}");
 }
 
 #[test]
