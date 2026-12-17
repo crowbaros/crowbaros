@@ -3,6 +3,67 @@ use crate::project::Folder;
 use crowbar_protocol::lever::{LaunchThread, ThreadLaunch, ThreadState, thread_link};
 
 #[test]
+fn a_copy_prepared_after_its_caller_was_deleted_cannot_reserve_the_copy_or_request() {
+    use crate::project::{ProjectError, copies::CopyPlan};
+    use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopy};
+
+    let store = store_in_temp("late-launch");
+    let folder = Folder {
+        path: "/work/Book".into(),
+        identity: "1:2:3".into(),
+    };
+    let project = store.open_project(&folder, None).unwrap();
+    let turn = begin_thread(&store, "caller", "Prepare a copy");
+    let request = CreateProjectCopy {
+        project: project.clone(),
+        key: "chapter".into(),
+        folder: None,
+        start: Default::default(),
+        branch: None,
+        exclude: Vec::new(),
+    };
+    let CopyPlan::New { source, state } = store.copy_plan(&request).unwrap() else {
+        panic!("expected a new copy");
+    };
+    let launch = CopyLaunch {
+        caller: Some("caller".into()),
+        request: LaunchThread {
+            project: Some(project.clone()),
+            request_id: Some("first".into()),
+            ..Default::default()
+        },
+    };
+    store.finish_turn("caller", turn, &TurnState::Stopped, None, 2).unwrap();
+    store.archive_thread("caller", true).unwrap();
+    store.delete_thread("caller", 3).unwrap();
+    let copy = ProjectCopy {
+        id: "copy-1".into(),
+        key: request.key.clone(),
+        project,
+        source,
+        working: CopyFolder {
+            path: state.join("copies/copy-1").to_str().unwrap().into(),
+            identity: "1:2:4".into(),
+        },
+        git: None,
+        start: request.start.clone(),
+        created_at: 4,
+        files: 0,
+        bytes: 0,
+        requested_exclusions: Vec::new(),
+        exclusions: Vec::new(),
+    };
+    assert!(matches!(
+        store.save_launch_copy(&request, &copy, &launch),
+        Err(ProjectError::Cancelled)
+    ));
+    assert!(matches!(store.copy_plan(&request).unwrap(), CopyPlan::New { .. }));
+    assert_eq!(store.saved_workspace(Some("caller"), &launch.request).unwrap(), None);
+    store.close().unwrap();
+    std::fs::remove_dir_all(state).unwrap();
+}
+
+#[test]
 fn upgrading_version_29_preserves_projects_copies_and_catalogs_without_inventing_preferences() {
     check_launch_upgrade(29);
 }
