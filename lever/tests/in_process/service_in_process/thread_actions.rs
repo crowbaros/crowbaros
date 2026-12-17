@@ -75,6 +75,7 @@ impl Pair {
             assert_eq!(reply["reply"], "sent", "{reply}");
             let thread = reply["thread"].as_str().unwrap().to_owned();
             drive_init_and_session(service, &harness, log, &thread, session, mode);
+            wait_for_project_prompt(service, &harness, log, &thread, 1);
             thread
         };
         let early = before_registration.map(|session| {
