@@ -94,13 +94,18 @@ impl AgentController {
             && self.composer.pending_key() == key.as_deref()
             && let Some(effect) = self.composer.waiting_for_save.take()
         {
-            if saved && self.state.connected() && self.state.sending() {
-                effects.push(effect);
-            } else {
+            if !saved {
                 self.cancel_before_send(
                     "Could not save this draft. Check local storage and try again.",
                     &mut effects,
                 );
+            } else if !self.state.connected() || !self.state.sending() {
+                self.cancel_before_send(
+                    "Lever disconnected before sending. Try again when it reconnects.",
+                    &mut effects,
+                );
+            } else {
+                effects.push(effect);
             }
         }
         if changed {

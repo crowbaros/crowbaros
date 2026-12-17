@@ -414,6 +414,35 @@ fn only_the_refusal_for_the_submitted_draft_checks_its_receipt() {
 }
 
 #[test]
+fn a_disconnect_during_a_successful_save_keeps_the_draft_without_reporting_a_storage_failure() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, true);
+    let effects = ctrl.handle_event(AgentEvent::Error {
+        code: crate::agent::types::DISCONNECTED.into(),
+        message: "Lever disconnected".into(),
+        request: None,
+    });
+    no_replay(&effects);
+    let saved = ctrl.handle_event(saved_event(&drafts, true));
+    no_replay(&saved);
+    assert!(archive(&saved).pending.is_none());
+    assert!(!ctrl.state().sending());
+    assert_eq!(ctrl.current_draft(), "Original");
+    assert_eq!(
+        ctrl.state().error(),
+        Some("Lever disconnected before sending. Try again when it reconnects.")
+    );
+    no_replay(&ctrl.handle_event(AgentEvent::Disconnected));
+    let connected = ctrl.handle_event(connected(true));
+    no_replay(&connected);
+    assert!(!has_command(&connected, |cmd| matches!(
+        cmd,
+        AgentCommand::ResolveDraft { .. }
+    )));
+    assert_eq!(ctrl.current_draft(), "Original");
+}
+
+#[test]
 fn the_first_send_waits_for_a_durable_record_and_stop_or_failure_cannot_release_it() {
     for interruption in ["stop", "disk", "disconnect"] {
         let mut ctrl = restored();
