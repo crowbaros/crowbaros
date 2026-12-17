@@ -209,6 +209,14 @@ pub enum WorkingFolderIdentity {
 }
 
 impl ProjectSummary {
+    pub fn refresh_label(&mut self, saved: &[Self]) {
+        if let Some(current) = saved.iter().find(|p| p.id == self.id) {
+            self.name.clone_from(&current.name);
+            self.icon.clone_from(&current.icon);
+            self.pinned = current.pinned;
+        }
+    }
+
     pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {
         if let Some(identity) = self.folder_identities.get(cwd) {
             return Some(WorkingFolderIdentity::Registered(identity.clone()));

@@ -211,7 +211,7 @@ pub(crate) struct AgentState {
     loading: bool,
     threads: std::sync::Arc<Vec<ThreadSummary>>,
     #[serde(skip)]
-    list_received: bool,
+    list_received: u64,
 
     configured: bool,
     connected: bool,
@@ -909,7 +909,7 @@ impl AgentState {
             } else {
                 Mark::Idle
             }
-        } else if self.connected && self.list_received {
+        } else if self.connected && self.list_received > 0 {
             if self.threads.iter().any(|t| t.waiting) {
                 Mark::Waiting
             } else if self.threads.iter().any(|t| t.working) {
@@ -1167,6 +1167,10 @@ impl AgentState {
         &self.threads
     }
 
+    pub(crate) fn list_revision(&self) -> u64 {
+        self.list_received
+    }
+
     pub(crate) fn thread(&self) -> Option<&str> {
         self.thread.as_deref()
     }
@@ -1224,6 +1228,12 @@ impl AgentState {
             }
         }
         None
+    }
+
+    pub(crate) fn refresh_project_label(&mut self, projects: &[ProjectSummary]) {
+        if let Some(project) = &mut self.cwd.project {
+            project.refresh_label(projects);
+        }
     }
 
     pub(crate) fn destination_chosen(&self) -> bool {
@@ -1357,7 +1367,7 @@ impl AgentState {
         self.attached_parent().map(|p| p.thread.as_str()).or_else(|| {
             self.side_parent().filter(|id| {
                 self.side().is_none_or(|s| !s.independent)
-                    && (!self.list_received || self.threads.iter().any(|t| &t.thread == id && !t.archived))
+                    && (self.list_received == 0 || self.threads.iter().any(|t| &t.thread == id && !t.archived))
             })
         })
     }
@@ -1418,7 +1428,7 @@ impl AgentState {
 
     pub(crate) fn visible_parent(&self) -> Option<&TaskParent> {
         self.task_parent().filter(|parent| {
-            !self.list_received || self.threads.iter().any(|t| t.thread == parent.thread && !t.archived)
+            self.list_received == 0 || self.threads.iter().any(|t| t.thread == parent.thread && !t.archived)
         })
     }
 

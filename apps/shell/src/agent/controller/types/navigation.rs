@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+use super::{ListPlace, ReadingPlace, ThreadAction};
+use crowbar_protocol::lever::ProjectSummary;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Selection {
+    Thread(String),
+    Draft(String),
+}
+
+impl Selection {
+    pub(crate) fn open(&self) -> ThreadAction {
+        match self {
+            Self::Thread(id) => ThreadAction::Open(id.clone()),
+            Self::Draft(id) => ThreadAction::OpenDraft(id.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct DrawerHistory {
+    pub(crate) list: ListPlace,
+    pub(crate) places: VecDeque<(String, ReadingPlace)>,
+    pub(crate) focused: Option<String>,
+    pub(crate) selected: Option<Selection>,
+    pub(crate) last: HashMap<String, Selection>,
+    manual: Option<Vec<String>>,
+    recent: Vec<String>,
+}
+
+impl DrawerHistory {
+    pub(crate) fn manual(&self) -> bool {
+        self.manual.is_some()
+    }
+
+    pub(crate) fn visit(&mut self, id: &str, projects: &mut Arc<[ProjectSummary]>) {
+        if self.recent.first().is_some_and(|first| first == id) {
+            return;
+        }
+        self.recent.retain(|p| p != id);
+        self.recent.insert(0, id.into());
+        if self.manual.is_none() {
+            self.order(Arc::make_mut(projects));
+        }
+    }
+
+    pub(crate) fn by_recent_use(&mut self, projects: &mut Arc<[ProjectSummary]>) {
+        self.manual = None;
+        self.order(Arc::make_mut(projects));
+    }
+
+    pub(crate) fn move_project(&mut self, id: &str, up: bool, projects: &mut Arc<[ProjectSummary]>) {
+        let Some(index) = projects.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let Some(other) = index.checked_add_signed(if up { -1 } else { 1 }) else {
+            return;
+        };
+        if projects.get(other).is_some_and(|p| p.pinned == projects[index].pinned) {
+            Arc::make_mut(projects).swap(index, other);
+            self.manual = Some(projects.iter().map(|p| p.id.clone()).collect());
+        }
+    }
+
+    fn order(&self, projects: &mut [ProjectSummary]) {
+        let ids = self.manual.as_ref().unwrap_or(&self.recent);
+        let order: HashMap<_, _> = ids.iter().enumerate().map(|(index, id)| (id, index)).collect();
+        projects.sort_by_key(|p| (!p.pinned, order.get(&p.id).copied().unwrap_or(usize::MAX)));
+    }
+
+    pub(crate) fn refresh(&mut self, projects: &mut [ProjectSummary]) {
+        let ids: HashSet<_> = projects.iter().map(|p| &p.id).collect();
+        self.recent.retain(|id| ids.contains(id));
+        if let Some(manual) = &mut self.manual {
+            manual.retain(|id| ids.contains(id));
+        }
+        self.last.retain(|id, _| ids.contains(id));
+        if self.focused.as_ref().is_some_and(|id| !ids.contains(id)) {
+            self.focused = None;
+        }
+        self.order(projects);
+    }
+}

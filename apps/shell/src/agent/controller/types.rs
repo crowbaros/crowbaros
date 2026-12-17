@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 mod drafts;
+mod navigation;
 
 pub(crate) use drafts::{DraftArchive, Submission};
+pub(crate) use navigation::{DrawerHistory, Selection};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -167,6 +169,13 @@ pub(crate) enum ThreadAction {
     List,
     New,
     NewInProject(String),
+    FocusProject(Option<String>),
+    MoveProject {
+        project: String,
+        up: bool,
+    },
+    RecentProjects,
+    UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
     FindDestination {
         new_thread: bool,
     },
@@ -768,16 +777,18 @@ pub(crate) enum FocusTarget {
     ProjectFolder,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct ListPlace {
     pub(crate) expanded: HashSet<String>,
     pub(crate) details: HashSet<String>,
+    pub(crate) pages: std::collections::HashMap<String, usize>,
     pub(crate) offset: i32,
     pub(crate) focus: Option<String>,
     pub(crate) filter: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReadingPlace {
     pub(crate) offset: i32,
     pub(crate) turn: u64,

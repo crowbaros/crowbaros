@@ -53,6 +53,11 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::AddToConversation { .. } => "add-to-conversation".into(),
         ThreadAction::New => "new-thread".to_string(),
         ThreadAction::NewInProject(id) => format!("new-thread-in:{id}"),
+        ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
+        ThreadAction::FocusProject(None) => "all-projects".into(),
+        ThreadAction::MoveProject { project, up } => format!("move-project:{project}:{up}"),
+        ThreadAction::RecentProjects => "recent-projects".into(),
+        ThreadAction::UpdateProject(change) => format!("update-project:{}", change.project),
         ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),
         ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
         ThreadAction::SetDestination(id) => format!("destination:{}", id.as_deref().unwrap_or("none")),
@@ -329,7 +334,8 @@ impl AgentSurface {
         let control = control_id(&action);
         let in_thread = !matches!(
             action,
-            ThreadAction::AddProject
+            ThreadAction::FocusProject(_)
+                | ThreadAction::AddProject
                 | ThreadAction::ChangeView
                 | ThreadAction::CloneProject
                 | ThreadAction::ReviewClone

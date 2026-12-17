@@ -344,7 +344,7 @@ fn full_state() -> AgentState {
             "unread": true,
             "titling": true
         }, { "thread": "t-2" }])),
-        list_received: true,
+        list_received: 1,
         configured: true,
         connected: true,
         lever_version: text("0.4.2"),
