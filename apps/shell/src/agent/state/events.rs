@@ -870,16 +870,7 @@ impl AgentState {
                         true
                     }
                     AgentEvent::Offer(mut offer) => {
-                        if let Some((id, model)) = scope.hidden_project_model
-                            && offer.instance.as_ref() == Some(&id)
-                            && let Some(instance) = self.instances.iter().find(|i| i.config.id == id)
-                        {
-                            self.new_thread.checked_hidden = offer.models.iter().find(|m| m.id == model).map(|m| {
-                                self.model_names.insert(model.clone(), m.label().to_string());
-                                (id, model)
-                            });
-                            offer.models.retain(|m| !instance.config.models.hidden.contains(&m.id));
-                        }
+                        self.filter_project_offer(&mut offer, scope.hidden_project_model);
                         self.apply_event(AgentEvent::Offer(offer), drawer_up)
                     }
                     event => self.apply_event(event, drawer_up),

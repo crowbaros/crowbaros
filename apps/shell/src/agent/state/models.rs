@@ -207,6 +207,19 @@ impl AgentState {
             .map(|_| (target.to_owned(), model.clone()))
     }
 
+    pub(super) fn filter_project_offer(&mut self, offer: &mut Offer, hidden: Option<(String, String)>) {
+        if let Some((id, model)) = hidden
+            && offer.instance.as_ref() == Some(&id)
+            && let Some(instance) = self.instances.iter().find(|i| i.config.id == id)
+        {
+            self.new_thread.checked_hidden = offer.models.iter().find(|m| m.id == model).map(|m| {
+                self.model_names.insert(model.clone(), m.label().to_string());
+                (id, model)
+            });
+            offer.models.retain(|m| !instance.config.models.hidden.contains(&m.id));
+        }
+    }
+
     pub(super) fn confirmed_hidden_model(&self) -> Option<&str> {
         let (instance, model) = self.new_thread.checked_hidden.as_ref()?;
         (self.active_instance() == Some(instance.as_str()) && self.draft_project()?.start.model.as_ref() == Some(model))
