@@ -2174,6 +2174,17 @@ fn connecting_can_offer_a_hidden_model_chosen_explicitly() {
     connect_with_explicit_model(true);
 }
 
+fn hide_model(lab: &Lab, model: &str) {
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    write_framed(&mut person, &json!({"op":"instances"}));
+    let mut instance = read_framed(&mut person)["instances"][0].clone();
+    instance["models"] = json!({"hidden":[model]});
+    write_framed(&mut person, &json!({"op":"update-instance","instance":instance}));
+    assert_eq!(read_framed(&mut person)["reply"], "instance");
+}
+
 fn connect_with_explicit_model(hidden: bool) {
     let lab = Lab::with_script(json!({
         "no_models_when_free_disabled": true,
@@ -2182,14 +2193,7 @@ fn connect_with_explicit_model(hidden: bool) {
         "turns":[{"steps":[{"kind":"text","text":"Reply from {model}"}]}]
     }));
     if hidden {
-        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
-        write_framed(&mut person, &json!({"version":1}));
-        assert_eq!(read_framed(&mut person)["version"], 1);
-        write_framed(&mut person, &json!({"op":"instances"}));
-        let mut instance = read_framed(&mut person)["instances"][0].clone();
-        instance["models"] = json!({"hidden":["stub/stub-1"]});
-        write_framed(&mut person, &json!({"op":"update-instance","instance":instance}));
-        assert_eq!(read_framed(&mut person)["reply"], "instance");
+        hide_model(&lab, "stub/stub-1");
     }
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&["--model", "stub/stub-1"]);
@@ -3705,6 +3709,15 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
 
 #[test]
 fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
+    sign_in_to_work(false);
+}
+
+#[test]
+fn a_model_hidden_during_sign_in_can_still_be_used_when_chosen_explicitly() {
+    sign_in_to_work(true);
+}
+
+fn sign_in_to_work(hide_during_sign_in: bool) {
     let mut lab = Lab::empty();
     let work_cfg = lab.directory.join("work-opencode-cfg");
     let login_env_log = lab.directory.join("work-login-env.txt");
@@ -3741,6 +3754,7 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
              if [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\n\
              if [ \"$1\" = \"auth\" ] && [ \"$2\" = \"login\" ]; then\n\
                printf 'ARGS=%s %s\\nCFG=%s\\nDATA=%s\\nSTATE=%s\\nCACHE=%s\\n' \"$1\" \"$2\" \"$OPENCODE_CONFIG_DIR\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" > \"{}\"\n\
+               {}\n\
                mkdir -p \"$XDG_DATA_HOME/opencode\"\n\
                touch \"$XDG_DATA_HOME/opencode/signed-in\"\n\
                exit 0\n\
@@ -3750,6 +3764,7 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
              fi\n\
              exec \"{}\" --script \"{}\"\n",
             login_env_log.display(),
+            if hide_during_sign_in { "read -r confirmation || exit 1" } else { ":" },
             stub_harness(),
             signed_script.display(),
             stub_harness(),
@@ -3804,12 +3819,26 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
 
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&["--harness", "work"]);
+    if hide_during_sign_in {
+        cmd.args(["--model", "work/model-1"]);
+    }
     cmd.stdin(Stdio::from(screen));
     let mut running = Running::start(cmd);
     running.wait_for_err("Choice [1/2]: ");
     keys.write_all(b"2\n").unwrap();
     keys.flush().unwrap();
-    running.wait_for_err("> ");
+    if hide_during_sign_in {
+        wait_for("the simulated sign-in to start", || login_env_log.exists());
+        hide_model(&lab, "work/model-1");
+        writeln!(keys, "confirm").unwrap();
+    }
+    wait_for("the prompt or a refusal after sign-in", || {
+        running.err.lock().unwrap().contains("> ") || running.child.try_wait().unwrap().is_some()
+    });
+    {
+        let err = running.err.lock().unwrap();
+        assert!(err.contains("> "), "{err}");
+    }
     keys.write_all(b"hello work\n").unwrap();
     keys.flush().unwrap();
     running.wait_for_out("signed-in-reply\n");

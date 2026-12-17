@@ -570,7 +570,8 @@ pub(crate) fn ensure_model_choice(
         if !offer.models.is_empty() {
             return check_start_choices(lever, &offer, selection);
         }
-        match hidden_choice(lever, &offer, Some(&target), selection)? {
+        let target = empty_catalog_target(lever, offer.instance.as_deref())?;
+        match hidden_choice(lever, &offer, target.as_ref(), selection)? {
             HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
             HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
             HiddenChoice::Empty => {}
