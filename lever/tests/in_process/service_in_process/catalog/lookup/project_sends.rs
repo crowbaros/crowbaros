@@ -367,6 +367,36 @@ fn a_detached_session_cannot_start_in_a_replaced_project_after_a_move() {
 }
 
 #[test]
+fn an_idle_session_without_offers_rechecks_the_working_folder_before_changing_choices() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    register(&mut svc, &mut log, &book);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    replace_project(&dir, &chapter);
+    handle.take_calls();
+    for request in [
+        json!({"op":"set-model","thread":caller.thread,"model":"example"}),
+        json!({"op":"set-mode","thread":caller.thread,"mode":"ask-first"}),
+        json!({"op":"set-effort","thread":caller.thread,"effort":"low"}),
+    ] {
+        let result = svc.handle_request(4, true, false, &request, &mut log);
+        assert!(handle.calls().is_empty(), "{:?}", handle.calls());
+        let reply = result.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 4));
+        assert_eq!(reply["code"], "project-error", "{reply}");
+    }
+    assert!(handle.calls().is_empty());
+    std::fs::remove_dir(&chapter.0).unwrap();
+    std::fs::rename(dir.0.join("Original"), &chapter.0).unwrap();
+    let send = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    assert_eq!(send_reply(&mut svc, &mut log, &send)["turn"], 2);
+    assert_continued(&handle);
+}
+
+#[test]
 fn a_live_session_cannot_move_its_offers_into_a_replaced_working_folder() {
     let dir = TempDir::new();
     let book = TempDir::new();

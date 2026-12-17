@@ -239,7 +239,7 @@ impl Service {
         Ok(())
     }
 
-    pub(in super::super) fn cached_selection_dir(&self, thread: &str, instance: Option<&str>) -> Option<String> {
+    pub(in super::super) fn selection_dir(&self, thread: &str, instance: Option<&str>) -> Option<String> {
         let meta = self.recorded().meta(thread).ok()??;
         if meta.working_turn.is_some() || self.thread_busy(thread) {
             return None;
@@ -248,11 +248,12 @@ impl Service {
             .map(str::to_owned)
             .or_else(|| self.resolve_thread_instance(&meta))?;
         let dir = self.models_dir(&instance, Some(&meta.cwd));
-        self.catalog
-            .instance(&instance)?
-            .offers
-            .contains_key(&dir)
-            .then_some(dir)
+        (self.reuses_session(thread, &instance)
+            || self
+                .catalog
+                .instance(&instance)
+                .is_some_and(|slot| slot.offers.contains_key(&dir)))
+        .then_some(dir)
     }
 
     pub(super) fn catalog_source<'a>(

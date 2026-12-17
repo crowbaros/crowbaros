@@ -1092,7 +1092,7 @@ impl Service {
             {
                 return error_outcome(code, &message);
             }
-            match self.cached_selection_dir(thread, instance) {
+            match self.selection_dir(thread, instance) {
                 Some(dir) if dir != default_cwd() => Some(dir),
                 _ if matches!(request, ClientRequest::SetModel { .. }) && !self.thread_busy(thread) => {
                     self.history_catalog_dir(thread)

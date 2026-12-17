@@ -2356,13 +2356,18 @@ impl Service {
             return false;
         }
         let retired_turn = self.turns.take_session_reset(thread_id).flatten();
+        self.detach_session_for_move(thread_id, retired_turn);
+        true
+    }
+
+    fn detach_session_for_move(&mut self, thread_id: &str, retired_turn: Option<u64>) {
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }
+        self.catalog.forget_session_folder(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
         self.mcp.forget_thread(thread_id);
-        true
     }
 
     /// Lets go of the session a thread had before it moved to another
@@ -2379,12 +2384,7 @@ impl Service {
             self.turns.mark_session_reset(thread_id.to_string(), retired_turn);
         } else {
             self.turns.take_session_reset(thread_id);
-            if let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.detach_session(thread_id, retired_turn);
-            }
-            self.turns.forget_desktop_context(thread_id);
-            self.drop_thread_capture_sessions(thread_id);
-            self.mcp.forget_thread(thread_id);
+            self.detach_session_for_move(thread_id, retired_turn);
         }
     }
 
