@@ -170,4 +170,10 @@ book = Path({book!r})
     last = visible('change-diff:3:10')
     session.check('the last file opens above the composer and folds the first comparison',
                   stub.control(last, 'change-file:3:10') and not stub.control(last, 'change-diff:3:0'))
-    frame(session, 'changes-08-last', previous=layout, min_canvas=0.25)
+    opened = frame(session, 'changes-08-last', previous=layout, min_canvas=0.25)
+    session.key('shift', 'tab')
+    session.tap('ret')
+    previous = visible('change-diff:3:9')
+    session.check('Shift+Tab and Enter open the previous page from the last clicked file',
+                  stub.control(previous, 'change-file:3:9') and not stub.control(previous, 'change-diff:3:10'))
+    frame(session, 'changes-09-keyboard', previous=opened, min_canvas=0.25)

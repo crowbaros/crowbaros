@@ -20,7 +20,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
-| [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Eight `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines and scrolling |
+| [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
@@ -301,6 +301,7 @@ Open `drawer-changes-*.png` in order.
 | Edit the chapter again outside the thread, restart Lever and reopen the diff | 06-restored | The same two lines remain. Check `results.json` for the saved comparison and that no harness started. |
 | Click Back to thread, send the draft, open Changes and select the first file | 07-layout | The long path and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
 | Press End and open the last page | 08-last | The chapter folds. The last page and its added line appear above the composer. |
+| Press Shift+Tab and Enter | 09-keyboard | The preceding file opens and the keyboard focus ring stays on its header. |
 
 ### Review project history
 
