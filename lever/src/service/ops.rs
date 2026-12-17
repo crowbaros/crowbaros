@@ -513,7 +513,11 @@ impl Service {
         let Some(instance) = self.resolve_thread_instance(&meta) else {
             return StartFolder::Retry;
         };
-        if self.models_dir(&instance, Some(&meta.cwd)) == default_cwd() {
+        let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
+            return StartFolder::Retry;
+        };
+        let expected = expected.flatten();
+        if expected.is_none() && self.models_dir(&instance, Some(&meta.cwd)) == default_cwd() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
@@ -534,10 +538,7 @@ impl Service {
                 Err(_) => return StartFolder::Retry,
             }
             let folder = FolderFingerprint::checked(folders);
-            let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
-                return StartFolder::Retry;
-            };
-            let expected = match expected.flatten() {
+            let expected = match expected {
                 Some(QueuedFolder::Checked(saved)) => Some(saved),
                 Some(QueuedFolder::Unchecked) => match self.recorded().starting_project(None, folders) {
                     Ok(crate::store::ThreadProject::Matched(ids)) if ids.is_empty() => {
@@ -557,7 +558,7 @@ impl Service {
         let Ok(reserved) = self.recorded().reserved_project_folders() else {
             return StartFolder::Retry;
         };
-        if reserved.is_empty() {
+        if reserved.is_empty() && !matches!(expected, Some(QueuedFolder::Checked(_))) {
             return StartFolder::Ready(None);
         }
         let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
@@ -616,11 +617,11 @@ impl Service {
         }
         let folder = match drain {
             Drain::Person(folder) => {
-                if let Some(folder) = folder
-                    && !self
-                        .recorded()
-                        .queued_folder(&queued.id)
-                        .is_ok_and(|saved| saved.is_none_or(|expected| expected == QueuedFolder::Checked(folder)))
+                let destination = folder.map_or(QueuedFolder::Unchecked, QueuedFolder::Checked);
+                if !self
+                    .recorded()
+                    .queued_folder(&queued.id)
+                    .is_ok_and(|saved| saved.is_none_or(|expected| expected == destination))
                 {
                     self.turns.drain_done(thread_id);
                     return;

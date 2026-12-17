@@ -278,6 +278,56 @@ fn new_offers_for_a_replaced_subfolder_cannot_redirect_a_saved_message() {
 }
 
 #[test]
+fn a_home_catalog_does_not_redirect_a_checked_queue_when_the_harness_changes() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    let (thread, queued) = saved_queue(&dir, &book, &chapter);
+    replace_project(&dir, &chapter);
+    let target = HarnessInstanceConfig {
+        kind: HarnessKind::ClaudeCode,
+        id: "target".into(),
+        name: "Target".into(),
+        ..instance()
+    };
+    let settings = vec![instance(), target];
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", settings.clone());
+    settle_instances(&mut svc, &mut log);
+    let idle = svc.wait_poll_fds().len();
+    svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    let models = json!({"op":"models","instance":"target"});
+    assert!(svc.handle_request(4, true, false, &models, &mut log).reply.is_none());
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(neon()),
+        },
+    ]);
+    assert_eq!(svc.on_harness_readable(&mut log).replies[0].message["reply"], "models");
+    let idle = svc.wait_poll_fds().len();
+    let change = json!({"op":"set-model","thread":thread,"instance":"target","model":"org/neon-8"});
+    let chosen = send_reply(&mut svc, &mut log, &change);
+    assert_eq!(chosen["instance"], "target", "{chosen}");
+    svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
+    let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+    assert_eq!(record["turns"][0]["queued"][0]["queued"], queued);
+    assert_eq!(record["turns"][0]["queued"][0]["state"], "queued");
+    drop(svc);
+    std::fs::remove_dir(&chapter.0).unwrap();
+    std::fs::rename(dir.0.join("Original"), &chapter.0).unwrap();
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", settings);
+    settle_instances(&mut svc, &mut log);
+    svc.on_wake(&mut log);
+    resumed_session(&mut svc, &handle, &mut log, &thread, "high");
+}
+
+#[test]
 fn a_rejected_queue_commit_keeps_the_checked_folder_for_one_retry() {
     let dir = TempDir::new();
     let book = TempDir::new();
