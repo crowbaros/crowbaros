@@ -924,6 +924,39 @@ fn request_source(owner: &str) -> Value {
 }
 
 #[gpui::test]
+fn opening_the_chooser_cancels_a_project_request_still_on_its_way(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Keep this draft");
+    deliver(&view, win, projects());
+    deliver(&view, win, waiting_threads(true, true));
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "project-waiting:two");
+    win.simulate_keystrokes("ctrl-shift-l");
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
+    deliver(&view, win, request_source("second"));
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, request_source("child"));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+        "child"
+    );
+    win.simulate_keystrokes("alt-left");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Keep this draft"
+    );
+}
+
+#[gpui::test]
 fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_chooser(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);

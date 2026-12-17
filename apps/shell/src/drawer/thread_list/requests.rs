@@ -108,6 +108,7 @@ impl AgentSurface {
         if !state.list_view() {
             self.remember_place(Some(w), cx);
         }
+        self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
         let previous = w.focused(cx);
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
