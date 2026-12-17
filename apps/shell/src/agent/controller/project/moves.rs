@@ -126,6 +126,15 @@ impl ProjectFormState {
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::MoveToProject(request)));
     }
 
+    pub(in super::super) fn can_recover_folder(&self, state: &AgentState) -> bool {
+        state
+            .threads()
+            .iter()
+            .find(|row| state.thread() == Some(&row.thread))
+            .and_then(|row| self.get(row.project.as_deref()?))
+            .is_some_and(|project| !project.folder_identities.is_empty())
+    }
+
     fn recovery(&self, id: &str, path: &str) -> Option<RecoverProjectFolder> {
         let identity = self.get(id)?.folder_identities.get(path)?;
         let shared = self

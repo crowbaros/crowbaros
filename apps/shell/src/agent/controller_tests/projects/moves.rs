@@ -175,6 +175,34 @@ fn a_lost_move_reply_drops_one_time_shares_before_the_next_send() {
 }
 
 #[test]
+fn a_failed_project_send_points_to_folder_recovery_without_resending_or_losing_the_draft() {
+    for registered in [true, false] {
+        let mut ctrl = conversation();
+        if !registered {
+            let mut projects = destinations();
+            projects[0].folder_identities.clear();
+            ctrl.handle_event(AgentEvent::Projects(projects, None));
+        }
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { thread: Some(id), .. } if id == "t-1")
+        ));
+        let effects = ctrl.handle_event(AgentEvent::Error {
+            code: "project-error".into(),
+            message: "The working folder changed.".into(),
+            request: None,
+        });
+        let error = ctrl.state().error().unwrap();
+        assert!(error.starts_with("The working folder changed."));
+        assert_eq!(error.contains("Ctrl+Shift+P"), registered, "{error}");
+        assert_eq!(error.contains("Recover folder"), registered, "{error}");
+        assert_eq!(ctrl.current_draft(), "Keep this private");
+        assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
+}
+
+#[test]
 fn retry_uses_the_saved_identity_and_changing_requires_review_of_the_browsed_folder() {
     let mut ctrl = conversation();
     act(&mut ctrl, ThreadAction::InspectProject("one".into()));

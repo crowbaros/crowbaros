@@ -1366,6 +1366,7 @@ impl AgentState {
                     }
                     return true;
                 }
+                let project_send_refused = self.sending && code == ErrorCode::ProjectError;
                 self.loading = false;
                 self.sending = false;
                 for turn in &mut self.turns {
@@ -1377,6 +1378,7 @@ impl AgentState {
                     }
                 }
                 if self.modes_loading
+                    && !project_send_refused
                     && !(matches!(code, ErrorCode::NoModel | ErrorCode::NoThread) || code.as_str() == DISCONNECTED)
                 {
                     self.modes_loading = false;

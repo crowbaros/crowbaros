@@ -323,6 +323,16 @@ impl AgentController {
         }
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let mut event = self.state.placed(event);
+        if let AgentEvent::Error {
+            code: ErrorCode::ProjectError,
+            request: None,
+            message,
+        } = &mut event
+            && self.state.sending()
+            && self.project.can_recover_folder(&self.state)
+        {
+            message.push_str(" Press Ctrl+Shift+P and choose Recover folder.");
+        }
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
         if let AgentEvent::ThreadUpdated {
             thread, cwd: Some(_), ..
