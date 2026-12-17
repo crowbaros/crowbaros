@@ -981,7 +981,11 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     };
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let shares = send_shares(value)?;
-    let draft_key = value.get("draft_key").map(draft_key).transpose()?;
+    let draft_key = value
+        .get("draft_key")
+        .filter(|v| !v.is_null())
+        .map(draft_key)
+        .transpose()?;
     if draft_key.is_some() && thread.is_some() {
         return refused("Use a draft key only for the first message.");
     }
@@ -1570,6 +1574,16 @@ mod tests {
             ops_the_wire_defines(),
             "this test writes a request of every kind the wire defines"
         );
+    }
+
+    #[test]
+    fn an_explicit_null_draft_key_means_an_ordinary_send() {
+        let frame = json!({"op":"send", "thread":"t-one", "text":"Continue", "draft_key":null});
+        assert!(matches!(
+            request("send", &frame),
+            Ok(ClientRequest::Send { draft_key: None, .. })
+        ));
+        assert!(request("resolve-draft", &json!({"op":"resolve-draft","key":null})).is_err());
     }
 
     #[test]
