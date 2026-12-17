@@ -440,3 +440,56 @@ fn choosing_a_thread_menu_item_by_mouse_keeps_the_keyboard_in_the_drawer(cx: &mu
     win.run_until_parked();
     check_action(win, "Fork · Through reply 2", true);
 }
+
+#[gpui::test]
+fn the_keyboard_opens_the_header_menu_and_forks_from_it(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    activate(win, "More for this thread");
+    view.read_with(win, |v, cx| {
+        assert!(v.model.read(cx).agent.render_snapshot().header_menu);
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
+    });
+    activate(win, "Fork · Through reply 2");
+    view.read_with(win, |v, cx| {
+        assert!(!v.model.read(cx).agent.render_snapshot().header_menu);
+    });
+    check_fork(&view, win, 2, json!("reply"));
+}
+
+#[gpui::test]
+fn the_header_menu_stays_away_when_lever_refuses_a_fork_or_answers_after_a_move(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let menu_shown = |win: &mut VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes.iter().any(|(_, n)| n.role() == Role::MenuItem)
+    };
+    click_drawer_control(&view, win, "thread-more");
+    assert!(menu_shown(win));
+    click_drawer_control(&view, win, "fork:source:2");
+    receive(
+        &view,
+        win,
+        json!({"reply":"error","code":"invalid-request","request":format!("{:032x}",12),"message":"Choose a saved message."}),
+    );
+    view.read_with(win, |v, cx| {
+        let ctrl = &v.model.read(cx).agent;
+        assert_eq!(ctrl.state().error(), Some("Choose a saved message."));
+        assert!(!ctrl.render_snapshot().forking);
+        assert!(!ctrl.render_snapshot().header_menu);
+    });
+    assert!(!menu_shown(win));
+    click_drawer_control(&view, win, "thread-more");
+    click_drawer_control(&view, win, "fork:source:2");
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    receive(
+        &view,
+        win,
+        json!({"reply":"forked","thread":"fresh","key":format!("{:032x}",13),
+        "origin":{"thread":"source","point":{"turn":2,"message":"reply"}}}),
+    );
+    view.read_with(win, |v, cx| {
+        assert!(!v.model.read(cx).agent.render_snapshot().header_menu);
+    });
+    assert!(!menu_shown(win));
+}

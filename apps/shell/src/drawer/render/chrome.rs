@@ -52,6 +52,21 @@ fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
     }
 }
 
+/// `control`, taken by a click or by Enter while it has the focus.
+fn chosen(
+    control: Stateful<Div>,
+    take: impl Fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + Clone + 'static,
+    cx: &mut Context<AgentSurface>,
+) -> Stateful<Div> {
+    let key = take.clone();
+    control
+        .on_click(cx.listener(move |this, _, w, cx| take(this, w, cx)))
+        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+            cx.stop_propagation();
+            key(this, w, cx);
+        }))
+}
+
 /// Why one of the header's further actions cannot be taken now.
 pub(super) fn header_action_off(connected: bool) -> &'static str {
     if connected {
@@ -663,6 +678,10 @@ impl AgentSurface {
                     .child(tracked(&self.frame, "thread-more".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.action(ThreadAction::HeaderMenu, w, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(ThreadAction::HeaderMenu, w, cx);
                     })),
             );
         }
@@ -821,7 +840,7 @@ impl AgentSurface {
             let thread_id = thread.thread.clone();
             let reply = thread.last_reply;
             let control = format!("fork:{thread_id}:{}", reply.unwrap_or_default());
-            menu = menu.child(
+            menu = menu.child(chosen(
                 item(
                     "agent-fork",
                     "copy",
@@ -830,8 +849,8 @@ impl AgentSurface {
                     if state.connected() { "" } else { why_not },
                 )
                 .aria_keyshortcuts("Control+K")
-                .child(tracked(&self.frame, control, false))
-                .on_click(cx.listener(move |this, _, w, cx| {
+                .child(tracked(&self.frame, control, false)),
+                move |this, w, cx| {
                     if enabled && let Some(turn) = reply {
                         let point = crowbar_protocol::lever::ForkPoint {
                             turn,
@@ -846,11 +865,12 @@ impl AgentSurface {
                             cx,
                         );
                     }
-                })),
-            );
+                },
+                cx,
+            ));
         }
         if !state.thread_has_root_allowance() {
-            menu = menu.child(
+            menu = menu.child(chosen(
                 item(
                     "agent-root-allowance",
                     "shield-root",
@@ -858,16 +878,17 @@ impl AgentSurface {
                     can_root,
                     why_not,
                 )
-                .child(tracked(&self.frame, "root-allowance".into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
+                .child(tracked(&self.frame, "root-allowance".into(), false)),
+                move |this, w, cx| {
                     if can_root {
                         this.action(ThreadAction::HeaderMenu, w, cx);
                         this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
                     }
-                })),
-            );
+                },
+                cx,
+            ));
         }
-        menu = menu.child(
+        menu = menu.child(chosen(
             item(
                 "agent-make-project",
                 "folder-plus",
@@ -875,13 +896,14 @@ impl AgentSurface {
                 can_project,
                 why_not,
             )
-            .child(tracked(&self.frame, "make-project".into(), false))
-            .on_click(cx.listener(move |this, _, w, cx| {
+            .child(tracked(&self.frame, "make-project".into(), false)),
+            move |this, w, cx| {
                 if can_project {
                     this.action(ThreadAction::AskMakeProject, w, cx);
                 }
-            })),
-        );
+            },
+            cx,
+        ));
         Some(
             deferred(
                 div()
