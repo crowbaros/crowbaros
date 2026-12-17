@@ -429,3 +429,14 @@ fn an_attached_side_offers_neither_fork_nor_branch_from_here_until_it_is_indepen
     win.run_until_parked();
     check_action(win, "Fork · Through reply 2", true);
 }
+
+#[gpui::test]
+fn choosing_a_thread_menu_item_by_mouse_keeps_the_keyboard_in_the_drawer(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    click_drawer_control(&view, win, "thread-more");
+    click_drawer_control(&view, win, "root-allowance");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("ctrl-k f o r k");
+    win.run_until_parked();
+    check_action(win, "Fork · Through reply 2", true);
+}

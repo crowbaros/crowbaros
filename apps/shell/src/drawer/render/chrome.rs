@@ -764,6 +764,7 @@ impl AgentSurface {
                 .when(enabled, |d| {
                     d.tab_index(0).focus(move |s| s.bg(rgb(style::popover_row_focus(p))))
                 })
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .relative()
                 .w_full()
                 .min_h(px(32.))
