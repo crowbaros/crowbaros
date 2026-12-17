@@ -661,7 +661,9 @@ impl Service {
         self.queue(
             super::queue::QueuedMessage {
                 peer_id: None,
-                catalog_folder: None,
+                catalog_folder: self
+                    .session_catalog_folder(thread_id)
+                    .map(crate::store::QueuedFolder::Checked),
                 thread_id,
                 turn,
                 text,

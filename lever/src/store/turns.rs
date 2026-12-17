@@ -31,9 +31,16 @@ pub(crate) struct NewSteer<'a> {
     pub(crate) now: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum QueuedFolder {
+    Checked(FolderFingerprint),
+    Unchecked,
+}
+
 pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) thread_id: &'a str,
-    pub(crate) catalog_folder: Option<FolderFingerprint>,
+    pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
     pub(crate) text: &'a str,
     pub(crate) context: Option<&'a str>,
@@ -726,7 +733,7 @@ impl Store {
         })
     }
 
-    pub(crate) fn queued_folder(&self, id: &str) -> Result<Option<FolderFingerprint>, String> {
+    pub(crate) fn queued_folder(&self, id: &str) -> Result<Option<QueuedFolder>, String> {
         self.conn
             .query_row("SELECT value FROM meta WHERE key='queued_folder:' || ?1", [id], |row| {
                 row.get::<_, String>(0)

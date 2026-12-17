@@ -111,6 +111,75 @@ fn a_saved_queue_can_be_taken_back_or_stopped_while_its_folder_is_checked() {
 }
 
 #[test]
+fn a_queue_outside_projects_still_runs_after_an_unrelated_registration() {
+    for reopen in [false, true] {
+        let dir = TempDir::new();
+        let cwd = TempDir::new();
+        let book = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+        let caller = Caller::start(&mut svc, &handle, &mut log, &cwd);
+        handle.set_decline_steer(true);
+        let message = json!({"op":"send","thread":caller.thread,"text":"continue"});
+        assert_eq!(
+            svc.handle_request(5, true, false, &message, &mut log).reply.unwrap()["reply"],
+            "queued"
+        );
+        let idle = svc.wait_poll_fds().len();
+        register(&mut svc, &mut log, &book);
+        finish_checks(&mut svc, &mut log, idle);
+        handle.take_calls();
+        if reopen {
+            Store::open(&path, unix_now())
+                .unwrap()
+                .finish_turn(&caller.thread, 1, &TurnState::Done, None, unix_now())
+                .unwrap();
+            drop(svc);
+            let (mut svc, handle, mut log, _) = restart(&dir);
+            resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+        } else {
+            finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+            finish_checks(&mut svc, &mut log, idle);
+            assert!(handle.calls().contains(&RecordedCall::Stopped));
+            resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+        }
+    }
+}
+
+#[test]
+fn an_unchecked_queue_cannot_follow_an_alias_into_the_first_project_after_restart() {
+    let dir = TempDir::new();
+    let former = TempDir::new();
+    let book = TempDir::new();
+    let alias = TempDir(dir.0.join("Current"));
+    point_to(&alias, &former);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &alias);
+    handle.set_decline_steer(true);
+    let message = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    let queued = svc.handle_request(5, true, false, &message, &mut log).reply.unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let idle = svc.wait_poll_fds().len();
+    point_to(&alias, &book);
+    register(&mut svc, &mut log, &book);
+    finish_checks(&mut svc, &mut log, idle);
+    read_neon(&mut svc, &handle, &mut log, &alias);
+    handle.take_calls();
+    finish_turn(&mut svc, &handle, &mut log, &caller.thread, 1);
+    finish_checks(&mut svc, &mut log, idle);
+    assert!(handle.take_calls().is_empty());
+    drop(svc);
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":caller.thread}));
+    assert_eq!(record["turns"][0]["queued"][0]["queued"], queued["queued"], "{record}");
+    let take = json!({"op":"unqueue","thread":caller.thread,"queued":queued["queued"]});
+    assert_eq!(send_reply(&mut svc, &mut log, &take)["reply"], "ok");
+    assert_eq!(send_reply(&mut svc, &mut log, &message)["turn"], 2);
+    resumed_session(&mut svc, &handle, &mut log, &caller.thread, "low");
+}
+
+#[test]
 fn new_offers_for_a_replaced_subfolder_cannot_redirect_a_saved_message() {
     let dir = TempDir::new();
     let book = TempDir::new();

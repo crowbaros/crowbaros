@@ -22,8 +22,8 @@ use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    HandoffKind, NewThread, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
-    ThreadRecord, WaitRecord,
+    HandoffKind, NewThread, QueuedFolder, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence,
+    ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -536,7 +536,18 @@ impl Service {
             let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
                 return StartFolder::Retry;
             };
-            return if self.automatic_folder_matches(thread, &start.instance, &start.cwd, folder, expected.flatten()) {
+            let expected = match expected.flatten() {
+                Some(QueuedFolder::Checked(saved)) => Some(saved),
+                Some(QueuedFolder::Unchecked) => match self.recorded().starting_project(None, folders) {
+                    Ok(crate::store::ThreadProject::Matched(ids)) if ids.is_empty() => {
+                        return StartFolder::Ready(Some(folder));
+                    }
+                    Ok(_) => return StartFolder::Changed,
+                    Err(_) => return StartFolder::Retry,
+                },
+                None => None,
+            };
+            return if self.automatic_folder_matches(thread, &start.instance, &start.cwd, folder, expected) {
                 StartFolder::Ready(Some(folder))
             } else {
                 StartFolder::Changed
@@ -608,7 +619,7 @@ impl Service {
                     && !self
                         .recorded()
                         .queued_folder(&queued.id)
-                        .is_ok_and(|saved| saved.is_none_or(|expected| expected == folder))
+                        .is_ok_and(|saved| saved.is_none_or(|expected| expected == QueuedFolder::Checked(folder)))
                 {
                     self.turns.drain_done(thread_id);
                     return;

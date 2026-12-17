@@ -648,7 +648,7 @@ impl<'a> Recorded<'a> {
         )
     }
 
-    pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::project::FolderFingerprint>, String> {
+    pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
         self.store.queued_folder(id)
     }
 

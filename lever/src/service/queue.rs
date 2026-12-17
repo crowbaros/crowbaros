@@ -9,7 +9,7 @@ use super::wire::{
 };
 use super::{SendCaller, SendClient, Service};
 use crate::log::Log;
-use crate::store::QueuedRecord;
+use crate::store::{QueuedFolder, QueuedRecord, ThreadMeta};
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, share_kind_is_use,
@@ -17,7 +17,7 @@ use crowbar_protocol::lever::{
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
-    pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
+    pub(super) catalog_folder: Option<QueuedFolder>,
     pub(super) thread_id: &'a str,
     pub(super) turn: u64,
     pub(super) text: &'a str,
@@ -29,6 +29,19 @@ pub(super) struct QueuedMessage<'a> {
 }
 
 impl Service {
+    fn queued_catalog_folder(
+        &self,
+        thread: &str,
+        meta: &ThreadMeta,
+        checked: Option<crate::project::FolderFingerprint>,
+    ) -> Option<QueuedFolder> {
+        if let Some(folder) = checked.or_else(|| self.session_catalog_folder(thread)) {
+            return Some(QueuedFolder::Checked(folder));
+        }
+        let instance = self.resolve_thread_instance(meta)?;
+        (self.models_dir(&instance, Some(&meta.cwd)) != super::wire::default_cwd()).then_some(QueuedFolder::Unchecked)
+    }
+
     pub(super) fn message_accepted(&mut self, thread_id: &str, caller: SendCaller, log: &mut Log) -> Vec<Broadcast> {
         if caller != SendCaller::Person {
             return Vec::new();
@@ -180,7 +193,7 @@ impl Service {
         let requires_confirmation = self
             .thread_harness(thread_id)
             .is_some_and(crate::harness::Harness::requires_steer_confirmation);
-        let catalog_folder = self.session_catalog_folder(thread_id);
+        let catalog_folder = self.queued_catalog_folder(thread_id, meta, request.catalog_folder);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             catalog_folder,
@@ -432,7 +445,7 @@ impl Service {
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(client.peer_id),
-                catalog_folder: request.catalog_folder,
+                catalog_folder: self.queued_catalog_folder(thread_id, meta, request.catalog_folder),
                 thread_id,
                 turn,
                 text,
@@ -569,7 +582,6 @@ impl Service {
         let documents_json = (!documents.is_empty())
             .then(|| serde_json::to_string(&documents).ok())
             .flatten();
-        let catalog_folder = catalog_folder.or_else(|| self.session_catalog_folder(thread_id));
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             catalog_folder,

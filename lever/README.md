@@ -3267,7 +3267,10 @@ person takes one back with `unqueue`.
 For a checked working folder, the queued message keeps the folder’s
 fingerprint across restarts. If the folder goes missing or another
 folder takes its place, the message stays queued. Refreshing Models
-for the replacement cannot redirect the message.
+for the replacement cannot redirect the message. A message queued
+before Lever could check the folder cannot automatically follow it
+into a newly registered project. Take it back with `unqueue`, check
+the destination and send it again.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one
