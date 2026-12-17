@@ -2101,13 +2101,15 @@ fn a_harness_that_writes_a_line_with_no_end_is_stopped_and_its_turn_interrupted(
             .count()
     };
 
+    let baseline = resident_kib(lever.pid());
     let (thread, turn) = send(&mut peer, None, "Flood");
     let events = turn_events(&mut peer, &thread, turn);
     assert_eq!(text_of(&events), "Before.");
     assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
-    assert!(resident_kib(lever.pid()) < 60 * 1024, "Lever kept the line");
+    let grown = resident_kib(lever.pid()).saturating_sub(baseline);
+    assert!(grown < 12 * 1024, "Lever kept the line: it grew by {grown} KiB");
     assert_eq!(stopped_for_it(&lever), 1, "{}", lever.log_text());
 
     let (thread, turn) = send(&mut peer, None, "To the brim");
