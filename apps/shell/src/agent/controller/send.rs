@@ -551,7 +551,10 @@ impl AgentController {
         } else {
             AgentCommand::Send {
                 draft_key,
-                project: self.state.draft_project().cloned().map(Box::new),
+                project: self.state.draft_project().cloned().map(|mut project| {
+                    project.start = project.start.for_send(self.state.inherited_instance(None));
+                    Box::new(project)
+                }),
                 thread,
                 instance,
                 text,

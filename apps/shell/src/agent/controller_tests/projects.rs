@@ -1503,6 +1503,31 @@ fn an_echo_of_a_picker_choice_does_not_cancel_the_effort_query_for_that_choice()
 }
 
 #[test]
+fn a_first_send_names_the_default_harness_that_supplied_the_project_mode() {
+    let mut ctrl = project_controller();
+    let AgentEvent::Instances(mut settings) = settings_event() else {
+        unreachable!()
+    };
+    settings.new_thread.instance = Some("opencode".into());
+    settings.new_thread.model = None;
+    settings.new_thread.effort = None;
+    ctrl.handle_event(AgentEvent::Instances(settings));
+    let mut project = saved("one", "/work/Books");
+    project.start.mode = Some("ask-first".into());
+    ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review the last chapter".into()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&sent, |cmd| matches!(
+        cmd, AgentCommand::Send { project: Some(p), mode: None, .. }
+            if p.start.instance.as_deref() == Some("opencode") && p.start.mode.as_deref() == Some("ask-first")
+    )));
+    assert!(ctrl.state().draft_project().unwrap().start.instance.is_none());
+}
+
+#[test]
 fn a_pinned_harness_losing_the_project_mode_cancels_a_pending_folder_check() {
     use crate::agent::slash::Run;
     for update in ["instances", "status", "order"] {

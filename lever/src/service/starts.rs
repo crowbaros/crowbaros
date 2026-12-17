@@ -91,9 +91,15 @@ impl Service {
             return Ok(ProjectStart::default());
         };
         let project = self.project_preferences(request.project.as_ref())?;
-        if project != **expected {
+        let current = project.clone().for_send(self.default_instance_id().as_deref());
+        let matches_saved = **expected == project
+            && request
+                .instance
+                .as_ref()
+                .is_none_or(|id| Some(id) == current.instance.as_ref());
+        if **expected != current && !matches_saved {
             return Err(changed());
         }
-        Ok(project)
+        Ok(current)
     }
 }

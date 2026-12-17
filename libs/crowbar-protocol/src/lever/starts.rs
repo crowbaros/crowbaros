@@ -22,6 +22,13 @@ impl ProjectStart {
         self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
     }
 
+    pub fn for_send(mut self, default_instance: Option<&str>) -> Self {
+        if self.instance.is_none() && !self.is_empty() {
+            self.instance = default_instance.map(str::to_owned);
+        }
+        self
+    }
+
     pub fn applies_to(&self, instance: &str, default_instance: Option<&str>) -> bool {
         self.instance.as_deref().or(default_instance) == Some(instance)
     }

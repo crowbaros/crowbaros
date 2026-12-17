@@ -1267,7 +1267,7 @@ impl Service {
         };
         let project_start = if client.caller == SendCaller::Person {
             match self.project_preferences(project.as_ref()) {
-                Ok(start) => start,
+                Ok(start) => start.for_send(self.default_instance_id().as_deref()),
                 Err(outcome) => return outcome,
             }
         } else {

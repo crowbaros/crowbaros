@@ -284,6 +284,62 @@ fn stale_unsupported_or_broader_choices_cannot_start_a_turn_or_grant_access() {
 }
 
 #[test]
+fn changing_the_inherited_harness_requires_a_fresh_check_before_starting_a_project() {
+    let dir = TempDir::new();
+    let book = dir.0.join("lever-home/Book");
+    fs::create_dir_all(&book).unwrap();
+    let script = script(&dir.0);
+    let path = dir.0.join("settings.json");
+    let harness = |id| json!({"id":id,"kind":"opencode","name":id,"program":stub_bin(),"args":["--script",script]});
+    let settings = json!({"version":1,"instances":[harness("work"),harness("other")],
+        "new_thread":{"instance":"work","mode":"full-access"}});
+    fs::write(&path, settings.to_string()).unwrap();
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), path.display().to_string()],
+        &[],
+    );
+    let mut person = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut person, &book);
+    choices(&mut person, &book);
+    let start = json!({"model":"writer","effort":"high","mode":"ask-first"});
+    let saved = ask_lever(&mut person, change(&project, &json!({}), &start));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let old = choices(&mut person, &book)["project_start"].clone();
+    let next = json!({"op":"set-new-thread","new_thread":{"instance":"other","mode":"full-access"}});
+    assert_eq!(ask_lever(&mut person, next)["reply"], "new-thread");
+    for expected in [&old, &start] {
+        let stale = json!({"op":"send","cwd":book,"project":project,"instance":"work",
+            "expected_start":expected,"text":"Check this chapter"});
+        let reply = ask_lever(&mut drawer, stale);
+        assert_eq!(reply["code"], "project-error", "{reply}");
+    }
+    assert!(
+        ask_lever(&mut person, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(old["instance"], "work");
+    let fresh = choices(&mut person, &book)["project_start"].clone();
+    assert_eq!(fresh["instance"], "other");
+    let mut request = json!({"op":"send","cwd":book,"project":project,"expected_start":fresh,"text":"Check again"});
+    let inherited = send(&mut drawer, request.clone(), "writer high");
+    let resumed = ask_lever(&mut person, json!({"op":"resume","thread":inherited}));
+    assert_eq!(resumed["mode"], "ask-first");
+    assert_eq!(resumed["instance"], "other");
+    request["instance"] = json!("work");
+    let explicit = send(&mut drawer, request, "reader default");
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"resume","thread":explicit}))["instance"],
+        "work"
+    );
+}
+
+#[test]
 fn a_project_uses_the_visible_folder_default_when_the_global_model_is_hidden() {
     let dir = TempDir::new();
     let book = dir.0.join("lever-home/Book");

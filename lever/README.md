@@ -2545,7 +2545,8 @@ If another read keeps the harness busy, retry the refresh after it ends.
 
 For a person's query with a single matching project, the reply includes
 the project's [saved choices](#set-project-start) in `project_start`
-when present. A query without an explicit `instance` uses the project's
+when present. If the project inherits its harness, the reply names
+the default instance that supplied those choices. A query without an explicit `instance` uses the project's
 starting harness if one is set. The same harness rule applies to
 `efforts`. A folder shared by several projects supplies no implicit
 project choice.
@@ -3338,7 +3339,11 @@ Request:
   `project-error`. Restore the folder or start a new thread there.
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
-  compares them again before accepting the turn. A mismatch gives
+  compares them again before accepting the turn. For a project with
+  choices but no saved harness, send the default harness in the
+  snapshot's `instance` as returned by `models`. A different harness
+  chosen for this message belongs in the send's own `instance`.
+  A mismatch with the checked preferences gives
   `project-error` so the person can check the choices and retry. If
   omitted, Lever reads the [project preferences](#set-project-start)
   for a chosen project or a single matching project. Pass explicit
