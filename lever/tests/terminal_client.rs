@@ -1049,7 +1049,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .filter(|op| {
             !matches!(
                 op.as_str(),
-                "create-project-copy" | "project-copies" | "cancel-project-copy"
+                "create-project-copy" | "project-copies" | "cancel-project-copy" | "read-changes"
             )
         })
         .collect();

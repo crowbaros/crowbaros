@@ -1652,12 +1652,21 @@ impl Service {
         Ok(Some(snapshot))
     }
 
-    pub(super) fn handle_read_changes(&self, thread: String, turn: u64, file: Option<u32>) -> RequestOutcome {
+    pub(super) fn handle_read_changes(
+        &self,
+        thread: String,
+        turn: u64,
+        file: Option<u32>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let (files, diff) = match self.recorded().read_changes(&thread, turn, file) {
             Ok(Some(crate::store::ChangeData::Files(files))) => (Some(files), None),
             Ok(Some(crate::store::ChangeData::Diff(diff))) => (None, Some(diff)),
             Ok(None) => (None, None),
-            Err(error) => return error_outcome(error.code(), error.message()),
+            Err(error) => {
+                store_failed(log, error.message());
+                (None, None)
+            }
         };
         RequestOutcome {
             reply: Some(

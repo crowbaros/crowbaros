@@ -271,12 +271,11 @@ fn a_thread_becomes_a_project_by_the_mcp_tool_respecting_mode_and_named_place() 
     assert!(turn3.contains("<thread-history>"), "got: {turn3}");
     assert!(turn3.contains("make beta in ~/Code"), "got: {turn3}");
 
-    write_frame(
+    let sent_g = ask_lever(
         &mut client,
-        &json!({ "op": "send", "text": "make gamma", "mode": "full-access" }),
-    )
-    .unwrap();
-    let sent_g = read_frame(&mut client).unwrap();
+        json!({ "op": "send", "text": "make gamma", "mode": "full-access" }),
+    );
+    assert_eq!(sent_g["reply"], "sent");
     let tid_g = sent_g["thread"].as_str().unwrap().to_string();
     let mut saw_request_in_full_access = false;
     loop {

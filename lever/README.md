@@ -3428,14 +3428,22 @@ when the comparison is complete. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
 without a comparison, including imported turns, omit the summary.
 
-Ask first for the saved list, then for one text diff by its zero-based
-position. Neither request opens the project or starts a harness.
+Ask for the saved list by thread and turn. Neither this request nor
+opening a diff reads the working files or starts a harness.
 
 ```json
 {"op":"read-changes","thread":"t-01a2b3c4d5e6","turn":40}
+```
+
+```json
 {"reply":"changes","thread":"t-01a2b3c4d5e6","turn":40,"files":[{"path":"chapter.txt","kind":"modified","detail":"text"},{"path":"map.png","kind":"added","detail":"binary"}]}
+```
+
+To read one text diff, supply its zero-based position in that list.
+The reply echoes `file` and has a `diff` string in place of `files`.
+
+```json
 {"op":"read-changes","thread":"t-01a2b3c4d5e6","turn":40,"file":0}
-{"reply":"changes","thread":"t-01a2b3c4d5e6","turn":40,"file":0,"diff":"@@ -1 +1 @@\n-Draft\n+Final\n"}
 ```
 
 A file's `kind` is `added`, `modified` or `deleted`. Its `detail` is
@@ -3447,10 +3455,10 @@ the archive. Deleting the turn removes its comparison.
 Lever skips links, Git metadata, ignored, sensitive and generated files,
 its own state and other projects nested inside the folder. Local ignore
 rules also apply to tracked files because capture never reads the index.
-Workers have
-time and size limits. A turn can keep up to 128 changed paths and 256 KiB
-of diffs, up to 64 KiB per file. A cut diff ends with “Diff truncated”.
-Only the comparison survives the turn.
+Workers have time and size limits. Each scan has half a second and can
+visit 16,384 entries and read 96 MiB. A turn can keep up to 128 changed
+paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
+“Diff truncated”. Only the comparison survives the turn.
 
 #### `read-text`
 
@@ -3923,6 +3931,13 @@ which the examples below leave out:
 
   ```json
   {"event":"instances","instances":[],"new_thread":{},"last_pick":{}}
+  ```
+
+- **`turn-changes`** reports the result of a turn's
+  [project comparison](#read-changes). It can arrive after the turn ends.
+
+  ```json
+  {"event":"turn-changes","thread":"t-01a2b3c4d5e6","turn":40,"changes":{"files":2,"incomplete":false}}
   ```
 
 - **`done`** — the turn finished normally:

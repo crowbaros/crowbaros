@@ -125,6 +125,22 @@ fn drive_init_and_session(
     svc.on_harness_readable(log);
 }
 
+fn wait_for_project_prompt(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str, expected: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !handle.calls().iter().any(|call| {
+        matches!(
+            call, RecordedCall::SendPrompt {thread_id,turn,..} if thread_id == thread && *turn == expected
+        )
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing prompt {expected} on {thread}"
+        );
+        svc.on_wake(log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
     let dir = TempDir::new();
@@ -1018,6 +1034,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
         current_model: None,
     });
     svc.on_harness_readable(&mut log);
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &tid, 2);
     let prompt_calls = handle.take_calls();
     let ctx = prompt_calls
         .iter()
@@ -2751,6 +2768,7 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
         current_model: None,
     });
     svc.on_harness_readable(&mut log);
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &tid, 2);
     let prompt2 = handle
         .take_calls()
         .into_iter()
@@ -2791,6 +2809,7 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
         &mut log,
     );
     drive_init_and_session(&mut svc2, &handle2, &mut log, &tid, "s-2", "ask-first");
+    wait_for_project_prompt(&mut svc2, &handle2, &mut log, &tid, 3);
     let prompt3 = handle2
         .take_calls()
         .into_iter()

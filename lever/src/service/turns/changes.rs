@@ -99,7 +99,12 @@ impl History {
     }
 
     pub(super) fn start(&mut self, thread: &str, turn: u64, target: ChangeTarget) -> bool {
-        let phase = if target.scope.folders.is_empty() || self.active.len() >= MAX_CAPTURES {
+        let slots = self
+            .active
+            .values()
+            .filter(|c| !matches!(c.phase, Phase::Unavailable))
+            .count();
+        let phase = if target.scope.folders.is_empty() || slots >= MAX_CAPTURES {
             Phase::Unavailable
         } else {
             let scope = target.scope.clone();
@@ -122,7 +127,16 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                history::compare(before, history::capture(&scope))
+                let mut comparison = history::compare(before, history::capture(&scope));
+                for (_, patch) in &mut comparison.files {
+                    if let Some(text) = patch
+                        && let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(text)
+                    {
+                        *text = redacted;
+                        comparison.incomplete = true;
+                    }
+                }
+                comparison
             }) {
                 self.active.insert(
                     thread.into(),
@@ -163,5 +177,31 @@ impl History {
             true
         });
         finished
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timed_out_workers_hold_their_slots_until_they_stop() {
+        let slots = Arc::new(());
+        let mut gates = Vec::new();
+        for _ in 0..MAX_CAPTURES {
+            let (gate, wait) = mpsc::channel::<()>();
+            let worker = Worker::start(&slots, move || wait.recv().ok()).unwrap();
+            assert!(worker.poll(worker.until - TIMEOUT).is_pending());
+            assert_eq!(worker.poll(worker.until), Poll::Ready(None));
+            gates.push(gate);
+        }
+        assert!(Worker::start(&slots, || ()).is_none());
+        drop(gates);
+        let until = Instant::now() + TIMEOUT;
+        while Arc::strong_count(&slots) != 1 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert!(Worker::start(&slots, || ()).is_some());
     }
 }

@@ -1,7 +1,6 @@
 use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope};
 use crate::project::{Folder, ProjectError};
-use crate::store::strip_base64_png_payloads;
 use crowbar_protocol::lever::ChangeSummary;
 use rusqlite::{OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -98,11 +97,7 @@ impl Store {
             let mut insert = tx.prepare_cached("INSERT INTO turn_diffs(turn_id,file,diff) VALUES (?1,?2,?3)")?;
             for (index, (_, patch)) in result.files.iter().enumerate() {
                 if let Some(text) = patch {
-                    insert.execute(params![
-                        target.id,
-                        index as i64,
-                        strip_base64_png_payloads(text).as_ref()
-                    ])?;
+                    insert.execute(params![target.id, index as i64, text])?;
                 }
             }
         }

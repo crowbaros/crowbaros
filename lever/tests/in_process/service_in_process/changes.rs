@@ -45,19 +45,8 @@ impl ProjectTurn {
     }
 
     fn wait_for_prompt(&mut self, expected: u64) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            for call in self.handle.take_calls() {
-                if let RecordedCall::SendPrompt { thread_id, turn, .. } = call {
-                    assert_eq!(thread_id, self.thread);
-                    assert_eq!(turn, expected);
-                    return;
-                }
-            }
-            assert!(Instant::now() < deadline, "missing prompt {expected}");
-            self.svc.on_wake(&mut self.log);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for_project_prompt(&mut self.svc, &self.handle, &mut self.log, &self.thread, expected);
+        self.handle.take_calls();
     }
 
     fn finish(&mut self, turn: u64, outcome: TurnOutcome) -> Value {
@@ -207,6 +196,8 @@ fn pending_deletion_hides_changes_and_deletion_removes_them() {
     );
     assert!(h.files(1).get("files").is_none());
     assert!(h.patch(1, 0).get("diff").is_none());
+    let page = h.person(json!({"op":"read-turns","thread":h.thread,"before":2}));
+    assert!(page["turns"][0].get("changes").is_none());
     h.handle.push_event(HarnessEvent::SessionDeleted {
         thread_id: h.thread.clone(),
         result: Ok(()),
@@ -235,5 +226,64 @@ fn an_interrupted_capture_is_unavailable_after_restart() {
     assert_eq!(resumed["turns"][0]["changes"], json!({"files":0,"incomplete":true}));
     assert!(h.files(1).get("files").is_none());
     assert_eq!(h.handle.spawns(), 0);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_new_nested_project_invalidates_a_capture_and_stays_out_of_the_next_turn() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let other = h.root.0.join("Other");
+    fs::create_dir(&other).unwrap();
+    let saved = h.person(json!({"op":"open-project","path":other}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    fs::write(other.join("notes"), "separate project").unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":0,"incomplete":true}));
+    assert!(h.files(1).get("files").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check the book"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    fs::write(other.join("notes"), "later change").unwrap();
+    fs::write(h.root.0.join("Other-notes"), "part of the book").unwrap();
+    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    assert_eq!(
+        h.files(2)["files"],
+        json!([{"path":"Other-notes","kind":"added","detail":"text"}])
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn stop_while_the_first_snapshot_waits_never_releases_the_prompt() {
+    let mut h = ProjectTurn::start();
+    let stopped = h.person(json!({"op":"stop","thread":h.thread,"turn":1}));
+    assert_eq!(stopped["reply"], "ok");
+    h.svc.on_wake(&mut h.log);
+    let resumed = h.person(json!({"op":"resume","thread":h.thread}));
+    assert_eq!(resumed["turns"][0]["state"], "stopped");
+    assert_eq!(resumed["turns"][0]["changes"], json!({"files":0,"incomplete":true}));
+    assert!(
+        !h.handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn unreadable_history_completes_the_specific_request_as_unavailable() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "new draft").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    let db = Connection::open(h.state.0.join("lever.db")).unwrap();
+    db.execute_batch("UPDATE turn_changes SET files='bad json';").unwrap();
+    assert_eq!(h.files(1), json!({"reply":"changes","thread":h.thread,"turn":1}));
+    db.execute_batch("DROP TABLE turn_diffs;").unwrap();
+    assert_eq!(
+        h.patch(1, 0),
+        json!({"reply":"changes","thread":h.thread,"turn":1,"file":0})
+    );
     h.svc.shutdown(&mut h.log).unwrap();
 }
