@@ -898,8 +898,11 @@ today from the deliveries that establish these guarantees.
   preparation and again with the actual folder and harness choices.
   Recheck both folder identities, the Git branch and every applicable
   limit before starting. Use the working folder for the catalog, session
-  and prompts. One thread at a time owns a copy. Moving or deleting the
-  thread leaves the copy and its work available.
+  and prompts. One thread at a time owns a copy. Check for direct users
+  before claiming it. While reserved or owned, keep direct starts and
+  `make-project` out of that folder and its descendants, including
+  aliases. Moving or deleting the thread leaves the copy and its work
+  available.
 - **Resolve the destination before acting.** Match known roots by path
   components and verified folder identity, accounting for aliases and
   nested or overlapping roots. Ambiguity needs a choice. Recheck the
@@ -933,13 +936,16 @@ today from the deliveries that establish these guarantees.
   deliberate choice. The remote stays out of the project definition.
 - **Independent launches have a receipt.** Scope a retry key to the
   originating thread across turns or to the person across client sockets.
-  For a new copy, reserve the request digest and copy ID together
-  before publication. Matching retries share the worker. Release the
-  reservation if publication fails. If Lever stops between the commit
+  For a new copy with a retry key, reserve the request digest and copy
+  ID together before publication. Matching retries share the worker.
+  Release the reservation if publication fails. If Lever stops between the commit
   and the rename, a retry can publish the saved staging directory after
   verifying its identity, the source and the Git branch. Use the same
   no-replace rename. Leave an unverified directory untouched. Keep a
-  published copy available so a retry can resume in the same folder.
+  published copy reserved for the caller across interruptions and
+  failed launch checks. The same caller can claim it with different
+  choices through `existing_copy`. Retire the original key in the
+  transaction that gives the copy to the new thread.
   Commit the launch origin, destination identity, receipt and retry
   key with the new thread and optional first turn. Keep the key
   reserved after deletion without retaining the deleted receipt. Check

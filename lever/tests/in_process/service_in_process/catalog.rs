@@ -341,6 +341,7 @@ fn upgrading_a_version_27_store_is_repeatable_and_invalid_catalogs_are_misses() 
         db.execute_batch(
             "DROP TABLE harness_catalogs;
             DROP INDEX copy_owner;
+            DROP INDEX copy_reservation;
             ALTER TABLE threads DROP COLUMN copy_id;
             ALTER TABLE launch_requests DROP COLUMN preparing_copy;
             DROP TABLE project_copies;

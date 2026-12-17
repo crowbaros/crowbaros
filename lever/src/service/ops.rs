@@ -1119,7 +1119,7 @@ impl Service {
                         Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
                         _ => None,
                     };
-                    match self.recorded().starting_project(chosen, &folders) {
+                    match self.recorded().project_for_new_thread(chosen, &folders) {
                         Ok(project) => {
                             request.project = Some(project);
                             None
@@ -1323,22 +1323,24 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
-        let (requested, destination) = match &request {
+        let membership = match &request {
             ClientRequest::Send {
                 thread: None, project, ..
-            } => (project.as_deref(), folders),
-            ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => (None, folders),
-            _ => (None, None),
-        };
-        let project = match destination {
-            Some(checked) => match self.recorded().starting_project(requested, checked) {
-                Ok(membership) => Some(membership),
-                Err(error) => return error_outcome(error.code(), error.message()),
+            } => match folders {
+                Some(checked) => Some(self.recorded().project_for_new_thread(project.as_deref(), checked)),
+                None if project.is_some() => {
+                    return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+                }
+                None => None,
             },
-            None if requested.is_some() => {
-                return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+            ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => {
+                folders.map(|checked| self.recorded().starting_project(None, checked))
             }
-            None => None,
+            _ => None,
+        };
+        let project = match membership.transpose() {
+            Ok(project) => project,
+            Err(error) => return error_outcome(error.code(), error.message()),
         };
         let project_start = if client.caller == SendCaller::Person {
             match self.project_preferences(project.as_ref()) {

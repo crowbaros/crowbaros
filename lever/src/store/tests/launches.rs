@@ -440,6 +440,7 @@ fn upgrade_launch_schema(version: u32) {
         .conn
         .execute_batch(
             "DROP INDEX copy_owner;
+             DROP INDEX copy_reservation;
              DROP INDEX thread_working_folder;
              ALTER TABLE threads DROP COLUMN copy_id;
              ALTER TABLE launch_requests DROP COLUMN preparing_copy;

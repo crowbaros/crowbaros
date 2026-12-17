@@ -253,6 +253,15 @@ impl Store {
         Ok(saved)
     }
 
+    pub(crate) fn project_for_new_thread(
+        &self,
+        requested: Option<&str>,
+        folders: &[Folder],
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        self.check_direct_folder(folders)?;
+        self.starting_project(requested, folders)
+    }
+
     pub(crate) fn starting_project(
         &self,
         requested: Option<&str>,
@@ -320,9 +329,14 @@ impl Store {
     }
 
     pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
-        let mut query = self
-            .conn
-            .prepare("SELECT DISTINCT path, identity FROM project_folders")?;
+        let mut query = self.conn.prepare(
+            "SELECT path,identity FROM project_folders
+             UNION SELECT t.cwd,l.folder_identity FROM threads t JOIN thread_launches l ON l.thread=t.id
+               WHERE t.copy_id IS NOT NULL
+             UNION SELECT json_extract(c.details,'$.working.path'),json_extract(c.details,'$.working.identity')
+               FROM launch_requests r JOIN project_copies c ON c.id=r.preparing_copy
+               WHERE r.preparing_copy IS NOT NULL",
+        )?;
         let rows = query.query_map([], |row| {
             Ok(Folder {
                 path: row.get(0)?,
@@ -374,9 +388,7 @@ impl Store {
                 "Several projects match. Choose one by its project ID.".into(),
             ));
         }
-        if let Some(state) = self.path().parent()
-            && Path::new(&start.folder.path).starts_with(std::path::absolute(state)?.join("copies"))
-        {
+        if Path::new(&start.folder.path).starts_with(self.copies_directory()?) {
             return Err(ProjectError::Invalid(
                 "Choose a managed copy through the project it came from.".into(),
             ));
@@ -437,6 +449,7 @@ impl Store {
     ) -> Result<(Vec<ProjectSummary>, bool), ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let current = Membership::read(&tx, thread)?;
+        self.check_direct_folder(std::iter::once(&destination.folder).chain(&destination.enclosing))?;
         let registered = !candidates(&tx, [&destination.folder])?.is_empty();
         let owners = candidates(&tx, std::iter::once(&destination.folder).chain(&destination.enclosing))?;
         let agent = destination.maker.is_agent();

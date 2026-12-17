@@ -4,7 +4,7 @@ use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
 
@@ -21,6 +21,14 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
 }
 
 impl Store {
+    pub(crate) fn copies_directory(&self) -> Result<PathBuf, ProjectError> {
+        let state = self
+            .path()
+            .parent()
+            .ok_or_else(|| ProjectError::Storage("Missing Lever state folder.".into()))?;
+        Ok(std::path::absolute(state)?.join("copies"))
+    }
+
     fn copy_source(&self, project: &str, folder: Option<&str>) -> Result<CopyFolder, ProjectError> {
         self.conn
             .query_row(
@@ -112,11 +120,10 @@ impl Store {
             .optional()?
             .ok_or_else(unavailable)?;
         let copy = read_copy(&details)?;
-        let state = self.path().parent().ok_or_else(unavailable)?;
         if copy.id != id
             || copy.project != project
             || Path::new(id).file_name().and_then(|name| name.to_str()) != Some(id)
-            || std::path::absolute(state)?.join("copies").join(id) != Path::new(&copy.working.path)
+            || self.copies_directory()?.join(id) != Path::new(&copy.working.path)
             || self.copy_source(project, Some(&copy.source.path))? != copy.source
             || copy.source.identity == copy.working.identity
         {
@@ -125,7 +132,57 @@ impl Store {
         Ok(Box::new(copy))
     }
 
-    pub(crate) fn other_working_folders(&self, copy: &ProjectCopy) -> Result<Option<BTreeSet<String>>, ProjectError> {
+    pub(in crate::store::threads) fn check_copy_reservation(
+        &self,
+        id: &str,
+        caller: Option<&str>,
+    ) -> Result<(), ProjectError> {
+        if self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1 AND caller<>?2)",
+            params![id, caller.unwrap_or_default()],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(invalid(
+                "Another caller reserved this copy. Retry the original launch or choose another copy.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::store::threads) fn check_direct_folder<'a>(
+        &self,
+        folders: impl IntoIterator<Item = &'a Folder>,
+    ) -> Result<(), ProjectError> {
+        let copies = self.copies_directory()?;
+        for folder in folders {
+            let path = Path::new(&folder.path);
+            if path.parent() != Some(&copies) {
+                continue;
+            }
+            let id = path.file_name().and_then(|name| name.to_str());
+            if !self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_copies c WHERE c.id=?1
+                    AND json_extract(c.details,'$.working.identity')=?2
+                    AND json_extract(c.details,'$.working.path')=?3
+                    AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=c.id)
+                    AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=c.id))",
+                params![id, folder.identity, folder.path],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(ProjectError::Filesystem(
+                    "This copy is unavailable for a direct start. Return to its thread or choose another folder."
+                        .into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn other_working_folders(
+        &self,
+        copy: &ProjectCopy,
+        caller: Option<&str>,
+    ) -> Result<Option<BTreeSet<String>>, ProjectError> {
         let below = format!("{}/", copy.working.path);
         let (claimed, next_path) = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1 OR cwd=?2),
@@ -136,12 +193,13 @@ impl Store {
         if claimed || next_path.is_some_and(|path| path.starts_with(&below)) {
             return Ok(None);
         }
+        self.check_copy_reservation(&copy.id, caller)?;
         super::saved_working_folders(&self.conn).map(Some)
     }
 
     pub(super) fn copy_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<Option<bool>, ProjectError> {
         let fingerprint = FolderFingerprint::checked(folders);
-        Ok(self
+        let owned = self
             .conn
             .query_row(
                 "SELECT t.project_state='chosen' AND t.cwd=?2 AND l.folder_fingerprint=?3
@@ -150,7 +208,11 @@ impl Store {
                 params![thread, folders.first().map(|folder| &folder.path), fingerprint.bytes()],
                 |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        if owned.is_none() {
+            self.check_direct_folder(folders)?;
+        }
+        Ok(owned)
     }
 
     pub(crate) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {

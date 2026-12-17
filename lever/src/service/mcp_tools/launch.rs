@@ -294,6 +294,7 @@ impl Service {
                 Err(error) => return request::project_error(error),
             };
             Some(LaunchCallerFolder {
+                thread: s.thread.clone(),
                 cwd: s.cwd.clone().into(),
                 process,
                 copy,
@@ -413,7 +414,7 @@ impl Service {
             };
             let current = self
                 .recorded()
-                .other_working_folders(copy)
+                .other_working_folders(copy, source.map(|(id, _)| id))
                 .map_err(request::project_error)?;
             if !current.is_some_and(|paths| paths.is_subset(checked)) {
                 return Err(refused(CHANGED));

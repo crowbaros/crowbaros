@@ -100,12 +100,21 @@ fn resolve_location(path: &Path, reserved: &[Folder]) -> Result<(PathBuf, bool),
     Err(changed())
 }
 
-fn check_creation(path: &Path, reserved: &[Folder], maker: &ProjectMaker) -> Result<Option<PathBuf>, ProjectError> {
+fn check_creation(
+    path: &Path,
+    reserved: &[Folder],
+    maker: &ProjectMaker,
+    copies: &Path,
+) -> Result<Option<PathBuf>, ProjectError> {
+    let (destination, overlaps) = resolve_location(path, reserved)?;
+    if destination.starts_with(copies) && overlaps {
+        return Err(ProjectError::Filesystem(
+            "Choose a project folder outside the managed copy.".into(),
+        ));
+    }
     let ProjectMaker::Agent { working_folders } = maker else {
-        check_location(path, reserved)?;
         return Ok(None);
     };
-    let (destination, overlaps) = resolve_location(path, reserved)?;
     if overlaps {
         return Err(ProjectError::needs_choice());
     }
@@ -312,6 +321,7 @@ impl ProjectTarget {
         home: &Path,
         reserved: &[Folder],
         maker: ProjectMaker,
+        copies: &Path,
     ) -> Result<PreparedProject, ProjectError> {
         let (raw, name) = match &self {
             Self::Exact(path) => (Some(path.as_str()), None),
@@ -331,7 +341,7 @@ impl ProjectTarget {
         let text = checked_text(&path)?;
         let (created, expected) = match path.canonicalize() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let expected = check_creation(&path, reserved, &maker)?;
+                let expected = check_creation(&path, reserved, &maker, copies)?;
                 (super::ensure_project_dir(&path)?, expected)
             }
             _ => (false, None),

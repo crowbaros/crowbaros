@@ -175,6 +175,7 @@ impl DirectoryRequest {
 }
 
 pub(in super::super) struct LaunchCallerFolder {
+    pub(in super::super) thread: String,
     pub(in super::super) cwd: PathBuf,
     pub(in super::super) process: Option<PathBuf>,
     pub(in super::super) copy: Option<Box<ProjectCopy>>,
@@ -779,7 +780,11 @@ impl Service {
                 } else {
                     ProjectMaker::Person
                 };
-                Some((request.target.clone(), request.reserved.clone(), maker))
+                let copies = match self.recorded().copies_directory() {
+                    Ok(path) => path,
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                };
+                Some((request.target.clone(), request.reserved.clone(), maker, copies))
             }
             _ => None,
         };
@@ -793,10 +798,17 @@ impl Service {
             _ => None,
         };
         let other_working_folders = match &check {
-            ProjectCheck::Launch { copy: Some(copy), .. } => match self.recorded().other_working_folders(copy) {
-                Ok(paths) => paths,
-                Err(error) => return error_outcome(error.code(), error.message()),
-            },
+            ProjectCheck::Launch {
+                source,
+                copy: Some(copy),
+                ..
+            } => {
+                let caller = source.as_ref().map(|s| s.thread.as_str());
+                match self.recorded().other_working_folders(copy, caller) {
+                    Ok(paths) => paths,
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                }
+            }
             _ => None,
         };
         let (source, copy) = match &mut check {
@@ -823,7 +835,8 @@ impl Service {
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let folders_result = job.map(|job| job.run(&home));
-                let prepared = target.map(|(target, reserved, maker)| target.prepare(&home, &reserved, maker));
+                let prepared =
+                    target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)

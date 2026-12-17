@@ -1,3 +1,5 @@
+mod ownership;
+
 use super::*;
 use crate::projects::copies::{git, repo};
 use std::os::unix::fs::symlink;
@@ -387,7 +389,13 @@ fn a_limited_caller_needs_permission_to_prepare_and_to_start_in_the_actual_copy(
             "occupy" => {
                 let alias = dir.0.join("Reader");
                 symlink(path, &alias).unwrap();
-                send_in_mode(&mut person, &alias, "read-only", "Check this copy");
+                let direct = call(&mut person, json!({"op":"send","cwd":alias,"text":"Check this copy"}));
+                assert_eq!(direct["reply"], "error", "{direct}");
+                fs::remove_file(&alias).unwrap();
+                symlink(&root, &alias).unwrap();
+                send_in_mode(&mut person, &alias, "read-only", "Check the original");
+                fs::remove_file(&alias).unwrap();
+                symlink(path, &alias).unwrap();
             }
             "replace" => {
                 fs::rename(path, dir.0.join("saved")).unwrap();
@@ -658,10 +666,15 @@ fn a_saved_git_launch_finishes_publication_on_retry_without_rebuilding_the_copy(
     fs::remove_dir_all(path).unwrap();
     assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
 
-    let receipt = call(&mut peer, work.clone());
+    let mut second = handshake(&restarted.surface);
+    write_frame(&mut peer, &work).unwrap();
+    write_frame(&mut second, &work).unwrap();
+    let receipt = read_until(&mut peer, |v| v.get("reply").is_some());
+    let retry = read_until(&mut second, |v| v.get("reply").is_some());
     assert_eq!(receipt["copy_id"], copy["id"], "{receipt}");
     assert_eq!(receipt["copy_branch"], "proof");
     let id = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(retry["thread_id"], id, "{retry}");
     finished(&mut peer, id);
     assert_eq!(call(&mut peer, work)["thread_id"], id);
     assert_eq!(copies(&mut peer, &project).len(), 1);

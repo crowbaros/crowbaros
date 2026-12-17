@@ -99,16 +99,32 @@ impl<'a> Recorded<'a> {
         self.store.starting_project(requested, folders)
     }
 
+    pub(super) fn project_for_new_thread(
+        &self,
+        requested: Option<&str>,
+        folders: &[Folder],
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        self.store.project_for_new_thread(requested, folders)
+    }
+
     pub(super) fn copy_plan(&self, request: &CreateProjectCopy) -> Result<CopyPlan, ProjectError> {
         self.store.copy_plan(request)
+    }
+
+    pub(super) fn copies_directory(&self) -> Result<std::path::PathBuf, ProjectError> {
+        self.store.copies_directory()
     }
 
     pub(super) fn managed_copy(&self, project: &str, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
         self.store.managed_copy(project, id)
     }
 
-    pub(super) fn other_working_folders(&self, copy: &ProjectCopy) -> Result<Option<BTreeSet<String>>, ProjectError> {
-        self.store.other_working_folders(copy)
+    pub(super) fn other_working_folders(
+        &self,
+        copy: &ProjectCopy,
+        caller: Option<&str>,
+    ) -> Result<Option<BTreeSet<String>>, ProjectError> {
+        self.store.other_working_folders(copy, caller)
     }
 
     pub(super) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {

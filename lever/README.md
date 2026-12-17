@@ -3155,8 +3155,9 @@ to the project and survives a restart independently of any thread.
 
 This copies the primary folder. To copy another registered folder, set
 `folder` to its absolute path from `projects`. Each request copies one
-root. Pick a key of up to 128 bytes. Repeat the same request after a
-lost reply to get the saved copy, including any work done there. Changing
+root. Give `key` a nonblank, single-line value of up to 128 UTF-8 bytes
+without control characters. Repeat the same request after a lost reply
+to get the saved copy, including any work done there. Changing
 the choices requires a new key. Lever refuses to substitute a different
 folder if the source or copy has moved or been replaced.
 
@@ -3231,11 +3232,23 @@ empty list.
 {"reply":"project-copies","copies":[]}
 ```
 
-Cancel preparation on another connection using the same key.
+To cancel preparation, send `cancel-project-copy` on another connection
+with the project ID and the exact `key` from `create-project-copy`.
 
 ```json
 {"op":"cancel-project-copy","project":"p-book","key":"ending-1"}
 ```
+
+For a person's [launch](#launch-thread), use its `request_id` verbatim
+as `key`, without a prefix. For example, to cancel the launch of
+**Proof** below, send
+
+```json
+{"op":"cancel-project-copy","project":"p-book","key":"proof-1"}
+```
+
+An Agent's request IDs belong to its calling thread. Use Stop on that
+thread to cancel its pending launch.
 
 An `ok` accepts cancellation and the original request gets `cancelled`.
 Disconnecting the creator also cancels preparation. Once Lever has
@@ -3296,9 +3309,12 @@ locally fetched default branch of `origin`. Choose only one of `start`,
 `base_ref` and `start_from_origin`. Lever never fetches or runs setup
 scripts. Only one thread can own a copy at a time. Before claiming an
 existing copy, Lever also checks for threads started directly in its
-folder or a subfolder, including through a symbolic link. An archived
-thread keeps its copy. Moving or deleting the thread leaves the files,
-edits and commits intact. Use `project-copies` to find retained copies.
+folder or a subfolder, including through a symbolic link. While a copy
+is reserved or owned, a new `send`, a direct launch or `make-project`
+cannot use that folder or its subfolders, even through an alias.
+An archived thread keeps its copy. Moving or deleting the thread leaves
+the files, edits and commits intact. Use `project-copies` to find retained
+copies.
 
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
@@ -3317,7 +3333,8 @@ When approval is required, Lever asks before preparing a copy. Declining
 leaves the project untouched and creates no copy. The launch request
 then shows the source, actual working folder, Git branch when applicable,
 exclusion counts and resolved starting choices. Declining at this point
-keeps the copy available. An existing copy needs only the launch request.
+keeps the copy for a retry by the caller. An existing copy needs only
+the launch request.
 
 Explicit `instance`, `model`, `effort` and `mode` choices take precedence
 over the same [project preferences](#set-project-start) used for a
@@ -3396,14 +3413,18 @@ permission to list, read or wait for the other thread.
 A conflicting key, changed destination or unavailable thread cannot
 start another copy of the work. To start different work use a fresh key.
 
-Matching retries share one preparation. Before publication the person
-can cancel it on another connection with `cancel-project-copy`, using
-the project ID and the person's launch `request_id` as `key`. Stop all
-also stops pending launches. Stopping the caller leaves a thread that
-already started running independently. If a copy was published before
-an interruption or a failed catalog check, retrying the same launch
-reuses it, including any edits. To change the choices and keep the work,
-select that `existing_copy` with a new request ID.
+Matching retries share one preparation. The person can
+[cancel preparation](#create-project-copy-project-copies-cancel-project-copy)
+until Lever records the copy. Stop all also stops pending launches.
+Stopping the caller leaves a thread that already started running
+independently.
+
+When a launch has a `request_id`, Lever reserves the recorded copy for
+that caller. The reservation survives a restart, a failed catalog check
+or a declined final approval. Repeat the launch to finish publication
+and reuse the same copy, including any edits. To change the choices,
+the same caller can select that `existing_copy` with a new request ID.
+Once that launch succeeds, the original request ID is retired.
 
 #### `make-project`
 
@@ -3419,6 +3440,10 @@ choice, making its current folder a new project keeps its session.
 Changing owners retires the session even in the same folder. A project
 created through the Agent's tool during a turn also starts a fresh
 session on the next turn.
+
+`make-project` refuses a reserved or owned copy as a destination, even
+for the thread already working there. The thread keeps its copy and
+session.
 
 Lever prepares the folder in a worker. Before moving a thread it checks
 that the thread, session and turn still match. If another turn has

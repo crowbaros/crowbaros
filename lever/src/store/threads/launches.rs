@@ -232,17 +232,20 @@ impl Store {
             let project = if let Some(bound) = &receipt.copy {
                 let id = receipt.project_id.as_deref().ok_or("A copy needs a project.")?;
                 let copy = self.managed_copy(id, &bound.copy_id).map_err(|error| error.message().to_owned())?;
+                self.check_copy_reservation(&copy.id, source).map_err(|error| error.message().to_owned())?;
                 if ThreadCopy::from(copy.as_ref()) != **bound || copy.working.path != receipt.cwd
                     || copy.working.identity != folder.identity || receipt.copy_start.as_ref() != Some(&copy.start)
                 {
                     return Err("The selected copy no longer matches the launch.".into());
                 }
                 ThreadProject::Chosen(id.to_owned())
-            } else if let Some(id) = &receipt.project_id {
-                self.chosen_project(id, Some(folder), false)
-                    .map_err(|error| error.message().to_owned())?
             } else {
-                ThreadProject::NoProject
+                self.check_direct_folder(launch.folders).map_err(|error| error.message().to_owned())?;
+                match &receipt.project_id {
+                    Some(id) => self.chosen_project(id, Some(folder), false)
+                        .map_err(|error| error.message().to_owned())?,
+                    None => ThreadProject::NoProject,
+                }
             };
             self.create_thread(
                 thread,
@@ -300,6 +303,12 @@ impl Store {
                 if recorded != 1 {
                     return Err("That request ID is already in use.".into());
                 }
+            }
+            if let Some(copy) = &receipt.copy {
+                self.conn.execute(
+                    "UPDATE launch_requests SET preparing_copy=NULL WHERE preparing_copy=?1 AND caller=?2",
+                    params![copy.copy_id, source.unwrap_or_default()],
+                ).map_err(|e| format!("could not close the copy reservation: {e}"))?;
             }
             Ok(())
         })

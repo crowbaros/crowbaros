@@ -608,6 +608,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     migration
         .execute_batch(
             "CREATE UNIQUE INDEX IF NOT EXISTS copy_owner ON threads(copy_id) WHERE copy_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS copy_reservation ON launch_requests(preparing_copy) WHERE preparing_copy IS NOT NULL;
              CREATE INDEX IF NOT EXISTS thread_working_folder ON threads(cwd);",
         )
         .map_err(|e| format!("could not index thread copies: {e}"))?;

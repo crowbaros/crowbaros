@@ -798,6 +798,7 @@ fn upgrading_a_project_record_keeps_its_identity_and_allows_the_first_copy() {
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute_batch(
         "DROP INDEX copy_owner;
+         DROP INDEX copy_reservation;
          ALTER TABLE threads DROP COLUMN copy_id;
          ALTER TABLE launch_requests DROP COLUMN preparing_copy;
          DROP TABLE project_copies;
