@@ -498,7 +498,7 @@ fn undo_into_no_project_after(replace: impl Fn(&std::path::Path)) {
         refused["message"]
             .as_str()
             .unwrap()
-            .ends_with("Restore the original folder, or move the thread to another folder or project first."),
+            .ends_with("Restore the original folder, or move the thread to another folder or project."),
         "{refused}"
     );
     h.assert_at(&request["to"]);

@@ -139,7 +139,7 @@ impl Store {
         self.check_direct_folder(folders)?;
         if request.to.project.is_none() && !self.returns_to_origin(thread, &request.to.cwd, folders)? {
             return Err(ProjectError::Filesystem(
-                "The previous folder changed or was replaced. Restore the original folder, or move the thread to another folder or project first.".into(),
+                "The previous folder changed or was replaced. Restore the original folder, or move the thread to another folder or project.".into(),
             ));
         }
         let copy_id = if let Some(checked) = returning {
