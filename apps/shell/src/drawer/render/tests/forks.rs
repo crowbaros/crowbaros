@@ -1215,3 +1215,16 @@ fn ctrl_k_ignores_every_key_held_with_ctrl_alt_or_super(cx: &mut TestAppContext)
         win.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn a_click_on_the_model_chip_over_the_header_menu_only_closes_the_menu(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "child", Some(2));
+    click_drawer_control(&view, win, "thread-more");
+    assert!(header_menu_open(&view, win));
+    click_drawer_control(&view, win, "picker");
+    assert!(!header_menu_open(&view, win));
+    assert!(!view.read_with(win, |v, _| v.picker_open));
+    click_drawer_control(&view, win, "picker");
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    assert!(!header_menu_open(&view, win));
+}

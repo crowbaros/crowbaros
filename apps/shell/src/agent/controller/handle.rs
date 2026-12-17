@@ -1350,6 +1350,9 @@ impl AgentController {
             AgentIntent::PickerOpened => {
                 self.fetches.picker_opened();
                 self.shares.close_share_menu();
+                if std::mem::take(&mut self.unfolded.header_menu) {
+                    effects.push(AgentEffect::SyncAgentView);
+                }
                 self.fetches.ask_for_picker(&mut self.state, &mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }

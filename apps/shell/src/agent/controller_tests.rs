@@ -1041,6 +1041,18 @@ fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
 }
 
 #[test]
+fn opening_the_picker_puts_the_header_menu_away() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::New);
+    act(&mut ctrl, ThreadAction::HeaderMenu);
+    assert!(ctrl.render_snapshot().header_menu);
+    let opened = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert!(!ctrl.render_snapshot().header_menu);
+    assert!(opened.contains(&AgentEffect::SyncAgentView), "{opened:?}");
+}
+
+#[test]
 fn the_open_picker_asks_for_effort_levels_once_the_harness_says_the_threads_model() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
