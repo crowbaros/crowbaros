@@ -68,6 +68,7 @@ pub(crate) struct Query {
     instance: String,
     settings: NewThreadStart,
     last: LastPick,
+    default_instance: Option<String>,
     refresh: bool,
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn defaults<'a>(start: &'a ProjectStart, snapshot: &'a InstancesSnaps
         project: start,
         settings: &snapshot.new_thread,
         last: &snapshot.last_pick,
+        default_instance: snapshot.default_instance(),
     }
 }
 
@@ -177,6 +179,7 @@ impl Projects {
             instance,
             settings: snapshot.new_thread.clone(),
             last: snapshot.last_pick.clone(),
+            default_instance: snapshot.default_instance().map(str::to_owned),
             refresh,
         })
     }
@@ -219,6 +222,7 @@ impl Projects {
                     instance: id.to_owned(),
                     settings: snapshot.new_thread.clone(),
                     last: snapshot.last_pick.clone(),
+                    default_instance: snapshot.default_instance().map(str::to_owned),
                     refresh: false,
                 })
         } else {
@@ -307,6 +311,7 @@ impl Query {
             project: &self.project.start,
             settings: &self.settings,
             last: &self.last,
+            default_instance: self.default_instance.as_deref(),
         };
         let model = start
             .model_in(&self.instance, Some(&offer))

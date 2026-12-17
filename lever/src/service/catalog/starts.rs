@@ -25,7 +25,9 @@ impl Service {
         project: &ProjectStart,
         request: StartRequest<'_>,
     ) -> Result<FirstChoices, RequestOutcome> {
+        let implicit = self.default_instance_id();
         let defaults = StartDefaults {
+            default_instance: implicit.as_deref(),
             project,
             settings: self.new_thread_start(),
             last: self.last_pick(),
@@ -82,7 +84,9 @@ impl Service {
             }
             _ => (None, false),
         };
-        let project_mode = project.mode_for(instance).filter(|_| requested_mode.is_none());
+        let project_mode = project
+            .mode_for(instance, implicit.as_deref())
+            .filter(|_| requested_mode.is_none());
         let selected_mode = requested_mode.or(project_mode);
         if !probing && let Some(id) = selected_mode {
             self.check_mode(Some(instance), Some(cwd), id)?;

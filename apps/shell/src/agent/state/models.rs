@@ -48,6 +48,7 @@ impl AgentState {
             project,
             settings: &self.new_thread.settings,
             last: &self.server_last_pick,
+            default_instance: self.default_instance.as_deref(),
         }
     }
 
@@ -136,7 +137,9 @@ impl AgentState {
     }
 
     pub(super) fn project_mode(&self) -> Option<&str> {
-        self.project_defaults()?.project.mode_for(self.active_instance()?)
+        self.project_defaults()?
+            .project
+            .mode_for(self.active_instance()?, self.default_instance.as_deref())
     }
 
     pub(super) fn project_mode_allowed(&self, mode: &str) -> bool {

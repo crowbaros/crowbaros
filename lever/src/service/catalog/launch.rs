@@ -150,8 +150,7 @@ impl LaunchSelection {
             )
         })?;
         let mode = choices.mode;
-        let configured_access =
-            mode == CONFIGURED_ACCESS && args.mode.is_none() && defaults.mode_for(instance).is_none();
+        let configured_access = mode == CONFIGURED_ACCESS && args.mode.is_none() && choices.project_baseline.is_none();
         let mode = if configured_access { baseline.clone() } else { mode };
         let inst = service.resolve_runnable_instance(instance, false, None)?;
         Ok(LaunchChoice {

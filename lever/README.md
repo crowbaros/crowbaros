@@ -3048,8 +3048,9 @@ the folder or harness is gone.
 
 Use [`models`](#models) and `efforts` with the project's primary `cwd`
 before choosing a Model or effort. At the first message, check the
-actual working directory again. A Model or mode saved for a specific
-harness applies only on that harness. An effort saved with a Model
+actual working directory again. Project choices apply only to the
+selected project harness. When the project inherits its harness,
+they apply only to the default instance. An effort saved with a Model
 applies only on that Model. A project mode must fit the starting access
 and, for configured access, the folder's own policy. Saving these choices
 cannot enable a disabled harness or grant an allowance. Delegation still

@@ -306,21 +306,26 @@ fn check_project_effort(
     project: &ProjectStart,
     requested: Option<&str>,
 ) -> Result<bool> {
-    let Some(instance) = offer.instance.as_deref().filter(|id| project.applies_to(id)) else {
+    let Some(effort) = &project.effort else { return Ok(true) };
+    let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+        return Ok(false);
+    };
+    let Some(instance) = offer
+        .instance
+        .as_deref()
+        .filter(|id| project.applies_to(id, snapshot.default_instance()))
+    else {
         return Ok(true);
     };
-    let Some(effort) = &project.effort else { return Ok(true) };
     if requested.is_some() && project.model.is_some() && requested != project.model.as_deref() {
         return Ok(true);
     }
     let model = if let Some(id) = requested.or(project.model.as_deref()) {
         Some(id.to_string())
     } else {
-        let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
-            return Ok(false);
-        };
         let defaults = StartDefaults {
             project,
+            default_instance: snapshot.default_instance(),
             settings: &snapshot.new_thread,
             last: &snapshot.last_pick,
         };
@@ -387,7 +392,7 @@ pub(crate) fn ensure_model_choice(
         let project_mode = offer
             .instance
             .as_deref()
-            .and_then(|id| selection.project.as_ref()?.mode_for(id));
+            .and_then(|id| selection.project.as_ref()?.mode_for(id, snapshot.default_instance()));
         if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(&offer, &snapshot, mode)) {
             return Ok(Some(Ended::Failed));
         }

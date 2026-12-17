@@ -293,7 +293,10 @@ pub(crate) fn modes(lever: &mut Connection, instance: Option<&str>) -> Result<En
     let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
         return Ok(Ended::Failed);
     };
-    let project_mode = offer.instance.as_deref().and_then(|id| project_start.mode_for(id));
+    let project_mode = offer
+        .instance
+        .as_deref()
+        .and_then(|id| project_start.mode_for(id, snapshot.default_instance()));
     let instance = snapshot
         .instances
         .iter()
@@ -355,10 +358,20 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
             Ended::Done
         });
     }
-    let project_model = project_start
-        .model
-        .as_deref()
-        .filter(|_| offer.instance.as_deref().is_some_and(|id| project_start.applies_to(id)));
+    let project_model = if project_start.model.is_some() && instance.is_some() && project_start.instance.is_none() {
+        let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+            return Ok(Ended::Failed);
+        };
+        project_start
+            .model
+            .as_deref()
+            .filter(|_| offer.instance.as_deref() == snapshot.default_instance())
+    } else {
+        project_start
+            .model
+            .as_deref()
+            .filter(|_| project_start.instance.is_none() || offer.instance == project_start.instance)
+    };
     let default = project_model.or(offer.default_model.as_deref());
     for entry in &offer.models {
         let id = plain(&entry.id);

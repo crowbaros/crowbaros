@@ -1,5 +1,7 @@
 use super::access::{AccessMode, CONFIGURED_ACCESS};
-use super::harness::{HarnessInstanceConfig, HarnessInstanceStatus, LastPick, NewThreadStart, Offer, STARTING_MODES};
+use super::harness::{
+    HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart, Offer, STARTING_MODES,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,12 +22,14 @@ impl ProjectStart {
         self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
     }
 
-    pub fn applies_to(&self, instance: &str) -> bool {
-        self.instance.as_deref().is_none_or(|id| id == instance)
+    pub fn applies_to(&self, instance: &str, default_instance: Option<&str>) -> bool {
+        self.instance.as_deref().or(default_instance) == Some(instance)
     }
 
-    pub fn mode_for(&self, instance: &str) -> Option<&str> {
-        self.mode.as_deref().filter(|_| self.applies_to(instance))
+    pub fn mode_for(&self, instance: &str, default_instance: Option<&str>) -> Option<&str> {
+        self.mode
+            .as_deref()
+            .filter(|_| self.applies_to(instance, default_instance))
     }
 }
 
@@ -61,6 +65,7 @@ pub struct StartDefaults<'a> {
     pub project: &'a ProjectStart,
     pub settings: &'a NewThreadStart,
     pub last: &'a LastPick,
+    pub default_instance: Option<&'a str>,
 }
 
 impl<'a> StartDefaults<'a> {
@@ -68,22 +73,12 @@ impl<'a> StartDefaults<'a> {
         if let Some(id) = self.project.instance.as_deref() {
             return Some((id, StartSource::Project));
         }
-        let enabled = |id: &&str| instances.iter().any(|i| i.config.enabled && i.config.id == *id);
-        if let Some(id) = self.settings.instance.as_deref().filter(enabled) {
-            return Some((id, StartSource::Settings));
-        }
-        if let Some(id) = self.last.instance.as_deref().filter(enabled) {
-            return Some((id, StartSource::LastPick));
-        }
-        instances
-            .iter()
-            .find(|i| i.config.enabled)
-            .map(|i| (i.config.id.as_str(), StartSource::Settings))
+        default_instance(self.settings, self.last, instances)
     }
 
     pub fn mode(self, instance: &'a HarnessInstanceStatus, first: Option<&'a str>) -> Option<(&'a str, StartSource)> {
         let id = &instance.config.id;
-        if let Some(mode) = self.project.mode_for(id) {
+        if let Some(mode) = self.project.mode_for(id, self.default_instance) {
             return Some((mode, StartSource::Project));
         }
         if instance.config.kind.configured_access() {
@@ -113,12 +108,12 @@ impl<'a> StartDefaults<'a> {
     }
 
     pub fn model(self, instance: &str) -> Option<(&'a str, StartSource)> {
-        if self.project.applies_to(instance)
+        if self.project.applies_to(instance, self.default_instance)
             && let Some(model) = self.project.model.as_deref()
         {
             return Some((model, StartSource::Project));
         }
-        if self.settings.instance.as_deref().is_none_or(|id| id == instance)
+        if self.settings.instance.as_deref().or(self.default_instance) == Some(instance)
             && let Some(model) = self.settings.model.as_deref()
         {
             return Some((model, StartSource::Settings));
@@ -131,13 +126,13 @@ impl<'a> StartDefaults<'a> {
     }
 
     pub fn effort(self, instance: &str, model: Option<&str>) -> Option<(&'a str, StartSource)> {
-        if self.project.applies_to(instance)
+        if self.project.applies_to(instance, self.default_instance)
             && (self.project.model.is_none() || self.project.model.as_deref() == model)
             && let Some(effort) = self.project.effort.as_deref()
         {
             return Some((effort, StartSource::Project));
         }
-        if self.settings.instance.as_deref().is_none_or(|id| id == instance)
+        if self.settings.instance.as_deref().or(self.default_instance) == Some(instance)
             && (self.settings.model.is_none() || self.settings.model.as_deref() == model)
             && let Some(effort) = self.settings.effort.as_deref()
         {
@@ -147,12 +142,37 @@ impl<'a> StartDefaults<'a> {
             .effort
             .as_deref()
             .filter(|_| {
-                self.settings.model.is_none()
+                (self.settings.model.is_none()
+                    || self.settings.instance.as_deref().or(self.default_instance) != Some(instance))
                     && self.last.instance.as_deref() == Some(instance)
                     && self.last.model.as_deref() == model
             })
             .map(|id| (id, StartSource::LastPick))
     }
+}
+
+impl InstancesSnapshot {
+    pub fn default_instance(&self) -> Option<&str> {
+        default_instance(&self.new_thread, &self.last_pick, &self.instances).map(|(id, _)| id)
+    }
+}
+
+fn default_instance<'a>(
+    settings: &'a NewThreadStart,
+    last: &'a LastPick,
+    instances: &'a [HarnessInstanceStatus],
+) -> Option<(&'a str, StartSource)> {
+    let enabled = |id: &&str| instances.iter().any(|i| i.config.enabled && i.config.id == *id);
+    if let Some(id) = settings.instance.as_deref().filter(enabled) {
+        return Some((id, StartSource::Settings));
+    }
+    if let Some(id) = last.instance.as_deref().filter(enabled) {
+        return Some((id, StartSource::LastPick));
+    }
+    instances
+        .iter()
+        .find(|i| i.config.enabled)
+        .map(|i| (i.config.id.as_str(), StartSource::Settings))
 }
 
 impl NewThreadStart {
@@ -225,6 +245,7 @@ mod tests {
             project: &project,
             settings: &settings,
             last: &last,
+            default_instance: Some("work"),
         };
         assert_eq!(defaults.model("work"), Some(("writer", StartSource::Project)));
         assert_eq!(
@@ -238,7 +259,7 @@ mod tests {
         assert_eq!(defaults.model("personal"), Some(("writer", StartSource::LastPick)));
         assert_eq!(defaults.model("other"), None);
         assert_eq!(defaults.effort("other", Some("writer")), None);
-        assert_eq!(project.mode_for("other"), None);
+        assert_eq!(project.mode_for("other", defaults.default_instance), None);
         let reset = ProjectStart::default();
         assert_eq!(
             StartDefaults {
@@ -248,6 +269,43 @@ mod tests {
             .model("work"),
             Some(("reader", StartSource::Settings))
         );
+    }
+
+    #[test]
+    fn preferences_without_a_harness_follow_only_the_default_instance() {
+        let project = ProjectStart {
+            model: Some("writer".into()),
+            effort: Some("high".into()),
+            mode: Some("read-only".into()),
+            ..Default::default()
+        };
+        let settings = NewThreadStart {
+            instance: Some("desk".into()),
+            ..Default::default()
+        };
+        let last = LastPick {
+            instance: Some("other".into()),
+            model: Some("reader".into()),
+            effort: Some("low".into()),
+        };
+        let defaults = StartDefaults {
+            project: &project,
+            settings: &settings,
+            last: &last,
+            default_instance: Some("desk"),
+        };
+        assert_eq!(defaults.model("desk"), Some(("writer", StartSource::Project)));
+        assert_eq!(
+            defaults.effort("desk", Some("writer")),
+            Some(("high", StartSource::Project))
+        );
+        assert_eq!(defaults.model("other"), Some(("reader", StartSource::LastPick)));
+        assert_eq!(defaults.effort("other", Some("writer")), None);
+        assert_eq!(
+            defaults.effort("other", Some("reader")),
+            Some(("low", StartSource::LastPick))
+        );
+        assert_eq!(project.mode_for("other", defaults.default_instance), None);
     }
 
     #[test]

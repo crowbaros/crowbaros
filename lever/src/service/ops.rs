@@ -3293,10 +3293,10 @@ impl Service {
                 existing_session_id: target.existing_session_id,
                 model_inherited: target.new_thread
                     && request.model.is_none()
-                    && !request
-                        .expected_start
-                        .as_ref()
-                        .is_some_and(|start| start.applies_to(&target.instance_id) && start.model.is_some()),
+                    && !request.expected_start.as_ref().is_some_and(|start| {
+                        start.model.is_some()
+                            && start.applies_to(&target.instance_id, self.default_instance_id().as_deref())
+                    }),
                 desired_model: target.desired_model,
                 model_before_switch: None,
                 desired_effort: target.desired_effort,
