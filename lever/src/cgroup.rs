@@ -105,6 +105,21 @@ impl CgroupManager {
             .is_some_and(|group| !self.action_group_stopped(&group))
     }
 
+    pub(crate) fn end_abandoned_project_actions(&self) {
+        let Some(root) = &self.root_dir else {
+            return;
+        };
+        let Ok(owners) = fs::read_dir(root.join(ipc_cgroup::THREADS_DIR_NAME)) else {
+            return;
+        };
+        for owner in owners.flatten() {
+            let action = owner.path().join("project-action");
+            if action.is_dir() && write_cgroup_file(&action.join("cgroup.kill"), "1\n").is_err() {
+                kill_cgroup_procs_fallback(&action, &[]);
+            }
+        }
+    }
+
     fn action_group_stopped(&self, group: &Path) -> bool {
         let action = group.join("project-action");
         match fs::read_to_string(action.join("cgroup.events")) {

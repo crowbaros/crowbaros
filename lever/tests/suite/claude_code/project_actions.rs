@@ -349,7 +349,7 @@ fn stopping_an_idle_thread_stops_the_persons_attached_project_action() {
 }
 
 #[test]
-fn after_a_crash_the_first_message_waits_until_the_persons_action_group_is_empty() {
+fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_an_empty_group() {
     let dir = TempDir::new();
     let (mut lever, mut peer, thread, request) =
         launch_with_actions(&dir.0, "ask-first", json!([]), "printf ready; exec sleep 4");
@@ -364,11 +364,14 @@ fn after_a_crash_the_first_message_waits_until_the_persons_action_group_is_empty
         .join("threads")
         .join(&thread)
         .join("project-action/cgroup.events");
+    let kill = events.with_file_name("cgroup.kill");
+    assert_eq!(fs::read(&kill).unwrap(), b"");
     let (_lever, mut person) = configured_parent_with_args(
         &dir.0,
         json!({"version":"2.1.345"}),
         &["--cgroup-dir".into(), groups.display().to_string()],
     );
+    assert_eq!(fs::read(&kill).unwrap(), b"1\n");
     let work = dir.0.join("work");
     let send = json!({"op":"send","thread":thread,"text":"Read the book","cwd":work});
     for status in [Some("populated 1\n"), Some("frozen 0\n"), None] {

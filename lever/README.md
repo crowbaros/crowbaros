@@ -3239,7 +3239,9 @@ the drawer send the revision they inspected.
 Omit `thread_id` to run independently of any conversation. The example
 uses a new project thread **before its first turn**, in the exact
 destination chosen when it was launched. Wait for the action to finish
-or stop it before sending the first message. An existing conversation's
+or stop it before sending the first message. Lever sends no first
+message until it confirms the action's control group is empty. When
+Lever starts, it ends any action an earlier Lever left running. An existing conversation's
 allowances are never borrowed. Include `copy_path` to work in a managed copy of
 the action's folder. A missing, replaced or unrelated copy stops the
 request. Lever never retries in the original folder.
